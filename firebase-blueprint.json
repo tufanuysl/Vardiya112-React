@@ -19,10 +19,9 @@
         },
         "institutionType": {
           "type": "string",
-          "description": "Yetkili olduğu kurum kategorisi (ALL veya belirli bir kurum tipi)",
-          "enum": ["ALL", "CAGRI_ALICI", "POLIS", "JANDARMA", "ITFAIYE", "SAGLIK_112", "AFAD", "ORMAN", "DIGER"],
+          "description": "Yetkili olduğu kurum kategorisi (ALL, hazır kurum kategorileri veya özel tanımlı birim kategorisi)",
           "minLength": 2,
-          "maxLength": 30
+          "maxLength": 40
         },
         "unitCode": {
           "type": "string",
@@ -70,10 +69,9 @@
         },
         "institutionType": {
           "type": "string",
-          "description": "Kurum kategorisi",
-          "enum": ["CAGRI_ALICI", "POLIS", "JANDARMA", "ITFAIYE", "SAGLIK_112", "AFAD", "ORMAN", "DIGER"],
+          "description": "Kurum / birim kategorisi (hazır kategoriler veya özel tanımlanan birim türü)",
           "minLength": 2,
-          "maxLength": 30
+          "maxLength": 40
         },
         "city": {
           "type": "string",
@@ -163,10 +161,10 @@
         },
         "groupCycleMode": {
           "type": "string",
-          "description": "Grup döngü modu (112_CLASSIC veya SEQUENTIAL)",
-          "enum": ["112_CLASSIC", "SEQUENTIAL"],
+          "description": "Grup döngü modu (112_CLASSIC, SEQUENTIAL veya SECURITY_NWH - Güvenlik Hafta İçi Gece / HS-Resmi Tatil S-A)",
+          "enum": ["112_CLASSIC", "SEQUENTIAL", "SECURITY_NWH"],
           "minLength": 10,
-          "maxLength": 15
+          "maxLength": 20
         },
         "groupNames": {
           "type": "array",
@@ -259,8 +257,8 @@
         },
         "type": {
           "type": "string",
-          "description": "Kayıt türü (Nöbet Değişimi, İzin / Rapor, İcap Nöbeti, Nöbet Boşa Çıkarma, Ek Nöbet, Görevlendirme, Not, Diğer)",
-          "enum": ["Nöbet Değişimi", "İzin / Rapor", "İcap Nöbeti", "Nöbet Boşa Çıkarma", "Ek Nöbet", "Görevlendirme", "Not", "Diğer"],
+          "description": "Kayıt türü (Nöbet Değişimi, İzin / Rapor, İcap Nöbeti, Nöbet Boşa Çıkarma, Ek Nöbet, 24 Saat Nöbet, Görevlendirme, Not, Diğer)",
+          "enum": ["Nöbet Değişimi", "İzin / Rapor", "İcap Nöbeti", "Nöbet Boşa Çıkarma", "Ek Nöbet", "24 Saat Nöbet", "Görevlendirme", "Not", "Diğer"],
           "minLength": 2,
           "maxLength": 40
         },
@@ -356,8 +354,8 @@
         },
         "type": {
           "type": "string",
-          "description": "Talep türü (İzin / Rapor, İcap Nöbeti, Nöbet Değişimi, Nöbet Boşa Çıkarma, Ek Nöbet, Görevlendirme, Not, Diğer)",
-          "enum": ["Nöbet Değişimi", "İzin / Rapor", "İcap Nöbeti", "Nöbet Boşa Çıkarma", "Ek Nöbet", "Görevlendirme", "Not", "Diğer"],
+          "description": "Talep türü (İzin / Rapor, İcap Nöbeti, Nöbet Değişimi, Nöbet Boşa Çıkarma, Ek Nöbet, 24 Saat Nöbet, Görevlendirme, Not, Diğer)",
+          "enum": ["Nöbet Değişimi", "İzin / Rapor", "İcap Nöbeti", "Nöbet Boşa Çıkarma", "Ek Nöbet", "24 Saat Nöbet", "Görevlendirme", "Not", "Diğer"],
           "minLength": 2,
           "maxLength": 40
         },
@@ -561,6 +559,12 @@
         "cellHighlights": {
           "type": "object",
           "description": "Hücre anahtarı (rowKey::YYYY-MM-DD) bazlı arka plan renk vurguları (en fazla 500 kayıt)"
+        },
+        "pdfDocMetaJson": {
+          "type": "string",
+          "description": "Kuruma özel PDF çıktı başlık, imza ve tablo altı açıklama satırları (JSON)",
+          "minLength": 0,
+          "maxLength": 4000
         },
         "updatedByUid": {
           "type": "string",

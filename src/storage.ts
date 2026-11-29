@@ -25,6 +25,25 @@ export const SHIFT_PRESETS: ShiftPresetOption[] = [
     nightRestHours: 48,
     numGroups: 5,
     shiftTransition: 'ALTERNATE',
+    groupCycleMode: '112_CLASSIC',
+  },
+  {
+    id: 'SECURITY_NWH_4G',
+    name: 'Güvenlik (Hafta İçi Gece · HS/Tatil S-A)',
+    shortBadge: 'Güvenlik · 09/18',
+    desc: 'Hafta içi gündüz yok, sadece 18:00-09:00 gece; hafta sonu ve resmi tatillerde 09:00-18:00 sabah + 18:00-09:00 akşam sırayla döner',
+    is24HourSystem: false,
+    dayStart: '09:00',
+    dayEnd: '18:00',
+    nightStart: '18:00',
+    nightEnd: '09:00',
+    shift24Start: '09:00',
+    restHours: 48,
+    dayRestHours: 48,
+    nightRestHours: 48,
+    numGroups: 4,
+    shiftTransition: 'ALTERNATE',
+    groupCycleMode: 'SECURITY_NWH',
   },
   {
     id: '12_24_48_4G',
@@ -42,6 +61,7 @@ export const SHIFT_PRESETS: ShiftPresetOption[] = [
     nightRestHours: 48,
     numGroups: 4,
     shiftTransition: 'ALTERNATE',
+    groupCycleMode: 'SEQUENTIAL',
   },
   {
     id: '12_36_3G',
@@ -59,6 +79,7 @@ export const SHIFT_PRESETS: ShiftPresetOption[] = [
     nightRestHours: 24,
     numGroups: 3,
     shiftTransition: 'ALTERNATE',
+    groupCycleMode: 'SEQUENTIAL',
   },
   {
     id: '12_48_5G',
@@ -76,6 +97,7 @@ export const SHIFT_PRESETS: ShiftPresetOption[] = [
     nightRestHours: 48,
     numGroups: 5,
     shiftTransition: 'ALTERNATE',
+    groupCycleMode: 'SEQUENTIAL',
   },
   {
     id: 'CUSTOM',
@@ -93,6 +115,7 @@ export const SHIFT_PRESETS: ShiftPresetOption[] = [
     nightRestHours: 48,
     numGroups: 5,
     shiftTransition: 'ALTERNATE',
+    groupCycleMode: '112_CLASSIC',
   },
 ];
 

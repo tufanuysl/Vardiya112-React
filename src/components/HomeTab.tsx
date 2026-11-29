@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { AppSettings, NoteItem, RefRecord } from '../types';
+import { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../types';
 import {
   parseHM,
   querySingleDayForGroup,
@@ -28,6 +28,9 @@ interface HomeTabProps {
   notes: NoteItem[];
   allNotes?: NoteItem[];
   isAdminBureauMode?: boolean;
+  allUnits?: InstitutionUnitDoc[];
+  activeUnit?: InstitutionUnitDoc | null;
+  onSelectUnit?: (unit: InstitutionUnitDoc) => void;
   pendingLeaveRequestsCount?: number;
   activeProfileName?: string;
   dutyQueryDate: string;
@@ -41,7 +44,7 @@ interface HomeTabProps {
   onOpenQuickNote: (date: string) => void;
   onOpenSettings: () => void;
   onOpenBureauModal?: (
-    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'records' | 'admins'
+    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'announcements' | 'records' | 'admins'
   ) => void;
   onOpenAnnouncementModal?: () => void;
   calendarYear?: number;
@@ -59,6 +62,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   notes,
   allNotes,
   isAdminBureauMode = false,
+  allUnits,
+  activeUnit,
+  onSelectUnit,
   pendingLeaveRequestsCount = 0,
   activeProfileName,
   dutyQueryTime,
@@ -374,6 +380,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       ? 'Kurum Kurulumu Bekleniyor'
       : settings.is24HourSystem
       ? `24s: ${formatShortGroup(dayGroupIdx)}`
+      : dayGroupIdx < 0 && nightGroupIdx >= 0
+      ? `🌙 ${formatShortGroup(nightGroupIdx)} (Hafta İçi Gece)`
       : `☀️ ${formatShortGroup(dayGroupIdx)} · 🌙 ${formatShortGroup(nightGroupIdx)}`;
 
     const subParts: string[] = [];
@@ -474,7 +482,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
           {/* Right: Horizontally Aligned Bar-Form Info Container (flex-1 min-w-0, stretched to match Earth card height) */}
           <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
-            {/* Bar 1 (Primary Live Shift Progress Bar Box) */}
+            {/* Live Shift Status Card */}
             <div
               className={`relative flex-1 w-full min-w-0 rounded-2xl border px-3 py-2 flex flex-col justify-between gap-1.5 overflow-hidden transition shadow-xs ${
                 isLight
@@ -482,25 +490,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   : 'bg-[#101521]/95 border-slate-800/90'
               }`}
             >
-              {/* Live Shift Progress Fill inside the Bar Box */}
+              {/* Bottom Progress Line Bar */}
               <div
-                className="absolute inset-y-0 left-0 pointer-events-none transition-all duration-500 ease-out"
-                style={{
-                  width: `${pctNum}%`,
-                  background: curIsNight
-                    ? isLight
-                      ? 'linear-gradient(90deg, rgba(99, 102, 241, 0.18) 0%, rgba(129, 140, 248, 0.30) 100%)'
-                      : 'linear-gradient(90deg, rgba(79, 70, 229, 0.26) 0%, rgba(99, 102, 241, 0.40) 100%)'
-                    : isLight
-                    ? 'linear-gradient(90deg, rgba(245, 158, 11, 0.16) 0%, rgba(251, 191, 36, 0.30) 100%)'
-                    : 'linear-gradient(90deg, rgba(217, 119, 6, 0.22) 0%, rgba(245, 158, 11, 0.36) 100%)',
-                }}
-              />
-
-              {/* Bottom Progress Accent Track */}
-              <div
-                className={`absolute inset-x-0 bottom-0 h-[2.5px] pointer-events-none ${
-                  isLight ? 'bg-slate-200/80' : 'bg-slate-800/90'
+                className={`absolute inset-x-0 bottom-0 h-[3px] pointer-events-none ${
+                  isLight ? 'bg-slate-200/85' : 'bg-white/10'
                 }`}
               >
                 <div
@@ -619,6 +612,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 notes={notes}
                 allNotes={allNotes}
                 isAdminBureauMode={true}
+                allUnits={allUnits}
+                activeUnit={activeUnit}
+                onSelectUnit={onSelectUnit}
                 embeddedInAdminHome={true}
                 pendingLeaveRequestsCount={pendingLeaveRequestsCount}
                 calendarYear={calendarYear}

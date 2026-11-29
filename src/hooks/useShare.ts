@@ -253,6 +253,63 @@ async function deliverPngBlob(
   return true;
 }
 
+async function deliverPdfBlob(
+  blob: Blob,
+  fileName: string,
+  mode: 'share' | 'download' = 'download',
+  shareTitle = 'Vardiya 112 Nöbet Çizelgesi',
+  shareText = 'Aylık Resmi Nöbet Çizelgesi (PDF)'
+): Promise<boolean> {
+  if (!blob || blob.size < 100) return false;
+
+  if (isCapacitorNative()) {
+    const base64Content = await blobToBase64(blob);
+    const nativeRes = await shareOrOpenNativeFile({
+      fileName,
+      mimeType: 'application/pdf',
+      base64Content,
+      title: shareTitle,
+      text: shareText,
+      dialogTitle: mode === 'download' ? 'PDF Çizelgeyi Kaydet / Aç' : 'PDF Çizelgeyi Paylaş',
+      preferFileOpener: mode === 'download',
+    });
+    if (nativeRes.handled) {
+      return true;
+    }
+  }
+
+  if (mode === 'share') {
+    try {
+      const file = new File([blob], fileName, { type: 'application/pdf' });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: shareTitle,
+          text: shareText,
+        });
+        return true;
+      }
+    } catch (shareErr: unknown) {
+      const errName = shareErr instanceof Error ? shareErr.name : '';
+      const errMsg = shareErr instanceof Error ? shareErr.message : String(shareErr);
+      if (errName === 'AbortError' || /cancel|abort/i.test(errMsg)) {
+        return true;
+      }
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = fileName;
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+  return true;
+}
+
 export const useShare = () => {
   const shareCanvas = useCallback(
     async (
@@ -276,6 +333,27 @@ export const useShare = () => {
     []
   );
 
+  const sharePdfBlob = useCallback(
+    async (
+      blob: Blob,
+      fileName = 'nobet-cizelgesi.pdf',
+      mode: 'share' | 'download' = 'download'
+    ): Promise<boolean> => {
+      try {
+        return await deliverPdfBlob(
+          blob,
+          fileName,
+          mode,
+          'Vardiya 112 Nöbet Çizelgesi',
+          'Aylık Resmi Nöbet Çizelgesi (PDF)'
+        );
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
   const shareElement = useCallback(
     async (element: HTMLElement, fileName = 'vardiya-durumu.png'): Promise<boolean> => {
       try {
@@ -290,5 +368,5 @@ export const useShare = () => {
     []
   );
 
-  return { shareElement, shareCanvas };
+  return { shareElement, shareCanvas, sharePdfBlob };
 };

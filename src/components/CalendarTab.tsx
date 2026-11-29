@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useRef } from 'react';
-import { AppSettings, NoteItem, RefRecord } from '../types';
+import { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../types';
 import {
   querySingleDayForGroup,
   getEffectiveGroupIdxForDate,
@@ -20,9 +20,11 @@ import {
   ShieldCheck,
   Megaphone,
   Settings,
+  Building2,
 } from 'lucide-react';
 import { useShare } from '../hooks/useShare';
 import { getThemePreset } from '../themes';
+import { getInstitutionMeta } from '../services/institutionUnitService';
 import {
   apiUrl,
   isCapacitorNative,
@@ -38,6 +40,9 @@ interface CalendarTabProps {
   notes: NoteItem[];
   allNotes?: NoteItem[];
   isAdminBureauMode?: boolean;
+  allUnits?: InstitutionUnitDoc[];
+  activeUnit?: InstitutionUnitDoc | null;
+  onSelectUnit?: (unit: InstitutionUnitDoc) => void;
   embeddedInAdminHome?: boolean;
   inspectedPersonName?: string;
   onInspectedPersonChange?: (personName: string) => void;
@@ -57,7 +62,7 @@ interface CalendarTabProps {
   onResetLive: () => void;
   onOpenRosterTable: () => void;
   onOpenBureauModal?: (
-    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'records' | 'admins'
+    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'announcements' | 'records' | 'admins'
   ) => void;
   onOpenAnnouncementModal?: () => void;
   onOpenSettings?: () => void;
@@ -86,6 +91,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   notes,
   allNotes,
   isAdminBureauMode = false,
+  allUnits,
+  activeUnit,
+  onSelectUnit,
   embeddedInAdminHome = false,
   inspectedPersonName,
   onInspectedPersonChange,
@@ -320,6 +328,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       dayLeaveCount: number;
       dayIdariUcretsizCount: number;
       dayIcapSwapCount: number;
+      dayShift24Count: number;
       hasPersonalNote: boolean;
       isToday: boolean;
     }> = [];
@@ -335,6 +344,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayLeaveCount: 0,
         dayIdariUcretsizCount: 0,
         dayIcapSwapCount: 0,
+        dayShift24Count: 0,
         hasPersonalNote: false,
         isToday: false,
       });
@@ -359,6 +369,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       let dLeaves = 0;
       let dIdariUcretsiz = 0;
       let dIcapSwaps = 0;
+      let dShift24 = 0;
       if (isAdminBureauMode) {
         const generalDayNotes = generalSourceNotes.filter((it) => {
           const matchesDate =
@@ -412,6 +423,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 generalIdariUcretsiz++;
               }
             }
+          } else if (gn.type === '24 Saat Nöbet') {
+            dShift24++;
+            dIcapSwaps++;
+            if (gn.date === iso) {
+              generalIcapSwaps++;
+            }
           } else if (
             gn.type === 'İcap Nöbeti' ||
             gn.type === 'Nöbet Değişimi' ||
@@ -434,6 +451,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             it.type !== 'İzin / Rapor' &&
             it.type !== 'İcap Nöbeti' &&
             it.type !== 'Ek Nöbet' &&
+            it.type !== '24 Saat Nöbet' &&
             it.type !== 'Nöbet Boşa Çıkarma'
         );
 
@@ -443,13 +461,14 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       if (info.statusText.startsWith('🟪 İzinli')) {
         shiftKind = 'leave';
         const lowerStatus = info.statusText.toLocaleLowerCase('tr-TR');
-        shortLabel = lowerStatus.includes('idari')
-          ? 'İDARİ'
-          : lowerStatus.includes('ücretsiz') || lowerStatus.includes('ucretsiz')
-          ? 'ÜCR.İZ'
-          : lowerStatus.includes('rapor')
-          ? 'RAPOR'
-          : 'İZİNLİ';
+        shortLabel =
+          lowerStatus.includes('idari') || lowerStatus.includes('i̇dari')
+            ? 'İDARİ'
+            : lowerStatus.includes('ücretsiz') || lowerStatus.includes('ucretsiz')
+            ? 'ÜCR.İZ'
+            : lowerStatus.includes('rapor') && !lowerStatus.includes('izin / rapor')
+            ? 'RAPOR'
+            : 'İZİNLİ';
         restC++;
       } else if (info.statusText.startsWith('🟨 İcap Nöbeti')) {
         shiftKind = 'icap';
@@ -468,6 +487,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         } else {
           restC++;
         }
+      } else if (info.statusText.startsWith('🟠 24 Saat Nöbet')) {
+        shiftKind = '24h';
+        shortLabel = '24 Saat';
+        dayC++;
+        hours += 24.0;
       } else if (settings.is24HourSystem) {
         if (info.dayShift || info.nightShift) {
           shiftKind = '24h';
@@ -519,6 +543,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayLeaveCount: dLeaves,
         dayIdariUcretsizCount: dIdariUcretsiz,
         dayIcapSwapCount: dIcapSwaps,
+        dayShift24Count: dShift24,
         hasPersonalNote,
         isToday: iso === todayISO,
       });
@@ -535,6 +560,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayLeaveCount: 0,
         dayIdariUcretsizCount: 0,
         dayIcapSwapCount: 0,
+        dayShift24Count: 0,
         hasPersonalNote: false,
         isToday: false,
       });
@@ -1044,8 +1070,62 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           </div>
 
           {isAdminBureauMode ? (
-            /* ADMIN DETAILED FILTER BAR (Clean Group + Personnel Selectors & Shift/Record Filter Chips; Redundant Export/Duplicate Buttons Removed) */
+            /* ADMIN DETAILED FILTER BAR (Institution Switcher + Group + Personnel Selectors & Shift/Record Filter Chips) */
             <div className="flex flex-col gap-1.5 no-share">
+              {/* Filter Line 0: Institution Switcher (View & switch all registered institutions right on Admin Calendar) */}
+              {allUnits && allUnits.length > 0 && onSelectUnit && (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <div
+                    className={`flex items-center gap-1.5 flex-1 min-w-0 h-7 px-2 rounded-xl border ${
+                      isLight
+                        ? 'bg-sky-50/90 border-sky-200 text-sky-900'
+                        : 'bg-sky-500/12 border-sky-500/35 text-sky-200'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <select
+                      value={activeUnit?.id || ''}
+                      onChange={(e) => {
+                        const chosen = allUnits.find((u) => u.id === e.target.value);
+                        if (chosen) {
+                          handleSelectInspectedPerson('');
+                          onGroupChange(-2);
+                          onSelectUnit(chosen);
+                        }
+                      }}
+                      className={`w-full min-w-0 bg-transparent text-[10.5px] font-extrabold outline-none cursor-pointer truncate ${
+                        isLight ? 'text-sky-900' : 'text-sky-100'
+                      }`}
+                      title="Kurumlar Arası Geçiş Yap"
+                    >
+                      {!activeUnit && (
+                        <option value="" className="bg-slate-900 text-white">
+                          Kurum seçin ({allUnits.length} kayıtlı kurum)...
+                        </option>
+                      )}
+                      {allUnits.map((u) => {
+                        const catMeta = getInstitutionMeta(u.institutionType);
+                        return (
+                          <option key={u.id} value={u.id} className="bg-slate-900 text-white">
+                            {catMeta.emoji} {u.city} · {u.name} ({catMeta.label})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                  <span
+                    className={`h-7 px-2 rounded-xl border text-[10px] font-black flex items-center shrink-0 whitespace-nowrap tabular-nums ${
+                      isLight
+                        ? 'bg-slate-100 border-slate-200 text-slate-600'
+                        : 'bg-slate-900/90 border-slate-800 text-slate-300'
+                    }`}
+                    title="Sistemde kayıtlı toplam kurum sayısı"
+                  >
+                    {allUnits.length} Kurum
+                  </span>
+                </div>
+              )}
+
               {/* Filter Line 1: Group Filter + Personnel Filter + Reset/Today Button */}
               <div className="flex items-center gap-1.5 min-w-0">
                 {/* 1. Group Scope Filter Dropdown */}
@@ -1628,7 +1708,14 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       <span className="text-[9px] font-black leading-none mx-auto">
                         {cell.dayNum}
                       </span>
-                      {isAdminBureauMode && cell.dayLeaveCount > 0 ? (
+                      {isAdminBureauMode && cell.dayShift24Count > 0 ? (
+                        <span
+                          className="px-0.5 rounded bg-orange-500 text-white text-[6.5px] font-black leading-none shrink-0"
+                          title={`${cell.dayShift24Count} personel 24 Saat Nöbet`}
+                        >
+                          24s
+                        </span>
+                      ) : isAdminBureauMode && cell.dayLeaveCount > 0 ? (
                         <span
                           className={`px-0.5 rounded text-white text-[6.5px] font-black leading-none shrink-0 ${
                             cell.dayIdariUcretsizCount > 0 ? 'bg-fuchsia-600' : 'bg-purple-600'
@@ -1706,10 +1793,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   : 'bg-[#1c1222] hover:bg-[#25162d] border-rose-500/40 text-rose-100';
                 badgeColor = isLight ? 'text-rose-700' : 'text-rose-300';
               } else if (cell.shiftKind === '24h') {
-                cellStyle = isLight
+                const isExplicit24 = cell.shortLabel === '24 Saat';
+                cellStyle = isExplicit24
+                  ? isLight
+                    ? 'bg-orange-100 hover:bg-orange-200/80 border-orange-400 text-orange-950'
+                    : 'bg-orange-500/25 hover:bg-orange-500/35 border-orange-400/70 text-orange-100'
+                  : isLight
                   ? 'bg-rose-50 hover:bg-rose-100/80 border-rose-300 text-rose-950'
                   : 'bg-[#1c1222] hover:bg-[#25162d] border-rose-500/40 text-rose-100';
-                badgeColor = isLight ? 'text-rose-700' : 'text-rose-300';
+                badgeColor = isExplicit24
+                  ? isLight
+                    ? 'text-orange-800 font-black'
+                    : 'text-orange-300 font-black'
+                  : isLight
+                  ? 'text-rose-700'
+                  : 'text-rose-300';
               } else if (cell.shiftKind === 'note') {
                 cellStyle = isLight
                   ? 'bg-sky-50/90 hover:bg-sky-100/80 border-sky-300 text-sky-950'

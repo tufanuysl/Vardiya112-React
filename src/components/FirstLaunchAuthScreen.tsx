@@ -5,22 +5,27 @@ import {
   AppSettings,
   AuthorizedAdminDoc,
   InstitutionUnitDoc,
+  ProfileAvatarColor,
   RefRecord,
   UserCloudProfileDoc,
 } from '../types';
-import { getInstitutionMeta } from '../services/institutionUnitService';
+import {
+  findPersonnelUnitMatch,
+  getInstitutionMeta,
+} from '../services/institutionUnitService';
 import { signInBureauWithGoogle, signOutBureau } from '../firebase';
 import {
   isSamePersonNameTR,
   toISODate,
   verifyGoogleAccountMatchesPerson,
 } from '../shiftEngine';
-import { formatTitleCaseTR } from '../storage';
+import { AVATAR_COLORS, formatTitleCaseTR } from '../storage';
 import { TURKISH_PROVINCES } from '../utils/weather';
 import {
   AlertTriangle,
   ArrowRight,
   Building2,
+  Check,
   CheckCircle2,
   Crown,
   FileText,
@@ -31,6 +36,26 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+
+const AVATAR_DOT_CLASSES: Record<ProfileAvatarColor, string> = {
+  emerald: 'bg-emerald-600 text-white',
+  sky: 'bg-sky-600 text-white',
+  amber: 'bg-amber-500 text-white',
+  rose: 'bg-rose-600 text-white',
+  indigo: 'bg-indigo-600 text-white',
+};
+
+const WORKER_ROLE_SUGGESTIONS = [
+  '112 Personeli',
+  'Çağrı Karşılayıcı',
+  'Çağrı Yönlendirici',
+  'Paramedik',
+  'ATT',
+  'Komuta Kontrol',
+  'Grup Sorumlusu',
+  'Hemşire',
+  'Doktor',
+];
 
 interface FirstLaunchAuthScreenProps {
   settings: AppSettings;
@@ -43,12 +68,16 @@ interface FirstLaunchAuthScreenProps {
   isSuperAdmin: boolean;
   isAuthorizedAdmin: boolean;
   isLight: boolean;
+  initialWorkerRole?: string;
+  initialAvatarColor?: ProfileAvatarColor;
   onCompleteLogin: (params: {
     roleMode: AppRoleMode;
     selectedUnit: InstitutionUnitDoc | null;
     selectedCity?: string;
     groupIdx: number;
     workerName: string;
+    workerRole?: string;
+    avatarColor?: ProfileAvatarColor;
     localRefDate?: string;
     localRefType?: 'GUNDUZ' | 'AKSAM';
     openBureauCreator?: boolean;
@@ -66,6 +95,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   isSuperAdmin,
   isAuthorizedAdmin,
   isLight,
+  initialWorkerRole = '',
+  initialAvatarColor = 'emerald',
   onCompleteLogin,
 }) => {
   // Always default to 'personnel' (Personel Girişi) on initial launch
@@ -85,15 +116,9 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     if (!state || !state.active) return;
     if (state.locked === 'x') {
       if (selectedRole === 'personnel' && swipeOffset < -45) {
-        setSelectedRole('admin');
-        if (selectedCity === '__LOCAL__') {
-          setSelectedCity('');
-          setSelectedUnitId('');
-        }
-        setErrorMsg('');
+        switchRoleTab('admin');
       } else if (selectedRole === 'admin' && swipeOffset > 45) {
-        setSelectedRole('personnel');
-        setErrorMsg('');
+        switchRoleTab('personnel');
       }
     }
     swipeStartRef.current = null;
@@ -131,39 +156,85 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
   const hasSavedLocalLogin = Boolean(
     settings.onboardingCompleted &&
-      (settings.activeUnitId || settings.activeWorkerName || settings.appRoleMode === 'admin')
+      (settings.personnelUnitId ||
+        settings.activeUnitId ||
+        settings.activeWorkerName ||
+        settings.appRoleMode === 'admin')
   );
 
-  // Step 1: Selected Province (İl) — empty ('') until user selects or saved login exists
-  const [selectedCity, setSelectedCity] = useState<string>(() => {
-    if (!hasSavedLocalLogin) return '';
-    if (activeUnit?.city) return activeUnit.city;
-    if (settings.activeUnitId) {
-      const matched = allUnits.find((u) => u.id === settings.activeUnitId);
-      if (matched?.city) return matched.city;
+  // Resolve the institution that this personnel ACTUALLY belongs to (never inheriting an admin-browsed institution)
+  const personnelOwnMatch = useMemo(
+    () =>
+      findPersonnelUnitMatch(
+        allUnits,
+        settings.personnelUnitId,
+        [settings.activeWorkerName, cloudUserProfile?.workerName],
+        currentUser
+      ),
+    [
+      allUnits,
+      settings.personnelUnitId,
+      settings.activeWorkerName,
+      cloudUserProfile?.workerName,
+      currentUser,
+    ]
+  );
+
+  const initialPersonnelUnit = useMemo(() => {
+    if (personnelOwnMatch) return personnelOwnMatch.unit;
+    if (settings.personnelUnitId) {
+      const bySaved = allUnits.find((u) => u.id === settings.personnelUnitId);
+      if (bySaved) return bySaved;
     }
+    // Only fall back to activeUnit if we weren't last in admin mode
+    if (settings.appRoleMode !== 'admin') {
+      if (activeUnit) return activeUnit;
+      if (settings.activeUnitId) {
+        return allUnits.find((u) => u.id === settings.activeUnitId) || null;
+      }
+    }
+    return null;
+  }, [personnelOwnMatch, settings.personnelUnitId, settings.appRoleMode, settings.activeUnitId, activeUnit, allUnits]);
+
+  // Step 1: Selected Province (İl) — defaults to personnel's own institution province
+  const [selectedCity, setSelectedCity] = useState<string>(() => {
+    if (initialPersonnelUnit?.city) return initialPersonnelUnit.city;
+    if (!hasSavedLocalLogin) return '';
     return settings.weatherCity || '';
   });
 
-  // Step 2: Selected Institution Unit ID — empty ('') until user selects or saved login exists
+  // Step 2: Selected Institution Unit ID — defaults to personnel's own institution
   const [selectedUnitId, setSelectedUnitId] = useState<string>(() => {
+    if (initialPersonnelUnit?.id) return initialPersonnelUnit.id;
     if (!hasSavedLocalLogin) return '';
-    if (activeUnit?.id) return activeUnit.id;
-    if (settings.activeUnitId) return settings.activeUnitId;
+    if (settings.personnelUnitId) return settings.personnelUnitId;
+    if (settings.appRoleMode !== 'admin' && settings.activeUnitId) return settings.activeUnitId;
     return '';
   });
 
-  // Step 3: Group Index — null until user selects or saved login exists
+  // Step 3: Group Index — prefers matched group inside personnel's own institution
   const [selectedGroupIdx, setSelectedGroupIdx] = useState<number | null>(() => {
+    if (personnelOwnMatch) return personnelOwnMatch.groupIdx;
     if (!hasSavedLocalLogin) return null;
     return typeof refHistory[0]?.myGroupIdx === 'number' ? refHistory[0].myGroupIdx : null;
   });
 
   // Step 4: Personnel Name — empty ('') until user selects or saved login exists
   const [workerName, setWorkerName] = useState<string>(() => {
+    if (personnelOwnMatch?.memberName) return personnelOwnMatch.memberName;
     if (!hasSavedLocalLogin) return '';
     return settings.activeWorkerName || '';
   });
+
+  // Optional profile details captured on login (so personnel settings does not need "Yeni Profil Ekle")
+  const [workerRole, setWorkerRole] = useState<string>(() =>
+    hasSavedLocalLogin && initialWorkerRole && initialWorkerRole !== '112 Personeli'
+      ? initialWorkerRole
+      : ''
+  );
+  const [avatarColor, setAvatarColor] = useState<ProfileAvatarColor>(() =>
+    hasSavedLocalLogin && initialAvatarColor ? initialAvatarColor : 'emerald'
+  );
 
   const [localRefDate, setLocalRefDate] = useState<string>(() =>
     hasSavedLocalLogin && refHistory[0]?.refDate ? refHistory[0].refDate : toISODate(new Date())
@@ -181,13 +252,69 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const [hasManuallyEditedForm, setHasManuallyEditedForm] = useState<boolean>(false);
   const [hasRestoredCloudProfile, setHasRestoredCloudProfile] = useState<boolean>(false);
 
-  // If the user already saved their login previously (locally or in cloudUserProfile), restore their saved fields once units load
+  const switchRoleTab = (nextRole: AppRoleMode) => {
+    setSelectedRole(nextRole);
+    setErrorMsg('');
+    if (nextRole === 'admin') {
+      if (selectedCity === '__LOCAL__') {
+        setSelectedCity('');
+        setSelectedUnitId('');
+      }
+      if (!hasManuallyEditedForm) {
+        const preferredAdminId = settings.adminUnitId || activeUnit?.id || settings.activeUnitId;
+        const adminUnit = preferredAdminId
+          ? allUnits.find((u) => u.id === preferredAdminId) || null
+          : null;
+        if (adminUnit) {
+          setSelectedCity(adminUnit.city || '');
+          setSelectedUnitId(adminUnit.id);
+        }
+      }
+    } else if (personnelOwnMatch && (!hasManuallyEditedForm || selectedUnitId !== personnelOwnMatch.unit.id)) {
+      // Snap back to the personnel's own institution when returning to Personel Girişi
+      setSelectedCity(personnelOwnMatch.unit.city || '');
+      setSelectedUnitId(personnelOwnMatch.unit.id);
+      setSelectedGroupIdx(personnelOwnMatch.groupIdx);
+      if (personnelOwnMatch.memberName) {
+        setWorkerName(personnelOwnMatch.memberName);
+      }
+    }
+  };
+
+  // Restore saved fields once units load, always prioritizing the personnel's own matched institution in personnel tab
   useEffect(() => {
     if (hasManuallyEditedForm) return;
 
+    // 0. On Personnel tab, prioritize the unit this personnel actually belongs to!
+    if (selectedRole === 'personnel' && personnelOwnMatch) {
+      if (selectedCity !== (personnelOwnMatch.unit.city || '')) {
+        setSelectedCity(personnelOwnMatch.unit.city || '');
+      }
+      if (selectedUnitId !== personnelOwnMatch.unit.id) {
+        setSelectedUnitId(personnelOwnMatch.unit.id);
+      }
+      if (selectedGroupIdx !== personnelOwnMatch.groupIdx) {
+        setSelectedGroupIdx(personnelOwnMatch.groupIdx);
+      }
+      if (personnelOwnMatch.memberName && workerName !== personnelOwnMatch.memberName) {
+        setWorkerName(personnelOwnMatch.memberName);
+      }
+      if (cloudUserProfile?.kvkkAccepted && !kvkkAccepted) {
+        setKvkkAccepted(true);
+      }
+      if (cloudUserProfile && !hasRestoredCloudProfile) {
+        setHasRestoredCloudProfile(true);
+      }
+      return;
+    }
+
     // 1. Restore from local saved login when allUnits finishes loading
-    if (hasSavedLocalLogin && allUnits.length > 0 && settings.activeUnitId) {
-      const savedUnit = allUnits.find((u) => u.id === settings.activeUnitId);
+    const fallbackUnitId =
+      selectedRole === 'admin'
+        ? settings.adminUnitId || settings.activeUnitId
+        : settings.personnelUnitId || (settings.appRoleMode !== 'admin' ? settings.activeUnitId : '');
+    if (hasSavedLocalLogin && allUnits.length > 0 && fallbackUnitId) {
+      const savedUnit = allUnits.find((u) => u.id === fallbackUnitId);
       if (savedUnit) {
         if (!selectedCity) setSelectedCity(savedUnit.city || '');
         if (!selectedUnitId) setSelectedUnitId(savedUnit.id);
@@ -235,13 +362,21 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     }
   }, [
     allUnits,
+    selectedRole,
+    personnelOwnMatch,
     hasSavedLocalLogin,
     hasManuallyEditedForm,
     hasRestoredCloudProfile,
     cloudUserProfile,
     settings.activeUnitId,
+    settings.personnelUnitId,
+    settings.adminUnitId,
+    settings.appRoleMode,
     selectedCity,
     selectedUnitId,
+    selectedGroupIdx,
+    workerName,
+    kvkkAccepted,
   ]);
 
   // Filter server units by Step 1 (selectedCity)
@@ -404,6 +539,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       selectedCity: selectedCity !== '__LOCAL__' ? selectedCity : undefined,
       groupIdx: selectedGroupIdx,
       workerName: cleanName,
+      workerRole: workerRole.trim() || '112 Personeli',
+      avatarColor,
       localRefDate,
       localRefType,
       kvkkAccepted: true,
@@ -529,10 +666,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           >
             <button
               type="button"
-              onClick={() => {
-                setSelectedRole('personnel');
-                setErrorMsg('');
-              }}
+              onClick={() => switchRoleTab('personnel')}
               className={`h-9 sm:h-10 px-3 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                 selectedRole === 'personnel'
                   ? 'bg-sky-600 text-white shadow-sm'
@@ -547,14 +681,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
             <button
               type="button"
-              onClick={() => {
-                setSelectedRole('admin');
-                if (selectedCity === '__LOCAL__') {
-                  setSelectedCity('');
-                  setSelectedUnitId('');
-                }
-                setErrorMsg('');
-              }}
+              onClick={() => switchRoleTab('admin')}
               className={`h-9 sm:h-10 px-3 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                 selectedRole === 'admin'
                   ? 'bg-rose-600 text-white shadow-sm'
@@ -576,10 +703,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           <div className="flex items-center justify-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setSelectedRole('personnel');
-                setErrorMsg('');
-              }}
+              onClick={() => switchRoleTab('personnel')}
               className={`h-1.5 rounded-full transition-all cursor-pointer ${
                 selectedRole === 'personnel'
                   ? 'w-5 bg-sky-500'
@@ -598,14 +722,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => {
-                setSelectedRole('admin');
-                if (selectedCity === '__LOCAL__') {
-                  setSelectedCity('');
-                  setSelectedUnitId('');
-                }
-                setErrorMsg('');
-              }}
+              onClick={() => switchRoleTab('admin')}
               className={`h-1.5 rounded-full transition-all cursor-pointer ${
                 selectedRole === 'admin'
                   ? 'w-5 bg-rose-500'
@@ -955,6 +1072,64 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                       className={inputClass}
                     />
                   )}
+                </div>
+              </div>
+
+              {/* Row 2.5: Optional Unvan / Görev & Profil Rengi (collected directly on login) */}
+              <div className="grid grid-cols-12 gap-2">
+                <div className="col-span-7">
+                  <label className={labelClass}>Unvan / Görev (İsteğe Bağlı)</label>
+                  <input
+                    type="text"
+                    list="first-launch-worker-roles"
+                    value={workerRole}
+                    onChange={(e) => {
+                      setHasManuallyEditedForm(true);
+                      setWorkerRole(e.target.value);
+                    }}
+                    placeholder="Örn: Çağrı Karşılayıcı, Paramedik..."
+                    className={inputClass}
+                  />
+                  <datalist id="first-launch-worker-roles">
+                    {WORKER_ROLE_SUGGESTIONS.map((item) => (
+                      <option key={item} value={item} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="col-span-5">
+                  <label className={labelClass}>Profil Rengi</label>
+                  <div
+                    className={`h-10 sm:h-11 px-2 rounded-xl border flex items-center justify-between gap-1 ${
+                      isLight
+                        ? 'bg-slate-50 border-slate-300'
+                        : 'bg-slate-950/90 border-slate-700/90'
+                    }`}
+                  >
+                    {AVATAR_COLORS.map((col) => {
+                      const isSel = avatarColor === col;
+                      return (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() => {
+                            setHasManuallyEditedForm(true);
+                            setAvatarColor(col);
+                          }}
+                          aria-label={`Profil rengi ${col}`}
+                          className={`w-5.5 h-5.5 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
+                            AVATAR_DOT_CLASSES[col]
+                          } ${
+                            isSel
+                              ? 'ring-2 ring-offset-1 ring-sky-400 scale-110'
+                              : 'opacity-55 hover:opacity-100'
+                          }`}
+                        >
+                          {isSel && <Check className="w-3 h-3" />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 

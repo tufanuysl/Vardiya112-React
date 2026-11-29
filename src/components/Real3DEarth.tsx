@@ -1650,15 +1650,32 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
           {groupName}
         </h2>
 
-        {/* 3. Personnel Names (scaled down and aligned within the width of the group title) */}
-        {members && (
-          <p
-            className="mt-1 text-[10.5px] sm:text-[11px] font-medium tracking-tight text-slate-100/95 max-w-[168px] sm:max-w-[182px] mx-auto text-center leading-tight"
-            style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)' }}
-          >
-            {members}
-          </p>
-        )}
+        {/* 3. Personnel Names (each full name kept intact without splitting across lines) */}
+        {(() => {
+          const memberList = members
+            ? members
+                .split(/[,;\n•·]+/)
+                .map((name) => name.trim())
+                .filter(Boolean)
+            : [];
+          if (memberList.length === 0) return null;
+          return (
+            <div
+              className="mt-1 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-[10.5px] sm:text-[11px] font-medium tracking-tight text-slate-100/95 max-w-[236px] sm:max-w-[252px] mx-auto text-center leading-tight"
+              style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)' }}
+            >
+              {memberList.map((name, idx) => (
+                <span
+                  key={`${name}-${idx}`}
+                  className="inline-block whitespace-nowrap max-w-full truncate"
+                >
+                  {name}
+                  {idx < memberList.length - 1 ? ',' : ''}
+                </span>
+              ))}
+            </div>
+          );
+        })()}
 
         {/* 4. Shift Type Pill */}
         <div

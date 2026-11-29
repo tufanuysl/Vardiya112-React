@@ -12,8 +12,10 @@ import {
   Sparkles,
   X,
   Check,
+  Eye,
 } from 'lucide-react';
 import { AppSettings, NoteItem, RefRecord, ShiftPresetId } from '../types';
+import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
 import { trDateFormatter } from '../shiftEngine';
 import { findMatchingGroupByName, formatTitleCaseTR } from '../storage';
 import { apiUrl } from '../utils/nativeBridge';
@@ -148,6 +150,8 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [selectedDocPreview, setSelectedDocPreview] = useState<PreviewDocumentItem | null>(null);
+  const [showDocModal, setShowDocModal] = useState<boolean>(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<AnalyzedShiftData | null>(null);
@@ -188,6 +192,12 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
     setIsAnalyzing(true);
     try {
       const { mimeType, base64Data } = await prepareFileBase64(file);
+      setSelectedDocPreview({
+        title: 'Yüklenen Nöbet Çizelgesi',
+        fileName: file.name,
+        mimeType,
+        dataUrl: `data:${mimeType};base64,${base64Data}`,
+      });
       const now = new Date();
       const currentYearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
@@ -399,6 +409,8 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
     setSelectedFile(null);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
+    setSelectedDocPreview(null);
+    setShowDocModal(false);
     setAnalysisResult(null);
     setErrorMsg(null);
   };
@@ -454,14 +466,31 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
         </div>
 
         {(selectedFile || analysisResult) && !isAnalyzing && (
-          <button
-            type="button"
-            onClick={handleReset}
-            className={`p-1 rounded-lg text-slate-400 hover:text-slate-200 transition cursor-pointer`}
-            title="Temizle"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {selectedDocPreview && (
+              <button
+                type="button"
+                onClick={() => setShowDocModal(true)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                  isLight
+                    ? 'bg-amber-100 hover:bg-amber-200 text-amber-900'
+                    : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300'
+                }`}
+                title="Yüklenen PDF veya Görseli Görüntüle"
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>Belgeyi Gör</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleReset}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-200 transition cursor-pointer"
+              title="Temizle"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         )}
       </div>
 
@@ -904,6 +933,14 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {showDocModal && selectedDocPreview && (
+        <DocumentViewerModal
+          documentItem={selectedDocPreview}
+          isLight={isLight}
+          onClose={() => setShowDocModal(false)}
+        />
       )}
     </section>
   );

@@ -49,6 +49,7 @@ import { BuiltInTestModal } from './components/BuiltInTestModal';
 import { ProfileManagerModal } from './components/ProfileManagerModal';
 import { ShiftRosterTableModal } from './components/ShiftRosterTableModal';
 import { BureauAdminModal } from './components/BureauAdminModal';
+import { DocumentViewerModal, PreviewDocumentItem } from './components/DocumentViewerModal';
 import { FirstLaunchAuthScreen } from './components/FirstLaunchAuthScreen';
 import { ToastNotification, ToastMessage } from './components/ToastNotification';
 import { getThemePreset, resolveEffectiveThemeId } from './themes';
@@ -58,6 +59,8 @@ import {
   convertCloudNotesToLocalNotes,
   deleteUnitAnnouncementFromCloud,
   fetchAllUnitsFromServer,
+  findMemberInUnit,
+  findPersonnelUnitMatch,
   getInstitutionMeta,
   isUserSuperAdmin,
   saveUserCloudProfileToCloud,
@@ -73,6 +76,7 @@ import {
   Check,
   Crown,
   Download,
+  Eye,
   FileText,
   Megaphone,
   Paperclip,
@@ -161,9 +165,10 @@ export const App: React.FC = () => {
   const [showRosterTable, setShowRosterTable] = useState<boolean>(false);
   const [showBureauModal, setShowBureauModal] = useState<boolean>(false);
   const [bureauInitialSection, setBureauInitialSection] = useState<
-    'units' | 'identity' | 'shift_ref' | 'personnel' | 'records' | 'admins'
+    'units' | 'identity' | 'shift_ref' | 'personnel' | 'announcements' | 'records' | 'admins'
   >('units');
   const [showAnnouncementModal, setShowAnnouncementModal] = useState<boolean>(false);
+  const [previewDocument, setPreviewDocument] = useState<PreviewDocumentItem | null>(null);
   const [selectedCalendarDateForNote, setSelectedCalendarDateForNote] = useState<string | null>(null);
   const [sunClockNow, setSunClockNow] = useState<Date>(() => new Date());
 
@@ -438,12 +443,37 @@ export const App: React.FC = () => {
       targetRefs: RefRecord[]
     ) => {
       if (!auth.currentUser?.emailVerified) return;
+      const isAdminRole = nextSettings.appRoleMode === 'admin';
+      // Never overwrite the personnel's bound institution in Firestore when an admin inspects another unit
+      const preservedPersonnelUnitId = isAdminRole
+        ? nextSettings.personnelUnitId ||
+          cloudUserProfile?.activeUnitId ||
+          targetUnit?.id ||
+          nextSettings.activeUnitId ||
+          ''
+        : targetUnit?.id || nextSettings.personnelUnitId || nextSettings.activeUnitId || '';
+      const preservedPersonnelUnit = preservedPersonnelUnitId
+        ? allUnits.find((u) => u.id === preservedPersonnelUnitId) || null
+        : null;
+      const preservedCity = isAdminRole
+        ? preservedPersonnelUnit?.city ||
+          cloudUserProfile?.activeUnitCity ||
+          targetUnit?.city ||
+          nextSettings.weatherCity ||
+          ''
+        : targetUnit?.city || nextSettings.weatherCity || '';
+      const preservedGroupIdx = isAdminRole
+        ? typeof cloudUserProfile?.myGroupIdx === 'number'
+          ? cloudUserProfile.myGroupIdx
+          : targetRefs[0]?.myGroupIdx ?? 0
+        : targetRefs[0]?.myGroupIdx ?? 0;
+
       void saveUserCloudProfileToCloud({
-        activeUnitId: targetUnit?.id || nextSettings.activeUnitId || '',
-        activeUnitCity: targetUnit?.city || nextSettings.weatherCity || '',
-        appRoleMode: nextSettings.appRoleMode === 'admin' ? 'admin' : 'personnel',
+        activeUnitId: preservedPersonnelUnitId,
+        activeUnitCity: preservedCity,
+        appRoleMode: isAdminRole ? 'admin' : 'personnel',
         workerName: nextSettings.activeWorkerName || cloudUserProfile?.workerName || '',
-        myGroupIdx: targetRefs[0]?.myGroupIdx ?? 0,
+        myGroupIdx: preservedGroupIdx,
         kvkkAccepted: Boolean(nextSettings.kvkkAccepted),
         theme: nextSettings.theme || 'dark',
         defaultStartTab: nextSettings.defaultStartTab === 'calendar' ? 'calendar' : 'home',
@@ -451,7 +481,7 @@ export const App: React.FC = () => {
         // Non-blocking background persistence
       });
     },
-    []
+    [allUnits, cloudUserProfile?.activeUnitId, cloudUserProfile?.activeUnitCity, cloudUserProfile?.myGroupIdx, cloudUserProfile?.workerName]
   );
 
   const scheduleAdminUnitSettingsSync = useCallback(
@@ -1009,26 +1039,32 @@ export const App: React.FC = () => {
 
   const handleSelectActiveUnit = useCallback(
     (unit: InstitutionUnitDoc | null, preferredGroupIdx?: number, preferredWorkerName?: string) => {
+      const prev = settingsRef.current;
+      const isAdminSelection = prev.appRoleMode === 'admin';
+
       if (!unit) {
         setActiveUnit(null);
         activeUnitRef.current = null;
         setActiveUnitCloudNotes([]);
         setActiveUnitLeaveRequests([]);
         setActiveUnitAnnouncements([]);
-        const prev = settingsRef.current;
         const cleared: AppSettings = {
           ...prev,
           activeUnitId: undefined,
+          adminUnitId: isAdminSelection ? undefined : prev.adminUnitId,
+          personnelUnitId: isAdminSelection ? prev.personnelUnitId : undefined,
           activeUnitName: undefined,
           activeUnitCode: undefined,
           activeUnitType: undefined,
           activeUnitAnnouncement: undefined,
-          activeWorkerName: undefined,
+          activeWorkerName: isAdminSelection ? prev.activeWorkerName : undefined,
         };
         setSettings(cleared);
         settingsRef.current = cleared;
         saveStoredSettings(cleared);
-        persistUserCloudProfile(cleared, null, refHistoryRef.current);
+        if (!isAdminSelection) {
+          persistUserCloudProfile(cleared, null, refHistoryRef.current);
+        }
         return;
       }
 
@@ -1037,14 +1073,19 @@ export const App: React.FC = () => {
       applyingCloudUnitRef.current = true;
       const { nextSettings, nextRefs } = applyUnitDocToLocalState(
         unit,
-        settingsRef.current,
+        prev,
         refHistoryRef.current,
         preferredGroupIdx,
         preferredWorkerName
       );
-      setSettings(nextSettings);
-      settingsRef.current = nextSettings;
-      saveStoredSettings(nextSettings);
+      const roleBoundSettings: AppSettings = {
+        ...nextSettings,
+        adminUnitId: isAdminSelection ? unit.id : prev.adminUnitId,
+        personnelUnitId: isAdminSelection ? prev.personnelUnitId : unit.id,
+      };
+      setSettings(roleBoundSettings);
+      settingsRef.current = roleBoundSettings;
+      saveStoredSettings(roleBoundSettings);
       setRefHistory(nextRefs);
       refHistoryRef.current = nextRefs;
       saveStoredRefHistory(nextRefs);
@@ -1056,10 +1097,130 @@ export const App: React.FC = () => {
       window.setTimeout(() => {
         applyingCloudUnitRef.current = false;
       }, 0);
-      persistUserCloudProfile(nextSettings, unit, nextRefs);
+      // Admin browsing different institutions must NOT overwrite the personnel's own cloud unit binding
+      if (!isAdminSelection) {
+        persistUserCloudProfile(roleBoundSettings, unit, nextRefs);
+      }
     },
     [persistUserCloudProfile]
   );
+
+  // Personnel Institution Ownership Guard:
+  // In Personnel mode, always guarantee that the active institution & roster belong to the logged-in
+  // personnel's own institution — never stuck on a different institution last browsed in Admin mode.
+  useEffect(() => {
+    if (settings.appRoleMode === 'admin' || showFirstLaunchAuth || allUnits.length === 0) {
+      return;
+    }
+
+    const activeProfForUnit =
+      profiles.find((p) => p.id === activeProfileId) || profiles[0];
+    const candidateNames = [
+      settings.activeWorkerName,
+      activeProfForUnit?.name && activeProfForUnit.name.trim() !== 'Ana Profilim'
+        ? activeProfForUnit.name
+        : '',
+      cloudUserProfile?.workerName,
+    ];
+
+    const currentUnit = settings.activeUnitId
+      ? allUnits.find((u) => u.id === settings.activeUnitId) || null
+      : null;
+
+    // If current active unit already contains this personnel, simply remember it as personnelUnitId
+    if (currentUnit && findMemberInUnit(currentUnit, candidateNames, currentUser)) {
+      if (settings.personnelUnitId !== currentUnit.id) {
+        const synced: AppSettings = {
+          ...settingsRef.current,
+          personnelUnitId: currentUnit.id,
+        };
+        setSettings(synced);
+        settingsRef.current = synced;
+        saveStoredSettings(synced);
+      }
+      return;
+    }
+
+    // Only auto-rebind if personnel is using server institutions (or has a saved personnelUnitId)
+    if (!settings.activeUnitId && !settings.personnelUnitId) {
+      return;
+    }
+
+    const ownMatch = findPersonnelUnitMatch(
+      allUnits,
+      settings.personnelUnitId,
+      candidateNames,
+      currentUser
+    );
+
+    if (
+      ownMatch &&
+      (ownMatch.matchedByMember || Boolean(settings.personnelUnitId)) &&
+      ownMatch.unit.id !== settings.activeUnitId
+    ) {
+      setActiveUnit(ownMatch.unit);
+      activeUnitRef.current = ownMatch.unit;
+      applyingCloudUnitRef.current = true;
+      const prev = settingsRef.current;
+      const latestRefs = refHistoryRef.current;
+      const resolvedWorker = ownMatch.memberName || prev.activeWorkerName;
+      const { nextSettings, nextRefs } = applyUnitDocToLocalState(
+        ownMatch.unit,
+        prev,
+        latestRefs,
+        ownMatch.groupIdx,
+        resolvedWorker
+      );
+      const reboundSettings: AppSettings = {
+        ...nextSettings,
+        personnelUnitId: ownMatch.unit.id,
+        adminUnitId: prev.adminUnitId,
+      };
+      setSettings(reboundSettings);
+      settingsRef.current = reboundSettings;
+      saveStoredSettings(reboundSettings);
+      setRefHistory(nextRefs);
+      refHistoryRef.current = nextRefs;
+      saveStoredRefHistory(nextRefs);
+      if (nextRefs.length > 0) {
+        const reboundGroupIdx = nextRefs[0].myGroupIdx;
+        setProfiles((prevProfiles) => {
+          const updated = prevProfiles.map((p) => {
+            if (
+              p.id === activeProfileId ||
+              (resolvedWorker && isSamePersonNameTR(p.name, resolvedWorker))
+            ) {
+              return { ...p, groupIdx: reboundGroupIdx, refHistory: nextRefs };
+            }
+            return p;
+          });
+          saveStoredProfiles(updated);
+          return updated;
+        });
+      }
+      if (!configuredRef.current) {
+        setConfigured(true);
+        configuredRef.current = true;
+        saveStoredConfigured(true);
+      }
+      window.setTimeout(() => {
+        applyingCloudUnitRef.current = false;
+      }, 0);
+      persistUserCloudProfile(reboundSettings, ownMatch.unit, nextRefs);
+    }
+  }, [
+    settings.appRoleMode,
+    settings.activeUnitId,
+    settings.personnelUnitId,
+    settings.activeWorkerName,
+    showFirstLaunchAuth,
+    allUnits,
+    profiles,
+    activeProfileId,
+    cloudUserProfile?.workerName,
+    currentUser,
+    persistUserCloudProfile,
+  ]);
 
   const isAdminBureauMode =
     settings.appRoleMode === 'admin' && Boolean(currentUser) && isAuthorizedAdmin;
@@ -1109,9 +1270,17 @@ export const App: React.FC = () => {
   ]);
 
   const activateOrCreateIsolatedWorkerProfile = useCallback(
-    (workerName: string, groupIdx: number, targetRefs: RefRecord[], matchedSourceLabel?: string) => {
+    (
+      workerName: string,
+      groupIdx: number,
+      targetRefs: RefRecord[],
+      matchedSourceLabel?: string,
+      workerRole?: string,
+      avatarColor?: UserProfile['avatarColor']
+    ) => {
       const cleanWorker = workerName.trim();
       if (!cleanWorker) return;
+      const cleanRole = workerRole?.trim() || '';
 
       setProfiles((prev) => {
         const existingMatch = prev.find((p) => isSamePersonNameTR(p.name, cleanWorker));
@@ -1122,6 +1291,8 @@ export const App: React.FC = () => {
               ? {
                   ...p,
                   name: cleanWorker,
+                  role: cleanRole || p.role || '112 Personeli',
+                  avatarColor: avatarColor || p.avatarColor || 'emerald',
                   groupIdx,
                   isGroupConfirmed: true,
                   matchedSource: matchedSourceLabel || p.matchedSource,
@@ -1149,6 +1320,8 @@ export const App: React.FC = () => {
               ? {
                   ...p,
                   name: cleanWorker,
+                  role: cleanRole || p.role || '112 Personeli',
+                  avatarColor: avatarColor || p.avatarColor || 'emerald',
                   groupIdx,
                   isGroupConfirmed: true,
                   matchedSource: matchedSourceLabel || p.matchedSource,
@@ -1169,8 +1342,8 @@ export const App: React.FC = () => {
         const newProfile: UserProfile = {
           id: `profile-${Date.now()}`,
           name: cleanWorker,
-          role: '112 Personeli',
-          avatarColor: 'sky',
+          role: cleanRole || '112 Personeli',
+          avatarColor: avatarColor || 'sky',
           groupIdx,
           isGroupConfirmed: true,
           matchedSource: matchedSourceLabel || 'Kurum Girişi',
@@ -1197,6 +1370,8 @@ export const App: React.FC = () => {
       selectedCity?: string;
       groupIdx: number;
       workerName: string;
+      workerRole?: string;
+      avatarColor?: UserProfile['avatarColor'];
       localRefDate?: string;
       localRefType?: 'GUNDUZ' | 'AKSAM';
       openBureauCreator?: boolean;
@@ -1208,6 +1383,8 @@ export const App: React.FC = () => {
         selectedCity,
         groupIdx,
         workerName,
+        workerRole,
+        avatarColor,
         localRefDate,
         localRefType,
         openBureauCreator,
@@ -1276,6 +1453,10 @@ export const App: React.FC = () => {
           weatherCity: selectedCity || selectedUnit.city || nextSettings.weatherCity,
           theme: cloudUserProfile?.theme || nextSettings.theme,
           defaultStartTab: cloudUserProfile?.defaultStartTab || nextSettings.defaultStartTab,
+          personnelUnitId:
+            roleMode === 'personnel' ? selectedUnit.id : settingsRef.current.personnelUnitId,
+          adminUnitId:
+            roleMode === 'admin' ? selectedUnit.id : settingsRef.current.adminUnitId,
           appRoleMode: roleMode,
           onboardingCompleted: true,
           kvkkAccepted: true,
@@ -1297,7 +1478,9 @@ export const App: React.FC = () => {
             workerName,
             groupIdx,
             nextRefs,
-            selectedUnit.name
+            selectedUnit.name,
+            workerRole,
+            avatarColor
           );
         }
       } else {
@@ -1322,6 +1505,10 @@ export const App: React.FC = () => {
           defaultStartTab:
             cloudUserProfile?.defaultStartTab || settingsRef.current.defaultStartTab,
           activeUnitId: undefined,
+          personnelUnitId:
+            roleMode === 'personnel' ? undefined : settingsRef.current.personnelUnitId,
+          adminUnitId:
+            roleMode === 'admin' ? undefined : settingsRef.current.adminUnitId,
           activeUnitName: undefined,
           activeUnitCode: undefined,
           activeUnitType: undefined,
@@ -1350,7 +1537,9 @@ export const App: React.FC = () => {
             workerName,
             groupIdx,
             fallbackRefs,
-            'Kişisel Kurulum'
+            'Kişisel Kurulum',
+            workerRole,
+            avatarColor
           );
         }
       }
@@ -1817,6 +2006,8 @@ export const App: React.FC = () => {
           isSuperAdmin={isSuperAdmin}
           isAuthorizedAdmin={isAuthorizedAdmin}
           isLight={isLight}
+          initialWorkerRole={activeProfile?.role}
+          initialAvatarColor={activeProfile?.avatarColor}
           onCompleteLogin={handleCompleteFirstLaunchLogin}
         />
       ) : (
@@ -1855,7 +2046,47 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* MAIN VIEWPORT (2-Page Swipe Carousel in Personnel Mode | Unified Main Screen in Admin Mode) */}
+          {/* MAIN VIEWPORT (Full-Screen Roster Home in Admin Mode | 2-Page Swipe Carousel in Personnel Mode) */}
+          {isAdminBureauMode ? (
+            <main className="flex-1 w-full min-h-0 overflow-hidden relative z-10 flex flex-col">
+              <ShiftRosterTableModal
+                key={`admin_home_${activeUnit?.id || settings.activeUnitId || 'local'}`}
+                settings={effectiveSettings}
+                refHistory={refHistory}
+                notes={combinedNotes}
+                localNotes={notes}
+                activeUnitCloudNotes={activeUnitCloudNotes}
+                activeUnitLeaveRequests={activeUnitLeaveRequests}
+                onSaveLocalNotes={(newLocalNotes) => handleSaveNotes(newLocalNotes, refHistory)}
+                onUpdateSettings={handleUpdateSettings}
+                onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
+                activeProfileName={effectiveWorkerName || activeProfile?.name}
+                calendarYear={calendarYear}
+                calendarMonth={calendarMonth}
+                onMonthChange={(y, m) => {
+                  setCalendarYear(y);
+                  setCalendarMonth(m);
+                }}
+                onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
+                allUnits={allUnits}
+                activeUnit={activeUnit}
+                isAdminBureauMode={true}
+                embeddedAsAdminHome={true}
+                dutyQueryDate={dutyQueryDate}
+                dutyQueryTime={dutyQueryTime}
+                pendingLeaveRequestsCount={pendingLeaveRequestsCount}
+                activeAnnouncementsCount={unifiedAnnouncements.length}
+                onSelectUnit={(unit) => handleSelectActiveUnit(unit, unit?.refGroupIdx)}
+                onOpenBureauModal={(section = 'units') => {
+                  setBureauInitialSection(section);
+                  setShowBureauModal(true);
+                }}
+                onOpenAnnouncementModal={handleOpenAnnouncementModal}
+                onOpenSettings={() => setShowSettingsModal(true)}
+                onClose={() => {}}
+              />
+            </main>
+          ) : (
           <main
             className="flex-1 max-w-md mx-auto w-full pb-1 overflow-hidden relative z-10 flex flex-col justify-center touch-pan-y select-none"
             onTouchStart={(e) => {
@@ -1949,6 +2180,13 @@ export const App: React.FC = () => {
                   notes={personalCombinedNotes}
                   allNotes={combinedNotes}
                   isAdminBureauMode={isAdminBureauMode}
+                  allUnits={allUnits}
+                  activeUnit={activeUnit}
+                  onSelectUnit={
+                    isAdminBureauMode
+                      ? (u) => handleSelectActiveUnit(u, u.refGroupIdx)
+                      : undefined
+                  }
                   pendingLeaveRequestsCount={isAdminBureauMode ? pendingLeaveRequestsCount : 0}
                   activeProfileName={effectiveWorkerName || activeProfile?.name}
                   dutyQueryDate={dutyQueryDate}
@@ -2013,6 +2251,13 @@ export const App: React.FC = () => {
                   notes={personalCombinedNotes}
                   allNotes={combinedNotes}
                   isAdminBureauMode={isAdminBureauMode}
+                  allUnits={allUnits}
+                  activeUnit={activeUnit}
+                  onSelectUnit={
+                    isAdminBureauMode
+                      ? (u) => handleSelectActiveUnit(u, u.refGroupIdx)
+                      : undefined
+                  }
                   pendingLeaveRequestsCount={isAdminBureauMode ? pendingLeaveRequestsCount : 0}
                   calendarYear={calendarYear}
                   calendarMonth={calendarMonth}
@@ -2059,6 +2304,7 @@ export const App: React.FC = () => {
               </div>
             </div>
           </main>
+          )}
 
       {/* THUMB-FRIENDLY BOTTOM NAVIGATION DOCK (Personnel Mode Only — Admin Mode has no bottom dock) */}
       {!isAdminBureauMode && (
@@ -2206,7 +2452,13 @@ export const App: React.FC = () => {
           onUpdateSettings={handleUpdateSettings}
           onSaveNotes={handleSaveNotes}
           onResyncFromServer={handleResyncFromServer}
-          onOpenRosterTable={() => setShowRosterTable(true)}
+          onOpenRosterTable={() => {
+            setShowBureauModal(false);
+            if (!isAdminBureauMode) {
+              setShowRosterTable(true);
+            }
+          }}
+          onPreviewDocument={(doc) => setPreviewDocument(doc)}
           onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
           onOpenFirstLaunchScreen={() => setShowFirstLaunchAuth(true)}
           onClose={() => setShowBureauModal(false)}
@@ -2312,8 +2564,9 @@ export const App: React.FC = () => {
         <BuiltInTestModal settings={effectiveSettings} onDismiss={() => setShowTestModal(false)} />
       )}
 
-      {showRosterTable && (
+      {!isAdminBureauMode && showRosterTable && (
         <ShiftRosterTableModal
+          key={`personnel_${activeUnit?.id || settings.activeUnitId || 'local'}`}
           settings={effectiveSettings}
           refHistory={refHistory}
           notes={combinedNotes}
@@ -2333,9 +2586,7 @@ export const App: React.FC = () => {
           onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
           allUnits={allUnits}
           activeUnit={activeUnit}
-          isAdminBureauMode={isAdminBureauMode}
-          onSelectUnit={isAdminBureauMode ? (unit) => handleSelectActiveUnit(unit) : undefined}
-          onOpenBureauModal={isAdminBureauMode ? () => setShowBureauModal(true) : undefined}
+          isAdminBureauMode={false}
           onClose={() => setShowRosterTable(false)}
         />
       )}
@@ -2641,8 +2892,22 @@ export const App: React.FC = () => {
                                 : 'bg-amber-950/50 border-amber-500/40 text-amber-200'
                             }`}
                           >
-                            <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                            <span className="max-w-[160px] truncate">{adminAnnAttachName}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewDocument({
+                                  title: adminAnnTitle.trim() || 'Taslak Ekli Belge',
+                                  fileName: adminAnnAttachName,
+                                  mimeType: adminAnnAttachType,
+                                  dataUrl: adminAnnAttachDataUrl,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 min-w-0 hover:underline cursor-pointer"
+                              title="Belgeyi Önizle"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                              <span className="max-w-[160px] truncate">{adminAnnAttachName}</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -2757,21 +3022,43 @@ export const App: React.FC = () => {
                         </div>
 
                         {ann.attachmentDataUrl && (
-                          <div className="pt-1">
+                          <div className="pt-1 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewDocument({
+                                  title: ann.title || 'Resmi Kurum Duyurusu',
+                                  fileName: ann.attachmentName || 'resmi_yazi.pdf',
+                                  mimeType: ann.attachmentType,
+                                  dataUrl: ann.attachmentDataUrl!,
+                                })
+                              }
+                              className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer ${
+                                isLight
+                                  ? 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-white shadow-2xs'
+                                  : 'bg-amber-500 hover:bg-amber-400 border-amber-400 text-slate-950'
+                              }`}
+                            >
+                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate max-w-[200px]">
+                                {ann.attachmentName || 'Resmi Yazı / PDF Dosyası'}
+                              </span>
+                              <span className="text-[10px] font-black uppercase tracking-wide opacity-90 shrink-0">
+                                Görüntüle
+                              </span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleDownloadAnnouncementAttachment(ann)}
-                              className={`w-full sm:w-auto px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer ${
+                              className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
                                 isLight
-                                  ? 'bg-white hover:bg-amber-50 border-amber-300 text-amber-900 shadow-2xs'
+                                  ? 'bg-white hover:bg-amber-50 border-amber-300 text-amber-900'
                                   : 'bg-slate-900 hover:bg-slate-800 border-amber-500/40 text-amber-200'
                               }`}
+                              title="Dosyayı Cihaza İndir"
                             >
-                              <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                              <span className="truncate max-w-[230px]">
-                                {ann.attachmentName || 'Resmi Yazı / PDF Dosyası'}
-                              </span>
                               <Download className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                              <span>İndir</span>
                             </button>
                           </div>
                         )}
@@ -2826,6 +3113,14 @@ export const App: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {previewDocument && (
+        <DocumentViewerModal
+          documentItem={previewDocument}
+          isLight={isLight}
+          onClose={() => setPreviewDocument(null)}
+        />
       )}
     </div>
   );

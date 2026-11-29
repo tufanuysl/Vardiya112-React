@@ -17,6 +17,7 @@ import {
   AppSettings,
   AppThemeId,
   AuthorizedAdminDoc,
+  GroupCycleMode,
   InstitutionType,
   InstitutionUnitDoc,
   NoteItem,
@@ -29,13 +30,25 @@ import {
   UnitTableMetaDoc,
   UserCloudProfileDoc,
 } from '../types';
-import { isSamePersonNameTR } from '../shiftEngine';
+import {
+  advanceSecuritySlot,
+  isSamePersonNameTR,
+  verifyGoogleAccountMatchesPerson,
+} from '../shiftEngine';
+
+export function normalizeGroupCycleMode(mode?: string | null): GroupCycleMode {
+  if (mode === 'SECURITY_NWH') return 'SECURITY_NWH';
+  if (mode === 'SEQUENTIAL') return 'SEQUENTIAL';
+  return '112_CLASSIC';
+}
 
 export const SUPER_ADMIN_EMAIL = 'tufanuysal4545@gmail.com';
 
 export function isUserSuperAdmin(email?: string | null): boolean {
   return (email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL;
 }
+
+export type InstitutionCategoryGroup = 'acil' | 'destek' | 'custom';
 
 export interface InstitutionTypeMeta {
   id: InstitutionType;
@@ -44,9 +57,11 @@ export interface InstitutionTypeMeta {
   emoji: string;
   badgeClass: string;
   defaultUnitName: string;
+  group: InstitutionCategoryGroup;
 }
 
 export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
+  // 112 & Acil Müdahale Birimleri
   {
     id: 'CAGRI_ALICI',
     label: '112 Çağrı Alıcı (ÇKM)',
@@ -54,6 +69,7 @@ export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
     emoji: '🎧',
     badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
     defaultUnitName: '112 Çağrı Alıcı Birimi',
+    group: 'acil',
   },
   {
     id: 'POLIS',
@@ -62,6 +78,7 @@ export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
     emoji: '🚓',
     badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
     defaultUnitName: 'Emniyet 112 Yönlendirme Birimi',
+    group: 'acil',
   },
   {
     id: 'JANDARMA',
@@ -70,6 +87,7 @@ export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
     emoji: '🛡️',
     badgeClass: 'bg-red-500/20 text-red-300 border-red-500/40',
     defaultUnitName: 'Jandarma 112 Yönlendirme Birimi',
+    group: 'acil',
   },
   {
     id: 'SAGLIK_112',
@@ -78,6 +96,7 @@ export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
     emoji: '🚑',
     badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
     defaultUnitName: '112 Acil Sağlık Komuta Birimi',
+    group: 'acil',
   },
   {
     id: 'ITFAIYE',
@@ -86,6 +105,7 @@ export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
     emoji: '🚒',
     badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
     defaultUnitName: 'İtfaiye 112 Haber Merkezi',
+    group: 'acil',
   },
   {
     id: 'AFAD',
@@ -94,6 +114,7 @@ export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
     emoji: '⛺',
     badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
     defaultUnitName: 'AFAD 112 Nöbet Birimi',
+    group: 'acil',
   },
   {
     id: 'ORMAN',
@@ -102,19 +123,120 @@ export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
     emoji: '🌲',
     badgeClass: 'bg-lime-500/20 text-lime-300 border-lime-500/40',
     defaultUnitName: 'Orman 112 Haber Merkezi',
+    group: 'acil',
+  },
+  {
+    id: 'SAHIL_GUVENLIK',
+    label: 'Sahil Güvenlik 112 Birimi',
+    shortLabel: 'Sahil Güvenlik',
+    emoji: '⚓',
+    badgeClass: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
+    defaultUnitName: 'Sahil Güvenlik 112 Birimi',
+    group: 'acil',
+  },
+
+  // Güvenlik, Teknik & Destek Birimleri
+  {
+    id: 'GUVENLIK',
+    label: 'Güvenlik Personeli (Özel / Koruma)',
+    shortLabel: 'Güvenlik',
+    emoji: '🛂',
+    badgeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
+    defaultUnitName: 'Güvenlik Personeli Birimi',
+    group: 'destek',
+  },
+  {
+    id: 'TEKNIK',
+    label: 'Teknik Personel (Bilişim / Sistem / Bakım)',
+    shortLabel: 'Teknik Personel',
+    emoji: '🛠️',
+    badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
+    defaultUnitName: 'Teknik Personel Birimi',
+    group: 'destek',
+  },
+  {
+    id: 'IDARI_BURO',
+    label: 'İdari Büro & Koordinasyon',
+    shortLabel: 'İdari Büro',
+    emoji: '📋',
+    badgeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+    defaultUnitName: 'İdari Büro Birimi',
+    group: 'destek',
+  },
+  {
+    id: 'HIZMETLI',
+    label: 'Destek / Hizmetli & Şoför',
+    shortLabel: 'Destek / Hizmetli',
+    emoji: '🏢',
+    badgeClass: 'bg-slate-500/20 text-slate-300 border-slate-500/40',
+    defaultUnitName: 'Destek Hizmetleri Birimi',
+    group: 'destek',
+  },
+  {
+    id: 'ZABITA',
+    label: 'Zabıta & Belediye Nöbet',
+    shortLabel: 'Zabıta',
+    emoji: '🏛️',
+    badgeClass: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40',
+    defaultUnitName: 'Zabıta Nöbet Birimi',
+    group: 'destek',
   },
   {
     id: 'DIGER',
-    label: 'Diğer Kurum / Birim',
+    label: 'Diğer Kurum / Genel Birim',
     shortLabel: 'Diğer Kurum',
-    emoji: '🏛️',
+    emoji: '🏷️',
     badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
     defaultUnitName: 'Kurum Vardiya Birimi',
+    group: 'destek',
   },
 ];
 
+export function isBuiltInInstitutionType(type?: string): boolean {
+  if (!type) return false;
+  return INSTITUTION_TYPES.some((it) => it.id === type);
+}
+
+export function sanitizeInstitutionType(
+  raw?: string | null,
+  allowAll = false
+): InstitutionType {
+  const cleaned = (raw || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!cleaned || cleaned.length < 2) {
+    return allowAll ? 'ALL' : 'DIGER';
+  }
+  const upper = cleaned.toUpperCase();
+  if (allowAll && upper === 'ALL') {
+    return 'ALL';
+  }
+  const matchedBuiltIn = INSTITUTION_TYPES.find(
+    (it) => it.id === upper || it.label.toLowerCase() === cleaned.toLowerCase()
+  );
+  if (matchedBuiltIn) {
+    return matchedBuiltIn.id;
+  }
+  return cleaned;
+}
+
 export function getInstitutionMeta(type?: InstitutionType): InstitutionTypeMeta {
-  return INSTITUTION_TYPES.find((it) => it.id === type) || INSTITUTION_TYPES[0];
+  if (!type || !String(type).trim()) {
+    return INSTITUTION_TYPES[0];
+  }
+  const builtIn = INSTITUTION_TYPES.find((it) => it.id === type);
+  if (builtIn) {
+    return builtIn;
+  }
+  const customLabel = String(type).replace(/\s+/g, ' ').trim().slice(0, 40);
+  const shortLabel = customLabel.length > 20 ? `${customLabel.slice(0, 19)}…` : customLabel;
+  return {
+    id: customLabel,
+    label: customLabel,
+    shortLabel,
+    emoji: '🏷️',
+    badgeClass: 'bg-violet-500/20 text-violet-300 border-violet-500/40',
+    defaultUnitName: `${customLabel} Birimi`,
+    group: 'custom',
+  };
 }
 
 export function sanitizeUnitCode(raw: string): string {
@@ -454,9 +576,10 @@ export async function saveInstitutionUnitToCloud(params: {
       existingAdmins.push(user.uid);
     }
 
+    const safeInstType = sanitizeInstitutionType(params.institutionType);
     const updatePayload = {
       name: safeName,
-      institutionType: params.institutionType,
+      institutionType: safeInstType,
       city: safeCity,
       unitCode: cleanCode,
       ownerName,
@@ -479,10 +602,7 @@ export async function saveInstitutionUnitToCloud(params: {
       ),
       shiftTransition:
         params.settings.shiftTransition === 'SAME' ? ('SAME' as const) : ('ALTERNATE' as const),
-      groupCycleMode:
-        params.settings.groupCycleMode === 'SEQUENTIAL'
-          ? ('SEQUENTIAL' as const)
-          : ('112_CLASSIC' as const),
+      groupCycleMode: normalizeGroupCycleMode(params.settings.groupCycleMode),
       groupNames,
       groupMembers,
       refDate: ensureISODate(params.refDate, '2026-11-01'),
@@ -499,9 +619,10 @@ export async function saveInstitutionUnitToCloud(params: {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   } else {
+    const safeInstType = sanitizeInstitutionType(params.institutionType);
     const createPayload = {
       name: safeName,
-      institutionType: params.institutionType,
+      institutionType: safeInstType,
       city: safeCity,
       unitCode: cleanCode,
       ownerUid: user.uid,
@@ -525,10 +646,7 @@ export async function saveInstitutionUnitToCloud(params: {
       ),
       shiftTransition:
         params.settings.shiftTransition === 'SAME' ? ('SAME' as const) : ('ALTERNATE' as const),
-      groupCycleMode:
-        params.settings.groupCycleMode === 'SEQUENTIAL'
-          ? ('SEQUENTIAL' as const)
-          : ('112_CLASSIC' as const),
+      groupCycleMode: normalizeGroupCycleMode(params.settings.groupCycleMode),
       groupNames,
       groupMembers,
       refDate: ensureISODate(params.refDate, '2026-11-01'),
@@ -627,10 +745,7 @@ export async function syncUnitSettingsToCloud(params: {
     nightRestHours,
     shiftTransition:
       params.settings.shiftTransition === 'SAME' ? ('SAME' as const) : ('ALTERNATE' as const),
-    groupCycleMode:
-      params.settings.groupCycleMode === 'SEQUENTIAL'
-        ? ('SEQUENTIAL' as const)
-        : ('112_CLASSIC' as const),
+    groupCycleMode: normalizeGroupCycleMode(params.settings.groupCycleMode),
     groupNames: cleanGroupNames,
     groupMembers: cleanGroupMembers,
     updatedAt: serverTimestamp(),
@@ -705,6 +820,7 @@ export async function saveUnitTableMetaToCloud(params: {
   showLegend: boolean;
   customTitle: string;
   cellHighlights: Record<string, string>;
+  pdfDocMetaJson?: string;
 }): Promise<void> {
   const user = auth.currentUser;
   if (!user) return;
@@ -730,7 +846,7 @@ export async function saveUnitTableMetaToCloud(params: {
   const path = `units/${params.unitId}/tableMeta/style`;
   const metaRef = doc(db, 'units', params.unitId, 'tableMeta', 'style');
 
-  const commonFields = {
+  const commonFields: Record<string, unknown> = {
     tableTheme: safeTheme,
     fontSize: safeFont,
     rowDensity: safeDensity,
@@ -746,6 +862,10 @@ export async function saveUnitTableMetaToCloud(params: {
     updatedByUid: user.uid,
     updatedAt: serverTimestamp(),
   };
+
+  if (typeof params.pdfDocMetaJson === 'string') {
+    commonFields.pdfDocMetaJson = params.pdfDocMetaJson.slice(0, 4000);
+  }
 
   let alreadyExists = false;
   try {
@@ -1237,20 +1357,7 @@ export async function addAuthorizedAdminToCloud(params: {
     throw new Error('Lütfen geçerli bir Google e-posta adresi girin (örn: personel@gmail.com).');
   }
 
-  const allowedTypes: Array<'ALL' | InstitutionType> = [
-    'ALL',
-    'CAGRI_ALICI',
-    'POLIS',
-    'JANDARMA',
-    'ITFAIYE',
-    'SAGLIK_112',
-    'AFAD',
-    'ORMAN',
-    'DIGER',
-  ];
-  const safeInstType = allowedTypes.includes(params.institutionType)
-    ? params.institutionType
-    : 'ALL';
+  const safeInstType = sanitizeInstitutionType(params.institutionType, true);
 
   const cleanName = clampString(params.name, 100, cleanEmail.split('@')[0]);
   const safeName = cleanName.length >= 2 ? cleanName : 'Kurum Admini';
@@ -1573,31 +1680,176 @@ export function applyUnitDocToLocalState(
 
   // Offset refDate so that `unit.refGroupIdx` always has `unit.refType` on `unit.refDate`
   // even when the worker selects a different `myGroupIdx` as their personal group!
-  const useClassic112Order =
-    unit.numGroups === 5 && (unit.groupCycleMode ?? '112_CLASSIC') === '112_CLASSIC';
-  const cycleOrder = useClassic112Order
-    ? [0, 4, 2, 3, 1]
-    : Array.from({ length: unit.numGroups }, (_, i) => i);
+  let adjustedRefDate = unit.refDate;
+  let adjustedRefType: 'GUNDUZ' | 'AKSAM' = unit.refType;
 
-  const unitAnchorPos = Math.max(0, cycleOrder.indexOf(unit.refGroupIdx));
-  const myPos = Math.max(0, cycleOrder.indexOf(myGroup));
-  const dayOffset = (((myPos - unitAnchorPos) % unit.numGroups) + unit.numGroups) % unit.numGroups;
+  if (unit.groupCycleMode === 'SECURITY_NWH') {
+    const slotOffset = (((myGroup - unit.refGroupIdx) % unit.numGroups) + unit.numGroups) % unit.numGroups;
+    const shifted = advanceSecuritySlot(unit.refDate, unit.refType, slotOffset);
+    adjustedRefDate = shifted.date;
+    adjustedRefType = shifted.type;
+  } else {
+    const useClassic112Order =
+      unit.numGroups === 5 && (unit.groupCycleMode ?? '112_CLASSIC') === '112_CLASSIC';
+    const cycleOrder = useClassic112Order
+      ? [0, 4, 2, 3, 1]
+      : Array.from({ length: unit.numGroups }, (_, i) => i);
 
-  const [y, m, d] = unit.refDate.split('-').map((v) => parseInt(v, 10));
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() + dayOffset);
-  const adjustedRefDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
-    dt.getDate()
-  ).padStart(2, '0')}`;
+    const unitAnchorPos = Math.max(0, cycleOrder.indexOf(unit.refGroupIdx));
+    const myPos = Math.max(0, cycleOrder.indexOf(myGroup));
+    const dayOffset = (((myPos - unitAnchorPos) % unit.numGroups) + unit.numGroups) % unit.numGroups;
+
+    const [y, m, d] = unit.refDate.split('-').map((v) => parseInt(v, 10));
+    const dt = new Date(y, m - 1, d);
+    dt.setDate(dt.getDate() + dayOffset);
+    adjustedRefDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+      dt.getDate()
+    ).padStart(2, '0')}`;
+  }
 
   const nextRefs: RefRecord[] = [
     {
       validFrom: '2020-01-01',
       myGroupIdx: myGroup,
       refDate: adjustedRefDate,
-      refType: unit.refType,
+      refType: adjustedRefType,
     },
   ];
 
   return { nextSettings, nextRefs };
 }
+
+export interface UnitMemberMatch {
+  groupIdx: number;
+  memberName: string;
+  matchedBy: 'name' | 'google';
+}
+
+export interface PersonnelUnitMatch {
+  unit: InstitutionUnitDoc;
+  groupIdx: number;
+  memberName: string;
+  matchedByMember: boolean;
+}
+
+export function findMemberInUnit(
+  unit: InstitutionUnitDoc | null | undefined,
+  candidateNames: Array<string | null | undefined>,
+  currentUser?: { displayName?: string | null; email?: string | null } | null
+): UnitMemberMatch | null {
+  if (!unit) return null;
+  const cleanNames = candidateNames
+    .map((n) => (n || '').trim())
+    .filter((n) => Boolean(n) && n !== 'Ana Profilim');
+
+  // 1. Exact Turkish-aware name match against explicit personnel candidate names
+  if (cleanNames.length > 0) {
+    for (let g = 0; g < unit.numGroups; g++) {
+      const members = (unit.groupMembers[g] || '')
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const m of members) {
+        if (cleanNames.some((cand) => isSamePersonNameTR(m, cand))) {
+          return { groupIdx: g, memberName: m, matchedBy: 'name' };
+        }
+      }
+    }
+  }
+
+  // 2. Verified Google account identity match against unit's member list
+  if (currentUser) {
+    for (let g = 0; g < unit.numGroups; g++) {
+      const members = (unit.groupMembers[g] || '')
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const m of members) {
+        if (verifyGoogleAccountMatchesPerson(m, currentUser).matched) {
+          return { groupIdx: g, memberName: m, matchedBy: 'google' };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the institution unit that a personnel truly belongs to.
+ * Prioritizes the personnel's saved unit if they are listed in it, otherwise searches all units
+ * by personnel name / Google identity so an admin's browsed institution can never stay stuck
+ * on the personnel side.
+ */
+export function findPersonnelUnitMatch(
+  units: InstitutionUnitDoc[],
+  preferredPersonnelUnitId: string | null | undefined,
+  candidateNames: Array<string | null | undefined>,
+  currentUser?: { displayName?: string | null; email?: string | null } | null
+): PersonnelUnitMatch | null {
+  if (!units || units.length === 0) return null;
+
+  const cleanPreferredId = (preferredPersonnelUnitId || '').trim();
+  const preferredUnit = cleanPreferredId
+    ? units.find((u) => u.id === cleanPreferredId) || null
+    : null;
+
+  // 1. If preferred personnel unit contains this person, it is an authoritative match
+  if (preferredUnit) {
+    const m = findMemberInUnit(preferredUnit, candidateNames, currentUser);
+    if (m) {
+      return {
+        unit: preferredUnit,
+        groupIdx: m.groupIdx,
+        memberName: m.memberName,
+        matchedByMember: true,
+      };
+    }
+  }
+
+  // 2. Search all units for an exact personnel name match first
+  const cleanNames = candidateNames
+    .map((n) => (n || '').trim())
+    .filter((n) => Boolean(n) && n !== 'Ana Profilim');
+  if (cleanNames.length > 0) {
+    for (const u of units) {
+      const m = findMemberInUnit(u, cleanNames, null);
+      if (m) {
+        return {
+          unit: u,
+          groupIdx: m.groupIdx,
+          memberName: m.memberName,
+          matchedByMember: true,
+        };
+      }
+    }
+  }
+
+  // 3. Search all units for a verified Google account identity match
+  if (currentUser) {
+    for (const u of units) {
+      const m = findMemberInUnit(u, [], currentUser);
+      if (m) {
+        return {
+          unit: u,
+          groupIdx: m.groupIdx,
+          memberName: m.memberName,
+          matchedByMember: true,
+        };
+      }
+    }
+  }
+
+  // 4. Fallback to saved preferred personnel unit if it still exists
+  if (preferredUnit) {
+    return {
+      unit: preferredUnit,
+      groupIdx: preferredUnit.refGroupIdx,
+      memberName: cleanNames[0] || '',
+      matchedByMember: false,
+    };
+  }
+
+  return null;
+}
+

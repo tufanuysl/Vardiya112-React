@@ -79,7 +79,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   const isLight = isLightTheme(settings.theme);
 
   const [noteType, setNoteType] = useState<
-    'İzin / Rapor' | 'İcap Nöbeti' | 'Nöbet Değişimi' | 'Not'
+    'İzin / Rapor' | 'İcap Nöbeti' | '24 Saat Nöbet' | 'Nöbet Değişimi' | 'Not'
   >('İzin / Rapor');
   const [leaveSubType, setLeaveSubType] = useState<LeaveSubType>('Yıllık İzin');
   const [noteDesc, setNoteDesc] = useState('');
@@ -244,7 +244,10 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     cleanWith: string,
     finalDesc: string
   ): NoteItem[] => {
-    const isMultiDayAllowed = noteType === 'İzin / Rapor' || noteType === 'İcap Nöbeti';
+    const isMultiDayAllowed =
+      noteType === 'İzin / Rapor' ||
+      noteType === 'İcap Nöbeti' ||
+      noteType === '24 Saat Nöbet';
     const effectiveEnd =
       isMultiDayAllowed && endISO && endISO.trim() >= startISO ? endISO.trim() : startISO;
     const totalDays = Math.min(60, countInclusiveDays(startISO, effectiveEnd));
@@ -296,6 +299,8 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
             ? leaveSubType
             : noteType === 'İcap Nöbeti'
             ? `İcap Nöbeti (${swapShiftType === 'AKSAM' ? 'Akşam - A' : 'Sabah - S'})`
+            : noteType === '24 Saat Nöbet'
+            ? '24 Saat Nöbet (Tam Gün)'
             : noteType);
 
     if (!isAdminBureauMode && cleanMy && cleanMy !== 'Personel') {
@@ -303,7 +308,10 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     }
 
     const effectiveEndForRange =
-      (noteType === 'İzin / Rapor' || noteType === 'İcap Nöbeti') && endDateISO.trim()
+      (noteType === 'İzin / Rapor' ||
+        noteType === 'İcap Nöbeti' ||
+        noteType === '24 Saat Nöbet') &&
+      endDateISO.trim()
         ? endDateISO.trim()
         : effectiveSourceDate;
     const requestedDayCount = countInclusiveDays(effectiveSourceDate, effectiveEndForRange);
@@ -316,7 +324,10 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           unitId: activeUnit.id,
           startDate: effectiveSourceDate,
           endDate:
-            (noteType === 'İzin / Rapor' || noteType === 'İcap Nöbeti') && endDateISO.trim()
+            (noteType === 'İzin / Rapor' ||
+              noteType === 'İcap Nöbeti' ||
+              noteType === '24 Saat Nöbet') &&
+            endDateISO.trim()
               ? endDateISO.trim()
               : undefined,
           type: noteType,
@@ -647,6 +658,20 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
 
               <button
                 type="button"
+                onClick={() => setNoteType('24 Saat Nöbet')}
+                className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                  noteType === '24 Saat Nöbet'
+                    ? 'bg-orange-500 border-orange-300 text-white shadow-xs'
+                    : isLight
+                    ? 'bg-orange-50 border-orange-200 text-orange-800 hover:bg-orange-100'
+                    : 'bg-orange-500/15 border-orange-500/35 text-orange-300 hover:bg-orange-500/25'
+                }`}
+              >
+                ⏱️ 24 Saat Nöbet
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setNoteType('Nöbet Değişimi')}
                 className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
                   noteType === 'Nöbet Değişimi'
@@ -677,6 +702,20 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                 📝 Not
               </button>
             </div>
+
+            {noteType === '24 Saat Nöbet' && (
+              <div
+                className={`p-2 rounded-xl border text-[11px] font-semibold leading-snug ${
+                  isLight
+                    ? 'bg-orange-50 border-orange-200 text-orange-900'
+                    : 'bg-orange-950/35 border-orange-500/35 text-orange-200'
+                }`}
+              >
+                ⏱️ <strong>24 Saat Nöbet:</strong> Personel eksikliğinde (ör. 2 kişi 24 saat
+                dönüşümü) seçili güne tam gün <strong>24s</strong> nöbeti işler ve ertesi güne
+                nöbet çıkışı yansıtır.
+              </div>
+            )}
 
             {/* Leave Sub-Type Selector Strip when İzin / Rapor is active */}
             {noteType === 'İzin / Rapor' && (
@@ -779,7 +818,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                 )}
               </div>
 
-              {(noteType === 'İzin / Rapor' || noteType === 'İcap Nöbeti') && (
+              {(noteType === 'İzin / Rapor' ||
+                noteType === 'İcap Nöbeti' ||
+                noteType === '24 Saat Nöbet') && (
                 <div>
                   <label className="text-[10.5px] font-bold text-slate-400 flex items-center justify-between gap-1 mb-1">
                     <span>Bitiş Tarihi (Çok Günlü İse)</span>

@@ -4,6 +4,7 @@ import {
   AppSettings,
   InstitutionUnitDoc,
   NoteItem,
+  ProfileAvatarColor,
   RefRecord,
   ShiftPresetOption,
   UnitProfileLockDoc,
@@ -17,13 +18,14 @@ import {
   groupConsecutiveRecords,
 } from '../shiftEngine';
 import {
+  AVATAR_COLORS,
   SHIFT_PRESETS,
   formatMemberListTitleCaseTR,
   formatTitleCaseTR,
 } from '../storage';
 import { requestSystemNotificationPermission } from './ToastNotification';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
-import { ProfileManagerModal } from './ProfileManagerModal';
+import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
 import {
   apiUrl,
@@ -59,6 +61,7 @@ import {
   Clock,
   Bell,
   Database,
+  Check,
   CheckCircle2,
   FileText,
   Info,
@@ -71,6 +74,26 @@ import {
   RefreshCw,
   Building2,
 } from 'lucide-react';
+
+const PROFILE_AVATAR_BG: Record<ProfileAvatarColor, string> = {
+  emerald: 'bg-emerald-600 text-white',
+  sky: 'bg-sky-600 text-white',
+  amber: 'bg-amber-500 text-white',
+  rose: 'bg-rose-600 text-white',
+  indigo: 'bg-indigo-600 text-white',
+};
+
+const PERSONNEL_ROLE_PRESETS = [
+  '112 Personeli',
+  'Çağrı Karşılayıcı',
+  'Çağrı Yönlendirici',
+  'Paramedik',
+  'ATT',
+  'Komuta Kontrol',
+  'Grup Sorumlusu',
+  'Hemşire',
+  'Doktor',
+];
 
 interface SettingsTabProps {
   settings: AppSettings;
@@ -138,20 +161,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   defaultDate,
   onUpdateSettings,
   onSaveNotes,
-  onSelectProfile,
   onSaveProfile,
-  onDeleteProfile,
   onDeleteRef,
   onResetAll,
   onResyncFromServer,
   activeUnit = null,
-  activeUnitProfileLocks = [],
   currentUser = null,
-  isAuthorizedAdmin = false,
   onOpenFirstLaunchScreen,
   onOpenBureauModal,
-  onTriggerToast,
-  onTriggerTestReminder,
   onClose,
 }) => {
   const isAdminMode = settings.appRoleMode === 'admin';
@@ -161,6 +178,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     profiles.find((p) => p.id === activeProfileId) || profiles[0];
 
   const [activePage, setActivePage] = useState<SettingsSubPage>('main');
+  const [profileRoleDraft, setProfileRoleDraft] = useState<string>(
+    activeProfile?.role || '112 Personeli'
+  );
+  const [profileColorDraft, setProfileColorDraft] = useState<ProfileAvatarColor>(
+    activeProfile?.avatarColor || 'emerald'
+  );
+
+  useEffect(() => {
+    setProfileRoleDraft(activeProfile?.role || '112 Personeli');
+    setProfileColorDraft(activeProfile?.avatarColor || 'emerald');
+  }, [activeProfile?.id, activeProfile?.role, activeProfile?.avatarColor]);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showAdvancedResetZone, setShowAdvancedResetZone] = useState(false);
@@ -1100,7 +1128,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const pageTitles: Record<SettingsSubPage, string> = {
     main: 'Ayarlar',
-    profiles: 'Kullanıcı Profilleri ve Otomatik Eşleştirme',
+    profiles: 'Profil Bilgilerim',
     reference: 'Nöbet Referansı ve Vardiya Saatleri',
     'shift-hours': 'Nöbet Referansı ve Vardiya Saatleri',
     groups: 'Gruplar ve Personel',
@@ -1138,6 +1166,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       nightRestHours: preset.nightRestHours,
       numGroups: clamped,
       shiftTransition: preset.shiftTransition,
+      groupCycleMode: preset.groupCycleMode ?? settings.groupCycleMode ?? '112_CLASSIC',
       groupNames: names.slice(0, clamped),
       groupMembers: mems.slice(0, clamped),
     });
@@ -1271,19 +1300,33 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <div className={`rounded-2xl border px-3.5 ${cardBoxClass} ${listDivideClass}`}>
                 {!isAdminMode ? (
                   <>
-                    {/* Personel Profil Satırı */}
+                    {/* Personel Profil Satırı (Tekil Giriş Profili - Yeni Profil Ekleme Yok) */}
                     <button
                       type="button"
                       onClick={() => setActivePage('profiles')}
                       className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer group"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className={iconBoxClass('emerald')}>
-                          <Users className="w-4 h-4" />
+                        <div
+                          className={`w-9 h-9 rounded-xl font-black text-xs flex items-center justify-center shrink-0 shadow-2xs ${
+                            PROFILE_AVATAR_BG[activeProfile?.avatarColor || 'emerald']
+                          }`}
+                        >
+                          {(settings.activeWorkerName || activeProfile?.name || 'P')
+                            .trim()
+                            .slice(0, 2)
+                            .toLocaleUpperCase('tr-TR')}
                         </div>
                         <div className="min-w-0">
-                          <div className="text-xs font-extrabold truncate">
-                            {settings.activeWorkerName || activeProfile?.name || 'Profil Seçilmedi'}
+                          <div className="text-xs font-extrabold truncate flex items-center gap-1.5">
+                            <span className="truncate">
+                              {settings.activeWorkerName || activeProfile?.name || 'Personel'}
+                            </span>
+                            {activeProfile?.role && (
+                              <span className="text-[10px] font-semibold text-slate-400 truncate">
+                                · {activeProfile.role}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-400 truncate mt-0.5">
                             {activeUnit?.name || settings.activeUnitName || 'Kurum Kaydı'} ·{' '}
@@ -1292,7 +1335,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 text-slate-400 group-hover:text-sky-500 transition shrink-0">
-                        <span className="text-[11px] font-semibold">Profilim</span>
+                        <span className="text-[11px] font-semibold">Bilgilerim</span>
                         <ChevronRight className="w-4 h-4" />
                       </div>
                     </button>
@@ -1307,37 +1350,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         · {settings.numGroups} Grup
                       </span>
                     </div>
-
-                    {/* Birden Fazla Profil Varsa Hızlı Geçiş */}
-                    {profiles.length > 1 && (
-                      <div className="py-2.5 flex items-center gap-1.5 overflow-x-auto">
-                        <span className="text-[10px] font-semibold text-slate-400 shrink-0 mr-1">
-                          Profiller:
-                        </span>
-                        {profiles.map((p) => {
-                          const isAct = p.id === activeProfileId;
-                          const pGroup =
-                            settings.groupNames[p.groupIdx] || `${p.groupIdx + 1}. Grup`;
-                          return (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectProfile(p.id);
-                                showTemporaryFeedback(`${p.name} seçildi`);
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold shrink-0 transition cursor-pointer ${
-                                isAct
-                                  ? 'bg-emerald-600 text-white shadow-2xs'
-                                  : secondaryBtnClass
-                              }`}
-                            >
-                              {p.name} ({pGroup})
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
 
                     {/* Kişisel Notlar ve Nöbet Değişimlerim */}
                     <button
@@ -1776,7 +1788,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-sky-500 transition shrink-0">
-                    <span className="text-[11px] font-semibold">v3.0</span>
+                    <span className="text-[11px] font-semibold">{APP_VERSION_LABEL}</span>
                     <ChevronRight className="w-4 h-4" />
                   </div>
                 </button>
@@ -1808,35 +1820,165 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       })()}
 
       {/* =====================================================================
-          SUB-PAGE 0: KULLANICI PROFİLLERİ VE OTOMATİK GRUP EŞLEŞTİRME
+          SUB-PAGE 0: PROFİL BİLGİLERİM (TEKİL DOĞRULANMIŞ PERSONEL PROFİLİ)
          ===================================================================== */}
-      {activePage === 'profiles' && (
-        <div className="pb-6 animate-fade-in">
-          <ProfileManagerModal
-            profiles={profiles}
-            activeProfileId={activeProfileId}
-            settings={settings}
-            activeRefHistory={refHistory}
-            isLight={isLight}
-            activeUnit={activeUnit}
-            activeUnitProfileLocks={activeUnitProfileLocks}
-            currentUser={currentUser}
-            isAuthorizedAdmin={isAuthorizedAdmin}
-            onTriggerToast={onTriggerToast}
-            onSelectProfile={(id) => {
-              onSelectProfile(id);
-              showTemporaryFeedback('Aktif profil değiştirildi ✓');
-            }}
-            onSaveProfile={(prof, updatedSettings, makeActive) => {
-              onSaveProfile(prof, updatedSettings, makeActive);
-              showTemporaryFeedback(`${prof.name} profili onaylandı ✓`);
-            }}
-            onDeleteProfile={(id) => {
-              onDeleteProfile(id);
-              showTemporaryFeedback('Profil silindi');
-            }}
-            inlineMode={true}
-          />
+      {activePage === 'profiles' && activeProfile && (
+        <div className="flex flex-col gap-4 pb-6 animate-fade-in">
+          {/* Verified Login Identity Summary (Read-only from Login Screen) */}
+          <div
+            className={`p-4 rounded-2xl border flex flex-col gap-3 ${
+              isLight
+                ? 'bg-white border-slate-200/85 shadow-2xs'
+                : 'bg-slate-900/55 border-slate-800/85'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <div
+                className={`w-12 h-12 rounded-2xl font-black text-base flex items-center justify-center shrink-0 shadow-xs ${
+                  PROFILE_AVATAR_BG[profileColorDraft]
+                }`}
+              >
+                {(settings.activeWorkerName || activeProfile.name || 'P')
+                  .trim()
+                  .slice(0, 2)
+                  .toLocaleUpperCase('tr-TR')}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-sm font-extrabold truncate">
+                    {settings.activeWorkerName || activeProfile.name}
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-500">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Doğrulandı
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                  {activeUnit?.name || settings.activeUnitName || 'Kurum Kaydı'} ·{' '}
+                  <strong className="text-emerald-500">{activeGroupName}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div className={`pt-2 border-t text-xs space-y-2 ${isLight ? 'border-slate-100' : 'border-slate-800/80'}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">İl / Kurum</span>
+                <span className="font-bold text-right truncate">
+                  {activeUnit?.city || settings.weatherCity || '—'} ·{' '}
+                  {activeUnit?.name || settings.activeUnitName || '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">Nöbet Grubu</span>
+                <span className="font-bold text-emerald-500">{activeGroupName}</span>
+              </div>
+              {currentUser?.email && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Google Hesabı</span>
+                  <span className="font-semibold truncate max-w-[200px]">{currentUser.email}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Optional Personal Display Preferences (Unvan & Renk) */}
+          <div
+            className={`p-4 rounded-2xl border flex flex-col gap-3.5 ${
+              isLight
+                ? 'bg-white border-slate-200/85 shadow-2xs'
+                : 'bg-slate-900/55 border-slate-800/85'
+            }`}
+          >
+            <div>
+              <label className="text-[11px] font-bold text-slate-400 block mb-1.5">
+                Unvan / Görev
+              </label>
+              <input
+                type="text"
+                list="settings-worker-role-presets"
+                value={profileRoleDraft}
+                onChange={(e) => setProfileRoleDraft(e.target.value)}
+                placeholder="Örn: Çağrı Karşılayıcı, Paramedik, ATT..."
+                className={`w-full px-3 py-2 rounded-xl text-xs font-semibold border outline-none ${inputClass}`}
+              />
+              <datalist id="settings-worker-role-presets">
+                {PERSONNEL_ROLE_PRESETS.map((item) => (
+                  <option key={item} value={item} />
+                ))}
+              </datalist>
+            </div>
+
+            <div>
+              <label className="text-[11px] font-bold text-slate-400 block mb-1.5">
+                Profil Rengi
+              </label>
+              <div className="flex items-center gap-2.5">
+                {AVATAR_COLORS.map((col) => {
+                  const isSel = profileColorDraft === col;
+                  return (
+                    <button
+                      key={col}
+                      type="button"
+                      onClick={() => setProfileColorDraft(col)}
+                      className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
+                        PROFILE_AVATAR_BG[col]
+                      } ${
+                        isSel
+                          ? 'ring-2 ring-offset-2 ring-emerald-400 scale-110'
+                          : 'opacity-60 hover:opacity-100'
+                      }`}
+                    >
+                      {isSel && <Check className="w-4 h-4" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSaveProfile(
+                  {
+                    ...activeProfile,
+                    role: profileRoleDraft.trim() || '112 Personeli',
+                    avatarColor: profileColorDraft,
+                  },
+                  undefined,
+                  true
+                );
+                showTemporaryFeedback('Profil bilgileri güncellendi ✓');
+                setActivePage('main');
+              }}
+              className="w-full py-2.5 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer shadow-xs"
+            >
+              Değişiklikleri Kaydet
+            </button>
+          </div>
+
+          {/* Info Note + Switch Account via Login Screen */}
+          <div
+            className={`p-3.5 rounded-2xl border flex flex-col gap-2.5 text-xs ${
+              isLight
+                ? 'bg-slate-50 border-slate-200 text-slate-600'
+                : 'bg-slate-900/40 border-slate-800 text-slate-400'
+            }`}
+          >
+            <p className="text-[11px] leading-relaxed">
+              Kurum, nöbet grubu veya personel bilgilerinizi değiştirmek için giriş ekranını
+              kullanabilirsiniz.
+            </p>
+            {onOpenFirstLaunchScreen && (
+              <button
+                type="button"
+                onClick={onOpenFirstLaunchScreen}
+                className={`w-full py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${secondaryBtnClass}`}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Giriş Ekranına Dön</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -2341,7 +2483,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* =====================================================================
-          SUB-PAGE 7: UYGULAMA HAKKINDA (SADE STANDART TASARIM)
+          SUB-PAGE 7: UYGULAMA HAKKINDA (SADE VE ANLAŞILIR)
          ===================================================================== */}
       {activePage === 'about' && (
         <div className="flex flex-col gap-3.5 pb-4 animate-fade-in text-xs">
@@ -2362,54 +2504,101 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <div className="min-w-0">
                 <div className="font-extrabold text-sm truncate">Vardiya 112</div>
                 <div className="text-slate-400 text-[11px] truncate">
-                  Kurumsal Nöbet ve Vardiya Takip Sistemi
+                  Nöbet ve Vardiya Takip Uygulaması
                 </div>
               </div>
             </div>
             <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-500 border border-emerald-500/25 shrink-0">
-              v3.0
+              {APP_VERSION_LABEL}
             </span>
           </div>
 
-          {/* Developer Card */}
-          <div
-            className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
-              isLight
-                ? 'bg-white border-slate-200/85 text-slate-900 shadow-2xs'
-                : 'bg-slate-900/55 border-slate-800/85 text-white'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-rose-500 bg-slate-800 shrink-0 flex items-center justify-center font-black text-white">
-                <img
-                  src="/tufan_profil.jpeg"
-                  alt="Tufan UYSAL"
-                  className="w-full h-full object-cover"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                />
-              </div>
-              <div>
-                <div className="font-extrabold text-xs">Tufan UYSAL</div>
-                <div className="text-slate-400 text-[11px]">
-                  Uygulama Geliştiricisi · Kütahya 112 AÇM
-                </div>
-              </div>
-            </div>
-          </div>
-
+          {/* Short Plain-Language Intro */}
           <p
-            className={`p-3.5 rounded-2xl border text-center text-[11px] leading-relaxed ${
+            className={`p-3.5 rounded-2xl border text-[11.5px] leading-relaxed ${
               isLight
                 ? 'bg-slate-50 border-slate-200/80 text-slate-600'
                 : 'bg-slate-900/40 border-slate-800/80 text-slate-300'
             }`}
           >
-            112 Acil Çağrı Merkezi, Emniyet, Jandarma, Sağlık, İtfaiye ve tüm nöbet usulü çalışan
-            personelin vardiya, izin ve aylık nöbet çizelgesi takibini kolaylaştırmak amacıyla
-            geliştirilmiştir.
+            Nöbet usulü çalışan personelin vardiya günlerini, izinlerini, kurum duyurularını ve
+            aylık nöbet çizelgelerini kolayca takip edebilmesi için hazırlanmıştır.
           </p>
+
+          {/* Simple Timeline from v1.0 to Latest */}
+          <div className="flex flex-col gap-2">
+            <div
+              className={`px-1 text-[10.5px] font-extrabold uppercase tracking-wider ${
+                isLight ? 'text-slate-500' : 'text-slate-400'
+              }`}
+            >
+              İlk Sürümden Bugüne Neler Yapıldı?
+            </div>
+
+            {APP_RELEASE_HISTORY.map((rel) => (
+              <div
+                key={rel.version}
+                className={`p-3.5 rounded-2xl border ${
+                  rel.isLatest
+                    ? isLight
+                      ? 'bg-emerald-50/70 border-emerald-200 text-slate-700'
+                      : 'bg-emerald-950/25 border-emerald-500/35 text-slate-200'
+                    : isLight
+                    ? 'bg-white border-slate-200/85 text-slate-700'
+                    : 'bg-slate-900/50 border-slate-800/85 text-slate-300'
+                }`}
+              >
+                <div className="flex items-center gap-2 mb-1.5">
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                      rel.isLatest
+                        ? 'bg-emerald-600 text-white'
+                        : isLight
+                        ? 'bg-slate-100 text-slate-700 border border-slate-200'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {rel.version}
+                  </span>
+                  <span className="text-xs font-bold">{rel.title}</span>
+                </div>
+                <ul className="text-[11.5px] space-y-1.5 leading-relaxed list-disc pl-4">
+                  {rel.items.map((item, idx) => (
+                    <li key={idx}>
+                      {item.lead && <strong className="font-bold">{item.lead} </strong>}
+                      {item.text}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+
+          {/* Developer Card */}
+          <div
+            className={`p-3.5 rounded-2xl border flex items-center gap-3 ${
+              isLight
+                ? 'bg-white border-slate-200/85 text-slate-900 shadow-2xs'
+                : 'bg-slate-900/55 border-slate-800/85 text-white'
+            }`}
+          >
+            <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-rose-500/80 bg-slate-800 shrink-0 flex items-center justify-center font-black text-white">
+              <img
+                src="/tufan_profil.jpeg"
+                alt="Tufan UYSAL"
+                className="w-full h-full object-cover"
+                onError={(e) => {
+                  (e.target as HTMLElement).style.display = 'none';
+                }}
+              />
+            </div>
+            <div className="min-w-0">
+              <div className="font-extrabold text-xs truncate">Tufan UYSAL</div>
+              <div className="text-slate-400 text-[11px] truncate">
+                Geliştirici · Kütahya 112 AÇM
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

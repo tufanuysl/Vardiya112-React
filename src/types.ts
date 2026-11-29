@@ -1,9 +1,12 @@
 export type ShiftPresetId =
   | '112_5G'
+  | 'SECURITY_NWH_4G'
   | '12_24_48_4G'
   | '12_36_3G'
   | '12_48_5G'
   | 'CUSTOM';
+
+export type GroupCycleMode = '112_CLASSIC' | 'SEQUENTIAL' | 'SECURITY_NWH';
 
 export interface ShiftPresetOption {
   id: ShiftPresetId;
@@ -21,6 +24,7 @@ export interface ShiftPresetOption {
   nightRestHours: number;
   numGroups: number;
   shiftTransition: 'ALTERNATE' | 'SAME';
+  groupCycleMode?: GroupCycleMode;
 }
 
 export type NotificationSoundId = 'chime' | 'telsiz' | 'radar' | 'soft' | 'silent';
@@ -50,7 +54,7 @@ export interface AppSettings {
   nightRestHours?: number; // e.g. 48 in 12/24-12/48, defaults to restHours
   numGroups: number; // 2..10 (default 5)
   shiftTransition: string; // "ALTERNATE" | "SAME"
-  groupCycleMode?: '112_CLASSIC' | 'SEQUENTIAL';
+  groupCycleMode?: GroupCycleMode;
   groupNames: string[];
   groupMembers: string[];
   theme: AppThemeId;
@@ -64,6 +68,8 @@ export interface AppSettings {
   reminderMinutesBefore?: number; // 0, 15, 30, 60 (minutes before shift start)
   notificationSound?: NotificationSoundId;
   activeUnitId?: string;
+  personnelUnitId?: string;
+  adminUnitId?: string;
   activeUnitName?: string;
   activeUnitCode?: string;
   activeUnitType?: InstitutionType;
@@ -75,15 +81,23 @@ export interface AppSettings {
   kvkkAcceptedAt?: string;
 }
 
-export type InstitutionType =
+export type KnownInstitutionType =
   | 'CAGRI_ALICI'
   | 'POLIS'
   | 'JANDARMA'
-  | 'ITFAIYE'
   | 'SAGLIK_112'
+  | 'ITFAIYE'
   | 'AFAD'
   | 'ORMAN'
+  | 'SAHIL_GUVENLIK'
+  | 'GUVENLIK'
+  | 'TEKNIK'
+  | 'IDARI_BURO'
+  | 'HIZMETLI'
+  | 'ZABITA'
   | 'DIGER';
+
+export type InstitutionType = KnownInstitutionType | (string & {});
 
 export interface InstitutionUnitDoc {
   id: string;
@@ -105,7 +119,7 @@ export interface InstitutionUnitDoc {
   dayRestHours: number;
   nightRestHours: number;
   shiftTransition: 'ALTERNATE' | 'SAME';
-  groupCycleMode: '112_CLASSIC' | 'SEQUENTIAL';
+  groupCycleMode: GroupCycleMode;
   groupNames: string[];
   groupMembers: string[];
   refDate: string;
@@ -132,6 +146,7 @@ export type RosterRecordType =
   | 'İcap Nöbeti'
   | 'Nöbet Boşa Çıkarma'
   | 'Ek Nöbet'
+  | '24 Saat Nöbet'
   | 'Görevlendirme'
   | 'Not'
   | 'Diğer';
@@ -273,6 +288,7 @@ export interface UnitTableMetaDoc {
   showLegend: boolean;
   customTitle: string;
   cellHighlights: Record<string, string>;
+  pdfDocMetaJson?: string;
   updatedByUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;

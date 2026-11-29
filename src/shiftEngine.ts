@@ -1,4 +1,118 @@
 import { AppSettings, NoteItem, RefRecord, ShiftInstance, SingleDayQueryResult } from './types';
+import { isWeekendOrOfficialHoliday } from './utils/turkishHolidays';
+
+export const isSecurityNwhMode = (settings: AppSettings): boolean =>
+  settings.groupCycleMode === 'SECURITY_NWH';
+
+const isoToUtcDayNum = (iso: string): number => {
+  const [y, m, d] = (iso || '2026-01-01').split('-').map((v) => parseInt(v, 10));
+  return Math.floor(Date.UTC(y || 2026, (m || 1) - 1, d || 1) / 86400000);
+};
+
+const utcDayNumToIso = (dayNum: number): string => {
+  const dt = new Date(dayNum * 86400000);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
+};
+
+/**
+ * Güvenlik Nöbet Sistemi (SECURITY_NWH) için verilen günde aktif olan vardiya slotlarını döner:
+ * - Hafta sonu (Cumartesi/Pazar) ve Türkiye Resmi Tatilleri: ['GUNDUZ', 'AKSAM'] (09:00-18:00 + 18:00-09:00)
+ * - Normal hafta içi günleri (Pzt-Cum): ['AKSAM'] (sadece 18:00-09:00 gece nöbeti, gündüz yok)
+ */
+export const getSecurityActiveSlotsForDate = (
+  isoDate: string
+): Array<'GUNDUZ' | 'AKSAM'> => {
+  return isWeekendOrOfficialHoliday(isoDate) ? ['GUNDUZ', 'AKSAM'] : ['AKSAM'];
+};
+
+export const normalizeSecuritySlotType = (
+  isoDate: string,
+  slotType: 'GUNDUZ' | 'AKSAM'
+): 'GUNDUZ' | 'AKSAM' => {
+  if (slotType === 'GUNDUZ' && !isWeekendOrOfficialHoliday(isoDate)) {
+    return 'AKSAM';
+  }
+  return slotType;
+};
+
+/**
+ * İki (tarih, vardiya) slotu arasındaki kesin aktif vardiya slot farkını (ileri veya geri) hesaplar.
+ */
+export const getSecuritySlotDelta = (
+  fromISO: string,
+  fromType: 'GUNDUZ' | 'AKSAM',
+  toISO: string,
+  toType: 'GUNDUZ' | 'AKSAM'
+): number => {
+  const effFrom = normalizeSecuritySlotType(fromISO, fromType);
+  const effTo = normalizeSecuritySlotType(toISO, toType);
+  const fromDay = isoToUtcDayNum(fromISO);
+  const toDay = isoToUtcDayNum(toISO);
+
+  const fromSlots = getSecurityActiveSlotsForDate(fromISO);
+  const toSlots = getSecurityActiveSlotsForDate(toISO);
+  const fromPos = Math.max(0, fromSlots.indexOf(effFrom));
+  const toPos = Math.max(0, toSlots.indexOf(effTo));
+
+  if (fromDay === toDay) {
+    return toPos - fromPos;
+  }
+
+  if (toDay > fromDay) {
+    let delta = fromSlots.length - 1 - fromPos;
+    for (let dn = fromDay + 1; dn < toDay; dn++) {
+      delta += getSecurityActiveSlotsForDate(utcDayNumToIso(dn)).length;
+    }
+    delta += 1 + toPos;
+    return delta;
+  }
+
+  // Strictly antisymmetric for dates before anchor
+  return -getSecuritySlotDelta(toISO, effTo, fromISO, effFrom);
+};
+
+/**
+ * Bir başlangıç slotundan tam olarak `slotOffset` aktif vardiya ileri (veya geri) gider.
+ */
+export const advanceSecuritySlot = (
+  startISO: string,
+  startType: 'GUNDUZ' | 'AKSAM',
+  slotOffset: number
+): { date: string; type: 'GUNDUZ' | 'AKSAM' } => {
+  let dayNum = isoToUtcDayNum(startISO);
+  let slots = getSecurityActiveSlotsForDate(startISO);
+  let pos = Math.max(0, slots.indexOf(normalizeSecuritySlotType(startISO, startType)));
+  let remaining = Math.round(slotOffset);
+
+  while (remaining > 0) {
+    if (pos + 1 < slots.length) {
+      pos += 1;
+    } else {
+      dayNum += 1;
+      slots = getSecurityActiveSlotsForDate(utcDayNumToIso(dayNum));
+      pos = 0;
+    }
+    remaining -= 1;
+  }
+
+  while (remaining < 0) {
+    if (pos - 1 >= 0) {
+      pos -= 1;
+    } else {
+      dayNum -= 1;
+      slots = getSecurityActiveSlotsForDate(utcDayNumToIso(dayNum));
+      pos = slots.length - 1;
+    }
+    remaining += 1;
+  }
+
+  return {
+    date: utcDayNumToIso(dayNum),
+    type: slots[pos] || 'AKSAM',
+  };
+};
 
 export const trDateFormatter = (isoDate: string): string => {
   if (!isoDate) return '';
@@ -106,6 +220,13 @@ export const getGroupAnchorDateTime = (
   const myIdx = refRecord.myGroupIdx;
   const numG = settings.numGroups;
 
+  if (isSecurityNwhMode(settings)) {
+    const slotOffset = (((groupIdx - myIdx) % numG) + numG) % numG;
+    const anchor = advanceSecuritySlot(refRecord.refDate, refRecord.refType, slotOffset);
+    const timeStr = anchor.type === 'GUNDUZ' ? settings.dayStart : settings.nightStart;
+    return [createLocalDate(anchor.date, timeStr), anchor.type];
+  }
+
   const useClassic112Order =
     numG === 5 && (settings.groupCycleMode ?? '112_CLASSIC') === '112_CLASSIC';
   const cycleOrder = useClassic112Order
@@ -146,8 +267,50 @@ export const generateGroupShiftsInWindow = (
   settings: AppSettings
 ): ShiftInstance[] => {
   const [dayHours, nightHours] = getShiftDurations(settings);
-  const [anchorDT, anchorType] = getGroupAnchorDateTime(groupIdx, refRecord, settings);
   const groupName = settings.groupNames[groupIdx] || `Grup ${groupIdx + 1}`;
+
+  // Güvenlik Nöbet Sistemi: Hafta içi gündüz yok (sadece gece), hafta sonu & resmi tatillerde sabah + akşam sırayla döner
+  if (isSecurityNwhMode(settings)) {
+    const numG = Math.max(1, settings.numGroups);
+    const effAnchorType = normalizeSecuritySlotType(refRecord.refDate, refRecord.refType);
+    const startDayNum = isoToUtcDayNum(toISODate(addDays(winStartDT, -1)));
+    const endDayNum = isoToUtcDayNum(toISODate(addDays(winEndDT, 1)));
+    const dayDurMinutes = Math.round(dayHours * 60);
+    const nightDurMinutes = Math.round(nightHours * 60);
+
+    const shifts: ShiftInstance[] = [];
+    for (let dn = startDayNum; dn <= endDayNum; dn++) {
+      const iso = utcDayNumToIso(dn);
+      const activeSlots = getSecurityActiveSlotsForDate(iso);
+      for (const slotType of activeSlots) {
+        const delta = getSecuritySlotDelta(refRecord.refDate, effAnchorType, iso, slotType);
+        const assignedGroupIdx = (((refRecord.myGroupIdx + delta) % numG) + numG) % numG;
+        if (assignedGroupIdx !== groupIdx) continue;
+
+        const startDT = createLocalDate(
+          iso,
+          slotType === 'GUNDUZ' ? settings.dayStart : settings.nightStart
+        );
+        const durHours = slotType === 'GUNDUZ' ? dayHours : nightHours;
+        const durMinutes = slotType === 'GUNDUZ' ? dayDurMinutes : nightDurMinutes;
+        const endDT = addMinutes(startDT, durMinutes);
+
+        if (endDT.getTime() >= winStartDT.getTime() && startDT.getTime() <= winEndDT.getTime()) {
+          shifts.push({
+            groupIdx,
+            groupName,
+            shiftType: slotType,
+            startDT,
+            endDT,
+            durationHours: durHours,
+          });
+        }
+      }
+    }
+    return shifts.sort((a, b) => a.startDT.getTime() - b.startDT.getTime());
+  }
+
+  const [anchorDT, anchorType] = getGroupAnchorDateTime(groupIdx, refRecord, settings);
 
   const shifts: ShiftInstance[] = [];
 
@@ -644,6 +807,56 @@ export const querySingleDayForGroup = (
       }
     }
 
+    // 3b. Check for explicit 24 Saat Nöbet (e.g., 4-person security unit falling to 2 personnel rotating 24h)
+    const shift24Note = applicableNotes.find(
+      (it) => it.date === isoDateStr && it.type === '24 Saat Nöbet'
+    );
+    if (shift24Note) {
+      const [yNum, mNum, dNum] = isoDateStr.split('-').map(Number);
+      const startTimeStr = settings.is24HourSystem
+        ? settings.shift24Start || settings.dayStart || '08:00'
+        : settings.dayStart || settings.shift24Start || '09:00';
+      const [s24H, s24M] = parseHM(startTimeStr);
+      const sDT = new Date(yNum, mNum - 1, dNum, s24H, s24M);
+      const eDT = addMinutes(sDT, 24 * 60);
+      dayShift = {
+        groupIdx: actualGroupIdx,
+        groupName: gName,
+        shiftType: 'GUNDUZ',
+        startDT: sDT,
+        endDT: eDT,
+        durationHours: 24,
+      };
+      nightShift = null;
+      finalStatusText = `🟠 24 Saat Nöbet (${startTimeStr} - ${startTimeStr})${
+        shift24Note.desc ? ` · ${shift24Note.desc}` : ''
+      }`;
+    }
+
+    const prevShift24Note = applicableNotes.find(
+      (it) => it.date === prevDateISO && it.type === '24 Saat Nöbet'
+    );
+    if (prevShift24Note) {
+      const startTimeStr = settings.is24HourSystem
+        ? settings.shift24Start || settings.dayStart || '08:00'
+        : settings.dayStart || settings.shift24Start || '09:00';
+      const [s24H, s24M] = parseHM(startTimeStr);
+      const prevD = addDays(d, -1);
+      const sDT = new Date(prevD.getFullYear(), prevD.getMonth(), prevD.getDate(), s24H, s24M, 0, 0);
+      const eDT = addMinutes(sDT, 24 * 60);
+      morningCarryover = {
+        groupIdx: actualGroupIdx,
+        groupName: gName,
+        shiftType: 'AKSAM',
+        startDT: sDT,
+        endDT: eDT,
+        durationHours: 24,
+      };
+      if (!dayShift && !nightShift) {
+        finalStatusText = '🌅 Nöbet Çıkışı (24s Nöbetten)';
+      }
+    }
+
     // 4. Check for İcap Nöbeti (On-Call Shift: Yellow cell with S or A)
     const icapNote = applicableNotes.find((it) => {
       if (it.date !== isoDateStr || it.type === 'Nöbet Değişimi') return false;
@@ -668,9 +881,12 @@ export const querySingleDayForGroup = (
       return (
         it.type === 'İzin / Rapor' ||
         lower.includes('izin') ||
+        lower.includes('idari') ||
+        lower.includes('i̇dari') ||
         lower.includes('rapor') ||
         lower.includes('yıllık') ||
-        lower.includes('ücretsiz')
+        lower.includes('ücretsiz') ||
+        lower.includes('ucretsiz')
       );
     };
 
@@ -680,7 +896,7 @@ export const querySingleDayForGroup = (
       nightShift = null;
       finalStatusText = `🟪 İzinli (${
         leaveNote.swapMyPerson ? `${leaveNote.swapMyPerson} · ` : ''
-      }${leaveNote.desc || 'İzin / Rapor'})`;
+      }${leaveNote.desc || 'İzinli'})`;
     }
 
     const prevLeaveNote = applicableNotes.find((it) => isLeaveNote(it, prevDateISO));
@@ -1118,10 +1334,11 @@ export const getEffectiveGroupMembersForShift = (
 
     const lower = `${note.type} ${note.desc}`.toLocaleLowerCase('tr-TR');
     const isExtra = note.type === 'Ek Nöbet';
+    const isShift24 = note.type === '24 Saat Nöbet';
     const isIcap =
       note.type === 'İcap Nöbeti' || lower.includes('icap') || lower.includes('i̇cap');
 
-    if (!isExtra && !isIcap) continue;
+    if (!isExtra && !isIcap && !isShift24) continue;
 
     const noteShiftType: 'GUNDUZ' | 'AKSAM' =
       note.swapShiftType === 'AKSAM' ? 'AKSAM' : 'GUNDUZ';
@@ -1138,7 +1355,7 @@ export const getEffectiveGroupMembersForShift = (
     }
 
     const matchesShift =
-      shiftType === null || settings.is24HourSystem || noteShiftType === shiftType;
+      isShift24 || shiftType === null || settings.is24HourSystem || noteShiftType === shiftType;
 
     const matchesTargetGroup =
       isThisGroupOnRequestedShift ||
@@ -1149,7 +1366,7 @@ export const getEffectiveGroupMembersForShift = (
       if (!alreadyExists) {
         memberItems.push({
           name: person,
-          isExtraShift: isExtra,
+          isExtraShift: isExtra || isShift24,
           isIcap,
         });
       }
@@ -1573,6 +1790,49 @@ export const runBuiltInTests = (): string[] => {
       d24_2.dayShift === null &&
       (d24_5.dayShift !== null || d24_5.nightShift !== null),
     '24 saatlik blok sistemde (24/72) 1. gün nöbetten sonra 5. gün tekrar nöbet gelmeli.'
+  );
+
+  // Test 7: Güvenlik Nöbet Sistemi (SECURITY_NWH - Hafta içi sadece 18:00-09:00 gece, HS & Resmi Tatil 09:00-18:00 + 18:00-09:00)
+  const securitySettings: AppSettings = {
+    ...testSettings,
+    is24HourSystem: false,
+    dayStart: '09:00',
+    dayEnd: '18:00',
+    nightStart: '18:00',
+    nightEnd: '09:00',
+    numGroups: 4,
+    groupCycleMode: 'SECURITY_NWH',
+    groupNames: ['1. Grup', '2. Grup', '3. Grup', '4. Grup'],
+    groupMembers: ['Güvenlik A', 'Güvenlik B', 'Güvenlik C', 'Güvenlik D'],
+  };
+  const secRefs: RefRecord[] = [
+    { validFrom: '1970-01-01', myGroupIdx: 0, refDate: '2026-10-28', refType: 'AKSAM' }, // Çarşamba (Hafta İçi)
+  ];
+  let secWeekdayDayCount = 0;
+  let secWeekdayNightCount = 0;
+  let secHolidayDayCount = 0;
+  let secHolidayNightCount = 0;
+  let secWeekendDayCount = 0;
+  let secWeekendNightCount = 0;
+  for (let g = 0; g < 4; g++) {
+    const wed = querySingleDayForGroup('2026-10-28', g, securitySettings, secRefs, []);
+    if (wed.dayShift) secWeekdayDayCount++;
+    if (wed.nightShift) secWeekdayNightCount++;
+    const oct29 = querySingleDayForGroup('2026-10-29', g, securitySettings, secRefs, []); // 29 Ekim Resmi Tatil (Perşembe)
+    if (oct29.dayShift) secHolidayDayCount++;
+    if (oct29.nightShift) secHolidayNightCount++;
+    const sat = querySingleDayForGroup('2026-10-31', g, securitySettings, secRefs, []); // Cumartesi (Hafta Sonu)
+    if (sat.dayShift) secWeekendDayCount++;
+    if (sat.nightShift) secWeekendNightCount++;
+  }
+  assertCond(
+    secWeekdayDayCount === 0 &&
+      secWeekdayNightCount === 1 &&
+      secHolidayDayCount === 1 &&
+      secHolidayNightCount === 1 &&
+      secWeekendDayCount === 1 &&
+      secWeekendNightCount === 1,
+    'Güvenlik sisteminde hafta içi gündüz 0 / gece 1, resmi tatil ve hafta sonunda sabah 1 / akşam 1 nöbet olmalı.'
   );
 
   return logs;

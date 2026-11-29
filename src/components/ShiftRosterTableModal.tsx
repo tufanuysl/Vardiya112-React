@@ -1,4 +1,11 @@
-import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
+import React, {
+  useMemo,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+} from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth } from '../firebase';
 import {
@@ -21,6 +28,7 @@ import {
   countInclusiveDays,
   groupConsecutiveRecords,
 } from '../shiftEngine';
+import { getTurkishOfficialHolidayName } from '../utils/turkishHolidays';
 import {
   ArrowLeft,
   ArrowUp,
@@ -54,9 +62,25 @@ import {
   Copy,
   Palette,
   StickyNote,
+  FileText,
+  Megaphone,
+  Settings,
+  ChevronUp,
+  ChevronDown,
+  MoreVertical,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { useShare } from '../hooks/useShare';
-import { renderRosterToCanvas } from '../utils/rosterCanvasExport';
+import { getThemePreset } from '../themes';
+import { AdminLiveStatusPanel } from './AdminLiveStatusPanel';
+import {
+  renderRosterToCanvasAsync,
+  preloadOfficialExportLogos,
+  canvasToA4LandscapePdfBlob,
+  getDefaultOfficialFooterNotes,
+  OfficialFooterNoteItem,
+} from '../utils/rosterCanvasExport';
 import { VardiyaGoogleAuthCard } from './VardiyaGoogleAuthCard';
 import {
   addUnitRosterNoteRangeToCloud,
@@ -90,9 +114,18 @@ interface ShiftRosterTableModalProps {
   allUnits?: InstitutionUnitDoc[];
   activeUnit?: InstitutionUnitDoc | null;
   isAdminBureauMode?: boolean;
+  embeddedAsAdminHome?: boolean;
+  dutyQueryDate?: string;
+  dutyQueryTime?: string;
+  pendingLeaveRequestsCount?: number;
+  activeAnnouncementsCount?: number;
   onInspectPersonCalendar?: (personName: string, groupIdx: number) => void;
   onSelectUnit?: (unit: InstitutionUnitDoc | null) => void;
-  onOpenBureauModal?: () => void;
+  onOpenBureauModal?: (
+    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'announcements' | 'records' | 'admins'
+  ) => void;
+  onOpenAnnouncementModal?: () => void;
+  onOpenSettings?: () => void;
   onClose: () => void;
 }
 
@@ -140,8 +173,116 @@ interface TableVisualPrefs {
   customTitle: string;
 }
 
-const TABLE_PREFS_STORAGE_KEY = 'vardiya112_roster_table_prefs_v1';
+const TABLE_PREFS_UNIT_PREFIX = 'vardiya112_roster_table_prefs_v2_';
 const CELL_HIGHLIGHTS_STORAGE_KEY = 'vardiya112_roster_cell_highlights_v1';
+const OFFICIAL_DOC_META_STORAGE_KEY = 'vardiya112_official_doc_meta_v1';
+const OFFICIAL_DOC_META_UNIT_PREFIX = 'vardiya112_official_doc_meta_v2_';
+
+interface OfficialDocSignaturePrefs {
+  provinceName: string;
+  institutionTitle: string;
+  preparerHeading: string;
+  preparerDate: string;
+  preparerName: string;
+  preparerTitle: string;
+  approverHeading: string;
+  approverDate: string;
+  approverName: string;
+  approverTitle: string;
+  footerNotes: OfficialFooterNoteItem[] | null;
+}
+
+const DEFAULT_OFFICIAL_DOC_META: OfficialDocSignaturePrefs = {
+  provinceName: '',
+  institutionTitle: '112 ACİL ÇAĞRI MERKEZİ MÜDÜRLÜĞÜ',
+  preparerHeading: 'HAZIRLAYAN',
+  preparerDate: '',
+  preparerName: 'Ebru TURGUT',
+  preparerTitle: 'VHKİ',
+  approverHeading: 'ONAYLAYAN',
+  approverDate: '',
+  approverName: 'Tamer YİĞİT',
+  approverTitle: 'İl 112 Acil Çağrı ve\nKoordinasyon Müdürü',
+  footerNotes: null,
+};
+
+const FOOTER_BG_PRESETS: Array<{ value: string; label: string; swatch: string }> = [
+  { value: '', label: 'Düz Satır', swatch: 'transparent' },
+  { value: '#FF0000', label: 'Kırmızı', swatch: '#FF0000' },
+  { value: '#4472C4', label: 'Mavi', swatch: '#4472C4' },
+  { value: '#FFC000', label: 'Sarı', swatch: '#FFC000' },
+  { value: '#FED7AA', label: 'Turuncu', swatch: '#FED7AA' },
+  { value: '#BBF7D0', label: 'Yeşil', swatch: '#BBF7D0' },
+];
+
+const sanitizeOfficialDocMeta = (
+  raw: Partial<OfficialDocSignaturePrefs> | null | undefined
+): OfficialDocSignaturePrefs => {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_OFFICIAL_DOC_META };
+  let cleanFooterNotes: OfficialFooterNoteItem[] | null = null;
+  if (Array.isArray(raw.footerNotes)) {
+    cleanFooterNotes = raw.footerNotes
+      .slice(0, 14)
+      .map((item) => ({
+        bg:
+          item && typeof item.bg === 'string' && item.bg.trim()
+            ? item.bg.trim().slice(0, 20)
+            : null,
+        text: item && typeof item.text === 'string' ? item.text.slice(0, 320) : '',
+      }));
+  }
+  return {
+    provinceName: typeof raw.provinceName === 'string' ? raw.provinceName.slice(0, 80) : '',
+    institutionTitle:
+      typeof raw.institutionTitle === 'string'
+        ? raw.institutionTitle.slice(0, 140)
+        : DEFAULT_OFFICIAL_DOC_META.institutionTitle,
+    preparerHeading:
+      typeof raw.preparerHeading === 'string'
+        ? raw.preparerHeading.slice(0, 50)
+        : DEFAULT_OFFICIAL_DOC_META.preparerHeading,
+    preparerDate: typeof raw.preparerDate === 'string' ? raw.preparerDate.slice(0, 30) : '',
+    preparerName:
+      typeof raw.preparerName === 'string'
+        ? raw.preparerName.slice(0, 80)
+        : DEFAULT_OFFICIAL_DOC_META.preparerName,
+    preparerTitle:
+      typeof raw.preparerTitle === 'string'
+        ? raw.preparerTitle.slice(0, 140)
+        : DEFAULT_OFFICIAL_DOC_META.preparerTitle,
+    approverHeading:
+      typeof raw.approverHeading === 'string'
+        ? raw.approverHeading.slice(0, 50)
+        : DEFAULT_OFFICIAL_DOC_META.approverHeading,
+    approverDate: typeof raw.approverDate === 'string' ? raw.approverDate.slice(0, 30) : '',
+    approverName:
+      typeof raw.approverName === 'string'
+        ? raw.approverName.slice(0, 80)
+        : DEFAULT_OFFICIAL_DOC_META.approverName,
+    approverTitle:
+      typeof raw.approverTitle === 'string'
+        ? raw.approverTitle.slice(0, 140)
+        : DEFAULT_OFFICIAL_DOC_META.approverTitle,
+    footerNotes: cleanFooterNotes,
+  };
+};
+
+const loadOfficialDocMeta = (unitId?: string | null): OfficialDocSignaturePrefs => {
+  try {
+    const scopedKey = `${OFFICIAL_DOC_META_UNIT_PREFIX}${unitId || 'local'}`;
+    const scopedRaw = window.localStorage.getItem(scopedKey);
+    if (scopedRaw) {
+      return sanitizeOfficialDocMeta(JSON.parse(scopedRaw) as Partial<OfficialDocSignaturePrefs>);
+    }
+    const legacyRaw = window.localStorage.getItem(OFFICIAL_DOC_META_STORAGE_KEY);
+    if (legacyRaw) {
+      return sanitizeOfficialDocMeta(JSON.parse(legacyRaw) as Partial<OfficialDocSignaturePrefs>);
+    }
+    return { ...DEFAULT_OFFICIAL_DOC_META };
+  } catch {
+    return { ...DEFAULT_OFFICIAL_DOC_META };
+  }
+};
 
 const DEFAULT_TABLE_PREFS: TableVisualPrefs = {
   tableTheme: 'classic',
@@ -167,14 +308,15 @@ const CELL_HIGHLIGHT_SWATCHES: Array<{ id: string; label: string; hex: string }>
   { id: 'orange', label: 'Turuncu', hex: '#ffedd5' },
 ];
 
-const loadTableVisualPrefs = (): TableVisualPrefs => {
+const loadTableVisualPrefs = (unitId?: string | null): TableVisualPrefs => {
   try {
-    const raw = window.localStorage.getItem(TABLE_PREFS_STORAGE_KEY);
-    if (!raw) return DEFAULT_TABLE_PREFS;
+    const scopedKey = `${TABLE_PREFS_UNIT_PREFIX}${unitId || 'local'}`;
+    const raw = window.localStorage.getItem(scopedKey);
+    if (!raw) return { ...DEFAULT_TABLE_PREFS };
     const parsed = JSON.parse(raw) as Partial<TableVisualPrefs>;
     return { ...DEFAULT_TABLE_PREFS, ...parsed };
   } catch {
-    return DEFAULT_TABLE_PREFS;
+    return { ...DEFAULT_TABLE_PREFS };
   }
 };
 
@@ -197,15 +339,18 @@ interface RosterRow {
   groupMemberCount: number;
   groupTag: string;
   personName: string;
-  displayLabel: string;
+  displayLabel: string; // Official export label: "(Grup-1) BALI ÇELİKTEN"
+  tableNameLabel: string; // Clean in-app table label without repeated group prefix: "BALI ÇELİKTEN"
   roleColor: 'leader' | 'deputy' | 'member';
+  isFirstInGroup: boolean;
+  groupRowSpan: number;
   isLastInGroup: boolean;
   isCurrentUser: boolean;
 }
 
 interface CellState {
   code: string; // 'S' | 'A' | '24' | 'İZİNLİ' | ''
-  variant: 'normal' | 'swap-in' | 'swap-out' | 'leave' | 'note' | 'cleared' | 'extra';
+  variant: 'normal' | 'swap-in' | 'swap-out' | 'leave' | 'note' | 'cleared' | 'extra' | 'shift24';
   detailLabel: string;
 }
 
@@ -277,16 +422,34 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   allUnits = [],
   activeUnit = null,
   isAdminBureauMode = false,
+  embeddedAsAdminHome = false,
+  dutyQueryDate,
+  dutyQueryTime,
+  pendingLeaveRequestsCount = 0,
+  activeAnnouncementsCount = 0,
   onInspectPersonCalendar,
   onSelectUnit,
   onOpenBureauModal,
+  onOpenAnnouncementModal,
+  onOpenSettings,
   onClose,
 }) => {
+  const themePreset = getThemePreset(settings.theme);
+  const isLight = themePreset.isLight;
+  const isSandTheme = settings.theme === 'sand';
+
   // Open in full-roster 'overview' mode by default so the entire list & month is visible at once
   const [zoom, setZoom] = useState<ZoomLevel>('overview');
   const [rosterMode, setRosterMode] = useState<RosterMode>('personnel');
+  const [showAdminLivePanel, setShowAdminLivePanel] = useState<boolean>(true);
   const [shareDone, setShareDone] = useState(false);
   const [downloadDone, setDownloadDone] = useState(false);
+  const [pdfDownloadDone, setPdfDownloadDone] = useState(false);
+  const [officialDocMeta, setOfficialDocMeta] = useState<OfficialDocSignaturePrefs>(() =>
+    loadOfficialDocMeta(activeUnit?.id)
+  );
+  const [showOfficialMetaEditor, setShowOfficialMetaEditor] = useState(false);
+  const [officialEditorTab, setOfficialEditorTab] = useState<'header' | 'footer'>('footer');
   const [previewPng, setPreviewPng] = useState<{
     dataUrl: string;
     fileName: string;
@@ -297,9 +460,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     dayIndex: number;
   } | null>(null);
 
-  // Table Visual Customization & Per-Cell Color Highlights (persisted locally)
-  const [tablePrefs, setTablePrefs] = useState<TableVisualPrefs>(() => loadTableVisualPrefs());
+  // Table Visual Customization & Per-Cell Color Highlights (persisted locally per institution)
+  const [tablePrefs, setTablePrefs] = useState<TableVisualPrefs>(() =>
+    loadTableVisualPrefs(activeUnit?.id)
+  );
   const [showCustomizePanel, setShowCustomizePanel] = useState<boolean>(false);
+  const [showToolsSheet, setShowToolsSheet] = useState<boolean>(false);
   const [cellHighlights, setCellHighlights] = useState<Record<string, string>>(() =>
     loadCellHighlights()
   );
@@ -319,6 +485,29 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const dragAnchorRef = useRef<{ rowIdx: number; dayIdx: number } | null>(null);
   const isDragSelectingRef = useRef<boolean>(false);
   const suppressNextClickRef = useRef<boolean>(false);
+
+  // Full-table auto-fit viewport & natural sheet size measurements + Two-finger pinch-to-zoom
+  const tableViewportRef = useRef<HTMLDivElement | null>(null);
+  const sheetContentRef = useRef<HTMLDivElement | null>(null);
+  const [viewportBox, setViewportBox] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [sheetNaturalBox, setSheetNaturalBox] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [pinchMultiplier, setPinchMultiplier] = useState<number>(1);
+  const pinchMultiplierRef = useRef<number>(1);
+  const isPinchingRef = useRef<boolean>(false);
+  const pinchReleaseTimerRef = useRef<number | null>(null);
+  const pinchSessionRef = useRef<{
+    startDist: number;
+    startMult: number;
+    contentX: number;
+    contentY: number;
+  } | null>(null);
+  const pendingScrollAdjustRef = useRef<{ scrollLeft: number; scrollTop: number } | null>(null);
 
   // Auth & Role Tracking (Ana Yönetici vs Kurum Admini vs Bireysel Kullanıcı)
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
@@ -364,7 +553,27 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [entryError, setEntryError] = useState<string>('');
   const [entrySaving, setEntrySaving] = useState<boolean>(false);
 
-  const { shareCanvas } = useShare();
+  const { shareCanvas, sharePdfBlob } = useShare();
+
+  useEffect(() => {
+    void preloadOfficialExportLogos();
+  }, []);
+
+  const officialDocMetaRef = useRef<OfficialDocSignaturePrefs>(officialDocMeta);
+
+  useEffect(() => {
+    setOfficialDocMeta(loadOfficialDocMeta(activeUnit?.id));
+  }, [activeUnit?.id]);
+
+  useEffect(() => {
+    officialDocMetaRef.current = officialDocMeta;
+    try {
+      const scopedKey = `${OFFICIAL_DOC_META_UNIT_PREFIX}${activeUnit?.id || 'local'}`;
+      window.localStorage.setItem(scopedKey, JSON.stringify(officialDocMeta));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [officialDocMeta, activeUnit?.id]);
 
   const todayISO = toISODate(new Date());
   const isConfigured = refHistory && refHistory.length > 0;
@@ -375,13 +584,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const cellHighlightsRef = useRef<Record<string, string>>(cellHighlights);
 
   useEffect(() => {
+    setTablePrefs(loadTableVisualPrefs(activeUnit?.id));
+  }, [activeUnit?.id]);
+
+  useEffect(() => {
     tablePrefsRef.current = tablePrefs;
     try {
-      window.localStorage.setItem(TABLE_PREFS_STORAGE_KEY, JSON.stringify(tablePrefs));
+      const scopedKey = `${TABLE_PREFS_UNIT_PREFIX}${activeUnit?.id || 'local'}`;
+      window.localStorage.setItem(scopedKey, JSON.stringify(tablePrefs));
     } catch {
       // ignore storage quota errors
     }
-  }, [tablePrefs]);
+  }, [tablePrefs, activeUnit?.id]);
 
   useEffect(() => {
     cellHighlightsRef.current = cellHighlights;
@@ -432,7 +646,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (!activeUnit?.id) return;
     const scopePrefix = `${activeUnit.id}::`;
     const unsub = subscribeToUnitTableMeta(activeUnit.id, (meta) => {
-      if (!meta) return;
+      if (!meta) {
+        setTablePrefs(loadTableVisualPrefs(activeUnit.id));
+        return;
+      }
       applyingCloudTableMetaRef.current = true;
       setTablePrefs({
         tableTheme: meta.tableTheme || 'classic',
@@ -467,6 +684,14 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         }
         return next;
       });
+      if (typeof meta.pdfDocMetaJson === 'string' && meta.pdfDocMetaJson.trim()) {
+        try {
+          const parsedPdf = JSON.parse(meta.pdfDocMetaJson) as Partial<OfficialDocSignaturePrefs>;
+          setOfficialDocMeta(sanitizeOfficialDocMeta(parsedPdf));
+        } catch {
+          // ignore malformed pdfDocMetaJson
+        }
+      }
       window.setTimeout(() => {
         applyingCloudTableMetaRef.current = false;
       }, 0);
@@ -475,7 +700,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   }, [activeUnit?.id]);
 
   const scheduleTableMetaCloudSync = useCallback(
-    (nextPrefs: TableVisualPrefs, nextAllHighlights: Record<string, string>) => {
+    (
+      nextPrefs: TableVisualPrefs,
+      nextAllHighlights: Record<string, string>,
+      nextPdfMeta?: OfficialDocSignaturePrefs
+    ) => {
       if (applyingCloudTableMetaRef.current) return;
       if (!activeUnit?.id || !isAuthorizedAdmin) return;
 
@@ -485,6 +714,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
       const targetUnitId = activeUnit.id;
       const scopePrefix = `${targetUnitId}::`;
+      const effectivePdfMeta = nextPdfMeta || officialDocMetaRef.current;
       tableMetaSyncTimerRef.current = window.setTimeout(() => {
         const unitRelativeHighlights: Record<string, string> = {};
         for (const [k, v] of Object.entries(nextAllHighlights)) {
@@ -494,6 +724,15 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               unitRelativeHighlights[relKey] = v;
             }
           }
+        }
+        let serializedPdfMeta: string | undefined;
+        try {
+          const rawJson = JSON.stringify(sanitizeOfficialDocMeta(effectivePdfMeta));
+          if (rawJson.length <= 4000) {
+            serializedPdfMeta = rawJson;
+          }
+        } catch {
+          serializedPdfMeta = undefined;
         }
         void saveUnitTableMetaToCloud({
           unitId: targetUnitId,
@@ -509,6 +748,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           showLegend: nextPrefs.showLegend,
           customTitle: nextPrefs.customTitle,
           cellHighlights: unitRelativeHighlights,
+          pdfDocMetaJson: serializedPdfMeta,
         }).catch(() => {
           // Error already handled inside saveUnitTableMetaToCloud
         });
@@ -550,20 +790,33 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       if (e.key === 'Escape') {
         if (showTableEntryModal) {
           setShowTableEntryModal(false);
+        } else if (showToolsSheet) {
+          setShowToolsSheet(false);
         } else if (showCustomizePanel) {
           setShowCustomizePanel(false);
         } else if (selectedCellKeys.size > 0 || multiSelectMode) {
           setSelectedCellKeys(new Set());
           setMultiSelectMode(false);
           setShowBulkNoteInput(false);
-        } else {
+        } else if (selectedCell) {
+          setSelectedCell(null);
+        } else if (!embeddedAsAdminHome) {
           onClose();
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, showTableEntryModal, showCustomizePanel, selectedCellKeys.size, multiSelectMode]);
+  }, [
+    onClose,
+    embeddedAsAdminHome,
+    showTableEntryModal,
+    showToolsSheet,
+    showCustomizePanel,
+    selectedCellKeys.size,
+    multiSelectMode,
+    selectedCell,
+  ]);
 
   const handlePrevMonth = () => {
     setSelectedCell(null);
@@ -585,7 +838,27 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     }
   };
 
+  const resetPinchMultiplier = useCallback(() => {
+    pinchMultiplierRef.current = 1;
+    pendingScrollAdjustRef.current = null;
+    setPinchMultiplier(1);
+  }, []);
+
   const cycleZoom = (dir: 1 | -1) => {
+    if (dir < 0 && pinchMultiplierRef.current > 1.05) {
+      const next = Math.max(1, Number((pinchMultiplierRef.current - 0.35).toFixed(2)));
+      const snapped = next < 1.06 ? 1 : next;
+      pinchMultiplierRef.current = snapped;
+      setPinchMultiplier(snapped);
+      return;
+    }
+    if (dir > 0 && zoom === 'large') {
+      const next = Math.min(2.6, Number((pinchMultiplierRef.current + 0.3).toFixed(2)));
+      pinchMultiplierRef.current = next;
+      setPinchMultiplier(next);
+      return;
+    }
+    resetPinchMultiplier();
     const order: ZoomLevel[] = ['overview', 'compact', 'normal', 'large'];
     const idx = order.indexOf(zoom);
     const nextIdx = Math.min(order.length - 1, Math.max(0, idx + dir));
@@ -682,7 +955,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           groupTag,
           personName: '',
           displayLabel: `(${groupTag}) ${fallbackLabel.toLocaleUpperCase('tr-TR')}`,
+          tableNameLabel: fallbackLabel.toLocaleUpperCase('tr-TR'),
           roleColor: g === myGroupIdx ? 'deputy' : 'leader',
+          isFirstInGroup: true,
+          groupRowSpan: 1,
           isLastInGroup: true,
           isCurrentUser: g === myGroupIdx,
         });
@@ -701,7 +977,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             groupTag,
             personName: person,
             displayLabel: `(${groupTag}) ${person.toLocaleUpperCase('tr-TR')}`,
+            tableNameLabel: person.toLocaleUpperCase('tr-TR'),
             roleColor: memberIdx === 0 ? 'leader' : memberIdx === 1 ? 'deputy' : 'member',
+            isFirstInGroup: memberIdx === 0,
+            groupRowSpan: memberIdx === 0 ? rawMembers.length : 0,
             isLastInGroup: memberIdx === rawMembers.length - 1,
             isCurrentUser: isMe,
           });
@@ -955,6 +1234,16 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 break;
               }
 
+              // 0c. 24 Saat Nöbet -> Explicit 24-hour coverage (e.g., 2 security staff rotating 24h)
+              if (note.type === '24 Saat Nöbet') {
+                resolved = {
+                  code: '24',
+                  variant: 'shift24',
+                  detailLabel: `⏱️ 24 Saat Nöbet (Tam Gün)${note.desc ? ` · ${note.desc}` : ''}`,
+                };
+                break;
+              }
+
               // 1. İcap Nöbeti -> Yellow background ('note') with 'S' or 'A' (or '24')
               if (
                 note.type === 'İcap Nöbeti' ||
@@ -987,15 +1276,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 note.type === 'İzin / Rapor' ||
                 lowerDesc.includes('izin') ||
                 lowerDesc.includes('idari') ||
+                lowerDesc.includes('i̇dari') ||
                 lowerDesc.includes('rapor') ||
                 lowerDesc.includes('yıllık') ||
                 lowerDesc.includes('ücretsiz') ||
                 lowerDesc.includes('ucretsiz')
               ) {
-                const isIdari = lowerDesc.includes('idari');
+                const descOnlyLower = (note.desc || '').toLocaleLowerCase('tr-TR');
+                const isIdari =
+                  descOnlyLower.includes('idari') || descOnlyLower.includes('i̇dari');
                 const isUcretsiz =
-                  lowerDesc.includes('ücretsiz') || lowerDesc.includes('ucretsiz');
-                const isRapor = lowerDesc.includes('rapor');
+                  descOnlyLower.includes('ücretsiz') || descOnlyLower.includes('ucretsiz');
+                const isRapor = descOnlyLower.includes('rapor');
                 const leaveCode = isIdari
                   ? 'İDARİ'
                   : isUcretsiz
@@ -1009,7 +1301,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   ? 'Ücretsiz İzin'
                   : isRapor
                   ? 'Raporlu'
-                  : note.type;
+                  : 'İzinli';
                 resolved = {
                   code: leaveCode,
                   variant: 'leave',
@@ -1053,7 +1345,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     refHistory,
   ]);
 
-  // Zoom + Density + Font Scale sizing tokens
+  const showGroupColumn = rosterMode === 'personnel';
+
+  // Zoom + Density + Font Scale sizing tokens (compact single GRUP column + clean name column)
   const sizeConfig = useMemo(() => {
     const dense = tablePrefs.rowDensity === 'compact';
     const comfy = tablePrefs.rowDensity === 'comfortable';
@@ -1061,76 +1355,322 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const fontLg = tablePrefs.fontScale === 'lg';
 
     if (zoom === 'overview') {
+      const grupPx = showGroupColumn ? 22 : 0;
+      const siraPx = 24;
+      const namePx = 114;
       return {
-        siraW: 'w-[18px] min-w-[18px]',
-        nameLeft: 'left-[18px]',
-        nameW: 'w-[92px] sm:w-[132px] min-w-[92px] sm:min-w-[132px] max-w-[132px]',
-        dayW: 'w-[13.5px] sm:w-[19px] min-w-[13.5px] sm:min-w-[19px]',
-        numRowH: 'h-[15px]',
-        wdTop: 'top-[15px]',
-        headerH: 'h-[38px]',
-        rowH: dense ? 'h-[14px] sm:h-[16px]' : comfy ? 'h-[20px] sm:h-[24px]' : 'h-[16px] sm:h-[18px]',
-        nameText: fontSm
-          ? 'text-[6.5px] sm:text-[7.5px]'
-          : fontLg
-          ? 'text-[8.5px] sm:text-[10px]'
-          : 'text-[7.5px] sm:text-[8.5px]',
-        cellText: fontSm
-          ? 'text-[6.5px] sm:text-[7.5px]'
-          : fontLg
-          ? 'text-[8.5px] sm:text-[10px]'
-          : 'text-[7.5px] sm:text-[8.5px]',
-        dayNumText: 'text-[7.5px] sm:text-[8.5px]',
-        weekdayText: 'text-[6px] sm:text-[7px]',
+        grupPx,
+        siraPx,
+        namePx,
+        dayMinPx: 20,
+        grupW: 'w-[22px]',
+        siraW: 'w-[24px]',
+        siraLeft: showGroupColumn ? 'left-[22px]' : 'left-0',
+        nameLeft: showGroupColumn ? 'left-[46px]' : 'left-[24px]',
+        nameW: 'w-[114px]',
+        numRowH: 'h-[20px]',
+        wdTop: 'top-[20px]',
+        headerH: 'h-[52px]',
+        rowH: dense ? 'h-[19px]' : comfy ? 'h-[26px]' : 'h-[22px]',
+        nameText: fontSm ? 'text-[8.5px]' : fontLg ? 'text-[10.5px]' : 'text-[9.5px]',
+        cellText: fontSm ? 'text-[8.5px]' : fontLg ? 'text-[10.5px]' : 'text-[9.5px]',
+        dayNumText: 'text-[9.5px]',
+        weekdayText: 'text-[7.5px]',
+        groupText: 'text-[8px]',
       };
     }
     if (zoom === 'compact') {
+      const grupPx = showGroupColumn ? 24 : 0;
+      const siraPx = 26;
+      const namePx = 124;
       return {
-        siraW: 'w-[24px] min-w-[24px]',
-        nameLeft: 'left-[24px]',
-        nameW: 'w-[132px] min-w-[132px] max-w-[148px]',
-        dayW: 'w-[21px] min-w-[21px]',
-        numRowH: 'h-[19px]',
-        wdTop: 'top-[19px]',
-        headerH: 'h-[54px]',
-        rowH: dense ? 'h-[18px]' : comfy ? 'h-[27px]' : 'h-[21px]',
-        nameText: fontSm ? 'text-[8px]' : fontLg ? 'text-[10.5px]' : 'text-[9px]',
-        cellText: fontSm ? 'text-[8.5px]' : fontLg ? 'text-[11px]' : 'text-[9.5px]',
-        dayNumText: 'text-[9px]',
-        weekdayText: 'text-[7.5px]',
+        grupPx,
+        siraPx,
+        namePx,
+        dayMinPx: 24,
+        grupW: 'w-[24px]',
+        siraW: 'w-[26px]',
+        siraLeft: showGroupColumn ? 'left-[24px]' : 'left-0',
+        nameLeft: showGroupColumn ? 'left-[50px]' : 'left-[26px]',
+        nameW: 'w-[124px]',
+        numRowH: 'h-[22px]',
+        wdTop: 'top-[22px]',
+        headerH: 'h-[58px]',
+        rowH: dense ? 'h-[22px]' : comfy ? 'h-[31px]' : 'h-[26px]',
+        nameText: fontSm ? 'text-[9px]' : fontLg ? 'text-[11px]' : 'text-[10px]',
+        cellText: fontSm ? 'text-[9.5px]' : fontLg ? 'text-[11.5px]' : 'text-[10.5px]',
+        dayNumText: 'text-[10px]',
+        weekdayText: 'text-[8px]',
+        groupText: 'text-[8.5px]',
       };
     }
     if (zoom === 'large') {
+      const grupPx = showGroupColumn ? 30 : 0;
+      const siraPx = 34;
+      const namePx = 176;
       return {
-        siraW: 'w-[36px] min-w-[36px]',
-        nameLeft: 'left-[36px]',
-        nameW: 'w-[205px] min-w-[205px] max-w-[235px]',
-        dayW: 'w-[34px] min-w-[34px]',
-        numRowH: 'h-[25px]',
-        wdTop: 'top-[25px]',
-        headerH: 'h-[78px]',
-        rowH: dense ? 'h-[25px]' : comfy ? 'h-[38px]' : 'h-[30px]',
-        nameText: fontSm ? 'text-[10.5px]' : fontLg ? 'text-[13px]' : 'text-[11.5px]',
-        cellText: fontSm ? 'text-[11px]' : fontLg ? 'text-[14px]' : 'text-[12.5px]',
-        dayNumText: 'text-[11.5px]',
+        grupPx,
+        siraPx,
+        namePx,
+        dayMinPx: 36,
+        grupW: 'w-[30px]',
+        siraW: 'w-[34px]',
+        siraLeft: showGroupColumn ? 'left-[30px]' : 'left-0',
+        nameLeft: showGroupColumn ? 'left-[64px]' : 'left-[34px]',
+        nameW: 'w-[176px]',
+        numRowH: 'h-[28px]',
+        wdTop: 'top-[28px]',
+        headerH: 'h-[80px]',
+        rowH: dense ? 'h-[30px]' : comfy ? 'h-[44px]' : 'h-[36px]',
+        nameText: fontSm ? 'text-[11px]' : fontLg ? 'text-[13.5px]' : 'text-[12px]',
+        cellText: fontSm ? 'text-[11.5px]' : fontLg ? 'text-[14.5px]' : 'text-[13px]',
+        dayNumText: 'text-[12px]',
         weekdayText: 'text-[9.5px]',
+        groupText: 'text-[10px]',
       };
     }
+    const grupPx = showGroupColumn ? 26 : 0;
+    const siraPx = 30;
+    const namePx = 148;
     return {
-      siraW: 'w-[30px] min-w-[30px]',
-      nameLeft: 'left-[30px]',
-      nameW: 'w-[165px] min-w-[165px] max-w-[195px]',
-      dayW: 'w-[27px] min-w-[27px]',
-      numRowH: 'h-[22px]',
-      wdTop: 'top-[22px]',
-      headerH: 'h-[68px]',
-      rowH: dense ? 'h-[21px]' : comfy ? 'h-[32px]' : 'h-[25px]',
-      nameText: fontSm ? 'text-[9px]' : fontLg ? 'text-[11.5px]' : 'text-[10px]',
-      cellText: fontSm ? 'text-[9.5px]' : fontLg ? 'text-[12.5px]' : 'text-[11px]',
-      dayNumText: 'text-[10px]',
+      grupPx,
+      siraPx,
+      namePx,
+      dayMinPx: 30,
+      grupW: 'w-[26px]',
+      siraW: 'w-[30px]',
+      siraLeft: showGroupColumn ? 'left-[26px]' : 'left-0',
+      nameLeft: showGroupColumn ? 'left-[56px]' : 'left-[30px]',
+      nameW: 'w-[148px]',
+      numRowH: 'h-[24px]',
+      wdTop: 'top-[24px]',
+      headerH: 'h-[70px]',
+      rowH: dense ? 'h-[25px]' : comfy ? 'h-[38px]' : 'h-[31px]',
+      nameText: fontSm ? 'text-[10px]' : fontLg ? 'text-[12px]' : 'text-[11px]',
+      cellText: fontSm ? 'text-[10.5px]' : fontLg ? 'text-[13px]' : 'text-[11.5px]',
+      dayNumText: 'text-[11px]',
       weekdayText: 'text-[8.5px]',
+      groupText: 'text-[9px]',
     };
-  }, [zoom, tablePrefs.rowDensity, tablePrefs.fontScale]);
+  }, [zoom, showGroupColumn, tablePrefs.rowDensity, tablePrefs.fontScale]);
+
+  const minTableWidthPx = useMemo(() => {
+    const effectiveNamePx = isTableEditMode ? Math.max(sizeConfig.namePx, 196) : sizeConfig.namePx;
+    const totalsPx = tablePrefs.showTotalsColumn ? 50 : 0;
+    return sizeConfig.grupPx + sizeConfig.siraPx + effectiveNamePx + days.length * sizeConfig.dayMinPx + totalsPx;
+  }, [sizeConfig, isTableEditMode, tablePrefs.showTotalsColumn, days.length]);
+
+  // Measure viewport and untransformed table sheet dimensions so 'overview' fills 100% width with ZERO right gap & fits full height
+  useLayoutEffect(() => {
+    const vp = tableViewportRef.current;
+    const sheet = sheetContentRef.current;
+    if (!vp) return;
+
+    const measure = () => {
+      const vpW = vp.clientWidth;
+      const vpH = vp.clientHeight;
+      if (vpW > 0 && vpH > 0) {
+        setViewportBox((prev) =>
+          prev.width === vpW && prev.height === vpH ? prev : { width: vpW, height: vpH }
+        );
+      }
+      if (sheet) {
+        const natW = sheet.offsetWidth;
+        const natH = sheet.offsetHeight;
+        if (natW > 0 && natH > 0) {
+          setSheetNaturalBox((prev) =>
+            prev.width === natW && prev.height === natH ? prev : { width: natW, height: natH }
+          );
+        }
+      }
+    };
+
+    measure();
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(vp);
+    if (sheet) ro.observe(sheet);
+    return () => ro.disconnect();
+  }, [
+    zoom,
+    rows.length,
+    days.length,
+    rosterMode,
+    tablePrefs.rowDensity,
+    tablePrefs.fontScale,
+    tablePrefs.showTotalsColumn,
+    tablePrefs.showLegend,
+    isTableEditMode,
+    showCustomizePanel,
+    multiSelectMode,
+    showAdminLivePanel,
+    Boolean(selectedCell),
+    embeddedAsAdminHome,
+  ]);
+
+  const overviewMetrics = useMemo(() => {
+    if (zoom !== 'overview' || viewportBox.width <= 0 || viewportBox.height <= 0) {
+      return { scale: 1, sheetWidthPx: null as number | null };
+    }
+    const availW = Math.max(120, viewportBox.width - 8);
+    const availH = Math.max(120, viewportBox.height - 8);
+    const sheetChromeX = 14;
+    const minNaturalW = minTableWidthPx + sheetChromeX;
+    const natH = sheetNaturalBox.height > 0 ? sheetNaturalBox.height : 0;
+
+    const scaleX = availW / minNaturalW;
+    const scaleY = natH > 0 ? availH / natH : 1;
+    const scale = Math.max(0.24, Math.min(1, Number(Math.min(scaleX, scaleY).toFixed(4))));
+
+    // Expand unscaled sheet width so (sheetWidthPx * scale) === availW -> ZERO right-side gap on every screen!
+    const sheetWidthPx = Math.max(minNaturalW, Math.floor(availW / scale));
+    return { scale, sheetWidthPx };
+  }, [zoom, viewportBox.width, viewportBox.height, sheetNaturalBox.height, minTableWidthPx]);
+
+  const overviewScale = overviewMetrics.scale;
+
+  // Sync pinchMultiplierRef & commit focal-point scroll offset immediately after scaled layout paints
+  useLayoutEffect(() => {
+    pinchMultiplierRef.current = pinchMultiplier;
+    const pending = pendingScrollAdjustRef.current;
+    const vp = tableViewportRef.current;
+    if (pending && vp) {
+      vp.scrollLeft = pending.scrollLeft;
+      vp.scrollTop = pending.scrollTop;
+      pendingScrollAdjustRef.current = null;
+    }
+  }, [pinchMultiplier]);
+
+  // Native two-finger pinch-to-zoom & Ctrl/trackpad wheel zoom on the roster table viewport
+  useEffect(() => {
+    const vp = tableViewportRef.current;
+    if (!vp) return;
+
+    const getBounds = () =>
+      zoom === 'overview' ? { min: 1.0, max: 3.6 } : { min: 0.55, max: 3.0 };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length < 2) return;
+
+      // Immediately cancel any single-finger press-and-hold bulk selection so pinch never conflicts
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      pointerStartRef.current = null;
+      if (isDragSelectingRef.current) {
+        isDragSelectingRef.current = false;
+        setIsDragSelecting(false);
+        dragAnchorRef.current = null;
+      }
+      if (pinchReleaseTimerRef.current !== null) {
+        window.clearTimeout(pinchReleaseTimerRef.current);
+        pinchReleaseTimerRef.current = null;
+      }
+
+      isPinchingRef.current = true;
+      suppressNextClickRef.current = true;
+
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const startDist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+      const startMult = pinchMultiplierRef.current;
+      const rect = vp.getBoundingClientRect();
+      const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+      const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+
+      pinchSessionRef.current = {
+        startDist,
+        startMult,
+        contentX: (vp.scrollLeft + midX) / startMult,
+        contentY: (vp.scrollTop + midY) / startMult,
+      };
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || !pinchSessionRef.current) return;
+      e.preventDefault();
+
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const curDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      const session = pinchSessionRef.current;
+      const { min, max } = getBounds();
+
+      const rawMult = session.startMult * (curDist / session.startDist);
+      const nextMult = Math.max(min, Math.min(max, Number(rawMult.toFixed(3))));
+
+      const rect = vp.getBoundingClientRect();
+      const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+      const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+
+      pendingScrollAdjustRef.current = {
+        scrollLeft: Math.max(0, session.contentX * nextMult - midX),
+        scrollTop: Math.max(0, session.contentY * nextMult - midY),
+      };
+      pinchMultiplierRef.current = nextMult;
+      setPinchMultiplier(nextMult);
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchSessionRef.current = null;
+        if (isPinchingRef.current) {
+          if (Math.abs(pinchMultiplierRef.current - 1) < 0.04) {
+            pinchMultiplierRef.current = 1;
+            setPinchMultiplier(1);
+          }
+          pinchReleaseTimerRef.current = window.setTimeout(() => {
+            isPinchingRef.current = false;
+            suppressNextClickRef.current = false;
+            pinchReleaseTimerRef.current = null;
+          }, 140);
+        }
+      }
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+
+      const { min, max } = getBounds();
+      const prevMult = pinchMultiplierRef.current;
+      const factor = Math.exp(-e.deltaY * 0.006);
+      const rawNext = prevMult * factor;
+      const clamped = Math.max(min, Math.min(max, Number(rawNext.toFixed(3))));
+      const nextMult = Math.abs(clamped - 1) < 0.025 ? 1 : clamped;
+
+      const rect = vp.getBoundingClientRect();
+      const focalX = e.clientX - rect.left;
+      const focalY = e.clientY - rect.top;
+      const contentX = (vp.scrollLeft + focalX) / prevMult;
+      const contentY = (vp.scrollTop + focalY) / prevMult;
+
+      pendingScrollAdjustRef.current = {
+        scrollLeft: Math.max(0, contentX * nextMult - focalX),
+        scrollTop: Math.max(0, contentY * nextMult - focalY),
+      };
+      pinchMultiplierRef.current = nextMult;
+      setPinchMultiplier(nextMult);
+    };
+
+    vp.addEventListener('touchstart', handleTouchStart, { passive: true });
+    vp.addEventListener('touchmove', handleTouchMove, { passive: false });
+    vp.addEventListener('touchend', handleTouchEnd, { passive: true });
+    vp.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    vp.addEventListener('wheel', handleWheel, { passive: false });
+
+    return () => {
+      if (pinchReleaseTimerRef.current !== null) {
+        window.clearTimeout(pinchReleaseTimerRef.current);
+        pinchReleaseTimerRef.current = null;
+      }
+      vp.removeEventListener('touchstart', handleTouchStart);
+      vp.removeEventListener('touchmove', handleTouchMove);
+      vp.removeEventListener('touchend', handleTouchEnd);
+      vp.removeEventListener('touchcancel', handleTouchEnd);
+      vp.removeEventListener('wheel', handleWheel);
+    };
+  }, [zoom]);
 
   // Monthly shift count & total hours per row (for optional Totals column & PNG export)
   const rowTotalsMap = useMemo(() => {
@@ -1244,6 +1784,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     rIdx: number,
     dIdx: number
   ) => {
+    if (isPinchingRef.current) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     clearHoldTimer();
     const rowObj = rows[rIdx];
@@ -1464,12 +2005,14 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         const effectiveEnd =
           entryType === 'İzin / Rapor' ||
           entryType === 'İcap Nöbeti' ||
-          entryType === 'Nöbet Boşa Çıkarma'
+          entryType === 'Nöbet Boşa Çıkarma' ||
+          entryType === '24 Saat Nöbet'
             ? entryEndDate.trim() || undefined
             : undefined;
 
         if (
           entryType === 'Ek Nöbet' ||
+          entryType === '24 Saat Nöbet' ||
           entryType === 'Nöbet Boşa Çıkarma' ||
           entryType === 'İzin / Rapor' ||
           entryType === 'İcap Nöbeti' ||
@@ -1487,6 +2030,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   targetDates.has(cn.swapTargetDate!.trim()))) &&
               isSamePersonTR(cn.personName, targetPerson) &&
               (cn.type === 'Ek Nöbet' ||
+                cn.type === '24 Saat Nöbet' ||
                 cn.type === 'Nöbet Boşa Çıkarma' ||
                 cn.type === 'İzin / Rapor' ||
                 cn.type === 'İcap Nöbeti' ||
@@ -1559,7 +2103,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           endDate:
             entryType === 'İzin / Rapor' ||
             entryType === 'İcap Nöbeti' ||
-            entryType === 'Nöbet Boşa Çıkarma'
+            entryType === 'Nöbet Boşa Çıkarma' ||
+            entryType === '24 Saat Nöbet'
               ? entryEndDate.trim() || entryStartDate
               : entryStartDate,
           type: entryType === 'Görevlendirme' ? 'Not' : entryType,
@@ -1595,7 +2140,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const datesToAdd =
       entryType === 'İzin / Rapor' ||
       entryType === 'İcap Nöbeti' ||
-      entryType === 'Nöbet Boşa Çıkarma'
+      entryType === 'Nöbet Boşa Çıkarma' ||
+      entryType === '24 Saat Nöbet'
         ? enumerateDateRangeISO(entryStartDate, entryEndDate)
         : [entryStartDate];
 
@@ -1622,6 +2168,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           ? 'Nöbet Boşa Çıkarıldı'
           : entryType === 'Ek Nöbet'
           ? `Ek Nöbet (${entryShiftType === 'AKSAM' ? 'Akşam - A' : 'Sabah - S'})`
+          : entryType === '24 Saat Nöbet'
+          ? '24 Saat Nöbet (Tam Gün)'
           : entryType === 'Nöbet Değişimi'
           ? `Nöbet Değişimi (${entryShiftType === 'AKSAM' ? 'Akşam - A' : 'Sabah - S'})`
           : entryType),
@@ -1640,6 +2188,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const filteredLocalNotes = localNotes.filter((ln) => {
       if (
         entryType !== 'Ek Nöbet' &&
+        entryType !== '24 Saat Nöbet' &&
         entryType !== 'Nöbet Boşa Çıkarma' &&
         entryType !== 'İzin / Rapor' &&
         entryType !== 'İcap Nöbeti' &&
@@ -1846,6 +2395,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       | 'CLEAR'
       | 'ASSIGN_S'
       | 'ASSIGN_A'
+      | 'ASSIGN_24'
       | 'LEAVE'
       | 'LEAVE_IDARI'
       | 'LEAVE_UCRETSIZ'
@@ -1924,6 +2474,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           type: 'Ek Nöbet',
           shift: 'AKSAM',
           desc: 'Manuel Akşam (A) Nöbeti',
+        },
+        ASSIGN_24: {
+          type: '24 Saat Nöbet',
+          shift: 'GUNDUZ',
+          desc: '24 Saat Nöbet (Tam Gün)',
         },
         LEAVE: {
           type: 'İzin / Rapor',
@@ -2056,6 +2611,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       | 'CLEAR'
       | 'ASSIGN_S'
       | 'ASSIGN_A'
+      | 'ASSIGN_24'
       | 'LEAVE'
       | 'LEAVE_IDARI'
       | 'LEAVE_UCRETSIZ'
@@ -2153,6 +2709,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           type: 'Ek Nöbet',
           shift: 'AKSAM',
           desc: 'Toplu Akşam (A) Nöbeti',
+        },
+        ASSIGN_24: {
+          type: '24 Saat Nöbet',
+          shift: 'GUNDUZ',
+          desc: 'Toplu 24 Saat Nöbet',
         },
         LEAVE: {
           type: 'İzin / Rapor',
@@ -2277,14 +2838,29 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     )} ${calendarYear} AYLIK NÖBET ÇİZELGESİ`;
   }, [tablePrefs.customTitle, activeUnit?.name, settings.activeUnitName, calendarMonth, calendarYear]);
 
-  const buildRosterCanvas = () => {
+  const buildRosterCanvasAsync = async (metaOverride?: OfficialDocSignaturePrefs) => {
+    const docMeta = metaOverride || officialDocMeta;
     const title = effectiveSheetTitle;
     const subtitle = settings.is24HourSystem
       ? `24 Saat Sistemi (${settings.shift24Start})`
+      : settings.groupCycleMode === 'SECURITY_NWH'
+      ? `Hafta İçi Gece (${settings.nightStart}-${settings.nightEnd}) · HS/Tatil S(${settings.dayStart}-${settings.dayEnd}) / A(${settings.nightStart}-${settings.nightEnd})`
       : `S: ${settings.dayStart}-${settings.dayEnd} · A: ${settings.nightStart}-${settings.nightEnd}`;
     const legendText = `Kırmızı: Grup Sorumlusu · Mavi: Grup Sorumlusu Yardımcısı · S: Sabah (${settings.dayStart}-${settings.dayEnd}) · A: Akşam (${settings.nightStart}-${settings.nightEnd}) · Sarı (S/A): İcap Nöbeti · Mavi Dolgu: Nöbet Değişimi · Mor: İzinli`;
 
-    return renderRosterToCanvas({
+    const resolvedProvince =
+      docMeta.provinceName.trim() ||
+      activeUnit?.city?.trim() ||
+      settings.weatherCity?.trim() ||
+      'KÜTAHYA';
+
+    const shiftHoursNote = settings.is24HourSystem
+      ? `24 Saat (${settings.shift24Start})`
+      : settings.groupCycleMode === 'SECURITY_NWH'
+      ? `Hafta İçi A(${settings.nightStart}-${settings.nightEnd}) · HS/Tatil S(${settings.dayStart}-${settings.dayEnd})-A(${settings.nightStart}-${settings.nightEnd})`
+      : `S(${settings.dayStart}-${settings.dayEnd}) - A(${settings.nightStart}-${settings.nightEnd})`;
+
+    return renderRosterToCanvasAsync({
       title,
       subtitle,
       days,
@@ -2312,11 +2888,40 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         rowDensity: tablePrefs.rowDensity,
       },
       legendText,
+      officialMeta: {
+        provinceName: resolvedProvince,
+        institutionTitle:
+          docMeta.institutionTitle.trim() || '112 ACİL ÇAĞRI MERKEZİ MÜDÜRLÜĞÜ',
+        monthUpper: MONTH_NAMES_TR[calendarMonth - 1].toLocaleUpperCase('tr-TR'),
+        year: calendarYear,
+        month: calendarMonth,
+        customScheduleTitle: tablePrefs.customTitle.trim() || undefined,
+        shiftHoursNote,
+        preparerHeading: docMeta.preparerHeading.trim() || 'HAZIRLAYAN',
+        preparerDate: docMeta.preparerDate.trim() || undefined,
+        preparerName: docMeta.preparerName.trim() || 'Ebru TURGUT',
+        preparerTitle: docMeta.preparerTitle.trim() || 'VHKİ',
+        approverHeading: docMeta.approverHeading.trim() || 'ONAYLAYAN',
+        approverDate: docMeta.approverDate.trim() || undefined,
+        approverName: docMeta.approverName.trim() || 'Tamer YİĞİT',
+        approverTitle:
+          docMeta.approverTitle.trim() || 'İl 112 Acil Çağrı ve\nKoordinasyon Müdürü',
+        footerNotes: docMeta.footerNotes ?? undefined,
+      },
     });
   };
 
-  const handleOpenPngPreview = () => {
-    const canvas = buildRosterCanvas();
+  const handleOpenPngPreview = async () => {
+    const canvas = await buildRosterCanvasAsync();
+    const dataUrl = canvas.toDataURL('image/png');
+    const fileName = `nobet-cizelgesi-${calendarYear}-${String(calendarMonth).padStart(2, '0')}.png`;
+    setPreviewPng({ dataUrl, fileName, canvas });
+  };
+
+  const handleRefreshPreviewWithMeta = async (nextMeta: OfficialDocSignaturePrefs) => {
+    setOfficialDocMeta(nextMeta);
+    scheduleTableMetaCloudSync(tablePrefsRef.current, cellHighlightsRef.current, nextMeta);
+    const canvas = await buildRosterCanvasAsync(nextMeta);
     const dataUrl = canvas.toDataURL('image/png');
     const fileName = `nobet-cizelgesi-${calendarYear}-${String(calendarMonth).padStart(2, '0')}.png`;
     setPreviewPng({ dataUrl, fileName, canvas });
@@ -2326,7 +2931,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     mode: 'share' | 'download',
     existing?: { canvas: HTMLCanvasElement; fileName: string }
   ) => {
-    const canvas = existing?.canvas || buildRosterCanvas();
+    const canvas = existing?.canvas || (await buildRosterCanvasAsync());
     const fileName =
       existing?.fileName ||
       `nobet-cizelgesi-${calendarYear}-${String(calendarMonth).padStart(2, '0')}.png`;
@@ -2342,149 +2947,419 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     }
   };
 
+  const handleExportTablePdf = async (
+    mode: 'share' | 'download',
+    existing?: { canvas: HTMLCanvasElement; fileName?: string }
+  ) => {
+    const canvas = existing?.canvas || (await buildRosterCanvasAsync());
+    const pdfBlob = canvasToA4LandscapePdfBlob(canvas);
+    const monthNameSafe = MONTH_NAMES_TR[calendarMonth - 1].toLocaleUpperCase('tr-TR');
+    const fileName = `${monthNameSafe}-${calendarYear}-NOBET-CIZELGESI.pdf`;
+    const ok = await sharePdfBlob(pdfBlob, fileName, mode);
+    if (ok) {
+      if (mode === 'download') {
+        setPdfDownloadDone(true);
+        window.setTimeout(() => setPdfDownloadDone(false), 2000);
+      } else {
+        setShareDone(true);
+        window.setTimeout(() => setShareDone(false), 2000);
+      }
+    }
+  };
+
+  // Theme-integrated Material Design 3 surface tokens across all 8 Vardiya 112 themes
+  const chromeBarBgClass = isLight
+    ? isSandTheme
+      ? 'bg-[#FCFBF8] border-stone-200/90 text-stone-900'
+      : 'bg-white border-slate-200/90 text-slate-900'
+    : `${themePreset.modalBgClass} text-slate-100`;
+  const chromeToolbarBgClass = isLight
+    ? isSandTheme
+      ? 'bg-[#F5F2EB]/95 border-stone-200/90 text-stone-900'
+      : 'bg-slate-50/95 border-slate-200/90 text-slate-900'
+    : `${themePreset.dockBgClass} text-slate-100`;
+  const chromeSheetBgClass = isLight
+    ? isSandTheme
+      ? 'bg-[#FCFBF8] border-stone-300/90 text-stone-900'
+      : 'bg-white border-slate-200 text-slate-900'
+    : `${themePreset.modalBgClass} text-slate-100`;
+  const chromeBorderClass = isLight
+    ? isSandTheme
+      ? 'border-stone-200/90'
+      : 'border-slate-200/90'
+    : 'border-white/10';
+  const chromeSubtleBtnClass = isLight
+    ? isSandTheme
+      ? 'bg-white hover:bg-stone-100 active:bg-stone-200/70 border-stone-300/90 text-stone-800'
+      : 'bg-white hover:bg-slate-100 active:bg-slate-200/70 border-slate-200/95 text-slate-800'
+    : 'bg-white/[0.05] hover:bg-white/[0.10] active:bg-white/[0.14] border-white/12 text-slate-100';
+  const chromeTonalBtnClass = isLight
+    ? isSandTheme
+      ? 'bg-stone-200/70 hover:bg-stone-200 text-stone-900'
+      : 'bg-slate-100 hover:bg-slate-200/80 text-slate-900'
+    : 'bg-white/[0.07] hover:bg-white/[0.12] text-slate-100';
+  const chromeSegmentedBgClass = isLight
+    ? isSandTheme
+      ? 'bg-stone-200/70 border-stone-300/80'
+      : 'bg-slate-100 border-slate-200/90'
+    : 'bg-black/30 border-white/12';
+  const chromeInputClass = isLight
+    ? isSandTheme
+      ? 'bg-white border-stone-300 text-stone-900 placeholder:text-stone-400 focus:border-orange-500'
+      : 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-sky-600'
+    : 'bg-slate-900/95 border-white/15 text-slate-100 placeholder:text-slate-400 focus:border-sky-400';
+  const chromeMutedTextClass = isLight
+    ? isSandTheme
+      ? 'text-stone-600'
+      : 'text-slate-500'
+    : 'text-slate-400';
+  const chromeDividerClass = isLight
+    ? isSandTheme
+      ? 'bg-stone-300/90'
+      : 'bg-slate-200'
+    : 'bg-white/12';
+  const effectivePendingBadgeCount = Math.max(
+    pendingLeaveRequestsCount,
+    pendingLeaveRequests.length
+  );
+  const resolvedDutyDate = dutyQueryDate || todayISO;
+  const resolvedDutyTime =
+    dutyQueryTime ||
+    `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
+
+  const isOverviewFitted = zoom === 'overview' && pinchMultiplier <= 1.02;
+  const hasActiveSecondaryTool =
+    isTableEditMode || multiSelectMode || rosterMode === 'groups' || zoom !== 'overview';
+
+  const handleToggleInlineEditMode = () => {
+    if (activeUnit && !isAuthorizedAdmin) {
+      setEntryRoleMode('admin');
+      setShowTableEntryModal(true);
+      return;
+    }
+    setRosterMode('personnel');
+    setSwapSourceSlot(null);
+    setInlineRenameSlot(null);
+    setIsTableEditMode((prev) => {
+      const next = !prev;
+      if (next && zoom === 'overview') {
+        setZoom('normal');
+      }
+      return next;
+    });
+  };
+
   return (
     <div
       data-no-swipe="true"
-      className="fixed inset-0 z-40 flex flex-col bg-slate-950 text-slate-100 select-none"
+      style={{
+        backgroundColor: themePreset.bgPrimary,
+        color: themePreset.textPrimary,
+      }}
+      className={
+        embeddedAsAdminHome
+          ? 'relative flex-1 w-full h-full min-h-0 flex flex-col select-none overflow-hidden transition-colors duration-200'
+          : 'fixed inset-0 z-40 flex flex-col select-none transition-colors duration-200'
+      }
     >
-      {/* ROW 1: COMPACT NAVIGATION, MONTH SWITCHER, OVERVIEW ZOOM & EXPORT BAR (ZERO OVERLAP) */}
-      <header className="flex items-center justify-between gap-1 px-2 sm:px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex-shrink-0">
-        {/* Left: Back Button */}
-        <button
-          type="button"
-          onClick={onClose}
-          className="h-8 px-2 sm:px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Takvim</span>
-        </button>
+      {/* TOP APP BAR (M3 COMPACT 3-ZONE HEADER · TOUCH TARGETS >= 40PX) */}
+      <header
+        className={`min-h-[52px] flex items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 border-b flex-shrink-0 ${chromeBarBgClass}`}
+      >
+        {/* Zone 1: Brand Identity (Admin Home) OR Back Action (Modal) */}
+        {embeddedAsAdminHome ? (
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+            <span
+              className="w-9 h-9 rounded-xl text-white text-xs font-display font-black flex items-center justify-center shrink-0 tabular-nums shadow-xs"
+              style={{ backgroundColor: '#dc2626' }}
+            >
+              112
+            </span>
+            <div className="hidden sm:flex flex-col min-w-0 leading-tight">
+              <span className="font-display text-[13.5px] font-bold tracking-tight truncate max-w-[170px]">
+                Nöbet Çizelgesi
+              </span>
+              <span className={`text-[11px] font-medium truncate max-w-[170px] ${chromeMutedTextClass}`}>
+                {activeUnit?.city || settings.weatherCity || 'Merkez'}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onClose}
+            className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap ${chromeSubtleBtnClass}`}
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>Takvim</span>
+          </button>
+        )}
 
-        {/* Center: Month Switcher */}
-        <div className="flex items-center gap-0.5 bg-slate-800/90 border border-slate-700/80 rounded-xl px-1 py-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={handlePrevMonth}
-            className="w-6 h-6 rounded-lg flex items-center justify-center hover:bg-slate-700 text-slate-200 transition cursor-pointer"
-            aria-label="Önceki Ay"
+        {/* Zone 2: Tactile Month Switcher */}
+        <div className="flex items-center justify-center min-w-0 flex-1">
+          <div
+            className={`inline-flex items-center gap-0.5 border rounded-2xl p-0.5 max-w-full ${chromeSegmentedBgClass}`}
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
-          <span className="text-[11px] sm:text-xs font-extrabold tracking-tight px-1 whitespace-nowrap tabular-nums">
-            {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
-          </span>
-          <button
-            type="button"
-            onClick={handleNextMonth}
-            className="w-6 h-6 rounded-lg flex items-center justify-center hover:bg-slate-700 text-slate-200 transition cursor-pointer"
-            aria-label="Sonraki Ay"
-          >
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={handlePrevMonth}
+              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
+                isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+              }`}
+              aria-label="Önceki Ay"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="font-display text-xs sm:text-sm font-bold tracking-tight px-2 sm:px-3 whitespace-nowrap tabular-nums truncate">
+              {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+            </span>
+            <button
+              type="button"
+              onClick={handleNextMonth}
+              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
+                isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+              }`}
+              aria-label="Sonraki Ay"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Right: Full-List Overview Toggle, Zoom & Export */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Zone 3: Primary Export & M3 Overflow Tools Sheet Trigger */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setZoom((z) => (z === 'overview' ? 'normal' : 'overview'))}
-            className={`h-8 px-2 rounded-xl border text-[10.5px] font-extrabold flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-              zoom === 'overview'
-                ? 'bg-emerald-600 border-emerald-400 text-white'
-                : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-            }`}
-            title="Tüm Listeye Hakim Genel Görünüm / Yakın Görünüm"
+            onClick={() => void handleOpenPngPreview()}
+            className={`min-w-[40px] min-h-[40px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${chromeSubtleBtnClass}`}
+            title="Resmi Çizelge Önizle ve İndir (PDF / PNG)"
+            aria-label="Resmi Çizelge Önizle ve İndir"
           >
-            <span>{zoom === 'overview' ? 'Tam Liste' : 'Genel'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => cycleZoom(-1)}
-            disabled={zoom === 'overview'}
-            className="w-7 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 flex items-center justify-center transition cursor-pointer"
-            title="Uzaklaştır"
-            aria-label="Uzaklaştır"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => cycleZoom(1)}
-            disabled={zoom === 'large'}
-            className="w-7 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 flex items-center justify-center transition cursor-pointer"
-            title="Yakınlaştır"
-            aria-label="Yakınlaştır"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenPngPreview}
-            className="h-8 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-            title="PNG Önizle ve İndir"
-            aria-label="PNG Önizle ve İndir"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">PNG</span>
+            <Download className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">PDF / İndir</span>
           </button>
 
           <button
             type="button"
             onClick={() => void handleExportTablePng('share')}
-            className={`h-8 px-2 rounded-xl text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-              shareDone
-                ? 'bg-emerald-600 text-white'
-                : 'bg-rose-600 hover:bg-rose-500 text-white'
+            style={shareDone ? undefined : { backgroundColor: themePreset.accentHex }}
+            className={`hidden md:inline-flex min-h-[40px] px-3 rounded-xl text-xs font-semibold items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 text-white hover:opacity-90 ${
+              shareDone ? 'bg-emerald-600' : ''
             }`}
             title="Tabloyu Görsel Olarak Paylaş"
             aria-label="Paylaş"
           >
-            {shareDone ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{shareDone ? 'Hazır' : 'Paylaş'}</span>
+            {shareDone ? (
+              <Check className="w-4 h-4 shrink-0" />
+            ) : (
+              <Share2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{shareDone ? 'Hazır' : 'Paylaş'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowCustomizePanel(false);
+              setShowToolsSheet(true);
+            }}
+            className={`relative min-w-[40px] min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 ${
+              showToolsSheet
+                ? 'bg-sky-600 border-sky-500 text-white'
+                : chromeSubtleBtnClass
+            }`}
+            title="Tablo Araçları ve Diğer İşlemler"
+            aria-label="Tablo Araçları ve Diğer İşlemler"
+          >
+            <MoreVertical className="w-4 h-4 shrink-0" />
+            <span className="hidden xl:inline">Araçlar</span>
+            {hasActiveSecondaryTool && !showToolsSheet && (
+              <span
+                className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+                style={{ backgroundColor: themePreset.accentHex }}
+                aria-hidden="true"
+              />
+            )}
           </button>
         </div>
       </header>
 
-      {/* ROW 2: TOP CONTROL PANEL — INSTITUTION SELECTOR + VERİ GİRİŞİ ROLÜ (PERSONEL / YÖNETİCİ) & PERSONEL SEÇİMİ */}
-      <div className="px-2 sm:px-3 py-1.5 bg-slate-900/95 border-b border-slate-800 flex-shrink-0 space-y-1.5">
-        {/* Sub-row 2A: Institution Switcher + Roster View Mode + Bureau Server Button */}
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <Building2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-            {onSelectUnit ? (
-              <select
-                value={activeUnit?.id || '__LOCAL__'}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val === '__LOCAL__') {
-                    onSelectUnit(null);
+      {/* COMPACT ERGONOMIC CONTEXT & QUICK-ACTION TOOLBAR (SINGLE CLEAN ROW) */}
+      <div
+        className={`px-2.5 sm:px-4 py-1.5 border-b flex-shrink-0 ${chromeToolbarBgClass}`}
+      >
+        <div className="w-full flex items-center justify-between gap-2">
+          {/* Left: Institution Switcher (Admin) OR Personnel Identity (User) */}
+          {isAdminBureauMode ? (
+            <div className="flex items-center gap-2 min-w-0 flex-1 max-w-md">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${chromeTonalBtnClass}`}
+                aria-hidden="true"
+              >
+                <Building2 className="w-4 h-4" style={{ color: themePreset.accentHex }} />
+              </div>
+              {onSelectUnit ? (
+                <select
+                  aria-label="Kurum Seç"
+                  value={activeUnit?.id || '__LOCAL__'}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__LOCAL__') {
+                      onSelectUnit(null);
+                    } else {
+                      const target = allUnits.find((u) => u.id === val) || null;
+                      if (target) onSelectUnit(target);
+                    }
+                  }}
+                  className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold outline-none cursor-pointer min-w-0 flex-1 truncate transition-colors ${chromeInputClass}`}
+                >
+                  <option value="__LOCAL__">Kişisel / Yerel Çizelgem</option>
+                  {allUnits.map((u) => {
+                    const meta = getInstitutionMeta(u.institutionType);
+                    return (
+                      <option key={u.id} value={u.id}>
+                        [{meta.shortLabel}] {u.name}
+                      </option>
+                    );
+                  })}
+                </select>
+              ) : (
+                <span className="text-xs font-semibold truncate">
+                  {activeUnit?.name || 'Kişisel / Yerel Çizelgem'}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div
+                className={`min-w-0 flex-1 min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 overflow-hidden ${
+                  isLight
+                    ? 'bg-sky-50/90 border-sky-200 text-sky-950'
+                    : 'bg-sky-950/50 border-sky-500/30 text-sky-100'
+                }`}
+                title={`${activeUnit?.name || 'Çizelge'} · ${
+                  matchedActivePersonnel
+                    ? `(${formatGroupTag(
+                        matchedActivePersonnel.groupName,
+                        matchedActivePersonnel.groupIdx
+                      )}) ${matchedActivePersonnel.name}`
+                    : activeProfileDisplayName
+                }`}
+              >
+                <UserCheck className="w-4 h-4 text-sky-500 shrink-0" />
+                <span className="truncate">{activeProfileDisplayName}</span>
+                {matchedActivePersonnel && (
+                  <span className={`font-medium shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-300/85'}`}>
+                    · {formatGroupTag(matchedActivePersonnel.groupName, matchedActivePersonnel.groupIdx)}
+                  </span>
+                )}
+                {(activeUnit?.name || settings.activeUnitName) && (
+                  <span className={`hidden sm:inline font-medium truncate ${isLight ? 'text-sky-800/80' : 'text-sky-200/85'}`}>
+                    · {activeUnit?.name || settings.activeUnitName}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleOpenTableEntryModal('user')}
+                className="min-h-[40px] px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap shadow-xs"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span className="hidden xs:inline sm:inline">Talep Gir</span>
+              </button>
+            </div>
+          )}
+
+          {/* Right: Compact Ergonomic Tool Controls (Mobile-Minimal / Desktop-Expanded) */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Fit vs Readable Scroll Toggle (Always 1 tap away) */}
+            <div
+              className={`inline-flex items-center p-0.5 rounded-xl border shrink-0 ${chromeSegmentedBgClass}`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (isOverviewFitted) {
+                    resetPinchMultiplier();
+                    setZoom('normal');
                   } else {
-                    const target = allUnits.find((u) => u.id === val) || null;
-                    if (target) onSelectUnit(target);
+                    resetPinchMultiplier();
+                    setZoom('overview');
                   }
                 }}
-                className="h-7 px-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-[11px] font-extrabold outline-none cursor-pointer min-w-0 flex-1 max-w-[220px] sm:max-w-xs truncate"
+                className={`min-h-[34px] px-2.5 rounded-[10px] text-[11px] font-semibold flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                  isOverviewFitted
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : isLight
+                    ? 'text-slate-700 hover:text-slate-950 hover:bg-white/80'
+                    : 'text-slate-200 hover:text-white hover:bg-white/10'
+                }`}
+                title={isOverviewFitted ? 'Okunabilir Yakın Görünüme Geç' : 'Tablonun Tamamını Ekrana Sığdır'}
               >
-                <option value="__LOCAL__">Kişisel / Yerel Çizelgem</option>
-                {allUnits.map((u) => {
-                  const meta = getInstitutionMeta(u.institutionType);
-                  return (
-                    <option key={u.id} value={u.id}>
-                      {meta.emoji} [{meta.shortLabel}] {u.name}
-                    </option>
-                  );
-                })}
-              </select>
-            ) : (
-              <span className="text-[11px] font-extrabold text-slate-200 truncate">
-                {activeUnit?.name || 'Kişisel / Yerel Çizelgem'}
-              </span>
-            )}
-          </div>
+                {isOverviewFitted ? (
+                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="hidden sm:inline">
+                  {pinchMultiplier > 1.02
+                    ? `%${Math.round(pinchMultiplier * 100)}`
+                    : isOverviewFitted
+                    ? 'Sığdır'
+                    : 'Yakın'}
+                </span>
+              </button>
 
-          <div className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => cycleZoom(-1)}
+                disabled={isOverviewFitted}
+                className={`hidden md:flex w-8 h-[34px] rounded-[10px] disabled:opacity-35 items-center justify-center transition cursor-pointer ${
+                  isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+                }`}
+                title="Uzaklaştır"
+                aria-label="Uzaklaştır"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => cycleZoom(1)}
+                disabled={zoom === 'large' && pinchMultiplier >= 2.55}
+                className={`hidden md:flex w-8 h-[34px] rounded-[10px] disabled:opacity-35 items-center justify-center transition cursor-pointer ${
+                  isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+                }`}
+                title="Yakınlaştır"
+                aria-label="Yakınlaştır"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Desktop-only Inline Secondary Controls (accessible via M3 Tools Sheet on mobile) */}
+            <button
+              type="button"
+              onClick={() => setRosterMode((m) => (m === 'personnel' ? 'groups' : 'personnel'))}
+              className={`hidden lg:inline-flex min-h-[38px] px-3 rounded-xl border text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                rosterMode === 'personnel'
+                  ? chromeSubtleBtnClass
+                  : 'bg-sky-600 border-sky-500 text-white'
+              }`}
+            >
+              {rosterMode === 'personnel' ? (
+                <>
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span>Personel</span>
+                </>
+              ) : (
+                <>
+                  <Layers className="w-3.5 h-3.5 shrink-0" />
+                  <span>Gruplar</span>
+                </>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -2495,107 +3370,78 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   setShowCustomizePanel(false);
                 }
               }}
-              className={`h-7 px-2 rounded-lg border text-[10.5px] font-extrabold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-w-[40px] min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
                 multiSelectMode || selectedCellsList.length > 1
-                  ? 'bg-indigo-600 border-indigo-400 text-white shadow-xs'
-                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  ? 'bg-indigo-600 border-indigo-500 text-white shadow-xs'
+                  : chromeSubtleBtnClass
               }`}
               title="Bölmeleri basılı tutup sürükleyerek veya dokunarak toplu seç"
+              aria-label="Toplu Seç"
             >
-              <CheckSquare className="w-3 h-3 shrink-0" />
-              <span>
-                {selectedCellsList.length > 0
-                  ? `Seçili (${selectedCellsList.length})`
-                  : 'Toplu Seç'}
+              <CheckSquare className="w-4 h-4 shrink-0" />
+              <span className="hidden md:inline">
+                {selectedCellsList.length > 0 ? `Seçili (${selectedCellsList.length})` : 'Toplu Seç'}
               </span>
             </button>
 
             <button
               type="button"
-              onClick={() => setShowCustomizePanel((prev) => !prev)}
-              className={`h-7 px-2 rounded-lg border text-[10.5px] font-extrabold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 ${
+              onClick={() => {
+                setShowToolsSheet(false);
+                setShowCustomizePanel((prev) => !prev);
+              }}
+              className={`min-w-[40px] min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
                 showCustomizePanel
-                  ? 'bg-sky-600 border-sky-400 text-white shadow-xs'
-                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  ? 'bg-sky-600 border-sky-500 text-white shadow-xs'
+                  : chromeSubtleBtnClass
               }`}
-              title="Tablo teması, renkler, yoğunluk, toplam sütunu ve başlık özelleştirme"
+              title="Tablo Görünümünü Özelleştir"
+              aria-label="Özelleştir"
             >
-              <SlidersHorizontal className="w-3 h-3 shrink-0" />
-              <span>Özelleştir</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setRosterMode((m) => (m === 'personnel' ? 'groups' : 'personnel'))}
-              className={`h-7 px-2 rounded-lg border text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 ${
-                rosterMode === 'personnel'
-                  ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                  : 'bg-sky-600 border-sky-500 text-white'
-              }`}
-            >
-              {rosterMode === 'personnel' ? (
-                <>
-                  <Users className="w-3 h-3 shrink-0" />
-                  <span>Personel</span>
-                </>
-              ) : (
-                <>
-                  <Layers className="w-3 h-3 shrink-0" />
-                  <span>Gruplar</span>
-                </>
-              )}
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <span className="hidden md:inline">Özelleştir</span>
             </button>
 
             {isAdminBureauMode && (
               <>
+                <span className={`hidden xl:block w-px h-5 shrink-0 ${chromeDividerClass}`} aria-hidden="true" />
                 <button
                   type="button"
-                  onClick={() => {
-                    if (activeUnit && !isAuthorizedAdmin) {
-                      setEntryRoleMode('admin');
-                      setShowTableEntryModal(true);
-                      return;
-                    }
-                    setRosterMode('personnel');
-                    setSwapSourceSlot(null);
-                    setInlineRenameSlot(null);
-                    setIsTableEditMode((prev) => !prev);
-                  }}
-                  className={`h-7 px-2 rounded-lg border text-[10.5px] font-extrabold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  onClick={handleToggleInlineEditMode}
+                  className={`hidden xl:inline-flex min-h-[38px] px-3 rounded-xl border text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     isTableEditMode
-                      ? 'bg-amber-500 border-amber-300 text-slate-950 shadow-xs'
-                      : 'bg-slate-800 border-slate-700 text-amber-300 hover:bg-slate-700'
+                      ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-xs'
+                      : chromeSubtleBtnClass
                   }`}
-                  title="Tablo üzerinde doğrudan isim değiştirme, sıra (↑↓) ve yer değiştirme (⇄) modunu aç/kapat"
+                  title="Tablo üzerinde doğrudan isim, sıra ve yer değiştirme modunu aç/kapat"
                 >
-                  <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                  <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
                   <span>{isTableEditMode ? 'Düzenleme Açık' : 'Sıra / Yer'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleOpenStructureStudio}
-                  className="h-7 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-extrabold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Grup adlarını, personel isimlerini, gruplar arası transferi ve sıralamayı düzenle"
+                  className="hidden xl:inline-flex min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Grup adlarını, personel isimlerini ve sıralamayı düzenle"
                 >
-                  <Wrench className="w-3 h-3 shrink-0" />
-                  <span className="hidden sm:inline">Grup / İsim</span>
-                  <span className="sm:hidden">Düzenle</span>
+                  <Wrench className="w-3.5 h-3.5 shrink-0" />
+                  <span>Grup / İsim</span>
                 </button>
 
-                {onOpenBureauModal && (
+                {onOpenBureauModal && !embeddedAsAdminHome && (
                   <button
                     type="button"
-                    onClick={onOpenBureauModal}
-                    className="h-7 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10.5px] font-extrabold flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
+                    onClick={() => onOpenBureauModal('units')}
+                    className="min-h-[38px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    <ShieldCheck className="w-3 h-3 shrink-0" />
-                    <span>
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">
                       {isSuperAdmin ? 'Yönetici' : isAuthorizedAdmin ? 'Admin' : 'İdari Büro'}
                     </span>
-                    {pendingLeaveRequests.length > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black leading-none">
-                        {pendingLeaveRequests.length}
+                    {effectivePendingBadgeCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-bold leading-none tabular-nums">
+                        {effectivePendingBadgeCount}
                       </span>
                     )}
                   </button>
@@ -2604,232 +3450,492 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             )}
           </div>
         </div>
-
-        {/* Sub-row 2B: Personnel-only active profile & request entry bar (Hidden completely in Admin mode) */}
-        {!isAdminBureauMode && (
-          <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-800/80">
-            <div
-              className="min-w-0 flex-1 h-7 px-2.5 rounded-lg bg-sky-950/55 border border-sky-500/35 text-sky-100 text-[11px] font-extrabold flex items-center gap-1.5 overflow-hidden"
-              title={`Aktif Profil: ${
-                matchedActivePersonnel
-                  ? `(${formatGroupTag(
-                      matchedActivePersonnel.groupName,
-                      matchedActivePersonnel.groupIdx
-                    )}) ${matchedActivePersonnel.name}`
-                  : activeProfileDisplayName
-              }`}
-            >
-              <UserCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              {matchedActivePersonnel && (
-                <span className="hidden sm:inline text-sky-300/85 font-bold shrink-0">
-                  ({formatGroupTag(matchedActivePersonnel.groupName, matchedActivePersonnel.groupIdx)})
-                </span>
-              )}
-              <span className="truncate">{activeProfileDisplayName}</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleOpenTableEntryModal('user')}
-              className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-extrabold flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap shadow-xs"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Talep / Veri Gir</span>
-              <span className="sm:hidden">Veri Gir</span>
-            </button>
-          </div>
-        )}
       </div>
 
-      {/* LIVE TABLE CUSTOMIZATION STUDIO PANEL */}
-      {showCustomizePanel && (
-        <div className="px-3 py-2.5 bg-slate-900 border-b border-slate-700/90 flex-shrink-0 space-y-2.5 shadow-lg">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Palette className="w-4 h-4 text-sky-400 shrink-0" />
-              <span className="text-xs font-bold text-white truncate">
-                Tablo Özelleştirme Seçenekleri
-              </span>
+      {/* M3 OVERFLOW BOTTOM SHEET: SECONDARY TABLE TOOLS & EXPORT ACTIONS */}
+      {showToolsSheet && (
+        <div
+          onClick={() => setShowToolsSheet(false)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end md:items-center justify-center md:p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full md:max-w-md rounded-t-3xl md:rounded-3xl border shadow-2xl overflow-hidden max-h-[86vh] flex flex-col ${chromeSheetBgClass}`}
+          >
+            {/* Drag Handle */}
+            <div className="pt-2.5 pb-1 flex justify-center md:hidden">
+              <span className={`w-10 h-1 rounded-full ${isLight ? 'bg-slate-300' : 'bg-white/20'}`} />
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+
+            <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${chromeBorderClass}`}>
+              <div>
+                <h2 className="font-display text-sm font-bold tracking-tight">Tablo Araçları</h2>
+                <p className={`text-[11px] font-medium ${chromeMutedTextClass}`}>
+                  Görünüm ölçeği, düzenleme araçları ve dışa aktarım
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={resetTablePrefs}
-                className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                onClick={() => setShowToolsSheet(false)}
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition ${chromeSubtleBtnClass}`}
+                aria-label="Araçlar Menüsünü Kapat"
               >
-                <RotateCcw className="w-3 h-3" />
-                <span>Sıfırla</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCustomizePanel(false)}
-                className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
-              >
-                Tamam
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </div>
 
-          {/* Row 1: Table Theme + Font Size + Row Density */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-            {/* Theme Picker */}
-            <div className="space-y-1">
-              <span className="block text-[10.5px] font-semibold text-slate-400">Tablo Teması</span>
-              <div className="grid grid-cols-4 gap-1">
-                {(
-                  [
-                    { id: 'classic', label: 'Klasik' },
-                    { id: 'modern', label: 'Modern' },
-                    { id: 'dark', label: 'Koyu' },
-                    { id: 'contrast', label: 'Kontrast' },
-                  ] as Array<{ id: TableThemeMode; label: string }>
-                ).map((themeOpt) => (
+            <div className="p-4 space-y-4 overflow-y-auto">
+              {/* Section 1: Scale & Zoom Segmented Control */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className={`text-xs font-semibold ${chromeMutedTextClass}`}>
+                    Tablo Ölçeği ve Yakınlaştırma
+                  </span>
+                  {pinchMultiplier > 1.02 && (
+                    <span className="text-[11px] font-mono font-bold tabular-nums text-emerald-500">
+                      %{Math.round(pinchMultiplier * 100)}
+                    </span>
+                  )}
+                </div>
+                <div className={`grid grid-cols-4 gap-1 p-1 rounded-2xl border ${chromeSegmentedBgClass}`}>
+                  {(
+                    [
+                      { id: 'overview', label: 'Sığdır' },
+                      { id: 'compact', label: 'Kompakt' },
+                      { id: 'normal', label: 'Normal' },
+                      { id: 'large', label: 'Büyük' },
+                    ] as Array<{ id: ZoomLevel; label: string }>
+                  ).map((zOpt) => (
+                    <button
+                      key={zOpt.id}
+                      type="button"
+                      onClick={() => {
+                        resetPinchMultiplier();
+                        setZoom(zOpt.id);
+                      }}
+                      className={`min-h-[40px] px-2 rounded-xl text-xs font-semibold transition-all duration-150 cursor-pointer ${
+                        zoom === zOpt.id && pinchMultiplier <= 1.02
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : isLight
+                          ? 'text-slate-700 hover:bg-white/80'
+                          : 'text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {zOpt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Section 2: Roster View Mode */}
+              <div className="space-y-2">
+                <span className={`block text-xs font-semibold ${chromeMutedTextClass}`}>
+                  Listeleme Modu
+                </span>
+                <div className={`grid grid-cols-2 gap-1 p-1 rounded-2xl border ${chromeSegmentedBgClass}`}>
                   <button
-                    key={themeOpt.id}
                     type="button"
-                    onClick={() => updateTablePref('tableTheme', themeOpt.id)}
-                    className={`h-7 px-1.5 rounded-lg border text-[10.5px] font-semibold transition cursor-pointer truncate ${
-                      tablePrefs.tableTheme === themeOpt.id
-                        ? 'bg-sky-600 border-sky-400 text-white'
-                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                    onClick={() => {
+                      setRosterMode('personnel');
+                      setShowToolsSheet(false);
+                    }}
+                    className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer ${
+                      rosterMode === 'personnel'
+                        ? isLight
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'bg-white/15 text-white shadow-xs'
+                        : chromeMutedTextClass
                     }`}
                   >
-                    {themeOpt.label}
+                    <Users className="w-4 h-4" />
+                    <span>Personel Listesi</span>
                   </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Font Scale */}
-            <div className="space-y-1">
-              <span className="block text-[10.5px] font-semibold text-slate-400">Yazı Boyutu</span>
-              <div className="grid grid-cols-3 gap-1">
-                {(
-                  [
-                    { id: 'sm', label: 'Küçük' },
-                    { id: 'md', label: 'Normal' },
-                    { id: 'lg', label: 'Büyük' },
-                  ] as Array<{ id: 'sm' | 'md' | 'lg'; label: string }>
-                ).map((opt) => (
                   <button
-                    key={opt.id}
                     type="button"
-                    onClick={() => updateTablePref('fontScale', opt.id)}
-                    className={`h-7 px-2 rounded-lg border text-[10.5px] font-semibold transition cursor-pointer ${
-                      tablePrefs.fontScale === opt.id
-                        ? 'bg-sky-600 border-sky-400 text-white'
-                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                    onClick={() => {
+                      setRosterMode('groups');
+                      setShowToolsSheet(false);
+                    }}
+                    className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer ${
+                      rosterMode === 'groups'
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : chromeMutedTextClass
                     }`}
                   >
-                    {opt.label}
+                    <Layers className="w-4 h-4" />
+                    <span>Grup Özeti</span>
                   </button>
-                ))}
+                </div>
               </div>
-            </div>
 
-            {/* Row Density */}
-            <div className="space-y-1">
-              <span className="block text-[10.5px] font-semibold text-slate-400">
-                Satır Yüksekliği
-              </span>
-              <div className="grid grid-cols-3 gap-1">
-                {(
-                  [
-                    { id: 'compact', label: 'Sıkışık' },
-                    { id: 'normal', label: 'Dengeli' },
-                    { id: 'comfortable', label: 'Ferah' },
-                  ] as Array<{ id: 'compact' | 'normal' | 'comfortable'; label: string }>
-                ).map((opt) => (
+              {/* Section 3: Interactive Tools List */}
+              <div className="space-y-1.5">
+                <span className={`block text-xs font-semibold ${chromeMutedTextClass}`}>
+                  Düzenleme ve Görünüm
+                </span>
+                <div className={`rounded-2xl border divide-y overflow-hidden ${chromeBorderClass} ${isLight ? 'divide-slate-200/80' : 'divide-white/10'}`}>
                   <button
-                    key={opt.id}
                     type="button"
-                    onClick={() => updateTablePref('rowDensity', opt.id)}
-                    className={`h-7 px-2 rounded-lg border text-[10.5px] font-semibold transition cursor-pointer ${
-                      tablePrefs.rowDensity === opt.id
-                        ? 'bg-sky-600 border-sky-400 text-white'
-                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-                    }`}
+                    onClick={() => {
+                      setShowToolsSheet(false);
+                      setShowCustomizePanel(true);
+                    }}
+                    className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer"
                   >
-                    {opt.label}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <SlidersHorizontal className="w-4 h-4 text-sky-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">Tablo Görünümünü Özelleştir</div>
+                        <div className={`text-[11px] truncate ${chromeMutedTextClass}`}>
+                          Tema, yazı boyutu, yoğunluk, hafta sonu ve toplam sütunu
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className={`w-4 h-4 shrink-0 ${chromeMutedTextClass}`} />
                   </button>
-                ))}
-              </div>
-            </div>
-          </div>
 
-          {/* Row 2: 1-Tap Visual Toggles */}
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {(
-              [
-                { key: 'highlightWeekends', label: 'Hafta Sonu Vurgusu' },
-                { key: 'zebraGroups', label: 'Grup Renk Şeridi' },
-                { key: 'colorizeShiftCodes', label: 'S / A Renkli Kod' },
-                { key: 'showTotalsColumn', label: 'Toplam Nöbet / Saat Sütunu' },
-                { key: 'highlightToday', label: 'Bugün Vurgusu' },
-                { key: 'boldGroupDividers', label: 'Kalın Grup Çizgisi' },
-                { key: 'showLegend', label: 'Alt Açıklama' },
-              ] as Array<{
-                key:
-                  | 'highlightWeekends'
-                  | 'zebraGroups'
-                  | 'colorizeShiftCodes'
-                  | 'showTotalsColumn'
-                  | 'highlightToday'
-                  | 'boldGroupDividers'
-                  | 'showLegend';
-                label: string;
-              }>
-            ).map((toggle) => {
-              const active = tablePrefs[toggle.key];
-              return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowToolsSheet(false);
+                      if (multiSelectMode) {
+                        clearBulkSelection();
+                      } else {
+                        setMultiSelectMode(true);
+                      }
+                    }}
+                    className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <CheckSquare className="w-4 h-4 text-indigo-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">
+                          {multiSelectMode ? 'Toplu Seçimi Kapat' : 'Toplu Hücre Seçimi'}
+                        </div>
+                        <div className={`text-[11px] truncate ${chromeMutedTextClass}`}>
+                          Birden fazla hücreye toplu izin, nöbet veya renk uygula
+                        </div>
+                      </div>
+                    </div>
+                    <span className={`text-[11px] font-semibold shrink-0 ${multiSelectMode ? 'text-indigo-500' : chromeMutedTextClass}`}>
+                      {multiSelectMode ? 'Açık' : 'Kapalı'}
+                    </span>
+                  </button>
+
+                  {isAdminBureauMode && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsSheet(false);
+                          handleToggleInlineEditMode();
+                        }}
+                        className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <ArrowLeftRight className="w-4 h-4 text-amber-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold">
+                              {isTableEditMode ? 'Satır Düzenlemeyi Kapat' : 'Satır Sırası / Yer Değiştir'}
+                            </div>
+                            <div className={`text-[11px] truncate ${chromeMutedTextClass}`}>
+                              Tablo üzerinde isim, sorumlu sırası ve yer değişimi yap
+                            </div>
+                          </div>
+                        </div>
+                        <span className={`text-[11px] font-semibold shrink-0 ${isTableEditMode ? 'text-amber-500' : chromeMutedTextClass}`}>
+                          {isTableEditMode ? 'Açık' : 'Kapalı'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsSheet(false);
+                          handleOpenStructureStudio();
+                        }}
+                        className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Wrench className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold">Grup ve Personel Düzenleyici</div>
+                            <div className={`text-[11px] truncate ${chromeMutedTextClass}`}>
+                              Grup isimleri, yeni personel ekleme ve transfer işlemleri
+                            </div>
+                          </div>
+                        </div>
+                        <ChevronRight className={`w-4 h-4 shrink-0 ${chromeMutedTextClass}`} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Section 4: Export & Share */}
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
-                  key={toggle.key}
                   type="button"
-                  onClick={() => updateTablePref(toggle.key, !active)}
-                  className={`h-7 px-2.5 rounded-lg border text-[10.5px] font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-emerald-600/25 border-emerald-400/70 text-emerald-200'
-                      : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:text-slate-200'
-                  }`}
+                  onClick={() => {
+                    setShowToolsSheet(false);
+                    void handleOpenPngPreview();
+                  }}
+                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer ${chromeSubtleBtnClass}`}
                 >
-                  {active && <Check className="w-3 h-3 text-emerald-400 shrink-0" />}
-                  <span>{toggle.label}</span>
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>PDF / PNG İndir</span>
                 </button>
-              );
-            })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowToolsSheet(false);
+                    void handleExportTablePng('share');
+                  }}
+                  style={{ backgroundColor: themePreset.accentHex }}
+                  className="min-h-[44px] px-3 rounded-xl text-white text-xs font-semibold flex items-center justify-center gap-2 transition hover:opacity-90 active:scale-[0.98] cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4 shrink-0" />
+                  <span>Görsel Paylaş</span>
+                </button>
+              </div>
+            </div>
           </div>
+        </div>
+      )}
 
-          {/* Row 3: Custom Sheet Title Override */}
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={tablePrefs.customTitle}
-              onChange={(e) => updateTablePref('customTitle', e.target.value)}
-              placeholder="Özel tablo başlığı (boş bırakılırsa otomatik kurum ve ay başlığı kullanılır)..."
-              className="flex-1 h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs font-medium outline-none focus:border-sky-400"
-            />
-            {tablePrefs.customTitle && (
-              <button
-                type="button"
-                onClick={() => updateTablePref('customTitle', '')}
-                className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold cursor-pointer shrink-0"
-              >
-                Temizle
-              </button>
-            )}
+      {/* M3 BOTTOM SHEET: LIVE TABLE CUSTOMIZATION STUDIO */}
+      {showCustomizePanel && (
+        <div
+          onClick={() => setShowCustomizePanel(false)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end md:items-center justify-center md:p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full md:max-w-xl rounded-t-3xl md:rounded-3xl border shadow-2xl overflow-hidden max-h-[86vh] flex flex-col ${chromeSheetBgClass}`}
+          >
+            {/* Mobile Drag Handle */}
+            <div className="pt-2.5 pb-1 flex justify-center md:hidden">
+              <span className={`w-10 h-1 rounded-full ${isLight ? 'bg-slate-300' : 'bg-white/20'}`} />
+            </div>
+
+            <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${chromeBorderClass}`}>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Palette className="w-4 h-4 shrink-0" style={{ color: themePreset.accentHex }} />
+                <span className="font-display text-sm font-bold truncate">
+                  Tablo Görünüm Özelleştirme
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={resetTablePrefs}
+                  className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${chromeSubtleBtnClass}`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Sıfırla</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomizePanel(false)}
+                  className="min-h-[36px] px-3.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                >
+                  Tamam
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 space-y-4 overflow-y-auto">
+              {/* Theme, Font Size & Density */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1.5">
+                  <span className={`block text-xs font-semibold ${chromeMutedTextClass}`}>
+                    Tablo Teması
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'classic', label: 'Klasik' },
+                        { id: 'modern', label: 'Modern' },
+                        { id: 'dark', label: 'Koyu' },
+                        { id: 'contrast', label: 'Kontrast' },
+                      ] as Array<{ id: TableThemeMode; label: string }>
+                    ).map((themeOpt) => (
+                      <button
+                        key={themeOpt.id}
+                        type="button"
+                        onClick={() => updateTablePref('tableTheme', themeOpt.id)}
+                        className={`min-h-[38px] px-2 rounded-xl border text-xs font-semibold transition cursor-pointer truncate ${
+                          tablePrefs.tableTheme === themeOpt.id
+                            ? 'bg-sky-600 border-sky-500 text-white'
+                            : chromeSubtleBtnClass
+                        }`}
+                      >
+                        {themeOpt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className={`block text-xs font-semibold ${chromeMutedTextClass}`}>
+                    Yazı Boyutu
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'sm', label: 'Küçük' },
+                        { id: 'md', label: 'Normal' },
+                        { id: 'lg', label: 'Büyük' },
+                      ] as Array<{ id: 'sm' | 'md' | 'lg'; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateTablePref('fontScale', opt.id)}
+                        className={`min-h-[38px] px-2 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                          tablePrefs.fontScale === opt.id
+                            ? 'bg-sky-600 border-sky-500 text-white'
+                            : chromeSubtleBtnClass
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className={`block text-xs font-semibold ${chromeMutedTextClass}`}>
+                    Satır Yüksekliği
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'compact', label: 'Sıkışık' },
+                        { id: 'normal', label: 'Dengeli' },
+                        { id: 'comfortable', label: 'Ferah' },
+                      ] as Array<{ id: 'compact' | 'normal' | 'comfortable'; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateTablePref('rowDensity', opt.id)}
+                        className={`min-h-[38px] px-2 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                          tablePrefs.rowDensity === opt.id
+                            ? 'bg-sky-600 border-sky-500 text-white'
+                            : chromeSubtleBtnClass
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Visual Toggles */}
+              <div className="space-y-1.5">
+                <span className={`block text-xs font-semibold ${chromeMutedTextClass}`}>
+                  Görsel Yardımcılar
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { key: 'highlightWeekends', label: 'Hafta Sonu Vurgusu' },
+                      { key: 'zebraGroups', label: 'Grup Renk Şeridi' },
+                      { key: 'colorizeShiftCodes', label: 'S / A Renkli Kod' },
+                      { key: 'showTotalsColumn', label: 'Toplam Nöbet / Saat Sütunu' },
+                      { key: 'highlightToday', label: 'Bugün Vurgusu' },
+                      { key: 'boldGroupDividers', label: 'Kalın Grup Çizgisi' },
+                      { key: 'showLegend', label: 'Alt Açıklama Satırı' },
+                    ] as Array<{
+                      key:
+                        | 'highlightWeekends'
+                        | 'zebraGroups'
+                        | 'colorizeShiftCodes'
+                        | 'showTotalsColumn'
+                        | 'highlightToday'
+                        | 'boldGroupDividers'
+                        | 'showLegend';
+                      label: string;
+                    }>
+                  ).map((toggle) => {
+                    const active = tablePrefs[toggle.key];
+                    return (
+                      <button
+                        key={toggle.key}
+                        type="button"
+                        onClick={() => updateTablePref(toggle.key, !active)}
+                        className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 transition cursor-pointer ${
+                          active
+                            ? isLight
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                              : 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                            : chromeSubtleBtnClass
+                        }`}
+                      >
+                        <span className="truncate">{toggle.label}</span>
+                        <span
+                          className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border ${
+                            active
+                              ? 'bg-emerald-600 border-emerald-500 text-white'
+                              : isLight
+                              ? 'border-slate-300 bg-white'
+                              : 'border-white/20 bg-white/5'
+                          }`}
+                        >
+                          {active && <Check className="w-3.5 h-3.5" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Custom Title Override */}
+              <div className="space-y-1.5">
+                <span className={`block text-xs font-semibold ${chromeMutedTextClass}`}>
+                  Özel Tablo Başlığı
+                </span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={tablePrefs.customTitle}
+                    onChange={(e) => updateTablePref('customTitle', e.target.value)}
+                    placeholder="Boş bırakılırsa kurum ve ay başlığı otomatik kullanılır..."
+                    className={`flex-1 min-h-[42px] px-3 rounded-xl border text-xs font-medium outline-none ${chromeInputClass}`}
+                  />
+                  {tablePrefs.customTitle && (
+                    <button
+                      type="button"
+                      onClick={() => updateTablePref('customTitle', '')}
+                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold cursor-pointer shrink-0 ${chromeSubtleBtnClass}`}
+                    >
+                      Temizle
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}
 
       {/* MULTI-SELECT MODE HELPER STRIP */}
       {multiSelectMode && (
-        <div className="px-2.5 py-1.5 bg-indigo-950/90 border-b border-indigo-500/40 text-indigo-100 text-[11px] font-semibold flex items-center justify-between gap-2 flex-wrap flex-shrink-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <CheckSquare className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+        <div
+          className={`px-3 sm:px-4 py-2 border-b text-xs font-medium flex items-center justify-between gap-2 flex-wrap flex-shrink-0 ${
+            isLight
+              ? 'bg-indigo-50 border-indigo-200 text-indigo-950'
+              : 'bg-indigo-950/85 border-indigo-500/40 text-indigo-100'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckSquare className="w-4 h-4 text-indigo-500 shrink-0" />
             <span className="truncate">
               {isDragSelecting
-                ? `Sürükleniyor: ${selectedCellsList.length} bölme seçili...`
-                : 'Toplu Seçim Açık: Hücrelerde basılı tutup sürükleyin, satır numarasına veya gün sayısına dokunarak tüm satırı/günü seçin.'}
+                ? `Sürükleniyor: ${selectedCellsList.length} bölme seçili`
+                : 'Toplu seçim aktif: Hücrelere dokunun veya sürükleyin; satır/gün başlığıyla tümünü seçin.'}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -2839,14 +3945,16 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 if (rows.length === 0 || days.length === 0) return;
                 setSelectedCellKeys(buildRectSelectionSet(0, 0, rows.length - 1, days.length - 1));
               }}
-              className="h-6 px-2 rounded-md bg-indigo-800 hover:bg-indigo-700 text-indigo-100 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+              className="min-h-[34px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
               Tümünü Seç
             </button>
             <button
               type="button"
               onClick={clearBulkSelection}
-              className="h-6 px-2 rounded-md bg-white text-slate-950 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                isLight ? 'bg-slate-900 text-white' : 'bg-white text-slate-950'
+              }`}
             >
               Bitir
             </button>
@@ -2856,20 +3964,33 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
       {/* UNCONFIGURED NOTICE */}
       {!isConfigured && (
-        <div className="px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/30 text-amber-200 text-[11px] font-medium text-center flex-shrink-0">
-          Vardiyaların otomatik dolması için üstteki <strong>Kurum Paneli</strong> butonundan bir
-          kurum seçin veya Ayarlar bölümünden referans nöbet tarihi tanımlayın.
+        <div
+          className={`px-3.5 py-2 border-b text-xs font-medium text-center flex-shrink-0 ${
+            isLight
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+          }`}
+        >
+          Vardiyaların otomatik dolması için <strong>Yönetici Paneli</strong> bölümünden bir kurum
+          seçin veya Ayarlar bölümünden referans nöbet tarihi tanımlayın.
         </div>
       )}
 
       {/* INLINE EDIT MODE STATUS BANNER */}
       {isTableEditMode && (
-        <div className="px-2.5 py-1.5 bg-amber-500/20 border-b border-amber-400/40 text-amber-100 text-[10.5px] font-bold flex items-center justify-between gap-2 flex-wrap flex-shrink-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span>
+        <div
+          className={`px-3 sm:px-4 py-2 border-b text-xs font-medium flex items-center justify-between gap-2 flex-wrap flex-shrink-0 ${
+            isLight
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : 'bg-amber-500/20 border-amber-400/40 text-amber-100'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <ArrowLeftRight className="w-4 h-4 text-amber-500 shrink-0" />
+            <span className="truncate">
               {swapSourceSlot
-                ? `⇄ Yer Değiştirme Aktif: "${swapSourceSlot.personName}" seçili — yer değişecek diğer kişinin ⇄ butonuna dokunun.`
-                : '🛠️ Satır Düzenleme Modu Aktif: İsimlerin yanındaki ↑↓ ile sıra (Kırmızı Sorumlu / Mavi Yrd.), ⇄ ile iki kişinin yerini, ✏️ ile ismini anında değiştirin.'}
+                ? `Yer değiştirme seçili: "${swapSourceSlot.personName}" — hedef kişinin yer değiştirme butonuna dokunun.`
+                : 'Satır düzenleme açık: Yukarı/aşağı sıra, yer değiştirme ve hızlı isim düzenleme aktif.'}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -2877,7 +3998,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               <button
                 type="button"
                 onClick={() => setSwapSourceSlot(null)}
-                className="px-2 py-0.5 rounded-md bg-slate-900 text-amber-300 text-[10px] font-extrabold cursor-pointer"
+                className="min-h-[34px] px-3 rounded-lg bg-slate-900 text-amber-300 text-xs font-semibold cursor-pointer"
               >
                 Seçimi İptal Et
               </button>
@@ -2889,7 +4010,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 setSwapSourceSlot(null);
                 setInlineRenameSlot(null);
               }}
-              className="px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-black cursor-pointer"
+              className="min-h-[34px] px-3 rounded-lg bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
             >
               Bitir
             </button>
@@ -2903,589 +4024,841 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         const isModernSheet = tablePrefs.tableTheme === 'modern';
         const isContrastSheet = tablePrefs.tableTheme === 'contrast';
 
-        const outerViewportBg = isDarkSheet ? 'bg-slate-950' : 'bg-slate-200';
+        const outerViewportBgColor = isDarkSheet
+          ? themePreset.bgPrimary
+          : isLight
+          ? isSandTheme
+            ? '#EAE5D9'
+            : '#E5EAF2'
+          : themePreset.bgPrimary;
+
         const sheetCardClass = isDarkSheet
-          ? 'bg-[#0b1120] text-slate-100 border-slate-700'
+          ? 'bg-[#0b1222] text-slate-100 border-slate-700/90 shadow-[0_6px_24px_rgba(0,0,0,0.4)]'
           : isModernSheet
-          ? 'bg-white text-slate-900 border-slate-300'
-          : 'bg-white text-slate-900 border-slate-400';
+          ? 'bg-white text-slate-900 border-slate-200/95 shadow-[0_4px_20px_rgba(15,23,42,0.08)]'
+          : 'bg-white text-slate-900 border-slate-300 shadow-[0_4px_18px_rgba(15,23,42,0.09)]';
+
         const cellBorderColor = isDarkSheet
-          ? 'border-slate-700'
+          ? 'border-slate-700/85'
           : isContrastSheet
           ? 'border-slate-950'
           : isModernSheet
-          ? 'border-slate-300'
-          : 'border-slate-800';
-        const strongBorderColor = isDarkSheet ? 'border-slate-500' : 'border-slate-900';
+          ? 'border-slate-200'
+          : 'border-slate-400/90';
+
+        const strongBorderColor = isDarkSheet
+          ? 'border-slate-500'
+          : isModernSheet
+          ? 'border-slate-400'
+          : 'border-slate-900';
+
         const headerBaseBg = isDarkSheet
-          ? 'bg-[#111827] text-slate-100'
+          ? 'bg-[#11192d] text-slate-100'
           : isModernSheet
           ? 'bg-slate-50 text-slate-900'
-          : 'bg-white text-slate-900';
+          : 'bg-slate-50/70 text-slate-900';
+
         const todayHeaderBg = isDarkSheet
-          ? 'bg-sky-900/70 text-sky-100 border-t-2 border-t-sky-400'
-          : 'bg-sky-100 text-sky-900 border-t-2 border-t-sky-600';
-        const weekendHeaderBg = isDarkSheet ? 'bg-[#1e1b2e]' : 'bg-rose-50/90';
+          ? 'bg-sky-900/75 text-sky-100 border-t-2 border-t-sky-400'
+          : 'bg-sky-100 text-sky-950 border-t-2 border-t-sky-600';
+
+        const weekendHeaderBg = isDarkSheet ? 'bg-[#21182c]' : 'bg-rose-50/90';
+
+        // Semantic Status Color Tokens (consistent light/dark design system)
+        const semanticTokens = {
+          swapIn: isDarkSheet
+            ? { bg: 'bg-sky-500/30', text: 'text-sky-100 font-bold' }
+            : { bg: 'bg-[#bae6fd]', text: 'text-sky-950 font-bold' },
+          swapOut: isDarkSheet
+            ? { bg: 'bg-yellow-400/25', text: 'text-yellow-200 font-bold' }
+            : { bg: 'bg-[#fde047]', text: 'text-amber-950 font-bold' },
+          leave: isDarkSheet
+            ? { bg: 'bg-[#7c3aed]', text: 'text-white font-bold text-[7.5px] tracking-tighter' }
+            : { bg: 'bg-[#6d28d9]', text: 'text-white font-bold text-[7.5px] tracking-tighter' },
+          icap: isDarkSheet
+            ? { bg: 'bg-amber-400/30', text: 'text-amber-100 font-bold' }
+            : { bg: 'bg-[#fef08a]', text: 'text-amber-950 font-bold' },
+          extra: isDarkSheet
+            ? { bg: 'bg-emerald-500/30', text: 'text-emerald-100 font-bold' }
+            : { bg: 'bg-[#bbf7d0]', text: 'text-emerald-950 font-bold' },
+          shift24: isDarkSheet
+            ? { bg: 'bg-orange-500/30', text: 'text-orange-100 font-extrabold' }
+            : { bg: 'bg-[#fed7aa]', text: 'text-orange-950 font-extrabold' },
+          cleared: isDarkSheet
+            ? { bg: 'bg-slate-800/70', text: 'text-slate-500 font-medium' }
+            : { bg: 'bg-slate-100', text: 'text-slate-400 font-medium' },
+        };
+
+        const effectiveScale = Number(
+          ((zoom === 'overview' ? overviewScale : 1) * pinchMultiplier).toFixed(4)
+        );
+        const isPinchZoomed = Math.abs(pinchMultiplier - 1) > 0.01;
+        const isTransformedSheet = Math.abs(effectiveScale - 1) > 0.001;
+        const useStickyHeaders = zoom !== 'overview' && !isPinchZoomed;
+        const effectiveEditNameW = 'w-[202px] sm:w-[234px]';
+        const stickyNameShadow = useStickyHeaders
+          ? isDarkSheet
+            ? 'shadow-[4px_0_10px_-2px_rgba(0,0,0,0.55)]'
+            : 'shadow-[4px_0_10px_-3px_rgba(15,23,42,0.16)]'
+          : '';
 
         return (
           <div
-            className={`flex-1 overflow-auto p-1 sm:p-3 ${outerViewportBg} ${
-              isDragSelecting ? 'touch-none' : ''
+            ref={tableViewportRef}
+            style={{ backgroundColor: outerViewportBgColor }}
+            className={`flex-1 min-h-0 overflow-auto overscroll-x-contain ${
+              zoom === 'overview'
+                ? pinchMultiplier <= 1.01
+                  ? embeddedAsAdminHome
+                    ? 'p-1.5 sm:p-2.5 flex items-start justify-center'
+                    : 'p-1.5 sm:p-2 flex items-center justify-center'
+                  : 'p-1.5 block'
+                : 'p-1.5 sm:p-2.5'
+            } ${
+              isDragSelecting ? 'touch-none' : 'touch-pan-x touch-pan-y'
             }`}
           >
-            <div className={`inline-block min-w-full shadow-lg border p-1.5 sm:p-2.5 ${sheetCardClass}`}>
-              {/* Official Sheet Title */}
-              <div
-                className={`flex items-center justify-between gap-2 pb-1.5 mb-1 border-b flex-wrap ${
-                  isDarkSheet ? 'border-slate-700' : 'border-slate-300'
-                }`}
-              >
-                <h1
-                  className={`text-[11px] sm:text-sm font-black tracking-wide uppercase truncate ${
-                    isDarkSheet ? 'text-slate-100' : 'text-slate-900'
-                  }`}
-                >
-                  {effectiveSheetTitle}
-                </h1>
-                <span
-                  className={`text-[9.5px] sm:text-[11px] font-semibold whitespace-nowrap tabular-nums ${
-                    isDarkSheet ? 'text-slate-400' : 'text-slate-600'
-                  }`}
-                >
-                  {settings.is24HourSystem
-                    ? `24 Saat Sistemi (${settings.shift24Start})`
-                    : `S: ${settings.dayStart}-${settings.dayEnd} · A: ${settings.nightStart}-${settings.nightEnd}`}
-                </span>
-              </div>
-
-              {/* MATRIX TABLE */}
-              <table
-                className={`w-full border-collapse table-fixed ${
-                  isDarkSheet ? 'bg-[#0b1120] text-slate-100' : 'bg-white text-slate-900'
-                }`}
-              >
-                <colgroup>
-                  <col className={sizeConfig.siraW} />
-                  <col
-                    className={
-                      isTableEditMode
-                        ? 'w-[190px] sm:w-[240px] min-w-[190px] sm:min-w-[240px]'
-                        : sizeConfig.nameW
+            <div
+              style={
+                zoom === 'overview' && overviewMetrics.sheetWidthPx && sheetNaturalBox.height > 0
+                  ? {
+                      width: `${Math.floor(overviewMetrics.sheetWidthPx * effectiveScale)}px`,
+                      height: `${Math.ceil(sheetNaturalBox.height * effectiveScale)}px`,
                     }
-                  />
-                  {days.map((d) => (
-                    <col key={`col-${d.isoDate}`} className={sizeConfig.dayW} />
-                  ))}
-                  {tablePrefs.showTotalsColumn && (
-                    <col className="w-[46px] sm:w-[56px] min-w-[46px] sm:min-w-[56px]" />
-                  )}
-                </colgroup>
-                <thead>
-                  {/* Header Row 1: SIRA NO, PERSONEL ADI SOYADI, Day Numbers 1..31, Optional Totals */}
-                  <tr className={headerBaseBg}>
-                    <th
-                      rowSpan={2}
-                      className={`sticky top-0 left-0 z-30 border ${cellBorderColor} ${headerBaseBg} text-center font-extrabold leading-tight align-middle px-0.5 overflow-hidden ${sizeConfig.siraW} ${sizeConfig.dayNumText}`}
-                    >
-                      <div className="flex flex-col items-center justify-center leading-tight">
-                        <span>{zoom === 'overview' ? '#' : 'SIRA'}</span>
-                        {zoom !== 'overview' && <span>NO</span>}
-                      </div>
-                    </th>
-                    <th
-                      rowSpan={2}
-                      className={`sticky top-0 ${sizeConfig.nameLeft} z-30 border ${cellBorderColor} border-r-[2px] ${strongBorderColor} ${headerBaseBg} text-center font-extrabold leading-tight align-middle px-1 overflow-hidden ${
-                        isTableEditMode
-                          ? 'w-[190px] sm:w-[240px] min-w-[190px] sm:min-w-[240px]'
-                          : sizeConfig.nameW
-                      } ${sizeConfig.dayNumText}`}
-                    >
-                      <div className="flex flex-col items-center justify-center leading-tight truncate">
-                        <span>PERSONEL</span>
-                        <span>ADI SOYADI</span>
-                      </div>
-                    </th>
-                    {days.map((d, dIdx) => (
-                      <th
-                        key={`num-${d.isoDate}`}
-                        onClick={() => {
-                          if (multiSelectMode || selectedCellsList.length > 0) {
-                            handleSelectEntireDayColumn(dIdx);
-                          }
-                        }}
-                        title={
-                          multiSelectMode
-                            ? `${d.dayNum} ${MONTH_NAMES_TR[calendarMonth - 1]} sütununu toplu seç`
-                            : undefined
-                        }
-                        className={`sticky top-0 z-20 border ${cellBorderColor} text-center font-extrabold tabular-nums p-0 overflow-hidden ${sizeConfig.numRowH} ${sizeConfig.dayW} ${sizeConfig.dayNumText} ${
-                          multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/20' : ''
-                        } ${
-                          tablePrefs.highlightToday && d.isToday
-                            ? todayHeaderBg
-                            : tablePrefs.highlightWeekends && d.isWeekend
-                            ? weekendHeaderBg
-                            : headerBaseBg
-                        }`}
-                      >
-                        {d.dayNum}
-                      </th>
+                  : zoom !== 'overview' &&
+                    isTransformedSheet &&
+                    sheetNaturalBox.width > 0 &&
+                    sheetNaturalBox.height > 0
+                  ? {
+                      width: `${Math.ceil(sheetNaturalBox.width * effectiveScale)}px`,
+                      height: `${Math.ceil(sheetNaturalBox.height * effectiveScale)}px`,
+                    }
+                  : undefined
+              }
+              className={
+                zoom === 'overview' || isTransformedSheet
+                  ? 'relative shrink-0 overflow-hidden rounded-xl'
+                  : 'block w-full min-w-full'
+              }
+            >
+              <div
+                ref={sheetContentRef}
+                style={
+                  zoom === 'overview' && overviewMetrics.sheetWidthPx
+                    ? {
+                        width: `${overviewMetrics.sheetWidthPx}px`,
+                        ...(isTransformedSheet
+                          ? {
+                              transform: `scale(${effectiveScale})`,
+                              transformOrigin: 'top left',
+                            }
+                          : {}),
+                      }
+                    : isTransformedSheet
+                    ? {
+                        width:
+                          sheetNaturalBox.width > 0 ? `${sheetNaturalBox.width}px` : undefined,
+                        transform: `scale(${effectiveScale})`,
+                        transformOrigin: 'top left',
+                      }
+                    : undefined
+                }
+                className={`${
+                  zoom === 'overview' ? 'block' : 'block w-full min-w-max'
+                } rounded-xl border p-2 sm:p-2.5 ${sheetCardClass}`}
+              >
+                {/* Official Sheet Header Line */}
+                <div
+                  className={`flex items-center justify-between gap-3 pb-1.5 mb-1.5 border-b flex-nowrap ${
+                    isDarkSheet ? 'border-slate-700/80' : 'border-slate-200'
+                  }`}
+                >
+                  <h1
+                    className={`font-display text-[11px] sm:text-sm font-bold tracking-tight uppercase truncate min-w-0 ${
+                      isDarkSheet ? 'text-slate-100' : 'text-slate-900'
+                    }`}
+                  >
+                    {effectiveSheetTitle}
+                  </h1>
+                  <span
+                    className={`text-[9.5px] sm:text-[11px] font-medium whitespace-nowrap tabular-nums shrink-0 ${
+                      isDarkSheet ? 'text-slate-400' : 'text-slate-600'
+                    }`}
+                  >
+                    {settings.is24HourSystem
+                      ? `24 Saat Sistemi (${settings.shift24Start})`
+                      : settings.groupCycleMode === 'SECURITY_NWH'
+                      ? `Güvenlik · Hafta İçi A(${settings.nightStart}-${settings.nightEnd}) · HS/Tatil S(${settings.dayStart}-${settings.dayEnd})`
+                      : `S: ${settings.dayStart}-${settings.dayEnd} · A: ${settings.nightStart}-${settings.nightEnd}`}
+                  </span>
+                </div>
+
+                {/* MATRIX TABLE (Full-width table-fixed: clean sticky name boundary + equal day columns) */}
+                <table
+                  style={
+                    zoom !== 'overview' ? { minWidth: `${minTableWidthPx}px` } : undefined
+                  }
+                  className={`w-full border-collapse table-fixed ${
+                    isDarkSheet ? 'bg-[#0b1222] text-slate-100' : 'bg-white text-slate-900'
+                  }`}
+                >
+                  <colgroup>
+                    {showGroupColumn && <col className={sizeConfig.grupW} />}
+                    <col className={sizeConfig.siraW} />
+                    <col
+                      className={
+                        isTableEditMode ? effectiveEditNameW : sizeConfig.nameW
+                      }
+                    />
+                    {days.map((d) => (
+                      <col key={`col-${d.isoDate}`} />
                     ))}
                     {tablePrefs.showTotalsColumn && (
+                      <col className="w-[48px] sm:w-[56px]" />
+                    )}
+                  </colgroup>
+                  <thead>
+                    {/* Header Row 1: GRUP, #, PERSONEL ADI SOYADI, Day Numbers 1..31, Optional Totals */}
+                    <tr className={headerBaseBg}>
+                      {showGroupColumn && (
+                        <th
+                          rowSpan={2}
+                          className={`${
+                            useStickyHeaders ? 'sticky top-0 left-0 z-30' : ''
+                          } border ${cellBorderColor} ${headerBaseBg} text-center font-bold align-middle p-0 overflow-hidden ${sizeConfig.grupW}`}
+                        >
+                          <div className="w-full h-full flex items-center justify-center overflow-hidden">
+                            <span
+                              style={{
+                                writingMode: 'vertical-rl',
+                                transform: 'rotate(180deg)',
+                              }}
+                              className={`font-bold tracking-wider whitespace-nowrap leading-none ${sizeConfig.groupText}`}
+                            >
+                              GRUP
+                            </span>
+                          </div>
+                        </th>
+                      )}
                       <th
                         rowSpan={2}
-                        className={`sticky top-0 z-20 border ${cellBorderColor} border-l-[2px] ${strongBorderColor} ${headerBaseBg} text-center font-extrabold leading-tight align-middle px-0.5 overflow-hidden ${sizeConfig.dayNumText}`}
+                        className={`${
+                          useStickyHeaders ? `sticky top-0 ${sizeConfig.siraLeft} z-30` : ''
+                        } border ${cellBorderColor} ${headerBaseBg} text-center font-bold leading-tight align-middle px-0.5 overflow-hidden ${sizeConfig.siraW} ${sizeConfig.dayNumText}`}
                       >
                         <div className="flex flex-col items-center justify-center leading-tight">
-                          <span>TOP</span>
-                          <span className="text-[7px] opacity-75">NÖB/SA</span>
+                          <span>{zoom === 'overview' ? '#' : 'NO'}</span>
                         </div>
                       </th>
-                    )}
-                  </tr>
-
-                  {/* Header Row 2: Vertical Rotated Turkish Weekday Names */}
-                  <tr className={headerBaseBg}>
-                    {days.map((d, dIdx) => (
                       <th
-                        key={`wd-${d.isoDate}`}
-                        onClick={() => {
-                          if (multiSelectMode || selectedCellsList.length > 0) {
-                            handleSelectEntireDayColumn(dIdx);
-                          }
-                        }}
-                        className={`sticky ${sizeConfig.wdTop} z-20 border ${cellBorderColor} border-b-[2px] ${strongBorderColor} align-middle p-0 overflow-hidden ${sizeConfig.dayW} ${sizeConfig.headerH} ${
-                          multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/20' : ''
-                        } ${
-                          tablePrefs.highlightToday && d.isToday
-                            ? isDarkSheet
-                              ? 'bg-sky-900/70'
-                              : 'bg-sky-100'
-                            : tablePrefs.highlightWeekends && d.isWeekend
-                            ? weekendHeaderBg
-                            : headerBaseBg
-                        }`}
+                        rowSpan={2}
+                        className={`${
+                          useStickyHeaders ? `sticky top-0 ${sizeConfig.nameLeft} z-30` : ''
+                        } border ${cellBorderColor} border-r-[2px] ${strongBorderColor} ${stickyNameShadow} ${headerBaseBg} text-left font-bold leading-tight align-middle px-2 overflow-hidden ${
+                          isTableEditMode ? effectiveEditNameW : sizeConfig.nameW
+                        } ${sizeConfig.dayNumText}`}
                       >
-                        <div className="w-full h-full flex items-center justify-center overflow-hidden">
-                          <span
-                            style={{
-                              writingMode: 'vertical-rl',
-                              transform: 'rotate(180deg)',
-                            }}
-                            className={`font-bold tracking-tight whitespace-nowrap leading-none ${sizeConfig.weekdayText} ${
-                              d.isWeekend
-                                ? isDarkSheet
-                                  ? 'text-rose-400'
-                                  : 'text-red-600'
-                                : isDarkSheet
-                                ? 'text-slate-200'
-                                : 'text-slate-900'
-                            }`}
-                          >
-                            {d.weekdayUpper}
+                        <div className="flex flex-col items-start justify-center leading-tight truncate">
+                          <span>{showGroupColumn ? 'PERSONEL' : 'GRUP'}</span>
+                          <span className="opacity-75 font-semibold">
+                            {showGroupColumn ? 'ADI SOYADI' : 'ADI'}
                           </span>
                         </div>
                       </th>
-                    ))}
-                  </tr>
-                </thead>
+                      {days.map((d, dIdx) => {
+                        const holidayName = getTurkishOfficialHolidayName(d.isoDate);
+                        return (
+                          <th
+                            key={`num-${d.isoDate}`}
+                            onClick={() => {
+                              if (multiSelectMode || selectedCellsList.length > 0) {
+                                handleSelectEntireDayColumn(dIdx);
+                              }
+                            }}
+                            title={
+                              holidayName
+                                ? `${d.dayNum} ${MONTH_NAMES_TR[calendarMonth - 1]} · Resmi Tatil: ${holidayName}`
+                                : multiSelectMode
+                                ? `${d.dayNum} ${MONTH_NAMES_TR[calendarMonth - 1]} sütununu toplu seç`
+                                : undefined
+                            }
+                            className={`${
+                              useStickyHeaders ? 'sticky top-0 z-20' : ''
+                            } border ${cellBorderColor} text-center font-bold tabular-nums p-0 overflow-hidden ${sizeConfig.numRowH} ${sizeConfig.dayNumText} ${
+                              multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/20' : ''
+                            } ${
+                              tablePrefs.highlightToday && d.isToday
+                                ? todayHeaderBg
+                                : holidayName
+                                ? isDarkSheet
+                                  ? 'bg-rose-950/75 text-rose-200'
+                                  : 'bg-rose-100/95 text-rose-900'
+                                : tablePrefs.highlightWeekends && d.isWeekend
+                                ? weekendHeaderBg
+                                : headerBaseBg
+                            }`}
+                          >
+                            {d.dayNum}
+                          </th>
+                        );
+                      })}
+                      {tablePrefs.showTotalsColumn && (
+                        <th
+                          rowSpan={2}
+                          className={`${
+                            useStickyHeaders ? 'sticky top-0 z-20' : ''
+                          } border ${cellBorderColor} border-l-[2px] ${strongBorderColor} ${headerBaseBg} text-center font-bold leading-tight align-middle px-0.5 overflow-hidden ${sizeConfig.dayNumText}`}
+                        >
+                          <div className="flex flex-col items-center justify-center leading-tight">
+                            <span>TOP</span>
+                            <span className="text-[7px] opacity-70">NÖB/SA</span>
+                          </div>
+                        </th>
+                      )}
+                    </tr>
 
-                <tbody>
-                  {rows.map((row, rIdx) => {
-                    const groupBorderClass =
-                      tablePrefs.boldGroupDividers && row.isLastInGroup
-                        ? `border-b-[2px] ${isDarkSheet ? 'border-b-slate-500' : 'border-b-slate-900'}`
+                    {/* Header Row 2: Vertical Rotated Turkish Weekday Names */}
+                    <tr className={headerBaseBg}>
+                      {days.map((d, dIdx) => {
+                        const holidayName = getTurkishOfficialHolidayName(d.isoDate);
+                        return (
+                          <th
+                            key={`wd-${d.isoDate}`}
+                            onClick={() => {
+                              if (multiSelectMode || selectedCellsList.length > 0) {
+                                handleSelectEntireDayColumn(dIdx);
+                              }
+                            }}
+                            className={`${
+                              useStickyHeaders ? `sticky ${sizeConfig.wdTop} z-20` : ''
+                            } border ${cellBorderColor} border-b-[2px] ${strongBorderColor} align-middle p-0 overflow-hidden ${sizeConfig.headerH} ${
+                              multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/20' : ''
+                            } ${
+                              tablePrefs.highlightToday && d.isToday
+                                ? isDarkSheet
+                                  ? 'bg-sky-900/75'
+                                  : 'bg-sky-100'
+                                : holidayName
+                                ? isDarkSheet
+                                  ? 'bg-rose-950/55'
+                                  : 'bg-rose-100/80'
+                                : tablePrefs.highlightWeekends && d.isWeekend
+                                ? weekendHeaderBg
+                                : headerBaseBg
+                            }`}
+                          >
+                            <div className="w-full h-full flex items-center justify-center overflow-hidden">
+                              <span
+                                style={{
+                                  writingMode: 'vertical-rl',
+                                  transform: 'rotate(180deg)',
+                                }}
+                                className={`font-semibold tracking-tight whitespace-nowrap leading-none ${sizeConfig.weekdayText} ${
+                                  d.isWeekend || holidayName
+                                    ? isDarkSheet
+                                      ? 'text-rose-300'
+                                      : 'text-rose-700'
+                                    : isDarkSheet
+                                    ? 'text-slate-300'
+                                    : 'text-slate-700'
+                                }`}
+                              >
+                                {d.weekdayUpper}
+                              </span>
+                            </div>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {rows.map((row, rIdx) => {
+                      const groupDividerBottomClass = tablePrefs.boldGroupDividers
+                        ? `border-b-[2px] ${
+                            isDarkSheet
+                              ? 'border-b-slate-500'
+                              : isModernSheet
+                              ? 'border-b-slate-400'
+                              : 'border-b-slate-900'
+                          }`
                         : `border-b ${
                             isDarkSheet
-                              ? 'border-b-slate-700'
+                              ? 'border-b-slate-700/85'
                               : isModernSheet
-                              ? 'border-b-slate-300'
-                              : 'border-b-slate-700'
+                              ? 'border-b-slate-200'
+                              : 'border-b-slate-400'
                           }`;
 
-                    const isAltGroup = tablePrefs.zebraGroups && row.groupIdx % 2 === 1;
-                    const rowSurfaceBg = row.isCurrentUser
-                      ? isDarkSheet
-                        ? 'bg-[#2a2210]'
-                        : 'bg-amber-50'
-                      : isAltGroup
-                      ? isDarkSheet
-                        ? 'bg-[#131d31]'
-                        : 'bg-slate-50'
-                      : isDarkSheet
-                      ? 'bg-[#0f172a]'
-                      : 'bg-white';
+                      const groupBorderClass =
+                        tablePrefs.boldGroupDividers && row.isLastInGroup
+                          ? groupDividerBottomClass
+                          : `border-b ${
+                              isDarkSheet
+                                ? 'border-b-slate-700/85'
+                                : isModernSheet
+                                ? 'border-b-slate-200'
+                                : 'border-b-slate-400/90'
+                            }`;
 
-                    const nameColorClass =
-                      row.roleColor === 'leader'
+                      const isAltGroup = tablePrefs.zebraGroups && row.groupIdx % 2 === 1;
+                      const rowSurfaceBg = row.isCurrentUser
                         ? isDarkSheet
-                          ? 'text-rose-300 font-bold'
-                          : 'text-[#b91c1c] font-bold'
-                        : row.roleColor === 'deputy'
+                          ? 'bg-[#2a2210]'
+                          : 'bg-amber-50/90'
+                        : isAltGroup
                         ? isDarkSheet
-                          ? 'text-sky-300 font-bold'
-                          : 'text-[#1d4ed8] font-bold'
+                          ? 'bg-[#121c30]'
+                          : 'bg-slate-50/90'
                         : isDarkSheet
-                        ? 'text-slate-100 font-medium'
-                        : 'text-slate-900 font-medium';
+                        ? 'bg-[#0b1222]'
+                        : 'bg-white';
 
-                    const rowTotal = rowTotalsMap[row.rowKey] || { shifts: 0, hours: 0 };
+                      // Distinct subtle tonal surface on pinned name column for strong visual separation from day grid
+                      const pinnedNameBg = row.isCurrentUser
+                        ? isDarkSheet
+                          ? 'bg-[#2d2411]'
+                          : 'bg-amber-50'
+                        : isAltGroup
+                        ? isDarkSheet
+                          ? 'bg-[#152036]'
+                          : 'bg-slate-100/90'
+                        : isDarkSheet
+                        ? 'bg-[#0f172a]'
+                        : 'bg-slate-50/75';
 
-                    return (
-                      <tr key={row.rowKey} className={`${sizeConfig.rowH} ${rowSurfaceBg}`}>
-                        {/* Sticky SIRA NO (Tap to select entire row when multi-select is active) */}
-                        <td
-                          onClick={() => {
-                            if (multiSelectMode || selectedCellsList.length > 0) {
-                              handleSelectEntireRow(row);
-                            }
-                          }}
-                          title={
-                            multiSelectMode
-                              ? `${row.displayLabel} satırının tamamını seç`
-                              : undefined
-                          }
-                          className={`sticky left-0 z-10 border-x ${cellBorderColor} ${groupBorderClass} text-center font-bold tabular-nums px-0.5 overflow-hidden ${sizeConfig.siraW} ${sizeConfig.nameText} ${rowSurfaceBg} ${
-                            multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/25' : ''
-                          }`}
+                      const groupColSurfaceBg =
+                        row.groupIdx === myGroupIdx
+                          ? isDarkSheet
+                            ? 'bg-sky-950/95 text-sky-200'
+                            : 'bg-sky-50 text-sky-900'
+                          : row.groupIdx % 2 === 1
+                          ? isDarkSheet
+                            ? 'bg-slate-800/95 text-slate-200'
+                            : 'bg-slate-100 text-slate-800'
+                          : isDarkSheet
+                          ? 'bg-slate-900 text-slate-200'
+                          : 'bg-slate-50 text-slate-900';
+
+                      const nameColorClass =
+                        row.roleColor === 'leader'
+                          ? isDarkSheet
+                            ? 'text-rose-300 font-bold'
+                            : 'text-[#b91c1c] font-bold'
+                          : row.roleColor === 'deputy'
+                          ? isDarkSheet
+                            ? 'text-sky-300 font-bold'
+                            : 'text-[#1d4ed8] font-bold'
+                          : isDarkSheet
+                          ? 'text-slate-100 font-medium'
+                          : 'text-slate-900 font-medium';
+
+                      const rowTotal = rowTotalsMap[row.rowKey] || { shifts: 0, hours: 0 };
+
+                      return (
+                        <tr
+                          key={row.rowKey}
+                          className={`${sizeConfig.rowH} ${rowSurfaceBg} transition-colors duration-100`}
                         >
-                          {row.siraNo}
-                        </td>
-
-                        {/* Sticky PERSONEL ADI SOYADI */}
-                        <td
-                          onClick={() => {
-                            if (!isTableEditMode && (multiSelectMode || selectedCellsList.length > 0)) {
-                              handleSelectEntireRow(row);
-                            }
-                          }}
-                          className={`sticky ${sizeConfig.nameLeft} z-10 border-r-[2px] ${strongBorderColor} border-l ${cellBorderColor} ${groupBorderClass} text-left px-1 overflow-hidden ${
-                            isTableEditMode
-                              ? 'w-[190px] sm:w-[240px] min-w-[190px] sm:min-w-[240px]'
-                              : `${sizeConfig.nameW} truncate`
-                          } ${sizeConfig.nameText} ${nameColorClass} ${
-                            swapSourceSlot?.groupIdx === row.groupIdx &&
-                            swapSourceSlot?.memberIdx === row.memberIdx
-                              ? 'bg-amber-200 text-slate-950'
-                              : rowSurfaceBg
-                          } ${
-                            !isTableEditMode && multiSelectMode
-                              ? 'cursor-pointer hover:bg-indigo-500/20'
-                              : ''
-                          }`}
-                          title={row.displayLabel}
-                        >
-                          {isTableEditMode && row.memberIdx >= 0 ? (
-                            <div className="flex items-center justify-between gap-1 w-full">
-                              {inlineRenameSlot &&
-                              inlineRenameSlot.groupIdx === row.groupIdx &&
-                              inlineRenameSlot.memberIdx === row.memberIdx ? (
-                                <div className="flex items-center gap-0.5 flex-1 min-w-0">
-                                  <input
-                                    type="text"
-                                    autoFocus
-                                    value={inlineRenameSlot.value}
-                                    onChange={(e) =>
-                                      setInlineRenameSlot({
-                                        ...inlineRenameSlot,
-                                        value: e.target.value,
-                                      })
-                                    }
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') void handleCommitInlineRename();
-                                      if (e.key === 'Escape') setInlineRenameSlot(null);
-                                    }}
-                                    className="w-full min-w-0 px-1 py-0.5 text-[10px] font-bold bg-white border border-sky-500 rounded text-slate-900 outline-none"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleCommitInlineRename()}
-                                    className="p-0.5 rounded bg-emerald-600 text-white shrink-0 cursor-pointer"
-                                    title="Kaydet"
-                                  >
-                                    <Check className="w-2.5 h-2.5" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="truncate flex-1 min-w-0">{row.displayLabel}</span>
-                              )}
-
-                              {(!inlineRenameSlot ||
-                                inlineRenameSlot.groupIdx !== row.groupIdx ||
-                                inlineRenameSlot.memberIdx !== row.memberIdx) && (
-                                <div className="flex items-center gap-0.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    disabled={structureSaving || row.memberIdx <= 0}
-                                    onClick={() =>
-                                      void handleInlineMoveMember(row.groupIdx, row.memberIdx, -1)
-                                    }
-                                    className="p-0.5 rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-30 text-slate-900 cursor-pointer"
-                                    title="Yukarı Taşı"
-                                  >
-                                    <ArrowUp className="w-2.5 h-2.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={
-                                      structureSaving || row.memberIdx >= row.groupMemberCount - 1
-                                    }
-                                    onClick={() =>
-                                      void handleInlineMoveMember(row.groupIdx, row.memberIdx, 1)
-                                    }
-                                    className="p-0.5 rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-30 text-slate-900 cursor-pointer"
-                                    title="Aşağı Taşı"
-                                  >
-                                    <ArrowDown className="w-2.5 h-2.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={structureSaving}
-                                    onClick={() =>
-                                      void handleInlineSwapClick(
-                                        row.groupIdx,
-                                        row.memberIdx,
-                                        row.personName
-                                      )
-                                    }
-                                    className={`p-0.5 rounded cursor-pointer ${
-                                      swapSourceSlot?.groupIdx === row.groupIdx &&
-                                      swapSourceSlot?.memberIdx === row.memberIdx
-                                        ? 'bg-amber-500 text-slate-950'
-                                        : swapSourceSlot
-                                        ? 'bg-sky-600 text-white'
-                                        : 'bg-sky-100 hover:bg-sky-200 text-sky-900'
-                                    }`}
-                                    title="Başka Kişiyle Yer Değiştir"
-                                  >
-                                    <ArrowLeftRight className="w-2.5 h-2.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={structureSaving}
-                                    onClick={() =>
-                                      setInlineRenameSlot({
-                                        groupIdx: row.groupIdx,
-                                        memberIdx: row.memberIdx,
-                                        value: row.personName,
-                                      })
-                                    }
-                                    className="p-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 cursor-pointer"
-                                    title="İsmi Düzenle"
-                                  >
-                                    <Pencil className="w-2.5 h-2.5" />
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            row.displayLabel
-                          )}
-                        </td>
-
-                        {/* Day Shift Cells (Press-and-Hold + Drag Multi-Select Enabled) */}
-                        {days.map((day, dIdx) => {
-                          const cell = cellMatrixByRow[row.rowKey]?.[dIdx] || {
-                            code: '',
-                            variant: 'normal' as const,
-                            detailLabel: 'İstirahat',
-                          };
-                          const cellMultiKey = `${row.rowKey}::${dIdx}`;
-                          const isMultiSelected = selectedCellKeys.has(cellMultiKey);
-                          const isSingleSelected =
-                            selectedCellKeys.size === 0 &&
-                            selectedCell?.rowKey === row.rowKey &&
-                            selectedCell?.dayIndex === dIdx;
-
-                          const customBgHex =
-                            cellHighlights[getCellHighlightKey(row.rowKey, day.isoDate)] || '';
-
-                          let bgClass =
-                            tablePrefs.highlightToday && day.isToday
-                              ? isDarkSheet
-                                ? 'bg-[#0f2942]'
-                                : 'bg-sky-50'
-                              : tablePrefs.highlightWeekends && day.isWeekend
-                              ? isDarkSheet
-                                ? 'bg-[#1a1729]'
-                                : 'bg-rose-50/60'
-                              : rowSurfaceBg;
-
-                          let textClass = isDarkSheet
-                            ? 'text-slate-100 font-semibold'
-                            : 'text-slate-900 font-semibold';
-
-                          if (tablePrefs.colorizeShiftCodes && cell.variant === 'normal') {
-                            if (cell.code === 'S') {
-                              textClass = isDarkSheet
-                                ? 'text-amber-300 font-extrabold'
-                                : 'text-amber-700 font-extrabold';
-                            } else if (cell.code === 'A') {
-                              textClass = isDarkSheet
-                                ? 'text-indigo-300 font-extrabold'
-                                : 'text-indigo-700 font-extrabold';
-                            } else if (cell.code === '24') {
-                              textClass = isDarkSheet
-                                ? 'text-rose-300 font-extrabold'
-                                : 'text-rose-700 font-extrabold';
-                            }
-                          }
-
-                          if (cell.variant === 'swap-in') {
-                            bgClass = 'bg-[#bae6fd]';
-                            textClass = 'text-slate-950 font-extrabold';
-                          } else if (cell.variant === 'swap-out') {
-                            bgClass = 'bg-[#fde047]';
-                            textClass = 'text-slate-900 font-bold';
-                          } else if (cell.variant === 'leave') {
-                            bgClass = 'bg-[#7e22ce]';
-                            textClass = 'text-white font-extrabold text-[7.5px] tracking-tighter';
-                          } else if (cell.variant === 'note') {
-                            bgClass = 'bg-[#fef08a]';
-                            textClass = 'text-slate-950 font-bold';
-                          } else if (cell.variant === 'extra') {
-                            bgClass = 'bg-[#bbf7d0]';
-                            textClass = 'text-emerald-950 font-extrabold';
-                          } else if (cell.variant === 'cleared') {
-                            bgClass = isDarkSheet ? 'bg-slate-900/70' : 'bg-slate-100';
-                            textClass = 'text-slate-400 font-semibold';
-                          }
-
-                          if (customBgHex) {
-                            textClass = 'text-slate-950 font-bold';
-                          }
-
-                          return (
+                          {/* Single Merged Vertical GRUP Column per Group */}
+                          {showGroupColumn && row.isFirstInGroup && (
                             <td
-                              key={`${row.rowKey}-${day.isoDate}`}
-                              data-roster-row={rIdx}
-                              data-roster-day={dIdx}
-                              onPointerDown={(e) => handleCellPointerDown(e, rIdx, dIdx)}
-                              onClick={(e) => handleCellClick(e, row, rIdx, dIdx, day.isoDate)}
-                              onContextMenu={(e) => e.preventDefault()}
-                              style={customBgHex ? { backgroundColor: customBgHex } : undefined}
-                              className={`relative border-x ${cellBorderColor} ${groupBorderClass} text-center align-middle p-0 cursor-pointer transition-colors overflow-hidden ${
-                                customBgHex ? '' : bgClass
-                              } ${
-                                isMultiSelected
-                                  ? 'ring-2 ring-inset ring-indigo-600 z-10'
-                                  : isSingleSelected
-                                  ? 'outline-2 outline-rose-600 -outline-offset-2 z-10'
-                                  : ''
-                              }`}
+                              rowSpan={row.groupRowSpan}
+                              title={row.groupTag}
+                              className={`${
+                                useStickyHeaders ? 'sticky left-0 z-10' : ''
+                              } border-x ${cellBorderColor} ${groupDividerBottomClass} text-center align-middle p-0 overflow-hidden ${sizeConfig.grupW} ${groupColSurfaceBg}`}
                             >
-                              {isMultiSelected && (
-                                <span
-                                  aria-hidden="true"
-                                  className="pointer-events-none absolute inset-0 bg-indigo-500/25"
-                                />
-                              )}
-                              <span
-                                className={`relative block leading-none tabular-nums truncate ${
-                                  cell.variant === 'leave'
-                                    ? zoom === 'overview'
-                                      ? 'text-[6.5px] sm:text-[7.5px]'
-                                      : ''
-                                    : sizeConfig.cellText
-                                } ${textClass}`}
-                              >
-                                {cell.variant === 'leave' && zoom === 'overview'
-                                  ? cell.code === 'İDARİ'
-                                    ? 'İDR'
-                                    : cell.code === 'ÜCR.İZ'
-                                    ? 'ÜCR'
-                                    : cell.code === 'RAPOR'
-                                    ? 'RPR'
-                                    : 'İZİN'
-                                  : cell.code}
-                              </span>
+                              <div className="w-full h-full flex items-center justify-center overflow-hidden px-0.5">
+                                {row.groupRowSpan >= 2 ? (
+                                  <span
+                                    style={{
+                                      writingMode: 'vertical-rl',
+                                      transform: 'rotate(180deg)',
+                                    }}
+                                    className={`font-bold tracking-tight whitespace-nowrap leading-none ${sizeConfig.groupText}`}
+                                  >
+                                    {row.groupTag}
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`font-bold tracking-tighter whitespace-nowrap leading-none truncate ${sizeConfig.groupText}`}
+                                  >
+                                    {row.groupTag.replace(/^Grup-/i, 'G')}
+                                  </span>
+                                )}
+                              </div>
                             </td>
-                          );
-                        })}
+                          )}
 
-                        {/* Optional Monthly Totals Column */}
-                        {tablePrefs.showTotalsColumn && (
+                          {/* Sticky SIRA NO */}
                           <td
-                            className={`border-l-[2px] ${strongBorderColor} border-r ${cellBorderColor} ${groupBorderClass} text-center align-middle px-0.5 tabular-nums font-bold overflow-hidden ${sizeConfig.nameText} ${rowSurfaceBg}`}
-                            title={`${row.displayLabel}: ${rowTotal.shifts} nöbet (${rowTotal.hours} saat)`}
+                            onClick={() => {
+                              if (multiSelectMode || selectedCellsList.length > 0) {
+                                handleSelectEntireRow(row);
+                              }
+                            }}
+                            title={
+                              multiSelectMode
+                                ? `${row.displayLabel} satırının tamamını seç`
+                                : undefined
+                            }
+                            className={`${
+                              useStickyHeaders ? `sticky ${sizeConfig.siraLeft} z-10` : ''
+                            } border-x ${cellBorderColor} ${groupBorderClass} text-center font-semibold tabular-nums px-0.5 overflow-hidden ${sizeConfig.siraW} ${sizeConfig.nameText} ${pinnedNameBg} ${
+                              isDarkSheet ? 'text-slate-400' : 'text-slate-500'
+                            } ${multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/20' : ''}`}
                           >
-                            {rowTotal.shifts}g/{rowTotal.hours}s
+                            {row.siraNo}
                           </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
 
-              {/* Authentic Bottom Roster Legend */}
-              {tablePrefs.showLegend && (
-                <div
-                  className={`mt-2 pt-1.5 border-t flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[9.5px] sm:text-[10px] leading-snug ${
-                    isDarkSheet
-                      ? 'border-slate-700 text-slate-300'
-                      : 'border-slate-300 text-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`font-bold ${isDarkSheet ? 'text-rose-300' : 'text-[#b91c1c]'}`}
+                          {/* Sticky PERSONEL ADI SOYADI (Distinct visual boundary from day columns) */}
+                          <td
+                            onClick={() => {
+                              if (!isTableEditMode && (multiSelectMode || selectedCellsList.length > 0)) {
+                                handleSelectEntireRow(row);
+                              }
+                            }}
+                            className={`${
+                              useStickyHeaders ? `sticky ${sizeConfig.nameLeft} z-10` : ''
+                            } border-r-[2px] ${strongBorderColor} ${stickyNameShadow} border-l ${cellBorderColor} ${groupBorderClass} text-left px-1.5 sm:px-2 overflow-hidden ${
+                              isTableEditMode
+                                ? effectiveEditNameW
+                                : `${sizeConfig.nameW} truncate`
+                            } ${sizeConfig.nameText} ${nameColorClass} ${
+                              swapSourceSlot?.groupIdx === row.groupIdx &&
+                              swapSourceSlot?.memberIdx === row.memberIdx
+                                ? 'bg-amber-200 text-slate-950'
+                                : pinnedNameBg
+                            } ${
+                              !isTableEditMode && multiSelectMode
+                                ? 'cursor-pointer hover:bg-indigo-500/20'
+                                : ''
+                            }`}
+                            title={row.displayLabel}
+                          >
+                            {isTableEditMode && row.memberIdx >= 0 ? (
+                              <div className="flex items-center justify-between gap-1 w-full">
+                                {inlineRenameSlot &&
+                                inlineRenameSlot.groupIdx === row.groupIdx &&
+                                inlineRenameSlot.memberIdx === row.memberIdx ? (
+                                  <div className="flex items-center gap-0.5 flex-1 min-w-0">
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      value={inlineRenameSlot.value}
+                                      onChange={(e) =>
+                                        setInlineRenameSlot({
+                                          ...inlineRenameSlot,
+                                          value: e.target.value,
+                                        })
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') void handleCommitInlineRename();
+                                        if (e.key === 'Escape') setInlineRenameSlot(null);
+                                      }}
+                                      className="w-full min-w-0 px-1.5 py-0.5 text-[10px] font-semibold bg-white border border-sky-500 rounded text-slate-900 outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCommitInlineRename()}
+                                      className="p-1 rounded bg-emerald-600 text-white shrink-0 cursor-pointer"
+                                      title="Kaydet"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="truncate flex-1 min-w-0">{row.tableNameLabel}</span>
+                                )}
+
+                                {(!inlineRenameSlot ||
+                                  inlineRenameSlot.groupIdx !== row.groupIdx ||
+                                  inlineRenameSlot.memberIdx !== row.memberIdx) && (
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={structureSaving || row.memberIdx <= 0}
+                                      onClick={() =>
+                                        void handleInlineMoveMember(row.groupIdx, row.memberIdx, -1)
+                                      }
+                                      className="p-1 rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-30 text-slate-900 cursor-pointer"
+                                      title="Yukarı Taşı"
+                                    >
+                                      <ArrowUp className="w-2.5 h-2.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        structureSaving || row.memberIdx >= row.groupMemberCount - 1
+                                      }
+                                      onClick={() =>
+                                        void handleInlineMoveMember(row.groupIdx, row.memberIdx, 1)
+                                      }
+                                      className="p-1 rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-30 text-slate-900 cursor-pointer"
+                                      title="Aşağı Taşı"
+                                    >
+                                      <ArrowDown className="w-2.5 h-2.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={structureSaving}
+                                      onClick={() =>
+                                        void handleInlineSwapClick(
+                                          row.groupIdx,
+                                          row.memberIdx,
+                                          row.personName
+                                        )
+                                      }
+                                      className={`p-1 rounded cursor-pointer ${
+                                        swapSourceSlot?.groupIdx === row.groupIdx &&
+                                        swapSourceSlot?.memberIdx === row.memberIdx
+                                          ? 'bg-amber-500 text-slate-950'
+                                          : swapSourceSlot
+                                          ? 'bg-sky-600 text-white'
+                                          : 'bg-sky-100 hover:bg-sky-200 text-sky-900'
+                                      }`}
+                                      title="Başka Kişiyle Yer Değiştir"
+                                    >
+                                      <ArrowLeftRight className="w-2.5 h-2.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={structureSaving}
+                                      onClick={() =>
+                                        setInlineRenameSlot({
+                                          groupIdx: row.groupIdx,
+                                          memberIdx: row.memberIdx,
+                                          value: row.personName,
+                                        })
+                                      }
+                                      className="p-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 cursor-pointer"
+                                      title="İsmi Düzenle"
+                                    >
+                                      <Pencil className="w-2.5 h-2.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              row.tableNameLabel
+                            )}
+                          </td>
+
+                          {/* Day Shift Cells (Consistent Semantic Design System + Press-and-Hold Multi-Select) */}
+                          {days.map((day, dIdx) => {
+                            const cell = cellMatrixByRow[row.rowKey]?.[dIdx] || {
+                              code: '',
+                              variant: 'normal' as const,
+                              detailLabel: 'İstirahat',
+                            };
+                            const cellMultiKey = `${row.rowKey}::${dIdx}`;
+                            const isMultiSelected = selectedCellKeys.has(cellMultiKey);
+                            const isSingleSelected =
+                              selectedCellKeys.size === 0 &&
+                              selectedCell?.rowKey === row.rowKey &&
+                              selectedCell?.dayIndex === dIdx;
+
+                            const customBgHex =
+                              cellHighlights[getCellHighlightKey(row.rowKey, day.isoDate)] || '';
+
+                            let bgClass =
+                              tablePrefs.highlightToday && day.isToday
+                                ? isDarkSheet
+                                  ? 'bg-sky-950/55'
+                                  : 'bg-sky-50/90'
+                                : tablePrefs.highlightWeekends && day.isWeekend
+                                ? isDarkSheet
+                                  ? 'bg-[#1a1527]'
+                                  : 'bg-rose-50/65'
+                                : rowSurfaceBg;
+
+                            let textClass = isDarkSheet
+                              ? 'text-slate-100 font-semibold'
+                              : 'text-slate-900 font-semibold';
+
+                            if (tablePrefs.colorizeShiftCodes && cell.variant === 'normal') {
+                              if (cell.code === 'S') {
+                                textClass = isDarkSheet
+                                  ? 'text-amber-300 font-bold'
+                                  : 'text-amber-700 font-bold';
+                              } else if (cell.code === 'A') {
+                                textClass = isDarkSheet
+                                  ? 'text-indigo-300 font-bold'
+                                  : 'text-indigo-700 font-bold';
+                              } else if (cell.code === '24') {
+                                textClass = isDarkSheet
+                                  ? 'text-rose-300 font-bold'
+                                  : 'text-rose-700 font-bold';
+                              }
+                            }
+
+                            if (cell.variant === 'swap-in') {
+                              bgClass = semanticTokens.swapIn.bg;
+                              textClass = semanticTokens.swapIn.text;
+                            } else if (cell.variant === 'swap-out') {
+                              bgClass = semanticTokens.swapOut.bg;
+                              textClass = semanticTokens.swapOut.text;
+                            } else if (cell.variant === 'leave') {
+                              bgClass = semanticTokens.leave.bg;
+                              textClass = semanticTokens.leave.text;
+                            } else if (cell.variant === 'note') {
+                              bgClass = semanticTokens.icap.bg;
+                              textClass = semanticTokens.icap.text;
+                            } else if (cell.variant === 'extra') {
+                              bgClass = semanticTokens.extra.bg;
+                              textClass = semanticTokens.extra.text;
+                            } else if (cell.variant === 'shift24') {
+                              bgClass = semanticTokens.shift24.bg;
+                              textClass = semanticTokens.shift24.text;
+                            } else if (cell.variant === 'cleared') {
+                              bgClass = semanticTokens.cleared.bg;
+                              textClass = semanticTokens.cleared.text;
+                            }
+
+                            if (customBgHex) {
+                              textClass = 'text-slate-950 font-bold';
+                            }
+
+                            return (
+                              <td
+                                key={`${row.rowKey}-${day.isoDate}`}
+                                data-roster-row={rIdx}
+                                data-roster-day={dIdx}
+                                onPointerDown={(e) => handleCellPointerDown(e, rIdx, dIdx)}
+                                onClick={(e) => handleCellClick(e, row, rIdx, dIdx, day.isoDate)}
+                                onContextMenu={(e) => e.preventDefault()}
+                                style={customBgHex ? { backgroundColor: customBgHex } : undefined}
+                                className={`relative border-x ${cellBorderColor} ${groupBorderClass} text-center align-middle p-0 cursor-pointer transition-colors duration-100 overflow-hidden ${
+                                  customBgHex ? '' : bgClass
+                                } ${
+                                  isMultiSelected
+                                    ? 'ring-2 ring-inset ring-indigo-600 z-10'
+                                    : isSingleSelected
+                                    ? 'outline-2 outline-rose-600 -outline-offset-2 z-10'
+                                    : ''
+                                }`}
+                              >
+                                {isMultiSelected && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute inset-0 bg-indigo-500/25"
+                                  />
+                                )}
+                                <span
+                                  className={`relative block leading-none tabular-nums truncate ${
+                                    cell.variant === 'leave'
+                                      ? zoom === 'overview'
+                                        ? 'text-[6.5px] sm:text-[7.5px]'
+                                        : ''
+                                      : sizeConfig.cellText
+                                  } ${textClass}`}
+                                >
+                                  {cell.variant === 'leave' && zoom === 'overview'
+                                    ? cell.code === 'İDARİ'
+                                      ? 'İDR'
+                                      : cell.code === 'ÜCR.İZ'
+                                      ? 'ÜCR'
+                                      : cell.code === 'RAPOR'
+                                      ? 'RPR'
+                                      : 'İZİN'
+                                    : cell.code}
+                                </span>
+                              </td>
+                            );
+                          })}
+
+                          {/* Optional Monthly Totals Column */}
+                          {tablePrefs.showTotalsColumn && (
+                            <td
+                              className={`border-l-[2px] ${strongBorderColor} border-r ${cellBorderColor} ${groupBorderClass} text-center align-middle px-0.5 tabular-nums font-semibold overflow-hidden ${sizeConfig.nameText} ${pinnedNameBg}`}
+                              title={`${row.displayLabel}: ${rowTotal.shifts} nöbet (${rowTotal.hours} saat)`}
+                            >
+                              {rowTotal.shifts}g/{rowTotal.hours}s
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+
+                {/* Clean Semantic Legend */}
+                {tablePrefs.showLegend && (
+                  <div
+                    className={`mt-2 pt-1.5 border-t flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[9.5px] sm:text-[10.5px] leading-snug ${
+                      isDarkSheet
+                        ? 'border-slate-700/80 text-slate-300'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
                   >
-                    Kırmızı: Grup Sorumlusu
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    className={`font-bold ${isDarkSheet ? 'text-sky-300' : 'text-[#1d4ed8]'}`}
-                  >
-                    Mavi: Grup Sorumlusu Yardımcısı
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    <strong className={isDarkSheet ? 'text-white' : 'text-slate-900'}>S</strong>:
-                    Sabah ({settings.dayStart}-{settings.dayEnd})
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    <strong className={isDarkSheet ? 'text-white' : 'text-slate-900'}>A</strong>:
-                    Akşam ({settings.nightStart}-{settings.nightEnd})
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="inline-block w-2.5 h-2.5 bg-[#fef08a] border border-slate-600" />
-                    <span>İcap (S / A)</span>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="inline-block w-2.5 h-2.5 bg-[#bbf7d0] border border-slate-600" />
-                    <span>Ek Nöbet</span>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="inline-block w-2.5 h-2.5 bg-[#bae6fd] border border-slate-600" />
-                    <span>Değişim</span>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="inline-block w-2.5 h-2.5 bg-[#7e22ce] border border-slate-600" />
-                    <span>İzinli</span>
-                  </span>
-                </div>
-              )}
+                    <span
+                      className={`font-semibold ${isDarkSheet ? 'text-rose-300' : 'text-[#b91c1c]'}`}
+                    >
+                      Kırmızı: Grup Sorumlusu
+                    </span>
+                    <span className="opacity-40" aria-hidden="true">·</span>
+                    <span
+                      className={`font-semibold ${isDarkSheet ? 'text-sky-300' : 'text-[#1d4ed8]'}`}
+                    >
+                      Mavi: Sorumlu Yrd.
+                    </span>
+                    <span className="opacity-40" aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      <strong className={isDarkSheet ? 'text-white' : 'text-slate-900'}>S</strong>:
+                      Sabah ({settings.dayStart}-{settings.dayEnd})
+                    </span>
+                    <span className="opacity-40" aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      <strong className={isDarkSheet ? 'text-white' : 'text-slate-900'}>A</strong>:
+                      Akşam ({settings.nightStart}-{settings.nightEnd})
+                    </span>
+                    <span className="opacity-40" aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className={`inline-block w-2.5 h-2.5 rounded-[3px] border border-black/20 ${semanticTokens.icap.bg}`} />
+                      <span>İcap</span>
+                    </span>
+                    <span className="opacity-40" aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className={`inline-block w-2.5 h-2.5 rounded-[3px] border border-black/20 ${semanticTokens.extra.bg}`} />
+                      <span>Ek Nöbet</span>
+                    </span>
+                    <span className="opacity-40" aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className={`inline-block w-2.5 h-2.5 rounded-[3px] border border-black/20 ${semanticTokens.swapIn.bg}`} />
+                      <span>Değişim</span>
+                    </span>
+                    <span className="opacity-40" aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className={`inline-block w-2.5 h-2.5 rounded-[3px] border border-black/20 ${semanticTokens.shift24.bg}`} />
+                      <span>24s Nöbet</span>
+                    </span>
+                    <span className="opacity-40" aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className={`inline-block w-2.5 h-2.5 rounded-[3px] border border-black/20 ${semanticTokens.leave.bg}`} />
+                      <span>İzinli</span>
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         );
       })()}
 
-      {/* BOTTOM BAR MODE A: BULK MULTI-CELL ACTION BAR */}
+      {/* BOTTOM BAR MODE A: M3 BULK MULTI-CELL ACTION PANEL */}
       {selectedCellsList.length > 0 && (selectedCellsList.length > 1 || multiSelectMode) ? (
-        <div className="px-2.5 sm:px-3 py-2 bg-slate-900 border-t border-indigo-500/40 flex flex-col gap-2 flex-shrink-0">
+        <div
+          className={`px-3 sm:px-4 py-2.5 border-t rounded-t-2xl shadow-[0_-6px_20px_rgba(0,0,0,0.12)] flex flex-col gap-2.5 flex-shrink-0 ${chromeBarBgClass}`}
+        >
           {/* Summary + Copy / Clear */}
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0 flex items-center gap-2">
-              <CheckSquare className="w-4 h-4 text-indigo-400 shrink-0" />
+              <CheckSquare className="w-4 h-4 text-indigo-500 shrink-0" />
               <div className="min-w-0">
-                <div className="text-xs font-extrabold text-white truncate tabular-nums">
+                <div className="text-xs font-bold truncate tabular-nums">
                   {selectedCellsList.length} bölme seçili
-                  <span className="text-slate-400 font-semibold">
+                  <span className={`font-medium ${chromeMutedTextClass}`}>
                     {' '}
                     · {selectedUniquePeopleCount} satır · {selectedUniqueDaysCount} gün
                   </span>
@@ -3497,28 +4870,28 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               <button
                 type="button"
                 onClick={() => void handleCopyBulkSelection()}
-                className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer whitespace-nowrap ${chromeSubtleBtnClass}`}
                 title="Seçili bölmeleri metin olarak kopyala"
               >
-                <Copy className="w-3 h-3" />
+                <Copy className="w-3.5 h-3.5" />
                 <span>Kopyala</span>
               </button>
               <button
                 type="button"
                 onClick={clearBulkSelection}
-                className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-rose-950 border border-slate-700 text-slate-300 hover:text-rose-200 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer whitespace-nowrap ${chromeSubtleBtnClass}`}
               >
-                <X className="w-3 h-3" />
+                <X className="w-3.5 h-3.5" />
                 <span>Temizle</span>
               </button>
             </div>
           </div>
 
-          {/* Bulk Cell Color Swatches (Available for everyone!) */}
+          {/* Bulk Cell Color Swatches */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            <span className="text-[10px] font-bold text-slate-400 shrink-0 flex items-center gap-1">
-              <Palette className="w-3 h-3 text-sky-400" />
-              <span>Bölme Rengi:</span>
+            <span className={`text-[11px] font-semibold shrink-0 flex items-center gap-1 ${chromeMutedTextClass}`}>
+              <Palette className="w-3.5 h-3.5 text-sky-500" />
+              <span>Renk:</span>
             </span>
             {CELL_HIGHLIGHT_SWATCHES.map((sw) => (
               <button
@@ -3526,10 +4899,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 type="button"
                 onClick={() => handleApplyCellHighlight(sw.hex)}
                 title={sw.label}
-                className="h-6 px-2 rounded-md border border-slate-600 text-[10px] font-bold flex items-center gap-1 transition cursor-pointer shrink-0 hover:scale-105 bg-slate-800 text-slate-200"
+                className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0 ${chromeSubtleBtnClass}`}
               >
                 <span
-                  className="w-3 h-3 rounded-xs border border-slate-500 shrink-0"
+                  className="w-3.5 h-3.5 rounded-xs border border-slate-500/70 shrink-0"
                   style={{ backgroundColor: sw.hex || 'transparent' }}
                 />
                 <span>{sw.label}</span>
@@ -3539,16 +4912,16 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
           {/* Bulk Shift / Leave / Icap / Note Overrides (Admin OR Local Table) */}
           {((isAdminBureauMode && canEditTableStructure) || !activeUnit) && (
-            <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+            <div className={`space-y-2 pt-2 border-t ${chromeBorderClass}`}>
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-                <span className="text-[10px] font-bold text-indigo-300 shrink-0">
+                <span className={`text-[11px] font-semibold shrink-0 ${chromeMutedTextClass}`}>
                   Toplu İşlem:
                 </span>
                 <button
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('CLEAR')}
-                  className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-[10.5px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97] ${chromeSubtleBtnClass}`}
                 >
                   Boşa Çıkar
                 </button>
@@ -3556,7 +4929,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('ASSIGN_S')}
-                  className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500/50 text-white text-[10.5px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="min-h-[36px] px-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                 >
                   S Ata
                 </button>
@@ -3564,15 +4937,23 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('ASSIGN_A')}
-                  className="h-7 px-2.5 rounded-lg bg-emerald-800 hover:bg-emerald-700 border border-emerald-500/50 text-white text-[10.5px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="min-h-[36px] px-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                 >
                   A Ata
                 </button>
                 <button
                   type="button"
                   disabled={bulkSaving}
+                  onClick={() => void handleBulkCellsAction('ASSIGN_24')}
+                  className="min-h-[36px] px-3 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                >
+                  24s Ata
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('LEAVE')}
-                  className="h-7 px-2.5 rounded-lg bg-purple-700 hover:bg-purple-600 border border-purple-400/50 text-white text-[10.5px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="min-h-[36px] px-3 rounded-xl bg-[#6d28d9] hover:bg-[#7c3aed] text-white text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                 >
                   İzinli
                 </button>
@@ -3580,7 +4961,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('LEAVE_IDARI')}
-                  className="h-7 px-2.5 rounded-lg bg-purple-800 hover:bg-purple-700 border border-purple-400/50 text-white text-[10.5px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="min-h-[36px] px-3 rounded-xl bg-purple-800 hover:bg-purple-700 text-white text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                 >
                   İdari İzin
                 </button>
@@ -3588,7 +4969,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('LEAVE_UCRETSIZ')}
-                  className="h-7 px-2.5 rounded-lg bg-fuchsia-800 hover:bg-fuchsia-700 border border-fuchsia-400/50 text-white text-[10.5px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="min-h-[36px] px-3 rounded-xl bg-fuchsia-800 hover:bg-fuchsia-700 text-white text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                 >
                   Ücretsiz İzin
                 </button>
@@ -3596,7 +4977,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('ICAP_S')}
-                  className="h-7 px-2.5 rounded-lg bg-[#fef08a] hover:bg-amber-300 text-slate-950 text-[10.5px] font-black shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="min-h-[36px] px-3 rounded-xl bg-[#fef08a] hover:bg-amber-300 text-amber-950 text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                 >
                   İcap S
                 </button>
@@ -3604,7 +4985,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('ICAP_A')}
-                  className="h-7 px-2.5 rounded-lg bg-[#fde047] hover:bg-amber-400 text-slate-950 text-[10.5px] font-black shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="min-h-[36px] px-3 rounded-xl bg-[#fde047] hover:bg-amber-400 text-amber-950 text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                 >
                   İcap A
                 </button>
@@ -3612,28 +4993,28 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => setShowBulkNoteInput((prev) => !prev)}
-                  className={`h-7 px-2.5 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 ${
+                  className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97] ${
                     showBulkNoteInput
-                      ? 'bg-sky-600 border-sky-400 text-white'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-sky-200'
+                      ? 'bg-sky-600 border-sky-500 text-white'
+                      : chromeSubtleBtnClass
                   }`}
                 >
-                  <StickyNote className="w-3 h-3" />
+                  <StickyNote className="w-3.5 h-3.5" />
                   <span>Toplu Not</span>
                 </button>
                 <button
                   type="button"
                   disabled={bulkSaving}
                   onClick={() => void handleBulkCellsAction('RESET')}
-                  className="h-7 px-2.5 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-500/50 text-rose-200 text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                  className="min-h-[36px] px-3 rounded-xl bg-rose-950 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                 >
-                  <RotateCcw className="w-3 h-3" />
+                  <RotateCcw className="w-3.5 h-3.5" />
                   <span>Varsayılana Döndür</span>
                 </button>
               </div>
 
               {showBulkNoteInput && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
                     value={bulkNoteDraft}
@@ -3644,13 +5025,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       }
                     }}
                     placeholder="Seçili bölmelere eklenecek notu yazın..."
-                    className="flex-1 h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs font-medium outline-none focus:border-sky-400"
+                    className={`flex-1 min-h-[40px] px-3 rounded-xl border text-xs font-medium outline-none ${chromeInputClass}`}
                   />
                   <button
                     type="button"
                     disabled={bulkSaving || !bulkNoteDraft.trim()}
                     onClick={() => void handleBulkCellsAction('NOTE', bulkNoteDraft)}
-                    className="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                    className="min-h-[40px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                   >
                     {bulkSaving ? 'İşleniyor...' : 'Uygula'}
                   </button>
@@ -3660,63 +5041,69 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           )}
         </div>
       ) : (
-        /* BOTTOM BAR MODE B: SINGLE CELL INSPECTION & 1-TAP PRO QUICK EDIT BAR */
+        /* BOTTOM BAR MODE B: M3 SINGLE-CELL INSPECTION & QUICK-EDIT PANEL */
         selectedDetail && (
-          <div className="px-2.5 sm:px-3 py-2 bg-slate-900 border-t border-slate-800 flex flex-col gap-1.5 flex-shrink-0">
-            <div className="flex items-center justify-between gap-2">
+          <div
+            className={`px-3 sm:px-4 py-2.5 border-t rounded-t-2xl shadow-[0_-6px_20px_rgba(0,0,0,0.12)] flex flex-col gap-2 flex-shrink-0 ${chromeBarBgClass}`}
+          >
+            <div className="flex items-center justify-between gap-2.5">
               <div className="min-w-0 flex-1">
-                <div className="text-[10.5px] font-bold text-slate-400 truncate tabular-nums">
+                <div className={`text-[11px] font-medium truncate tabular-nums ${chromeMutedTextClass}`}>
                   {selectedDetail.day.dayNum} {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear} ·{' '}
                   {selectedDetail.day.weekdayUpper}
                   {rosterMode === 'personnel' && selectedDetail.row.roleColor === 'leader'
                     ? ' · Grup Sorumlusu'
                     : rosterMode === 'personnel' && selectedDetail.row.roleColor === 'deputy'
-                    ? ' · Grup Sorumlusu Yardımcısı'
+                    ? ' · Sorumlu Yrd.'
                     : ''}
-                  <span className="hidden sm:inline text-slate-500">
-                    {' '}
-                    · Toplu seçim için basılı tutup sürükleyin
-                  </span>
                 </div>
-                <div className="text-[11.5px] font-extrabold text-white truncate">
+                <div className="font-display text-xs sm:text-[13px] font-bold truncate mt-0.5">
                   {selectedDetail.row.displayLabel} — {selectedDetail.state.detailLabel}
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => handleOpenTableEntryModal(isAdminBureauMode ? entryRoleMode : 'user')}
-                className={`h-8 px-3 rounded-xl text-white text-[11px] font-extrabold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
-                  isAdminBureauMode && entryRoleMode === 'admin'
-                    ? 'bg-rose-600 hover:bg-rose-500'
-                    : 'bg-sky-600 hover:bg-sky-500'
-                }`}
-                title="Detaylı veya çok günlü veri giriş ekranını aç"
-              >
-                <CalendarPlus className="w-3.5 h-3.5" />
-                <span>
-                  {isAdminBureauMode && entryRoleMode === 'admin'
-                    ? 'Detaylı İşle'
-                    : 'Talep / İşle'}
-                </span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleOpenTableEntryModal(isAdminBureauMode ? entryRoleMode : 'user')}
+                  className={`min-h-[40px] px-3.5 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap ${
+                    isAdminBureauMode && entryRoleMode === 'admin'
+                      ? 'bg-[#dc2626] hover:bg-rose-600'
+                      : 'bg-sky-600 hover:bg-sky-500'
+                  }`}
+                  title="Detaylı veya çok günlü veri giriş ekranını aç"
+                >
+                  <CalendarPlus className="w-4 h-4" />
+                  <span>
+                    {isAdminBureauMode && entryRoleMode === 'admin'
+                      ? 'Detaylı İşle'
+                      : 'Talep / İşle'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCell(null)}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0 ${chromeSubtleBtnClass}`}
+                  title="Hücre Seçimini Kapat"
+                  aria-label="Hücre Seçimini Kapat"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            {/* 1-TAP ADMIN QUICK CELL OVERRIDE BAR + CELL COLOR SWATCHES */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-1 border-t border-slate-800/80 no-scrollbar">
+            {/* 1-TAP QUICK CELL OVERRIDE BAR + CELL COLOR SWATCHES */}
+            <div className={`flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-2 border-t no-scrollbar ${chromeBorderClass}`}>
               {isAdminBureauMode &&
                 (entryRoleMode === 'admin' || !activeUnit) &&
                 canEditTableStructure &&
                 selectedDetail.row.personName && (
                   <>
-                    <span className="text-[9.5px] font-black uppercase tracking-wider text-slate-400 shrink-0">
-                      Hızlı İşlem:
-                    </span>
                     <button
                       type="button"
                       disabled={quickCellSaving}
                       onClick={() => void handleQuickCellAction('CLEAR')}
-                      className="h-6 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-[10px] font-extrabold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                      className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97] ${chromeSubtleBtnClass}`}
                       title="Var olan S veya A nöbetini boşa çıkar (kutucuğu boşalt)"
                     >
                       Boşa Çıkar
@@ -3725,7 +5112,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       type="button"
                       disabled={quickCellSaving}
                       onClick={() => void handleQuickCellAction('ASSIGN_S')}
-                      className="h-6 px-2 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 border border-emerald-500/50 text-white text-[10px] font-extrabold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                      className="min-h-[34px] px-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                     >
                       S Ata
                     </button>
@@ -3733,15 +5120,24 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       type="button"
                       disabled={quickCellSaving}
                       onClick={() => void handleQuickCellAction('ASSIGN_A')}
-                      className="h-6 px-2 rounded-lg bg-emerald-800/80 hover:bg-emerald-700 border border-emerald-500/50 text-white text-[10px] font-extrabold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                      className="min-h-[34px] px-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                     >
                       A Ata
                     </button>
                     <button
                       type="button"
                       disabled={quickCellSaving}
+                      onClick={() => void handleQuickCellAction('ASSIGN_24')}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                      title="24 Saat Tam Gün Nöbet Ata"
+                    >
+                      24s Ata
+                    </button>
+                    <button
+                      type="button"
+                      disabled={quickCellSaving}
                       onClick={() => void handleQuickCellAction('LEAVE')}
-                      className="h-6 px-2 rounded-lg bg-purple-700 hover:bg-purple-600 border border-purple-400/50 text-white text-[10px] font-extrabold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                      className="min-h-[34px] px-2.5 rounded-xl bg-[#6d28d9] hover:bg-[#7c3aed] text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                     >
                       İzinli
                     </button>
@@ -3749,7 +5145,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       type="button"
                       disabled={quickCellSaving}
                       onClick={() => void handleQuickCellAction('LEAVE_IDARI')}
-                      className="h-6 px-2 rounded-lg bg-purple-800 hover:bg-purple-700 border border-purple-400/50 text-white text-[10px] font-extrabold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                      className="min-h-[34px] px-2.5 rounded-xl bg-purple-800 hover:bg-purple-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                     >
                       İdari İzin
                     </button>
@@ -3757,7 +5153,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       type="button"
                       disabled={quickCellSaving}
                       onClick={() => void handleQuickCellAction('LEAVE_UCRETSIZ')}
-                      className="h-6 px-2 rounded-lg bg-fuchsia-800 hover:bg-fuchsia-700 border border-fuchsia-400/50 text-white text-[10px] font-extrabold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                      className="min-h-[34px] px-2.5 rounded-xl bg-fuchsia-800 hover:bg-fuchsia-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                     >
                       Ücretsiz İzin
                     </button>
@@ -3765,7 +5161,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       type="button"
                       disabled={quickCellSaving}
                       onClick={() => void handleQuickCellAction('ICAP_S')}
-                      className="h-6 px-2 rounded-lg bg-[#fef08a] hover:bg-amber-300 text-slate-950 text-[10px] font-black shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                      className="min-h-[34px] px-2.5 rounded-xl bg-[#fef08a] hover:bg-amber-300 text-amber-950 text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                     >
                       İcap S
                     </button>
@@ -3773,7 +5169,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       type="button"
                       disabled={quickCellSaving}
                       onClick={() => void handleQuickCellAction('ICAP_A')}
-                      className="h-6 px-2 rounded-lg bg-[#fde047] hover:bg-amber-400 text-slate-950 text-[10px] font-black shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                      className="min-h-[34px] px-2.5 rounded-xl bg-[#fde047] hover:bg-amber-400 text-amber-950 text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                     >
                       İcap A
                     </button>
@@ -3782,22 +5178,19 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                         type="button"
                         disabled={quickCellSaving}
                         onClick={() => void handleQuickCellAction('RESET')}
-                        className="h-6 px-2 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-500/50 text-rose-200 text-[10px] font-extrabold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                        className="min-h-[34px] px-2.5 rounded-xl bg-rose-950 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
                         title="Özel kaydı silip grubun standart nöbetine geri döndür"
                       >
-                        <RotateCcw className="w-3 h-3" />
+                        <RotateCcw className="w-3.5 h-3.5" />
                         <span>Sıfırla</span>
                       </button>
                     )}
-                    <span className="text-slate-700 shrink-0" aria-hidden="true">
-                      |
-                    </span>
+                    <span className={`w-px h-5 shrink-0 mx-0.5 ${chromeDividerClass}`} aria-hidden="true" />
                   </>
                 )}
 
-              <span className="text-[9.5px] font-bold text-slate-400 shrink-0 flex items-center gap-1">
-                <Palette className="w-3 h-3 text-sky-400" />
-                <span>Renk:</span>
+              <span className={`text-[11px] font-semibold shrink-0 flex items-center gap-1 ${chromeMutedTextClass}`}>
+                <Palette className="w-3.5 h-3.5 text-sky-500" />
               </span>
               {CELL_HIGHLIGHT_SWATCHES.map((sw) => (
                 <button
@@ -3805,15 +5198,185 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   onClick={() => handleApplyCellHighlight(sw.hex)}
                   title={sw.label}
-                  className="w-5 h-5 rounded-md border border-slate-500 shrink-0 cursor-pointer hover:scale-110 transition flex items-center justify-center"
-                  style={{ backgroundColor: sw.hex || '#1e293b' }}
+                  className="w-7 h-7 rounded-lg border border-slate-500/60 shrink-0 cursor-pointer hover:scale-105 active:scale-95 transition flex items-center justify-center"
+                  style={{ backgroundColor: sw.hex || (isLight ? '#e2e8f0' : '#1e293b') }}
                 >
-                  {!sw.hex && <X className="w-3 h-3 text-slate-300" />}
+                  {!sw.hex && <X className={`w-3.5 h-3.5 ${isLight ? 'text-slate-600' : 'text-slate-300'}`} />}
                 </button>
               ))}
             </div>
           </div>
         )
+      )}
+
+      {/* ADMIN HOME LOWER ZONE: COLLAPSIBLE M3 LIVE STATUS CARD + ANDROID-NATIVE BOTTOM NAVIGATION BAR */}
+      {embeddedAsAdminHome && isAdminBureauMode && (
+        <section
+          aria-label="Yönetici Canlı Durum ve Alt Gezinme Paneli"
+          className={`border-t flex flex-col flex-shrink-0 ${chromeToolbarBgClass}`}
+        >
+          {/* Collapsible Live Status Card Area (Auto-yields space while inspecting/editing cells) */}
+          {!selectedDetail &&
+            !(selectedCellsList.length > 0 && (selectedCellsList.length > 1 || multiSelectMode)) && (
+              <div className="px-2.5 sm:px-4 pt-1 pb-1.5 flex flex-col gap-1.5">
+                <div className="w-full max-w-5xl mx-auto flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminLivePanel((prev) => !prev)}
+                    className={`min-h-[26px] px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                      isLight
+                        ? 'text-slate-500 hover:text-slate-800 hover:bg-black/5'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-white/10'
+                    }`}
+                    title={showAdminLivePanel ? 'Canlı Nöbet Kartını Gizle' : 'Canlı Nöbet Kartını Göster'}
+                    aria-label={showAdminLivePanel ? 'Canlı Nöbet Kartını Gizle' : 'Canlı Nöbet Kartını Göster'}
+                  >
+                    {showAdminLivePanel ? (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        <span>Durum Kartını Gizle</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        <span>Canlı Nöbet Durumunu Göster</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {showAdminLivePanel && (
+                  <AdminLiveStatusPanel
+                    settings={settings}
+                    refHistory={refHistory}
+                    allNotes={notes}
+                    activeProfileName={activeProfileName}
+                    dutyQueryDate={resolvedDutyDate}
+                    dutyQueryTime={resolvedDutyTime}
+                    onOpenShiftRefSettings={
+                      onOpenBureauModal ? () => onOpenBureauModal('shift_ref') : undefined
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+          {/* Balanced Android-Native Material Design 3 Bottom Navigation Bar */}
+          <nav
+            aria-label="Yönetici Hızlı Gezinme"
+            className={`border-t px-2 sm:px-4 py-1.5 ${chromeBarBgClass}`}
+          >
+            <div className="w-full max-w-5xl mx-auto grid grid-cols-4 gap-1">
+              {/* Nav 1: Yönetici Paneli */}
+              {onOpenBureauModal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenBureauModal('units')}
+                  className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
+                  title="Kurum Yönetimi, Vardiya Ayarları ve İzin Talepleri"
+                >
+                  <span
+                    className={`relative h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
+                      effectivePendingBadgeCount > 0
+                        ? 'bg-amber-500 text-slate-950'
+                        : isLight
+                        ? 'bg-rose-100/90 group-hover:bg-rose-200/80 text-rose-700'
+                        : 'bg-rose-500/20 group-hover:bg-rose-500/30 text-rose-300'
+                    }`}
+                  >
+                    <ShieldCheck className="w-[18px] h-[18px]" />
+                    {effectivePendingBadgeCount > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-slate-950 text-amber-300 text-[10px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
+                        {effectivePendingBadgeCount}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[11px] font-semibold tracking-tight leading-none truncate max-w-full">
+                    Yönetici
+                  </span>
+                </button>
+              )}
+
+              {/* Nav 2: Personel Listesi */}
+              {onOpenBureauModal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenBureauModal('personnel')}
+                  className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
+                  title="Personel Listesi ve Gruplar"
+                >
+                  <span
+                    className={`h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
+                      isLight
+                        ? 'text-slate-700 group-hover:bg-slate-200/75'
+                        : 'text-slate-300 group-hover:bg-white/10'
+                    }`}
+                  >
+                    <Users className="w-[18px] h-[18px]" />
+                  </span>
+                  <span className={`text-[11px] font-semibold tracking-tight leading-none truncate max-w-full ${chromeMutedTextClass} group-hover:text-current`}>
+                    Personel
+                  </span>
+                </button>
+              )}
+
+              {/* Nav 3: Duyurular */}
+              {onOpenAnnouncementModal && (
+                <button
+                  type="button"
+                  onClick={onOpenAnnouncementModal}
+                  className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
+                  title="Yeni Kurum Duyurusu Ekle ve Duyuruları Yönet"
+                >
+                  <span
+                    className={`relative h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
+                      activeAnnouncementsCount > 0
+                        ? isLight
+                          ? 'bg-amber-100 group-hover:bg-amber-200/80 text-amber-900'
+                          : 'bg-amber-500/20 group-hover:bg-amber-500/30 text-amber-300'
+                        : isLight
+                        ? 'text-slate-700 group-hover:bg-slate-200/75'
+                        : 'text-slate-300 group-hover:bg-white/10'
+                    }`}
+                  >
+                    <Megaphone className="w-[18px] h-[18px]" />
+                    {activeAnnouncementsCount > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
+                        {activeAnnouncementsCount}
+                      </span>
+                    )}
+                  </span>
+                  <span className={`text-[11px] font-semibold tracking-tight leading-none truncate max-w-full ${chromeMutedTextClass} group-hover:text-current`}>
+                    Duyurular
+                  </span>
+                </button>
+              )}
+
+              {/* Nav 4: Ayarlar */}
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
+                  title="Tema, Uygulama ve Hesap Ayarları"
+                >
+                  <span
+                    className={`h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
+                      isLight
+                        ? 'text-slate-700 group-hover:bg-slate-200/75'
+                        : 'text-slate-300 group-hover:bg-white/10'
+                    }`}
+                  >
+                    <Settings className="w-[18px] h-[18px]" />
+                  </span>
+                  <span className={`text-[11px] font-semibold tracking-tight leading-none truncate max-w-full ${chromeMutedTextClass} group-hover:text-current`}>
+                    Ayarlar
+                  </span>
+                </button>
+              )}
+            </div>
+          </nav>
+        </section>
       )}
 
       {/* =====================================================================
@@ -4093,6 +5656,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
                       <button
                         type="button"
+                        onClick={() => setEntryType('24 Saat Nöbet')}
+                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                          entryType === '24 Saat Nöbet'
+                            ? 'bg-orange-500 border-orange-300 text-white'
+                            : 'bg-orange-950/30 border-orange-500/40 text-orange-300 hover:bg-orange-500/20'
+                        }`}
+                      >
+                        ⏱️ 24 Saat Nöbet
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => setEntryType('Nöbet Değişimi')}
                         className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
                           entryType === 'Nöbet Değişimi'
@@ -4208,7 +5783,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
                         {entryType === 'İzin / Rapor' ||
                         entryType === 'İcap Nöbeti' ||
-                        entryType === 'Nöbet Boşa Çıkarma'
+                        entryType === 'Nöbet Boşa Çıkarma' ||
+                        entryType === '24 Saat Nöbet'
                           ? 'Başlangıç Tarihi'
                           : 'Tarih'}
                       </label>
@@ -4222,7 +5798,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
                     {(entryType === 'İzin / Rapor' ||
                       entryType === 'İcap Nöbeti' ||
-                      entryType === 'Nöbet Boşa Çıkarma') && (
+                      entryType === 'Nöbet Boşa Çıkarma' ||
+                      entryType === '24 Saat Nöbet') && (
                       <div>
                         <label className="text-[10.5px] font-bold text-slate-400 flex items-center justify-between gap-1 mb-1">
                           <span>Bitiş Tarihi (Çok Günlü İse)</span>
@@ -4242,6 +5819,15 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {/* 24 Saat Nöbet Info */}
+                  {entryType === '24 Saat Nöbet' && (
+                    <div className="p-2.5 rounded-2xl bg-orange-950/35 border border-orange-500/40 text-[11px] text-orange-200 leading-relaxed">
+                      ⏱️ Personel eksikliğinde <strong>24 saat nöbet</strong> dönüşümü için seçili
+                      gün(ler)e tam gün <strong>24</strong> kodu işlenir, aylık saate 24 saat olarak
+                      eklenir ve takvimde turuncu rozetle gösterilir.
+                    </div>
+                  )}
 
                   {/* Nöbet Boşa Çıkarma Info */}
                   {entryType === 'Nöbet Boşa Çıkarma' && (
@@ -4868,44 +6454,396 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         </div>
       )}
 
-      {/* INSTANT PNG PREVIEW & SAVE OVERLAY */}
+      {/* OFFICIAL ROSTER PREVIEW, SIGNATURE EDITOR & PDF / PNG EXPORT OVERLAY */}
       {previewPng && (
         <div
           onClick={() => setPreviewPng(null)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl max-h-[90vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            className="w-full max-w-5xl max-h-[92vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
           >
-            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800 flex-shrink-0">
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-800 flex-shrink-0">
               <div className="min-w-0">
                 <h2 className="text-sm font-extrabold text-white truncate">
-                  PNG Çizelge Önizleme
+                  Resmi Nöbet Çizelgesi Önizleme
                 </h2>
                 <p className="text-[11px] text-slate-400 truncate">
-                  Görseli indirebilir, paylaşabilir veya telefonda üzerine basılı tutup galeriye kaydedebilirsiniz.
+                  A4 yatay resmi formatta PDF veya PNG olarak indirebilir ya da doğrudan paylaşabilirsiniz.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setPreviewPng(null)}
-                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition cursor-pointer shrink-0"
-                aria-label="Kapat"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowOfficialMetaEditor((v) => !v)}
+                  className={`h-8 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
+                    showOfficialMetaEditor
+                      ? 'bg-indigo-600 border-indigo-500 text-white'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5 shrink-0" />
+                  <span>Alt Yazılar & İmza</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewPng(null)}
+                  className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition cursor-pointer shrink-0"
+                  aria-label="Kapat"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
+
+            {showOfficialMetaEditor && (() => {
+              const currentShiftHoursNote = settings.is24HourSystem
+                ? `24 Saat (${settings.shift24Start})`
+                : settings.groupCycleMode === 'SECURITY_NWH'
+                ? `Hafta İçi A(${settings.nightStart}-${settings.nightEnd}) · HS/Tatil S(${settings.dayStart}-${settings.dayEnd})-A(${settings.nightStart}-${settings.nightEnd})`
+                : `S(${settings.dayStart}-${settings.dayEnd}) - A(${settings.nightStart}-${settings.nightEnd})`;
+              const editableFooterNotes: OfficialFooterNoteItem[] =
+                officialDocMeta.footerNotes ?? getDefaultOfficialFooterNotes(currentShiftHoursNote);
+
+              return (
+                <div className="px-4 py-3 bg-slate-950/90 border-b border-slate-800 flex-shrink-0 text-xs max-h-[44vh] overflow-y-auto space-y-3">
+                  {/* Section Tabs */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-900 border border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setOfficialEditorTab('footer')}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                          officialEditorTab === 'footer'
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Tablo Altı Açıklamalar ({editableFooterNotes.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOfficialEditorTab('header')}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                          officialEditorTab === 'header'
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Üst Başlık & İmzalar
+                      </button>
+                    </div>
+                    <span className="text-[10.5px] font-semibold text-slate-400">
+                      {activeUnit?.name
+                        ? `${activeUnit.name} için kaydedilir`
+                        : 'Bu kurum için otomatik kaydedilir'}
+                    </span>
+                  </div>
+
+                  {officialEditorTab === 'footer' ? (
+                    <div className="space-y-2">
+                      <div className="space-y-1.5">
+                        {editableFooterNotes.map((item, idx) => (
+                          <div
+                            key={`footer-note-${idx}`}
+                            className="flex items-start gap-1.5 p-2 rounded-xl bg-slate-900/90 border border-slate-800"
+                          >
+                            <select
+                              value={item.bg || ''}
+                              onChange={(e) => {
+                                const nextNotes = editableFooterNotes.map((n, i) =>
+                                  i === idx ? { ...n, bg: e.target.value || null } : n
+                                );
+                                void handleRefreshPreviewWithMeta({
+                                  ...officialDocMeta,
+                                  footerNotes: nextNotes,
+                                });
+                              }}
+                              className="h-8 px-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-[10.5px] font-bold outline-none shrink-0 w-[92px]"
+                              title="Satır Vurgu Rengi"
+                            >
+                              {FOOTER_BG_PRESETS.map((preset) => (
+                                <option key={preset.label} value={preset.value}>
+                                  {preset.label}
+                                </option>
+                              ))}
+                            </select>
+
+                            <textarea
+                              rows={2}
+                              value={item.text}
+                              placeholder="PDF alt açıklama satırını yazın..."
+                              onChange={(e) => {
+                                const nextNotes = editableFooterNotes.map((n, i) =>
+                                  i === idx ? { ...n, text: e.target.value } : n
+                                );
+                                void handleRefreshPreviewWithMeta({
+                                  ...officialDocMeta,
+                                  footerNotes: nextNotes,
+                                });
+                              }}
+                              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-[11px] font-medium leading-snug outline-none focus:border-indigo-500 resize-none"
+                            />
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextNotes = editableFooterNotes.filter((_, i) => i !== idx);
+                                void handleRefreshPreviewWithMeta({
+                                  ...officialDocMeta,
+                                  footerNotes: nextNotes,
+                                });
+                              }}
+                              className="w-8 h-8 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 text-rose-300 flex items-center justify-center shrink-0 cursor-pointer transition"
+                              title="Bu açıklama satırını sil"
+                              aria-label="Satırı sil"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editableFooterNotes.length >= 14) return;
+                            const nextNotes: OfficialFooterNoteItem[] = [
+                              ...editableFooterNotes,
+                              { bg: null, text: '' },
+                            ];
+                            void handleRefreshPreviewWithMeta({
+                              ...officialDocMeta,
+                              footerNotes: nextNotes,
+                            });
+                          }}
+                          disabled={editableFooterNotes.length >= 14}
+                          className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Yeni Açıklama Satırı Ekle</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleRefreshPreviewWithMeta({
+                              ...officialDocMeta,
+                              footerNotes: null,
+                            })
+                          }
+                          className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Varsayılan Açıklamalara Dön</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          İl / Valilik
+                        </label>
+                        <input
+                          type="text"
+                          value={officialDocMeta.provinceName}
+                          placeholder={activeUnit?.city || settings.weatherCity || 'KÜTAHYA'}
+                          onChange={(e) =>
+                            void handleRefreshPreviewWithMeta({
+                              ...officialDocMeta,
+                              provinceName: e.target.value,
+                            })
+                          }
+                          className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                        />
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
+                          Kurum / Müdürlük Adı
+                        </label>
+                        <input
+                          type="text"
+                          value={officialDocMeta.institutionTitle}
+                          onChange={(e) =>
+                            void handleRefreshPreviewWithMeta({
+                              ...officialDocMeta,
+                              institutionTitle: e.target.value,
+                            })
+                          }
+                          className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              Sol İmza Başlığı
+                            </label>
+                            <input
+                              type="text"
+                              value={officialDocMeta.preparerHeading}
+                              placeholder="HAZIRLAYAN"
+                              onChange={(e) =>
+                                void handleRefreshPreviewWithMeta({
+                                  ...officialDocMeta,
+                                  preparerHeading: e.target.value,
+                                })
+                              }
+                              className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              Tarih (Ops.)
+                            </label>
+                            <input
+                              type="text"
+                              value={officialDocMeta.preparerDate}
+                              placeholder="..../11/2026"
+                              onChange={(e) =>
+                                void handleRefreshPreviewWithMeta({
+                                  ...officialDocMeta,
+                                  preparerDate: e.target.value,
+                                })
+                              }
+                              className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                            />
+                          </div>
+                        </div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
+                          Hazırlayan Ad Soyad
+                        </label>
+                        <input
+                          type="text"
+                          value={officialDocMeta.preparerName}
+                          onChange={(e) =>
+                            void handleRefreshPreviewWithMeta({
+                              ...officialDocMeta,
+                              preparerName: e.target.value,
+                            })
+                          }
+                          className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                        />
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
+                          Hazırlayan Unvan
+                        </label>
+                        <input
+                          type="text"
+                          value={officialDocMeta.preparerTitle}
+                          onChange={(e) =>
+                            void handleRefreshPreviewWithMeta({
+                              ...officialDocMeta,
+                              preparerTitle: e.target.value,
+                            })
+                          }
+                          className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              Sağ İmza Başlığı
+                            </label>
+                            <input
+                              type="text"
+                              value={officialDocMeta.approverHeading}
+                              placeholder="ONAYLAYAN"
+                              onChange={(e) =>
+                                void handleRefreshPreviewWithMeta({
+                                  ...officialDocMeta,
+                                  approverHeading: e.target.value,
+                                })
+                              }
+                              className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              Tarih (Ops.)
+                            </label>
+                            <input
+                              type="text"
+                              value={officialDocMeta.approverDate}
+                              placeholder="..../11/2026"
+                              onChange={(e) =>
+                                void handleRefreshPreviewWithMeta({
+                                  ...officialDocMeta,
+                                  approverDate: e.target.value,
+                                })
+                              }
+                              className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                            />
+                          </div>
+                        </div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
+                          Onaylayan Ad Soyad
+                        </label>
+                        <input
+                          type="text"
+                          value={officialDocMeta.approverName}
+                          onChange={(e) =>
+                            void handleRefreshPreviewWithMeta({
+                              ...officialDocMeta,
+                              approverName: e.target.value,
+                            })
+                          }
+                          className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                        />
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
+                          Onaylayan Unvan (Satır için Enter)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={officialDocMeta.approverTitle}
+                          onChange={(e) =>
+                            void handleRefreshPreviewWithMeta({
+                              ...officialDocMeta,
+                              approverTitle: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500 resize-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="flex-1 overflow-auto bg-slate-950/70 p-3 flex items-center justify-center">
               <img
                 src={previewPng.dataUrl}
                 alt={previewPng.fileName}
-                className="max-w-full max-h-[65vh] object-contain rounded-lg border border-slate-700 bg-white select-auto"
+                className="max-w-full max-h-[65vh] object-contain rounded-lg border border-slate-700 bg-white shadow-xl select-auto"
               />
             </div>
 
-            <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-slate-800 bg-slate-900 flex-shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 border-t border-slate-800 bg-slate-900 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  void handleExportTablePdf('download', {
+                    canvas: previewPng.canvas,
+                  })
+                }
+                className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  pdfDownloadDone
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                }`}
+              >
+                {pdfDownloadDone ? (
+                  <Check className="w-4 h-4" />
+                ) : (
+                  <FileText className="w-4 h-4" />
+                )}
+                <span>{pdfDownloadDone ? 'PDF İndirildi' : 'PDF İndir (A4)'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() =>
@@ -4914,7 +6852,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     fileName: previewPng.fileName,
                   })
                 }
-                className={`h-10 px-4 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                   downloadDone
                     ? 'bg-emerald-600 text-white'
                     : 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white'
@@ -4932,7 +6870,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     fileName: previewPng.fileName,
                   })
                 }
-                className={`h-10 px-4 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                   shareDone
                     ? 'bg-emerald-600 text-white'
                     : 'bg-rose-600 hover:bg-rose-500 text-white'
