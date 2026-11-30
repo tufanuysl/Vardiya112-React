@@ -760,6 +760,112 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DeveloperFeedback": {
+      "title": "Geliştirici Öneri ve Hata Bildirimi",
+      "description": "Personel ve kurum yöneticilerinin uygulama geliştiricisine ilettiği özellik talebi, tavsiye ve hata bildirimleri (sadece Ana Yönetici tarafından okunur)",
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "enum": [
+            "feature",
+            "suggestion",
+            "bug",
+            "other"
+          ],
+          "description": "Bildirim kategorisi (özellik ekleme, tavsiye, hata bildirimi, diğer)",
+          "minLength": 3,
+          "maxLength": 16
+        },
+        "subject": {
+          "type": "string",
+          "description": "Bildirimin kısa konu başlığı",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "description": "Bildirim detayı",
+          "minLength": 10,
+          "maxLength": 2000
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Gönderenin isteğe bağlı adı veya unvanı",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "contactNote": {
+          "type": "string",
+          "description": "Kullanıcının isteğe bağlı geri dönüş notu",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "appRole": {
+          "type": "string",
+          "enum": [
+            "personnel",
+            "admin"
+          ],
+          "description": "Bildirimin gönderildiği uygulama rolü",
+          "minLength": 5,
+          "maxLength": 9
+        },
+        "unitName": {
+          "type": "string",
+          "description": "Bağlı kurum veya birim adı",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Uygulama sürüm etiketi",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "NEW",
+            "REVIEWED",
+            "RESOLVED"
+          ],
+          "description": "Geliştirici inceleme durumu",
+          "minLength": 3,
+          "maxLength": 10
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "Bildirimi gönderen doğrulanmış kullanıcının UID değeri",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Oluşturulma zamanı"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son güncellenme zamanı"
+        }
+      },
+      "required": [
+        "category",
+        "subject",
+        "message",
+        "senderName",
+        "contactNote",
+        "appRole",
+        "unitName",
+        "appVersion",
+        "status",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -810,6 +916,13 @@
         "$ref": "UserCloudProfile"
       },
       "description": "Doğrulanmış Google kullanıcılarının uygulama sıfırlansa bile korunan kurum bağlantısı ve görünüm ayarları"
+    },
+    "/developerFeedback/{feedbackId}": {
+      "schema": {
+        "$ref": "DeveloperFeedback"
+      },
+      "description": "Kullanıcıların geliştiriciye gönderdiği gizli-alıcılı özellik ekleme, tavsiye ve hata bildirimleri (sadece Ana Yönetici okur ve yönetir)"
     }
   }
 }
+

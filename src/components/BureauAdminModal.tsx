@@ -57,7 +57,13 @@ import {
   isWeekendISO,
   isWeekendOrOfficialHoliday,
 } from '../utils/turkishHolidays';
+import { formatTimeHHMM, whoIsOnDutyAt } from '../shiftEngine';
+import { AdminConfirmDialog, ConfirmDialogState } from './AdminConfirmDialog';
+import { AdminOverviewSection, OverviewTargetSection } from './AdminOverviewSection';
+import { AdminAppSettingsSection } from './AdminAppSettingsSection';
+import { AdminSecurityDataSection } from './AdminSecurityDataSection';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Building2,
@@ -67,26 +73,29 @@ import {
   ChevronDown,
   ClipboardList,
   Clock,
-  Crown,
   Download,
   Eye,
   FileSpreadsheet,
   FileText,
   Hash,
+  Layers,
+  LayoutDashboard,
   LogOut,
   MapPin,
   Megaphone,
   Minus,
   Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
+  Repeat,
+  RotateCcw,
   Search,
   Settings2,
   ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -109,7 +118,9 @@ interface BureauAdminModalProps {
   ) => void;
   onUpdateSettings?: (s: AppSettings) => void;
   onSaveNotes?: (notes: NoteItem[], refs: RefRecord[]) => void;
+  onResetAll?: () => void;
   onOpenRosterTable: () => void;
+  onOpenSettings?: (page?: 'main' | 'themes' | 'backup') => void;
   onPreviewDocument?: (doc: PreviewDocumentItem) => void;
   onResyncFromServer?: () => Promise<void>;
   onTriggerToast: (title: string, message: string) => void;
@@ -118,17 +129,107 @@ interface BureauAdminModalProps {
 }
 
 export type AdminSection =
+  | 'overview'
+  | 'staff'
+  | 'shifts'
+  | 'operations'
+  | 'announcements'
+  | 'security_data'
+  | 'app_settings'
   | 'units'
   | 'identity'
   | 'shift_ref'
+  | 'shift_system'
+  | 'groups'
   | 'personnel'
-  | 'announcements'
+  | 'reference'
   | 'records'
   | 'admins';
+
+type CanonicalAdminSection =
+  | 'overview'
+  | 'staff'
+  | 'shifts'
+  | 'operations'
+  | 'announcements'
+  | 'security_data'
+  | 'app_settings';
+
+type StaffSubTab = 'personnel' | 'groups';
+type ShiftsSubTab = 'rules' | 'reference' | 'institution';
+type InstitutionSubView = 'identity' | 'directory';
+type SecuritySubTab = 'security' | 'backup';
 type RecordsSubView = 'pending' | 'create' | 'history';
 type IdentityCategoryTab = 'acil' | 'destek' | 'custom';
 
 const REST_PRESET_HOURS = [24, 48, 72, 96];
+
+interface ResolvedAdminRoute {
+  section: CanonicalAdminSection;
+  staffTab?: StaffSubTab;
+  shiftsTab?: ShiftsSubTab;
+  instView?: InstitutionSubView;
+  securityTab?: SecuritySubTab;
+  recordsTab?: RecordsSubView;
+}
+
+const resolveAdminRoute = (sec?: AdminSection, subTab?: string): ResolvedAdminRoute => {
+  if (!sec || sec === 'overview') return { section: 'overview' };
+  if (sec === 'staff') {
+    return {
+      section: 'staff',
+      staffTab: subTab === 'groups' ? 'groups' : 'personnel',
+    };
+  }
+  if (sec === 'personnel') return { section: 'staff', staffTab: 'personnel' };
+  if (sec === 'groups') return { section: 'staff', staffTab: 'groups' };
+
+  if (sec === 'shifts') {
+    if (subTab === 'reference') return { section: 'shifts', shiftsTab: 'reference' };
+    if (subTab === 'institution' || subTab === 'identity') {
+      return { section: 'shifts', shiftsTab: 'institution', instView: 'identity' };
+    }
+    if (subTab === 'directory' || subTab === 'units') {
+      return { section: 'shifts', shiftsTab: 'institution', instView: 'directory' };
+    }
+    return { section: 'shifts', shiftsTab: 'rules' };
+  }
+  if (sec === 'shift_system' || sec === 'shift_ref') {
+    return { section: 'shifts', shiftsTab: 'rules' };
+  }
+  if (sec === 'reference') {
+    return { section: 'shifts', shiftsTab: 'reference' };
+  }
+  if (sec === 'identity') {
+    return { section: 'shifts', shiftsTab: 'institution', instView: 'identity' };
+  }
+  if (sec === 'units') {
+    return { section: 'shifts', shiftsTab: 'institution', instView: 'directory' };
+  }
+
+  if (sec === 'operations' || sec === 'records') {
+    return {
+      section: 'operations',
+      recordsTab:
+        subTab === 'pending' || subTab === 'create' || subTab === 'history'
+          ? subTab
+          : undefined,
+    };
+  }
+
+  if (sec === 'announcements') return { section: 'announcements' };
+
+  if (sec === 'security_data' || sec === 'admins') {
+    return {
+      section: 'security_data',
+      securityTab: subTab === 'backup' ? 'backup' : 'security',
+    };
+  }
+
+  if (sec === 'app_settings') return { section: 'app_settings' };
+
+  return { section: 'overview' };
+};
 
 export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   settings,
@@ -144,6 +245,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   onSelectActiveUnit,
   onUpdateSettings,
   onSaveNotes,
+  onResetAll,
   onOpenRosterTable,
   onPreviewDocument,
   onResyncFromServer,
@@ -154,6 +256,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
   const [authError, setAuthError] = useState<string>('');
   const [localPreviewDoc, setLocalPreviewDoc] = useState<PreviewDocumentItem | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState<boolean>(false);
 
   const openDocumentPreview = (doc: PreviewDocumentItem) => {
     if (onPreviewDocument) {
@@ -172,10 +276,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [newAdminUnitCode, setNewAdminUnitCode] = useState<string>('');
   const [savingNewAdmin, setSavingNewAdmin] = useState<boolean>(false);
 
-  // Navigation state
-  const [adminSection, setAdminSection] = useState<AdminSection>(initialSection || 'units');
-  const [lastInstitutionSubTab, setLastInstitutionSubTab] = useState<'units' | 'identity' | 'shift_ref'>(
-    initialSection === 'identity' || initialSection === 'shift_ref' ? initialSection : 'units'
+  // Unified 7-category navigation & internal segmented tab state
+  const initialRoute = resolveAdminRoute(initialSection);
+  const [adminSection, setAdminSection] = useState<CanonicalAdminSection>(initialRoute.section);
+  const [staffSubTab, setStaffSubTab] = useState<StaffSubTab>(
+    initialRoute.staffTab || 'personnel'
+  );
+  const [shiftsSubTab, setShiftsSubTab] = useState<ShiftsSubTab>(
+    initialRoute.shiftsTab || 'rules'
+  );
+  const [institutionSubView, setInstitutionSubView] = useState<InstitutionSubView>(
+    initialRoute.instView || 'identity'
+  );
+  const [securitySubTab, setSecuritySubTab] = useState<SecuritySubTab>(
+    initialRoute.securityTab || 'security'
   );
   const [identityCategoryTab, setIdentityCategoryTab] = useState<IdentityCategoryTab>(() => {
     const initialMeta = getInstitutionMeta(activeUnit?.institutionType || 'CAGRI_ALICI');
@@ -190,19 +304,30 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [recordsSubView, setRecordsSubView] = useState<RecordsSubView>(() =>
     activeUnitLeaveRequests.some((r) => r.status === 'PENDING') ? 'pending' : 'create'
   );
+  const [recordTypeFilter, setRecordTypeFilter] = useState<string>('ALL');
   const [showInfraHelper, setShowInfraHelper] = useState<boolean>(false);
+
+  // Personnel Management search, filter & inline edit state
+  const [personnelSearchQuery, setPersonnelSearchQuery] = useState<string>('');
+  const [personnelGroupFilter, setPersonnelGroupFilter] = useState<number | 'ALL'>('ALL');
+  const [editingMemberKey, setEditingMemberKey] = useState<string | null>(null);
+  const [editingMemberDraft, setEditingMemberDraft] = useState<string>('');
+
+  const navigateToSection = (sec: AdminSection, subTab?: string) => {
+    const route = resolveAdminRoute(sec, subTab);
+    setAdminSection(route.section);
+    if (route.staffTab) setStaffSubTab(route.staffTab);
+    if (route.shiftsTab) setShiftsSubTab(route.shiftsTab);
+    if (route.instView) setInstitutionSubView(route.instView);
+    if (route.securityTab) setSecuritySubTab(route.securityTab);
+    if (route.recordsTab) setRecordsSubView(route.recordsTab);
+  };
 
   useEffect(() => {
     if (initialSection) {
-      setAdminSection(initialSection);
+      navigateToSection(initialSection);
     }
   }, [initialSection]);
-
-  useEffect(() => {
-    if (adminSection === 'units' || adminSection === 'identity' || adminSection === 'shift_ref') {
-      setLastInstitutionSubTab(adminSection);
-    }
-  }, [adminSection]);
 
   // Institution Directory Filter State
   const [filterType, setFilterType] = useState<InstitutionType | 'ALL'>('ALL');
@@ -514,16 +639,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const filteredCloudNotes = useMemo(() => {
     const q = recordSearchQuery.trim().toLocaleLowerCase('tr-TR');
-    if (!q) return groupedCloudNotes;
-    return groupedCloudNotes.filter(
-      (grp) =>
+    return groupedCloudNotes.filter((grp) => {
+      if (recordTypeFilter !== 'ALL' && grp.type !== recordTypeFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         grp.personName.toLocaleLowerCase('tr-TR').includes(q) ||
         grp.type.toLocaleLowerCase('tr-TR').includes(q) ||
         (grp.desc || '').toLocaleLowerCase('tr-TR').includes(q) ||
         trDateFormatter(grp.startDate).includes(q) ||
         trDateFormatter(grp.endDate).includes(q)
-    );
-  }, [groupedCloudNotes, recordSearchQuery]);
+      );
+    });
+  }, [groupedCloudNotes, recordSearchQuery, recordTypeFilter]);
 
   const allPersonnelByGroup = useMemo(() => {
     return Array.from({ length: numGroups }, (_, gIdx) => {
@@ -620,6 +749,65 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     const currentList = [...(allPersonnelByGroup[gIdx] || [])];
     currentList.splice(memberIdx, 1);
     updateGroupMemberArray(gIdx, currentList);
+  };
+
+  const handleRenameMemberInGroup = (gIdx: number, memberIdx: number, rawName: string) => {
+    const cleaned = formatTitleCaseTR(rawName);
+    if (!cleaned) return;
+    const currentList = [...(allPersonnelByGroup[gIdx] || [])];
+    if (memberIdx < 0 || memberIdx >= currentList.length) return;
+    currentList[memberIdx] = cleaned;
+    updateGroupMemberArray(gIdx, currentList);
+    setEditingMemberKey(null);
+    setEditingMemberDraft('');
+  };
+
+  const handleMoveGroupOrder = (gIdx: number, direction: -1 | 1) => {
+    const targetIdx = gIdx + direction;
+    if (targetIdx < 0 || targetIdx >= numGroups) return;
+    setGroupNames((prev) => {
+      const copy = Array.from({ length: numGroups }, (_, i) => prev[i] || `${i + 1}. Grup`);
+      const tmp = copy[gIdx];
+      copy[gIdx] = copy[targetIdx];
+      copy[targetIdx] = tmp;
+      return copy;
+    });
+    setGroupMembers((prev) => {
+      const copy = Array.from({ length: numGroups }, (_, i) => prev[i] || '');
+      const tmp = copy[gIdx];
+      copy[gIdx] = copy[targetIdx];
+      copy[targetIdx] = tmp;
+      return copy;
+    });
+    setRefGroupIdx((prev) => {
+      if (prev === gIdx) return targetIdx;
+      if (prev === targetIdx) return gIdx;
+      return prev;
+    });
+  };
+
+  const handleRemoveSpecificGroup = (gIdx: number) => {
+    if (numGroups <= 2) return;
+    const nextCount = numGroups - 1;
+    setGroupNames((prev) => {
+      const copy = Array.from({ length: numGroups }, (_, i) => prev[i] || `${i + 1}. Grup`);
+      copy.splice(gIdx, 1);
+      return copy;
+    });
+    setGroupMembers((prev) => {
+      const copy = Array.from({ length: numGroups }, (_, i) => prev[i] || '');
+      copy.splice(gIdx, 1);
+      return copy;
+    });
+    setNumGroups(nextCount);
+    setRefGroupIdx((prev) => {
+      if (prev === gIdx) return Math.min(gIdx, nextCount - 1);
+      if (prev > gIdx) return prev - 1;
+      return prev;
+    });
+    if (personnelGroupFilter !== 'ALL' && personnelGroupFilter >= nextCount) {
+      setPersonnelGroupFilter('ALL');
+    }
   };
 
   // Draft settings object for live 7-day shift & reference verification preview
@@ -783,7 +971,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     setAnnouncementAttachmentType('');
     setAnnouncementAttachmentDataUrl('');
     setAuthError('');
-    setAdminSection('identity');
+    navigateToSection('identity');
   };
 
   const handlePublishUnitToServer = async (): Promise<string | null> => {
@@ -1056,18 +1244,23 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const handleAddAuthorizedAdmin = async () => {
     if (!isSuperAdmin) return;
+    const cleanEmail = newAdminEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setAuthError('Lütfen geçerli bir Google e-posta adresi girin (ör. ad.soyad@gmail.com).');
+      return;
+    }
     setSavingNewAdmin(true);
     setAuthError('');
     try {
       await addAuthorizedAdminToCloud({
-        email: newAdminEmail,
-        name: newAdminName,
+        email: cleanEmail,
+        name: newAdminName.trim() || cleanEmail.split('@')[0],
         institutionType: newAdminInstType,
         unitCode: newAdminUnitCode,
       });
       onTriggerToast(
         'Kurum Admini Yetkilendirildi',
-        `${newAdminEmail.trim().toLowerCase()} artık kurum verisi yönetebilir.`
+        `${cleanEmail} artık kurum verisi yönetebilir.`
       );
       setNewAdminEmail('');
       setNewAdminName('');
@@ -1090,424 +1283,859 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     }
   };
 
-  // Consistent surface & input styling for both light and dark modes
-  const surfaceBg = isLight ? 'bg-white text-slate-900' : 'bg-[#0b101b] text-slate-100';
+  // Modern Dark Obsidian + Controlled Neon Orange tokens (with crisp Light Mode parity)
+  const surfaceBg = isLight ? 'bg-[#f8fafc] text-slate-900' : 'bg-[#070b14] text-slate-100';
   const sidebarBg = isLight
-    ? 'bg-slate-50 border-slate-200'
-    : 'bg-[#0f1523] border-slate-800/90';
-  const borderHairline = isLight ? 'border-slate-200' : 'border-slate-800';
+    ? 'bg-white border-slate-200/90'
+    : 'bg-[#0c1220]/95 backdrop-blur-md border-slate-800/85';
+  const borderHairline = isLight ? 'border-slate-200/90' : 'border-slate-800/85';
   const subtleCardBg = isLight
-    ? 'bg-slate-50/90 border-slate-200'
-    : 'bg-slate-900/60 border-slate-800';
+    ? 'bg-white border-slate-200/90 shadow-2xs'
+    : 'bg-[#0e1525]/90 border-slate-800/85';
   const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
   const labelClass = `block text-xs font-semibold mb-1.5 ${
     isLight ? 'text-slate-700' : 'text-slate-300'
   }`;
-  const inputClass = `w-full h-10 px-3 rounded-lg border text-sm font-medium outline-none transition ${
+  const inputClass = `w-full h-10 px-3 rounded-xl border text-sm font-medium outline-none transition ${
     isLight
-      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15'
-      : 'bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20'
+      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15'
+      : 'bg-slate-950/90 border-slate-700/90 text-slate-100 placeholder:text-slate-500 focus:border-orange-400 focus:ring-2 focus:ring-orange-500/20'
   }`;
 
-  type PrimaryAdminTab = 'institution' | 'personnel' | 'announcements' | 'records' | 'admins';
+  const isDraftMode = isCreatingNewDraft || !editingUnitDoc;
+  const emptyGroupsCount = useMemo(
+    () => allPersonnelByGroup.filter((members) => members.length === 0).length,
+    [allPersonnelByGroup]
+  );
 
-  interface PrimaryTabDef {
-    id: PrimaryAdminTab;
+  // Detect unsaved changes on the currently edited institution
+  const hasUnsavedUnitChanges = useMemo(() => {
+    if (!currentUser || !isAuthorizedAdmin) return false;
+    if (isDraftMode) {
+      return Boolean(unitName.trim() || totalPersonnelCount > 0);
+    }
+    if (!editingUnitDoc) return false;
+    const savedNames = Array.from(
+      { length: editingUnitDoc.numGroups },
+      (_, i) => editingUnitDoc.groupNames?.[i] || `${i + 1}. Grup`
+    );
+    const curNames = Array.from(
+      { length: numGroups },
+      (_, i) => groupNames[i] || `${i + 1}. Grup`
+    );
+    const savedMembers = Array.from(
+      { length: editingUnitDoc.numGroups },
+      (_, i) => (editingUnitDoc.groupMembers?.[i] || '').trim()
+    );
+    const curMembers = Array.from(
+      { length: numGroups },
+      (_, i) => (groupMembers[i] || '').trim()
+    );
+    return (
+      unitName.trim() !== (editingUnitDoc.name || '').trim() ||
+      unitCity !== (editingUnitDoc.city || '') ||
+      unitCode !== (editingUnitDoc.unitCode || '') ||
+      unitType !== editingUnitDoc.institutionType ||
+      numGroups !== editingUnitDoc.numGroups ||
+      is24Hour !== Boolean(editingUnitDoc.is24HourSystem) ||
+      dayStart !== editingUnitDoc.dayStart ||
+      dayEnd !== editingUnitDoc.dayEnd ||
+      nightStart !== editingUnitDoc.nightStart ||
+      nightEnd !== editingUnitDoc.nightEnd ||
+      shift24Start !== editingUnitDoc.shift24Start ||
+      restHours !== editingUnitDoc.restHours ||
+      dayRestHours !== (editingUnitDoc.dayRestHours ?? editingUnitDoc.restHours) ||
+      nightRestHours !== (editingUnitDoc.nightRestHours ?? editingUnitDoc.restHours) ||
+      shiftTransition !== (editingUnitDoc.shiftTransition || 'ALTERNATE') ||
+      groupCycleMode !== (editingUnitDoc.groupCycleMode || '112_CLASSIC') ||
+      refDate !== editingUnitDoc.refDate ||
+      refGroupIdx !== editingUnitDoc.refGroupIdx ||
+      refType !== editingUnitDoc.refType ||
+      savedNames.join('|') !== curNames.join('|') ||
+      savedMembers.join('|') !== curMembers.join('|')
+    );
+  }, [
+    currentUser,
+    isAuthorizedAdmin,
+    isDraftMode,
+    editingUnitDoc,
+    unitName,
+    unitCity,
+    unitCode,
+    unitType,
+    numGroups,
+    is24Hour,
+    dayStart,
+    dayEnd,
+    nightStart,
+    nightEnd,
+    shift24Start,
+    restHours,
+    dayRestHours,
+    nightRestHours,
+    shiftTransition,
+    groupCycleMode,
+    refDate,
+    refGroupIdx,
+    refType,
+    groupNames,
+    groupMembers,
+    totalPersonnelCount,
+  ]);
+
+  const hasRefChanged = Boolean(
+    editingUnitDoc &&
+      (refDate !== editingUnitDoc.refDate ||
+        refGroupIdx !== editingUnitDoc.refGroupIdx ||
+        refType !== editingUnitDoc.refType)
+  );
+
+  // Compare old saved reference vs new reference for 3 days so admin sees exact shift impact
+  const refImpactComparison = useMemo(() => {
+    if (!editingUnitDoc || !hasRefChanged) return [];
+    const baseISO = refDate || toISODate(new Date());
+    const [y, m, d] = baseISO.split('-').map(Number);
+    const startDt = new Date(y || 2026, (m || 1) - 1, d || 1);
+    const oldRef: RefRecord[] = [
+      {
+        validFrom: '1970-01-01',
+        myGroupIdx: Math.max(0, Math.min(numGroups - 1, editingUnitDoc.refGroupIdx)),
+        refDate: editingUnitDoc.refDate,
+        refType: editingUnitDoc.refType,
+      },
+    ];
+    const newRef: RefRecord[] = [
+      {
+        validFrom: '1970-01-01',
+        myGroupIdx: Math.max(0, Math.min(numGroups - 1, refGroupIdx)),
+        refDate: baseISO,
+        refType,
+      },
+    ];
+
+    return Array.from({ length: 3 }, (_, offset) => {
+      const dt = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate() + offset);
+      const iso = toISODate(dt);
+      const oldDay: string[] = [];
+      const oldNight: string[] = [];
+      const newDay: string[] = [];
+      const newNight: string[] = [];
+
+      for (let g = 0; g < numGroups; g++) {
+        const gLabel = groupNames[g] || `${g + 1}. Grup`;
+        const oRes = querySingleDayForGroup(iso, g, draftPreviewSettings, oldRef, []);
+        const nRes = querySingleDayForGroup(iso, g, draftPreviewSettings, newRef, []);
+        if (oRes.dayShift) oldDay.push(gLabel);
+        if (oRes.nightShift) oldNight.push(gLabel);
+        if (nRes.dayShift) newDay.push(gLabel);
+        if (nRes.nightShift) newNight.push(gLabel);
+      }
+
+      return {
+        iso,
+        oldSummary: is24Hour
+          ? oldDay[0] || oldNight[0] || '—'
+          : `S: ${oldDay[0] || '—'} · A: ${oldNight[0] || '—'}`,
+        newSummary: is24Hour
+          ? newDay[0] || newNight[0] || '—'
+          : `S: ${newDay[0] || '—'} · A: ${newNight[0] || '—'}`,
+      };
+    });
+  }, [
+    editingUnitDoc,
+    hasRefChanged,
+    refDate,
+    refGroupIdx,
+    refType,
+    numGroups,
+    groupNames,
+    draftPreviewSettings,
+    is24Hour,
+  ]);
+
+  // Live current duty status for Control Center home screen
+  const liveDutySummary = useMemo(() => {
+    const now = new Date();
+    const tempRef: RefRecord[] = [
+      {
+        validFrom: '1970-01-01',
+        myGroupIdx: Math.max(0, Math.min(numGroups - 1, refGroupIdx)),
+        refDate: refDate || toISODate(now),
+        refType,
+      },
+    ];
+    const activeShifts = whoIsOnDutyAt(now, draftPreviewSettings, tempRef);
+    if (activeShifts.length === 0) {
+      return {
+        groupName: 'Nöbet Dışı / Boş',
+        shiftLabel: groupCycleMode === 'SECURITY_NWH' ? 'Hafta İçi Gündüz' : 'Tanımsız',
+        timeRange: is24Hour ? `${shift24Start}` : `${nightStart}–${nightEnd}`,
+        isActive: false,
+      };
+    }
+    const first = activeShifts[0];
+    return {
+      groupName: activeShifts.map((s) => s.groupName).join(', '),
+      shiftLabel: is24Hour
+        ? '24 Saat Nöbet'
+        : first.shiftType === 'GUNDUZ'
+        ? 'Gündüz Vardiyası'
+        : 'Gece Vardiyası',
+      timeRange: `${formatTimeHHMM(first.startDT)}–${formatTimeHHMM(first.endDT)}`,
+      isActive: true,
+    };
+  }, [
+    numGroups,
+    refGroupIdx,
+    refDate,
+    refType,
+    draftPreviewSettings,
+    groupCycleMode,
+    is24Hour,
+    shift24Start,
+    nightStart,
+    nightEnd,
+  ]);
+
+  const handleDiscardChanges = () => {
+    if (isDraftMode) {
+      setIsCreatingNewDraft(false);
+      const fallback = activeUnit || allUnits[0];
+      if (fallback) {
+        setEditingUnitId(fallback.id);
+      }
+      setAdminSection('overview');
+      onTriggerToast('Taslak İptal Edildi', 'Kaydedilmemiş yeni kurum taslağı kapatıldı.');
+      return;
+    }
+    if (!editingUnitDoc) return;
+    setUnitName(editingUnitDoc.name);
+    setUnitType(editingUnitDoc.institutionType);
+    setUnitCity(editingUnitDoc.city);
+    setUnitCode(editingUnitDoc.unitCode);
+    setNumGroups(editingUnitDoc.numGroups);
+    setIs24Hour(Boolean(editingUnitDoc.is24HourSystem));
+    setDayStart(editingUnitDoc.dayStart);
+    setDayEnd(editingUnitDoc.dayEnd);
+    setNightStart(editingUnitDoc.nightStart);
+    setNightEnd(editingUnitDoc.nightEnd);
+    setShift24Start(editingUnitDoc.shift24Start);
+    setRestHours(editingUnitDoc.restHours);
+    setDayRestHours(editingUnitDoc.dayRestHours ?? editingUnitDoc.restHours);
+    setNightRestHours(editingUnitDoc.nightRestHours ?? editingUnitDoc.restHours);
+    setShiftTransition(editingUnitDoc.shiftTransition === 'SAME' ? 'SAME' : 'ALTERNATE');
+    setGroupCycleMode(editingUnitDoc.groupCycleMode || '112_CLASSIC');
+    setGroupNames(
+      Array.from(
+        { length: editingUnitDoc.numGroups },
+        (_, i) => editingUnitDoc.groupNames?.[i] || `${i + 1}. Grup`
+      )
+    );
+    setGroupMembers(
+      Array.from(
+        { length: editingUnitDoc.numGroups },
+        (_, i) => editingUnitDoc.groupMembers?.[i] || ''
+      )
+    );
+    setRefDate(editingUnitDoc.refDate);
+    setRefGroupIdx(editingUnitDoc.refGroupIdx);
+    setRefType(editingUnitDoc.refType);
+    setAuthError('');
+    onTriggerToast('Değişiklikler Geri Alındı', 'Kaydedilmemiş düzenlemeler iptal edildi.');
+  };
+
+  const handleRequestClose = () => {
+    if (hasUnsavedUnitChanges) {
+      setConfirmDialog({
+        title: 'Kaydedilmemiş Değişiklikler Var',
+        description:
+          'Yaptığınız kurum, vardiya veya personel değişiklikleri henüz kaydedilmedi. Çıkarsanız bu düzenlemeler kaybolacak.',
+        confirmLabel: 'Kaydetmeden Çık',
+        cancelLabel: 'Düzenlemeye Dön',
+        variant: 'warning',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          onClose();
+        },
+      });
+      return;
+    }
+    onClose();
+  };
+
+  const handleRequestSwitchUnit = (val: string) => {
+    const performSwitch = () => {
+      if (val === '__NEW__') {
+        handlePrepareNewUnit();
+      } else {
+        setIsCreatingNewDraft(false);
+        setEditingUnitId(val);
+        const found = allUnits.find((u) => u.id === val);
+        if (found) onSelectActiveUnit(found, found.refGroupIdx);
+      }
+    };
+
+    if (hasUnsavedUnitChanges) {
+      setConfirmDialog({
+        title: 'Kurum Değiştirilsin mi?',
+        description:
+          'Mevcut kurumda kaydedilmemiş değişiklikler var. Başka bir kuruma geçerseniz bu değişiklikler iptal edilir.',
+        confirmLabel: 'Değişiklikleri Yoksay ve Geç',
+        cancelLabel: 'Vazgeç',
+        variant: 'warning',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          performSwitch();
+        },
+      });
+      return;
+    }
+    performSwitch();
+  };
+
+  const handleRequestPublishUnit = () => {
+    if (!unitName.trim() || unitName.trim().length < 2) {
+      setAuthError('Lütfen geçerli bir kurum / birim adı girin (en az 2 karakter).');
+      navigateToSection('identity');
+      return;
+    }
+    if (!unitCode.trim() || unitCode.trim().length < 2) {
+      setAuthError('Lütfen geçerli bir resmi kurum kodu girin.');
+      navigateToSection('identity');
+      return;
+    }
+
+    if (hasRefChanged && editingUnitDoc) {
+      const oldGroupLabel =
+        editingUnitDoc.groupNames?.[editingUnitDoc.refGroupIdx] ||
+        `${editingUnitDoc.refGroupIdx + 1}. Grup`;
+      const newGroupLabel = groupNames[refGroupIdx] || `${refGroupIdx + 1}. Grup`;
+      setConfirmDialog({
+        title: 'Referans Değişikliğini Onayla',
+        description:
+          'Referans tarihi, grubu veya vardiya türü değiştirildi. Bu işlem tüm grupların aylık nöbet döngüsünü yeniden hesaplayacaktır.',
+        details: [
+          `Önceki Referans: ${trDateFormatter(editingUnitDoc.refDate)} · ${oldGroupLabel} (${
+            editingUnitDoc.refType === 'GUNDUZ' ? 'Sabah' : 'Akşam'
+          })`,
+          `Yeni Referans: ${trDateFormatter(refDate)} · ${newGroupLabel} (${
+            refType === 'GUNDUZ' ? 'Sabah' : 'Akşam'
+          })`,
+          `Etkilenen Kadro: ${numGroups} grup, ${totalPersonnelCount} personel`,
+        ],
+        confirmLabel: 'Onayla ve Kaydet',
+        cancelLabel: 'Geri Dön',
+        variant: 'primary',
+        onConfirm: async () => {
+          setConfirmBusy(true);
+          try {
+            await handlePublishUnitToServer();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmDialog(null);
+          }
+        },
+      });
+      return;
+    }
+
+    void handlePublishUnitToServer();
+  };
+
+  interface SidebarNavItem {
+    id: CanonicalAdminSection;
     label: string;
+    shortLabel: string;
     icon: React.ReactNode;
     count?: number;
     highlight?: boolean;
   }
 
-  const activePrimaryTab: PrimaryAdminTab =
-    adminSection === 'units' || adminSection === 'identity' || adminSection === 'shift_ref'
-      ? 'institution'
-      : adminSection;
-
-  const primaryTabs: PrimaryTabDef[] = [
+  // Strictly 7 unified, non-overlapping admin categories
+  const sidebarNavItems: SidebarNavItem[] = [
     {
-      id: 'institution',
-      label: 'Kurum Yönetimi',
-      icon: <Building2 className="w-4 h-4 shrink-0" />,
-      count: allUnits.length,
+      id: 'overview',
+      label: 'Genel Bakış',
+      shortLabel: 'Genel',
+      icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
     },
     {
-      id: 'personnel',
-      label: 'Personel Listesi',
+      id: 'staff',
+      label: 'Personel ve Gruplar',
+      shortLabel: 'Personel',
       icon: <Users className="w-4 h-4 shrink-0" />,
       count: totalPersonnelCount,
     },
     {
+      id: 'shifts',
+      label: 'Vardiya Sistemi',
+      shortLabel: 'Vardiya',
+      icon: <CalendarClock className="w-4 h-4 shrink-0" />,
+      count: numGroups,
+    },
+    {
+      id: 'operations',
+      label: 'Nöbet İşlemleri',
+      shortLabel: 'Nöbetler',
+      icon: <Repeat className="w-4 h-4 shrink-0" />,
+      count:
+        pendingLeaveRequests.length > 0
+          ? pendingLeaveRequests.length
+          : groupedCloudNotes.length,
+      highlight: pendingLeaveRequests.length > 0,
+    },
+    {
       id: 'announcements',
-      label: 'Duyuru Yayınlama',
+      label: 'Duyuru ve Notlar',
+      shortLabel: 'Duyurular',
       icon: <Megaphone className="w-4 h-4 shrink-0" />,
       count: activeUnitAnnouncements.length,
     },
     {
-      id: 'records',
-      label: 'İzin & Talepler',
-      icon: <ClipboardList className="w-4 h-4 shrink-0" />,
-      count: pendingLeaveRequests.length > 0 ? pendingLeaveRequests.length : groupedCloudNotes.length,
-      highlight: pendingLeaveRequests.length > 0,
-    },
-    ...(isSuperAdmin
-      ? [
-          {
-            id: 'admins' as PrimaryAdminTab,
-            label: 'Yöneticiler',
-            icon: <Crown className="w-4 h-4 shrink-0" />,
-            count: allAuthorizedAdmins.length + 1,
-          },
-        ]
-      : []),
-  ];
-
-  const institutionSubTabs: Array<{
-    id: 'units' | 'identity' | 'shift_ref';
-    label: string;
-    icon: React.ReactNode;
-    count?: number;
-  }> = [
-    {
-      id: 'units',
-      label: 'Kayıtlı Kurumlar',
-      icon: <Building2 className="w-3.5 h-3.5 shrink-0" />,
-      count: allUnits.length,
+      id: 'security_data',
+      label: 'Veri ve Güvenlik',
+      shortLabel: 'Güvenlik',
+      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
     },
     {
-      id: 'identity',
-      label: 'Kurum Kimliği',
-      icon: <Settings2 className="w-3.5 h-3.5 shrink-0" />,
-    },
-    {
-      id: 'shift_ref',
-      label: 'Vardiya & Referans',
-      icon: <CalendarClock className="w-3.5 h-3.5 shrink-0" />,
+      id: 'app_settings',
+      label: 'Uygulama Ayarları',
+      shortLabel: 'Ayarlar',
+      icon: <Settings2 className="w-4 h-4 shrink-0" />,
     },
   ];
 
-  const handleSelectPrimaryTab = (tabId: PrimaryAdminTab) => {
-    if (tabId === 'institution') {
-      setAdminSection(isCreatingNewDraft || !editingUnitDoc ? 'identity' : lastInstitutionSubTab);
-      return;
-    }
-    setAdminSection(tabId);
+  const sectionTitleMap: Record<CanonicalAdminSection, string> = {
+    overview: 'Genel Bakış',
+    staff: 'Personel ve Gruplar',
+    shifts: 'Vardiya Sistemi',
+    operations: 'Nöbet İşlemleri',
+    announcements: 'Duyuru ve Notlar',
+    security_data: 'Veri ve Güvenlik',
+    app_settings: 'Uygulama Ayarları',
   };
+
+  const isUnitConfigSection = adminSection === 'staff' || adminSection === 'shifts';
 
   const showSaveFooter =
     Boolean(currentUser && isAuthorizedAdmin) &&
-    (adminSection === 'identity' || adminSection === 'shift_ref' || adminSection === 'personnel');
-
-  const isDraftMode = isCreatingNewDraft || !editingUnitDoc;
+    (isUnitConfigSection || hasUnsavedUnitChanges);
 
   const activeBreadcrumbLabel = isDraftMode
     ? 'Yeni Kurum Taslağı'
     : editingUnitDoc?.name || unitName;
 
+  const handleSelectSection = (sec: CanonicalAdminSection) => {
+    setAdminSection(sec);
+  };
+
+  const renderSidebarNavigation = () => (
+    <div className="flex flex-col h-full">
+      {/* Compact Brand + Active Institution Selector */}
+      <div className={`p-3.5 border-b space-y-2.5 shrink-0 ${borderHairline}`}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-[0_0_16px_-3px_rgba(249,115,22,0.55)]">
+              112
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold tracking-tight truncate">Vardiya 112</div>
+              <div className={`text-[10px] truncate ${mutedText}`}>Yönetim Merkezi</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleRequestSwitchUnit('__NEW__')}
+            className="h-8 px-2.5 rounded-lg bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap shadow-[0_0_14px_-4px_rgba(249,115,22,0.6)]"
+            title="Yeni Kurum Oluştur"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Yeni</span>
+          </button>
+        </div>
+
+        <select
+          aria-label="Aktif Kurum Seçimi"
+          value={editingUnitId || '__NEW__'}
+          onChange={(e) => handleRequestSwitchUnit(e.target.value)}
+          className={`w-full h-9 px-2.5 rounded-xl border text-xs font-semibold outline-none truncate cursor-pointer transition ${
+            isLight
+              ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-orange-500'
+              : 'bg-slate-950/80 border-slate-800 text-slate-100 focus:border-orange-500/60'
+          }`}
+        >
+          {(!editingUnitId || isCreatingNewDraft) && (
+            <option value="__NEW__">+ Yeni Kurum Taslağı</option>
+          )}
+          {allUnits.map((u) => (
+            <option key={u.id} value={u.id}>
+              {u.city} · {u.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Strictly 7 Unified Categories */}
+      <nav
+        aria-label="Yönetici Paneli Kategorileri"
+        className="flex-1 overflow-y-auto p-3 space-y-1"
+      >
+        {sidebarNavItems.map((item) => {
+          const isActive = adminSection === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSelectSection(item.id)}
+              className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition cursor-pointer border ${
+                isActive
+                  ? isLight
+                    ? 'bg-orange-50 border-orange-300/90 text-orange-700 shadow-2xs'
+                    : 'bg-gradient-to-r from-orange-500/18 to-amber-500/8 border-orange-500/40 text-orange-300 shadow-[0_0_22px_-6px_rgba(249,115,22,0.5)]'
+                  : isLight
+                  ? 'border-transparent text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                  : 'border-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span className={isActive ? 'text-orange-400' : mutedText}>{item.icon}</span>
+                <span className="truncate">{item.label}</span>
+              </span>
+              {typeof item.count === 'number' && (
+                <span
+                  className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                    item.highlight
+                      ? 'px-1.5 py-0.5 rounded-md bg-orange-500 text-white font-bold'
+                      : isActive
+                      ? 'font-bold text-orange-400'
+                      : 'opacity-60'
+                  }`}
+                >
+                  {item.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Compact Session Footer (Zero duplicate settings links) */}
+      <div className={`p-3 border-t space-y-2 shrink-0 ${borderHairline}`}>
+        <div className="px-1 min-w-0">
+          <div className="text-xs font-bold truncate">
+            {currentUser?.displayName || 'Yetkili Yönetici'}
+          </div>
+          <div className={`text-[10px] truncate ${mutedText}`}>
+            {isSuperAdmin ? 'Ana Yönetici' : 'Yetkili Kurum Admini'}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {onOpenFirstLaunchScreen && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenFirstLaunchScreen();
+              }}
+              className={`flex-1 h-9 px-2 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+                isLight
+                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                  : 'bg-slate-900/80 hover:bg-slate-800 border-slate-800 text-slate-300'
+              }`}
+            >
+              <span>Giriş Ekranı</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void signOutBureau()}
+            className={`h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+              isLight
+                ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
+                : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
+            }`}
+            title="Oturumu Kapat"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Çıkış</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div
       data-no-swipe="true"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fade-in"
+      onClick={handleRequestClose}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-1.5 sm:p-4 animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-5xl h-[92vh] sm:h-[88vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${surfaceBg} ${borderHairline}`}
+        className={`w-full max-w-6xl h-[94vh] sm:h-[90vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden relative ${surfaceBg} ${borderHairline}`}
       >
-        {/* TOP BAR (Contextual Breadcrumb + Single Primary CTA) */}
-        <header
-          className={`flex items-center justify-between gap-4 px-4 sm:px-5 py-3 border-b shrink-0 ${
-            isLight ? 'bg-white border-slate-200' : 'bg-[#0f1523] border-slate-800'
-          }`}
-        >
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-sm sm:text-base font-bold tracking-tight min-w-0">
-              <span className="shrink-0">Yönetici Paneli</span>
-              {currentUser && isAuthorizedAdmin && (
-                <>
-                  <span className={`font-normal shrink-0 ${mutedText}`} aria-hidden="true">/</span>
-                  <span
-                    className={`truncate ${
-                      isDraftMode
-                        ? 'text-indigo-500'
-                        : isLight
-                        ? 'text-slate-700'
-                        : 'text-slate-200'
-                    }`}
-                  >
-                    {activeBreadcrumbLabel}
-                  </span>
-                </>
-              )}
-            </div>
-            <div className={`text-xs flex items-center gap-1.5 truncate tabular-nums mt-0.5 ${mutedText}`}>
-              {currentUser && isAuthorizedAdmin ? (
-                <>
-                  <span>{unitCity}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono">{unitCode || 'TASLAK'}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{numGroups} Grup</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{totalPersonnelCount} Personel</span>
-                </>
-              ) : (
-                <span>Kurum vardiya sunucusu ve çizelge yönetimi</span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {currentUser && isAuthorizedAdmin && activeUnit && !isDraftMode && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenRosterTable();
-                }}
-                className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                <span>Çizelgeyi Aç</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className={`w-9 h-9 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                isLight
-                  ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                  : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-300'
-              }`}
-              aria-label="Kapat"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </header>
-
         {/* AUTH GATE: NOT SIGNED IN OR UNAUTHORIZED */}
         {!currentUser ? (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex items-center justify-center">
-            <div className="w-full max-w-md space-y-4">
-              {authError && (
-                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs font-medium flex items-center justify-between gap-2">
-                  <span>{authError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAuthError('')}
-                    className="p-1 hover:opacity-80 cursor-pointer shrink-0"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-              <VardiyaGoogleAuthCard isLight={isLight} onError={(msg) => setAuthError(msg)} />
-              {onOpenFirstLaunchScreen && (
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenFirstLaunchScreen();
-                    }}
-                    className={`text-xs font-semibold underline cursor-pointer ${mutedText}`}
-                  >
-                    Giriş ekranına dön
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        ) : !isAuthorizedAdmin ? (
-          <div className="flex-1 overflow-y-auto p-6 flex items-center justify-center">
-            <div
-              className={`w-full max-w-md p-6 rounded-2xl border text-center space-y-4 ${subtleCardBg}`}
-            >
-              <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-500 flex items-center justify-center mx-auto">
-                <ShieldCheck className="w-6 h-6" />
-              </div>
-              <div className="space-y-1.5">
-                <h3 className="text-base font-bold">Yönetici Yetkisi Bulunamadı</h3>
-                <p className={`text-xs leading-relaxed ${mutedText}`}>
-                  Giriş yapılan hesap: <strong className="font-mono">{currentUser.email}</strong>.
-                  <br />
-                  Kurum verilerini yönetebilmek için hesabınızın Ana Yönetici tarafından Yetkili
-                  Kurum Adminleri listesine eklenmesi gerekir.
-                </p>
-              </div>
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-2">
-                {onOpenFirstLaunchScreen && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenFirstLaunchScreen();
-                    }}
-                    className="w-full sm:w-auto h-10 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
-                  >
-                    Giriş Ekranına Dön
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void signOutBureau()}
-                  className={`w-full sm:w-auto h-10 px-4 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                    isLight
-                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Farklı Hesapla Giriş Yap</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          /* AUTHORIZED ADMIN WORKSPACE: CONTEXT BAR + PRIMARY TABS + TAB PANEL */
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* ACTIVE INSTITUTION CONTEXT BAR */}
-            <div
-              className={`px-4 sm:px-6 py-2.5 border-b flex items-center justify-between gap-3 shrink-0 ${sidebarBg}`}
-            >
-              <div className="flex items-center gap-2 min-w-0 flex-1 max-w-xl">
-                <label
-                  htmlFor="admin-active-unit-select"
-                  className={`hidden sm:inline text-xs font-semibold whitespace-nowrap shrink-0 ${mutedText}`}
-                >
-                  Aktif Kurum:
-                </label>
-                <select
-                  id="admin-active-unit-select"
-                  aria-label="Yönetilen Kurum"
-                  value={editingUnitId || '__NEW__'}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === '__NEW__') {
-                      handlePrepareNewUnit();
-                    } else {
-                      setIsCreatingNewDraft(false);
-                      setEditingUnitId(val);
-                      const found = allUnits.find((u) => u.id === val);
-                      if (found) onSelectActiveUnit(found, found.refGroupIdx);
-                    }
-                  }}
-                  className={`flex-1 min-w-0 h-9 px-2.5 rounded-lg border text-xs font-semibold outline-none truncate cursor-pointer ${
-                    isLight
-                      ? 'bg-white border-slate-300 text-slate-900'
-                      : 'bg-slate-900 border-slate-700 text-slate-100'
-                  }`}
-                >
-                  {(!editingUnitId || isCreatingNewDraft) && (
-                    <option value="__NEW__">+ Yeni Kurum Taslağı</option>
-                  )}
-                  {allUnits.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.city} · {u.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => handlePrepareNewUnit()}
-                  className="h-9 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Yeni Kurum</span>
-                </button>
-              </div>
-
-              {/* Desktop Account Utilities */}
-              <div className="hidden md:flex items-center gap-1.5 shrink-0">
-                {onOpenFirstLaunchScreen && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenFirstLaunchScreen();
-                    }}
-                    className={`h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                      isLight
-                        ? 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
-                        : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>Giriş Ekranı</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void signOutBureau()}
-                  className={`h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                    isLight
-                      ? 'text-rose-600 hover:bg-rose-50'
-                      : 'text-rose-400 hover:bg-rose-950/50'
-                  }`}
-                >
-                  <LogOut className="w-3.5 h-3.5 shrink-0" />
-                  <span>Oturumu Kapat</span>
-                </button>
-              </div>
-            </div>
-
-            {/* PRIMARY HORIZONTAL TAB BAR (CLEAR SEPARATION OF CORE DOMAINS) */}
-            <nav
-              role="tablist"
-              aria-label="Yönetici Paneli Sekmeleri"
-              className={`px-3 sm:px-6 border-b flex items-stretch gap-1 sm:gap-2 overflow-x-auto no-scrollbar shrink-0 ${
-                isLight ? 'bg-white border-slate-200' : 'bg-[#0b101b] border-slate-800'
+          <>
+            <header
+              className={`flex items-center justify-between gap-4 px-4 sm:px-5 py-3 border-b shrink-0 ${
+                isLight ? 'bg-white border-slate-200' : 'bg-[#0d1320] border-slate-800'
               }`}
             >
-              {primaryTabs.map((tab) => {
-                const isActive = activePrimaryTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => handleSelectPrimaryTab(tab.id)}
-                    className={`relative h-11 px-3 sm:px-4 text-xs sm:text-[13px] font-semibold flex items-center gap-2 border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
-                      isActive
-                        ? isLight
-                          ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50'
-                          : 'border-indigo-400 text-indigo-300 bg-indigo-950/30'
-                        : isLight
-                        ? 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                        : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-900/60'
-                    }`}
-                  >
-                    {tab.icon}
-                    <span>{tab.label}</span>
-                    {typeof tab.count === 'number' && (
-                      <span
-                        className={`text-[11px] font-mono tabular-nums ${
-                          tab.highlight
-                            ? isLight
-                              ? 'text-amber-600 font-bold'
-                              : 'text-amber-400 font-bold'
-                            : isActive
-                            ? 'opacity-90'
-                            : 'opacity-65'
-                        }`}
-                      >
-                        {tab.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {/* MAIN TAB PANEL CONTENT */}
-            <div role="tabpanel" className="flex-1 min-w-0 flex flex-col overflow-hidden">
-              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-                {/* Inline Error Banner */}
+              <div>
+                <h2 className="text-sm sm:text-base font-bold tracking-tight">Yönetici Paneli</h2>
+                <p className={`text-xs ${mutedText}`}>Kurum vardiya sunucusu ve çizelge yönetimi</p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                  isLight
+                    ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                    : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-300'
+                }`}
+                aria-label="Kapat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </header>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex items-center justify-center">
+              <div className="w-full max-w-md space-y-4">
                 {authError && (
                   <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs font-medium flex items-center justify-between gap-2">
                     <span>{authError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAuthError('')}
+                      className="p-1 hover:opacity-80 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                <VardiyaGoogleAuthCard isLight={isLight} onError={(msg) => setAuthError(msg)} />
+                {onOpenFirstLaunchScreen && (
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenFirstLaunchScreen();
+                      }}
+                      className={`text-xs font-semibold underline cursor-pointer ${mutedText}`}
+                    >
+                      Giriş ekranına dön
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        ) : !isAuthorizedAdmin ? (
+          <>
+            <header
+              className={`flex items-center justify-between gap-4 px-4 sm:px-5 py-3 border-b shrink-0 ${
+                isLight ? 'bg-white border-slate-200' : 'bg-[#0d1320] border-slate-800'
+              }`}
+            >
+              <h2 className="text-sm sm:text-base font-bold tracking-tight">Yönetici Paneli</h2>
+              <button
+                type="button"
+                onClick={onClose}
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                  isLight
+                    ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                    : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-300'
+                }`}
+                aria-label="Kapat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </header>
+            <div className="flex-1 overflow-y-auto p-6 flex items-center justify-center">
+              <div
+                className={`w-full max-w-md p-6 rounded-2xl border text-center space-y-4 ${subtleCardBg}`}
+              >
+                <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-500 flex items-center justify-center mx-auto">
+                  <ShieldCheck className="w-6 h-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="text-base font-bold">Yönetici Yetkisi Bulunamadı</h3>
+                  <p className={`text-xs leading-relaxed ${mutedText}`}>
+                    Giriş yapılan hesap: <strong className="font-mono">{currentUser.email}</strong>.
+                    <br />
+                    Kurum verilerini yönetebilmek için hesabınızın Ana Yönetici tarafından Yetkili
+                    Kurum Adminleri listesine eklenmesi gerekir.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-2">
+                  {onOpenFirstLaunchScreen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenFirstLaunchScreen();
+                      }}
+                      className="w-full sm:w-auto h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                    >
+                      Giriş Ekranına Dön
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void signOutBureau()}
+                    className={`w-full sm:w-auto h-10 px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                      isLight
+                        ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Farklı Hesapla Giriş Yap</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          /* AUTHORIZED CONTROL CENTER WORKSPACE: DESKTOP SIDEBAR + MAIN PANEL */
+          <div className="flex-1 min-h-0 flex overflow-hidden relative">
+            {/* DESKTOP LEFT SIDEBAR */}
+            <aside className={`hidden lg:flex lg:flex-col w-64 shrink-0 border-r ${sidebarBg}`}>
+              {renderSidebarNavigation()}
+            </aside>
+
+            {/* RIGHT MAIN WORKSPACE */}
+            <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+              {/* COMPACT CONTEXTUAL TOP HEADER */}
+              <header
+                className={`px-3.5 sm:px-5 py-2.5 border-b flex items-center justify-between gap-2.5 shrink-0 ${
+                  isLight
+                    ? 'bg-white border-slate-200/90'
+                    : 'bg-[#0c1220]/95 backdrop-blur-md border-slate-800/85'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm sm:text-base font-extrabold tracking-tight min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setAdminSection('overview')}
+                        className={`shrink-0 transition cursor-pointer ${
+                          adminSection === 'overview'
+                            ? ''
+                            : `${mutedText} hover:text-orange-400 font-semibold`
+                        }`}
+                      >
+                        Yönetim Merkezi
+                      </button>
+                      {adminSection !== 'overview' && (
+                        <>
+                          <span className={`font-normal shrink-0 ${mutedText}`} aria-hidden="true">
+                            /
+                          </span>
+                          <span className="truncate">{sectionTitleMap[adminSection]}</span>
+                        </>
+                      )}
+                    </div>
+                    <div
+                      className={`text-[11px] flex items-center gap-1.5 truncate tabular-nums mt-0.5 ${mutedText}`}
+                    >
+                      <span className="truncate font-semibold">{activeBreadcrumbLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{numGroups} Grup</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{totalPersonnelCount} Personel</span>
+                      {hasUnsavedUnitChanges && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-orange-400 font-bold whitespace-nowrap">
+                            Kaydedilmedi
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeUnit && !isDraftMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hasUnsavedUnitChanges) {
+                          handleRequestClose();
+                        } else {
+                          onClose();
+                          onOpenRosterTable();
+                        }
+                      }}
+                      className="hidden sm:inline-flex h-9 px-3.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-white text-xs font-bold items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 shadow-[0_0_16px_-4px_rgba(249,115,22,0.55)]"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                      <span>Çizelge</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleRequestClose}
+                    className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                      isLight
+                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                        : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                    aria-label="Kapat"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </header>
+
+              {/* MOBILE COMPACT 7-CATEGORY STRIP */}
+              <div
+                className={`lg:hidden px-3 py-2 border-b flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 ${
+                  isLight ? 'bg-slate-50/90 border-slate-200/90' : 'bg-[#090e1a] border-slate-800/85'
+                }`}
+              >
+                {sidebarNavItems.map((item) => {
+                  const isActive = adminSection === item.id;
+                  return (
+                    <button
+                      key={`mob-${item.id}`}
+                      type="button"
+                      onClick={() => setAdminSection(item.id)}
+                      className={`h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        isActive
+                          ? 'bg-gradient-to-r from-orange-500 to-amber-500 border-orange-400/70 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.65)]'
+                          : isLight
+                          ? 'bg-white border-slate-200 text-slate-700'
+                          : 'bg-slate-900/85 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <span>{item.shortLabel}</span>
+                      {item.highlight && typeof item.count === 'number' && (
+                        <span
+                          className={`text-[10px] font-mono font-bold px-1 rounded ${
+                            isActive ? 'bg-white/20 text-white' : 'bg-orange-500 text-white'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* MAIN SCROLLABLE CONTENT PANEL */}
+              <div role="tabpanel" className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5">
+                {/* Inline Validation / Error Banner */}
+                {authError && (
+                  <div className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-400 text-xs font-semibold flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span className="leading-snug">{authError}</span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setAuthError('')}
@@ -1541,117 +2169,244 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   </div>
                 )}
 
-                {/* KURUM YÖNETİMİ SUB-TABS (Kayıtlı Kurumlar | Kurum Kimliği | Vardiya & Referans) */}
-                {activePrimaryTab === 'institution' && !isDraftMode && (
+                {/* NEW INSTITUTION GUIDED STEPPER (Only shown while creating a new draft) */}
+                {isDraftMode && isUnitConfigSection && (
                   <div
-                    role="tablist"
-                    aria-label="Kurum Yönetimi Alt Sekmeleri"
-                    className={`p-1 rounded-xl border inline-flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar ${
+                    className={`p-3.5 rounded-2xl border space-y-2.5 ${
                       isLight
-                        ? 'bg-slate-100 border-slate-200'
-                        : 'bg-slate-900 border-slate-800'
+                        ? 'bg-orange-50/75 border-orange-200'
+                        : 'bg-orange-950/20 border-orange-500/30'
                     }`}
                   >
-                    {institutionSubTabs.map((sub) => {
-                      const isSubActive = adminSection === sub.id;
-                      return (
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="text-xs font-bold text-orange-400">
+                        Yeni Kurum Kurulumu · Boş personel listesiyle başlar
+                      </div>
+                      {allUnits.length > 0 && (
                         <button
-                          key={sub.id}
                           type="button"
-                          role="tab"
-                          aria-selected={isSubActive}
-                          onClick={() => setAdminSection(sub.id)}
-                          className={`h-8 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
-                            isSubActive
-                              ? isLight
-                                ? 'bg-white text-slate-900 shadow-xs'
-                                : 'bg-slate-800 text-white shadow-xs'
+                          onClick={handleDiscardChanges}
+                          className={`text-xs font-semibold hover:underline cursor-pointer ${mutedText}`}
+                        >
+                          Taslağı İptal Et
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {[
+                        {
+                          key: 'identity' as AdminSection,
+                          step: '1. Kimlik',
+                          active:
+                            adminSection === 'shifts' &&
+                            shiftsSubTab === 'institution' &&
+                            institutionSubView === 'identity',
+                        },
+                        {
+                          key: 'shift_system' as AdminSection,
+                          step: '2. Vardiya',
+                          active: adminSection === 'shifts' && shiftsSubTab === 'rules',
+                        },
+                        {
+                          key: 'reference' as AdminSection,
+                          step: '3. Referans',
+                          active: adminSection === 'shifts' && shiftsSubTab === 'reference',
+                        },
+                        {
+                          key: 'personnel' as AdminSection,
+                          step: `4. Personel (${totalPersonnelCount})`,
+                          active: adminSection === 'staff' && staffSubTab === 'personnel',
+                        },
+                      ].map((st) => (
+                        <button
+                          key={st.key}
+                          type="button"
+                          onClick={() => navigateToSection(st.key)}
+                          className={`h-9 px-2 rounded-xl text-xs font-semibold transition cursor-pointer truncate ${
+                            st.active
+                              ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-[0_0_14px_-4px_rgba(249,115,22,0.6)]'
                               : isLight
-                              ? 'text-slate-600 hover:text-slate-900'
-                              : 'text-slate-400 hover:text-slate-100'
+                              ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                              : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
                           }`}
                         >
-                          {sub.icon}
-                          <span>{sub.label}</span>
-                          {typeof sub.count === 'number' && (
-                            <span className="text-[11px] font-mono tabular-nums opacity-70">
-                              {sub.count}
-                            </span>
-                          )}
+                          {st.step}
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
                   </div>
                 )}
 
-                {/* NEW INSTITUTION GUIDED 3-STEP BAR (Only shown while creating a new draft) */}
-                {isDraftMode &&
-                  (adminSection === 'identity' ||
-                    adminSection === 'shift_ref' ||
-                    adminSection === 'personnel') && (
-                    <div
-                      className={`p-3.5 rounded-xl border space-y-2.5 ${
-                        isLight
-                          ? 'bg-indigo-50/70 border-indigo-200'
-                          : 'bg-indigo-950/30 border-indigo-500/35'
+                {/* CATEGORY B INTERNAL SEGMENTED BAR: PERSONEL VE GRUPLAR */}
+                {adminSection === 'staff' && (
+                  <div
+                    className={`p-1 rounded-xl border grid grid-cols-2 gap-1 ${
+                      isLight
+                        ? 'bg-slate-100 border-slate-200'
+                        : 'bg-[#0b1120] border-slate-800/90'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setStaffSubTab('personnel')}
+                      className={`h-10 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                        staffSubTab === 'personnel'
+                          ? isLight
+                            ? 'bg-white text-orange-700 shadow-xs'
+                            : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                          : `${mutedText} hover:text-slate-200`
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="text-xs font-bold text-indigo-500">
-                          Yeni Kurum Kurulumu · Boş personel listesiyle başlar
-                        </div>
-                        {allUnits.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsCreatingNewDraft(false);
-                              const fallback = activeUnit || allUnits[0];
-                              if (fallback) {
-                                setEditingUnitId(fallback.id);
-                              }
-                              setAdminSection('units');
-                            }}
-                            className={`text-xs font-semibold hover:underline cursor-pointer ${mutedText}`}
-                          >
-                            Taslağı İptal Et
-                          </button>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {[
-                          { id: 'identity' as AdminSection, step: '1. Kurum Kimliği' },
-                          { id: 'shift_ref' as AdminSection, step: '2. Vardiya Sistemi' },
-                          {
-                            id: 'personnel' as AdminSection,
-                            step: `3. Personel (${totalPersonnelCount})`,
-                          },
-                        ].map((st) => {
-                          const isCurrent = adminSection === st.id;
-                          return (
-                            <button
-                              key={st.id}
-                              type="button"
-                              onClick={() => setAdminSection(st.id)}
-                              className={`h-8 px-2 rounded-lg text-xs font-semibold transition cursor-pointer truncate ${
-                                isCurrent
-                                  ? 'bg-indigo-600 text-white'
-                                  : isLight
-                                  ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                                  : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
-                              }`}
-                            >
-                              {st.step}
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <Users className="w-3.5 h-3.5 shrink-0" />
+                      <span>Personel Listesi</span>
+                      <span className="font-mono text-[11px] tabular-nums opacity-75">
+                        ({totalPersonnelCount})
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStaffSubTab('groups')}
+                      className={`h-10 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                        staffSubTab === 'groups'
+                          ? isLight
+                            ? 'bg-white text-orange-700 shadow-xs'
+                            : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                          : `${mutedText} hover:text-slate-200`
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      <span>Grup Yapısı</span>
+                      <span className="font-mono text-[11px] tabular-nums opacity-75">
+                        ({numGroups})
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {/* CATEGORY C INTERNAL SEGMENTED BAR: VARDİYA SİSTEMİ */}
+                {adminSection === 'shifts' && (
+                  <div className="space-y-2.5">
+                    <div
+                      className={`p-1 rounded-xl border grid grid-cols-3 gap-1 ${
+                        isLight
+                          ? 'bg-slate-100 border-slate-200'
+                          : 'bg-[#0b1120] border-slate-800/90'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setShiftsSubTab('rules')}
+                        className={`h-10 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
+                          shiftsSubTab === 'rules'
+                            ? isLight
+                              ? 'bg-white text-orange-700 shadow-xs'
+                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                            : `${mutedText} hover:text-slate-200`
+                        }`}
+                      >
+                        Vardiya ve Saatler
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShiftsSubTab('reference')}
+                        className={`h-10 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
+                          shiftsSubTab === 'reference'
+                            ? isLight
+                              ? 'bg-white text-orange-700 shadow-xs'
+                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                            : `${mutedText} hover:text-slate-200`
+                        }`}
+                      >
+                        Referans ve Döngü
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShiftsSubTab('institution')}
+                        className={`h-10 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
+                          shiftsSubTab === 'institution'
+                            ? isLight
+                              ? 'bg-white text-orange-700 shadow-xs'
+                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                            : `${mutedText} hover:text-slate-200`
+                        }`}
+                      >
+                        Kurumlar ve Kimlik
+                      </button>
                     </div>
-                  )}
+
+                    {shiftsSubTab === 'institution' && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setInstitutionSubView('identity')}
+                          className={`h-8 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                            institutionSubView === 'identity'
+                              ? isLight
+                                ? 'bg-orange-50 border-orange-300 text-orange-700'
+                                : 'bg-orange-500/15 border-orange-500/35 text-orange-300'
+                              : isLight
+                              ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                              : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Aktif Kurum Kimliği
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInstitutionSubView('directory')}
+                          className={`h-8 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer tabular-nums ${
+                            institutionSubView === 'directory'
+                              ? isLight
+                                ? 'bg-orange-50 border-orange-300 text-orange-700'
+                                : 'bg-orange-500/15 border-orange-500/35 text-orange-300'
+                              : isLight
+                              ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                              : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Kayıtlı Kurumlar ({allUnits.length})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* =========================================================
-                    SECTION 1: KURUMLAR (INSTITUTION DIRECTORY)
+                    CATEGORY A: GENEL BAKIŞ (CONTROL CENTER OVERVIEW)
                    ========================================================= */}
-                {adminSection === 'units' && (
+                {adminSection === 'overview' && (
+                  <AdminOverviewSection
+                    isLight={isLight}
+                    adminDisplayName={currentUser?.displayName || 'Yönetici'}
+                    editingUnitDoc={editingUnitDoc}
+                    unitName={unitName}
+                    unitCity={unitCity}
+                    unitCode={unitCode}
+                    allUnitsCount={allUnits.length}
+                    numGroups={numGroups}
+                    emptyGroupsCount={emptyGroupsCount}
+                    totalPersonnelCount={totalPersonnelCount}
+                    hasUnsavedUnitChanges={hasUnsavedUnitChanges}
+                    draftSettings={draftPreviewSettings}
+                    refDate={refDate}
+                    refGroupName={groupNames[refGroupIdx] || `${refGroupIdx + 1}. Grup`}
+                    refType={refType}
+                    liveDuty={liveDutySummary}
+                    pendingLeaveRequests={pendingLeaveRequests}
+                    recentCloudNotes={activeUnitCloudNotes}
+                    recentAnnouncements={activeUnitAnnouncements}
+                    onNavigate={(target: OverviewTargetSection, subTab?: string) =>
+                      navigateToSection(target, subTab)
+                    }
+                  />
+                )}
+
+                {/* =========================================================
+                    CATEGORY C-3B: KAYITLI KURUMLAR (INSIDE VARDİYA SİSTEMİ > KURUMLAR)
+                   ========================================================= */}
+                {adminSection === 'shifts' &&
+                  shiftsSubTab === 'institution' &&
+                  institutionSubView === 'directory' && (
                   <div className="space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="min-w-0">
@@ -1819,53 +2574,19 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0 flex-wrap sm:flex-nowrap">
+                              <div className="flex items-center gap-1.5 shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setIsCreatingNewDraft(false);
                                     setEditingUnitId(u.id);
                                     onSelectActiveUnit(u, u.refGroupIdx);
-                                    setAdminSection('personnel');
+                                    setInstitutionSubView('identity');
                                   }}
-                                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-                                    isLight
-                                      ? 'bg-white hover:bg-indigo-50 border-slate-300 text-slate-700 hover:text-indigo-700'
-                                      : 'bg-slate-800 hover:bg-indigo-950/40 border-slate-700 text-slate-200 hover:text-indigo-300'
-                                  }`}
-                                >
-                                  <Users className="w-3.5 h-3.5 text-indigo-500" />
-                                  <span>Personel</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setIsCreatingNewDraft(false);
-                                    setEditingUnitId(u.id);
-                                    onSelectActiveUnit(u, u.refGroupIdx);
-                                    setAdminSection('announcements');
-                                  }}
-                                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-                                    isLight
-                                      ? 'bg-white hover:bg-amber-50 border-slate-300 text-slate-700 hover:text-amber-700'
-                                      : 'bg-slate-800 hover:bg-amber-950/40 border-slate-700 text-slate-200 hover:text-amber-300'
-                                  }`}
-                                >
-                                  <Megaphone className="w-3.5 h-3.5 text-amber-500" />
-                                  <span>Duyuru</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setIsCreatingNewDraft(false);
-                                    setEditingUnitId(u.id);
-                                    onSelectActiveUnit(u, u.refGroupIdx);
-                                    setAdminSection('identity');
-                                  }}
-                                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                                  className={`h-8 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                                     isLight
                                       ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                                   }`}
                                 >
                                   Düzenle
@@ -1884,7 +2605,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   className={`h-8 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
                                     isConnected
                                       ? 'bg-emerald-600 text-white'
-                                      : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                                      : 'bg-orange-600 hover:bg-orange-500 text-white'
                                   }`}
                                 >
                                   {isConnected ? (
@@ -1906,9 +2627,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 )}
 
                 {/* =========================================================
-                    SECTION 2: KURUM KİMLİĞİ (CLEAN, UNCLUTTERED IDENTITY ONLY)
+                    CATEGORY C-3A: KURUM KİMLİĞİ (INSIDE VARDİYA SİSTEMİ > KURUMLAR)
                    ========================================================= */}
-                {adminSection === 'identity' && (
+                {adminSection === 'shifts' &&
+                  shiftsSubTab === 'institution' &&
+                  institutionSubView === 'identity' && (
                   <div className="space-y-5">
                     <div className="flex items-start justify-between gap-3 flex-wrap">
                       <div>
@@ -2176,26 +2899,43 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     SECTION 2B: DUYURULAR (DEDICATED ANNOUNCEMENTS WORKSPACE)
                    ========================================================= */}
                 {adminSection === 'announcements' && (
-                  <div className="space-y-5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="space-y-5 animate-fade-in">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="min-w-0">
-                        <h3 className="text-base font-bold">Kurum Duyuruları</h3>
+                        <h3 className="text-base font-bold">Duyurular ve Acil Durum Notları</h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
                           {editingUnitDoc
-                            ? `${editingUnitDoc.name} (${editingUnitDoc.city}) personellerine anlık duyuru ve resmi yazı gönderin.`
+                            ? `${editingUnitDoc.name} (${editingUnitDoc.city}) personellerine anlık duyuru, acil bildirim ve resmi yazı gönderin.`
                             : 'Duyuru yayınlamak için önce bir kurum seçin veya yeni kurumu kaydedin.'}
                         </p>
                       </div>
                       {editingUnitDoc && (
-                        <span className={`text-xs font-mono tabular-nums shrink-0 ${mutedText}`}>
-                          {activeUnitAnnouncements.length} aktif duyuru
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          <span className={`text-xs font-mono tabular-nums ${mutedText}`}>
+                            {activeUnitAnnouncements.length} aktif duyuru
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNoteType('Not');
+                              navigateToSection('operations', 'create');
+                            }}
+                            className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                              isLight
+                                ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            <FileText className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                            <span>Tarihli Çizelge Notu Ekle</span>
+                          </button>
+                        </div>
                       )}
                     </div>
 
                     {!editingUnitDoc ? (
                       <div
-                        className={`p-6 rounded-xl border text-center space-y-3 ${subtleCardBg}`}
+                        className={`p-6 rounded-2xl border text-center space-y-3 ${subtleCardBg}`}
                       >
                         <Megaphone className="w-7 h-7 text-amber-500 mx-auto" />
                         <div className="space-y-1">
@@ -2207,15 +2947,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <div className="flex items-center justify-center gap-2 pt-1">
                           <button
                             type="button"
-                            onClick={() => setAdminSection('units')}
-                            className="h-9 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer"
+                            onClick={() => navigateToSection('units')}
+                            className="h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold transition cursor-pointer"
                           >
                             Kurumlardan Seç
                           </button>
                           <button
                             type="button"
-                            onClick={() => setAdminSection('identity')}
-                            className={`h-9 px-4 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                            onClick={() => navigateToSection('identity')}
+                            className={`h-10 px-4 rounded-xl border text-xs font-semibold transition cursor-pointer ${
                               isLight
                                 ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                                 : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
@@ -2228,11 +2968,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     ) : (
                       <>
                         {/* Compose New Announcement */}
-                        <section className={`p-4 sm:p-5 rounded-xl border space-y-4 ${subtleCardBg}`}>
+                        <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <h4 className="text-sm font-bold flex items-center gap-2">
-                              <Megaphone className="w-4 h-4 text-amber-500 shrink-0" />
-                              <span>Yeni Duyuru Yayınla</span>
+                              <Megaphone className="w-4 h-4 text-orange-500 shrink-0" />
+                              <span>Yeni Duyuru / Acil Bildirim Yayınla</span>
                             </h4>
                             <span className={`text-xs ${mutedText}`}>
                               Hedef: <strong className={isLight ? 'text-slate-800' : 'text-slate-200'}>{editingUnitDoc.name}</strong>
@@ -2259,11 +2999,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 value={announcement}
                                 onChange={(e) => setAnnouncement(e.target.value)}
                                 maxLength={1800}
-                                placeholder="Personellere iletmek istediğiniz açıklamayı yazın..."
-                                className={`w-full p-3 rounded-lg border text-sm font-medium outline-none transition resize-y ${
+                                placeholder="Personellere iletmek istediğiniz açıklamayı veya acil durum notunu yazın..."
+                                className={`w-full p-3 rounded-xl border text-sm font-medium outline-none transition resize-y ${
                                   isLight
-                                    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15'
-                                    : 'bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20'
+                                    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15'
+                                    : 'bg-slate-900/90 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-orange-400 focus:ring-2 focus:ring-orange-500/20'
                                 }`}
                               />
                             </div>
@@ -2271,13 +3011,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <label
-                                  className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                  className={`h-10 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
                                     isLight
                                       ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                                       : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
                                   }`}
                                 >
-                                  <Paperclip className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                  <Paperclip className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                                   <span>PDF / Görsel Ekle</span>
                                   <input
                                     type="file"
@@ -2289,7 +3029,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                                 {announcementAttachmentName ? (
                                   <div
-                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold ${
                                       isLight
                                         ? 'bg-amber-50 border-amber-200 text-amber-900'
                                         : 'bg-amber-950/40 border-amber-500/40 text-amber-200'
@@ -2337,7 +3077,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 type="button"
                                 disabled={publishingAnnouncement || !announcement.trim()}
                                 onClick={() => void handlePublishAnnouncementToCloud()}
-                                className="h-9 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                                className="h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
                               >
                                 <Megaphone className="w-3.5 h-3.5 shrink-0" />
                                 <span>
@@ -2360,13 +3100,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                           {activeUnitAnnouncements.length === 0 ? (
                             <div
-                              className={`p-6 rounded-xl border text-center text-xs ${subtleCardBg} ${mutedText}`}
+                              className={`p-6 rounded-2xl border text-center text-xs ${subtleCardBg} ${mutedText}`}
                             >
                               Bu kurum için henüz yayınlanmış duyuru bulunmuyor. Yukarıdaki formdan ilk duyurunuzu gönderebilirsiniz.
                             </div>
                           ) : (
                             <div
-                              className={`rounded-xl border divide-y overflow-hidden ${borderHairline} ${
+                              className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
                                 isLight
                                   ? 'divide-slate-200 bg-white'
                                   : 'divide-slate-800 bg-slate-900/40'
@@ -2385,8 +3125,28 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     </div>
                                     <button
                                       type="button"
-                                      onClick={() => void handleDeleteAnnouncementFromCloud(ann.id)}
-                                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 transition cursor-pointer shrink-0"
+                                      onClick={() =>
+                                        setConfirmDialog({
+                                          title: 'Duyuruyu Sil',
+                                          description: `"${ann.title || 'Resmi Kurum Duyurusu'}" duyurusu tüm personellerin ekranından kalıcı olarak kaldırılacak.`,
+                                          confirmLabel: 'Evet, Sil',
+                                          variant: 'danger',
+                                          onConfirm: async () => {
+                                            setConfirmBusy(true);
+                                            try {
+                                              await handleDeleteAnnouncementFromCloud(ann.id);
+                                              setConfirmDialog(null);
+                                            } finally {
+                                              setConfirmBusy(false);
+                                            }
+                                          },
+                                        })
+                                      }
+                                      className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                                        isLight
+                                          ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
+                                          : 'bg-slate-900 hover:bg-rose-950/60 border-slate-800 text-rose-400'
+                                      }`}
                                       title="Duyuruyu Sil"
                                       aria-label="Duyuruyu Sil"
                                     >
@@ -2448,20 +3208,708 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 )}
 
                 {/* =========================================================
-                    SECTION 3: NÖBET REFERANSI VE VARDİYA SAATLERİ (DETAYLI ADMİN YÖNETİMİ)
+                    CATEGORY C-1: VARDİYA VE SAATLER
                    ========================================================= */}
-                {adminSection === 'shift_ref' && (
-                  <div className="space-y-4">
+                {adminSection === 'shifts' && shiftsSubTab === 'rules' && (
+                  <div className="space-y-5 animate-fade-in">
                     <div>
-                      <h3 className="text-base font-bold">
-                        Vardiya Sistemi ve Referans Başlangıcı
-                      </h3>
+                      <h3 className="text-base font-bold">Vardiya ve Saat Yapısı</h3>
                       <p className={`text-xs mt-0.5 ${mutedText}`}>
-                        Önce çalışma sistemini ve saatleri seçin, ardından bilinen bir nöbet gününü referans olarak belirleyin.
+                        Çalışma düzenini (10/14 Klasik, 24 Saat veya Güvenlik Modu), vardiya saatlerini ve dinlenme kurallarını belirleyin.
                       </p>
                     </div>
 
-                    {/* KURULUM YÖNTEMİ SEÇİMİ: MANUEL DETAYLI KURULUM vs PDF / FOTOĞRAFTAN OTOMATİK KURULUM */}
+                    {/* Vardiya Şablonları */}
+                    <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div>
+                          <h4 className="text-sm font-bold">Hazır Vardiya Sistemleri</h4>
+                          <p className={`text-xs mt-0.5 ${mutedText}`}>
+                            Kurumunuza uygun standart şablonu seçin veya aşağıdan saatleri özelleştirin.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 self-start sm:self-auto shrink-0">
+                          <button
+                            type="button"
+                            disabled={numGroups <= 2}
+                            onClick={() => handleChangeGroupCount(numGroups - 1)}
+                            aria-label="Grup sayısını azalt"
+                            className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
+                              isLight
+                                ? 'bg-white border-slate-300 text-slate-700'
+                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="text-xs font-bold px-2 tabular-nums">
+                            {numGroups} Grup
+                          </span>
+                          <button
+                            type="button"
+                            disabled={numGroups >= 10}
+                            onClick={() => handleChangeGroupCount(numGroups + 1)}
+                            aria-label="Grup sayısını artır"
+                            className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
+                              isLight
+                                ? 'bg-white border-slate-300 text-slate-700'
+                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {SHIFT_PRESETS.filter((p) => p.id !== 'CUSTOM').map((preset) => {
+                          const targetMode = preset.groupCycleMode || '112_CLASSIC';
+                          const isPresetActive =
+                            preset.groupCycleMode === 'SECURITY_NWH'
+                              ? groupCycleMode === 'SECURITY_NWH' &&
+                                dayStart === preset.dayStart &&
+                                dayEnd === preset.dayEnd &&
+                                nightStart === preset.nightStart &&
+                                nightEnd === preset.nightEnd
+                              : is24Hour === preset.is24HourSystem &&
+                                groupCycleMode === targetMode &&
+                                dayStart === preset.dayStart &&
+                                dayEnd === preset.dayEnd &&
+                                nightStart === preset.nightStart &&
+                                nightEnd === preset.nightEnd &&
+                                numGroups === preset.numGroups &&
+                                dayRestHours === preset.dayRestHours &&
+                                nightRestHours === preset.nightRestHours;
+
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => {
+                                setIs24Hour(preset.is24HourSystem);
+                                setDayStart(preset.dayStart);
+                                setDayEnd(preset.dayEnd);
+                                setNightStart(preset.nightStart);
+                                setNightEnd(preset.nightEnd);
+                                setShift24Start(preset.shift24Start);
+                                setRestHours(preset.restHours);
+                                setDayRestHours(preset.dayRestHours);
+                                setNightRestHours(preset.nightRestHours);
+                                handleChangeGroupCount(preset.numGroups);
+                                setShiftTransition(preset.shiftTransition);
+                                setGroupCycleMode(targetMode);
+                                if (
+                                  targetMode === 'SECURITY_NWH' &&
+                                  refDate &&
+                                  !isWeekendOrOfficialHoliday(refDate)
+                                ) {
+                                  setRefType('AKSAM');
+                                }
+                              }}
+                              className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex items-start justify-between gap-2.5 ${
+                                isPresetActive
+                                  ? isLight
+                                    ? 'bg-orange-50/85 border-orange-400 text-slate-900 shadow-2xs'
+                                    : 'bg-orange-950/30 border-orange-500/60 text-white shadow-2xs'
+                                  : isLight
+                                  ? 'bg-slate-50/70 hover:bg-slate-100/70 border-slate-200'
+                                  : 'bg-slate-900/80 hover:bg-slate-800/80 border-slate-800'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold flex items-center gap-1.5">
+                                  <span className="text-orange-500">{preset.shortBadge}</span>
+                                  <span>·</span>
+                                  <span className="truncate">{preset.name}</span>
+                                </div>
+                                <div className={`text-[11px] mt-1 leading-snug ${mutedText}`}>
+                                  {preset.desc}
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 ${
+                                  isPresetActive
+                                    ? 'bg-orange-600 text-white'
+                                    : isLight
+                                    ? 'bg-white border border-slate-200 text-slate-600'
+                                    : 'bg-slate-800 text-slate-300'
+                                }`}
+                              >
+                                {isPresetActive ? 'Aktif' : 'Seç'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {groupCycleMode === 'SECURITY_NWH' && (
+                        <div
+                          className={`p-3.5 rounded-xl border text-xs space-y-1 ${
+                            isLight
+                              ? 'bg-teal-50/80 border-teal-200 text-teal-950'
+                              : 'bg-teal-950/30 border-teal-500/35 text-teal-100'
+                          }`}
+                        >
+                          <div className="font-bold">Güvenlik Nöbet Hesaplaması Aktif</div>
+                          <p className="text-[11px] leading-relaxed opacity-90">
+                            <strong>Hafta içi (Pzt–Cum):</strong> Sadece <strong>{nightStart}–{nightEnd}</strong> gece nöbeti döner.{' '}
+                            <strong>Hafta sonu ve resmi tatiller:</strong> Otomatik algılanarak{' '}
+                            <strong>{dayStart}–{dayEnd} (S)</strong> ve <strong>{nightStart}–{nightEnd} (A)</strong> dönüşümlü hesaplanır.
+                          </p>
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Vardiya Türü (10/14 vs 24 Saat) ve Saatler */}
+                    <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h4 className="text-sm font-bold">Vardiya Başlangıç ve Bitiş Saatleri</h4>
+                          <p className={`text-xs mt-0.5 ${mutedText}`}>
+                            Gündüz / gece veya 24 saatlik kesintisiz nöbet saatlerini ayarlayın.
+                          </p>
+                        </div>
+
+                        {groupCycleMode !== 'SECURITY_NWH' && (
+                          <div
+                            className={`inline-flex p-1 rounded-xl border gap-1 self-start sm:self-auto ${
+                              isLight
+                                ? 'bg-slate-100 border-slate-200'
+                                : 'bg-slate-950 border-slate-800'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setIs24Hour(false)}
+                              className={`h-8 px-3 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                                !is24Hour
+                                  ? 'bg-orange-600 text-white'
+                                  : mutedText
+                              }`}
+                            >
+                              Gündüz / Gece
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setIs24Hour(true)}
+                              className={`h-8 px-3 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                                is24Hour
+                                  ? 'bg-orange-600 text-white'
+                                  : mutedText
+                              }`}
+                            >
+                              24 Saat Sistemi
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {is24Hour ? (
+                        <div className="max-w-xs">
+                          <label className={labelClass}>24 Saat Nöbet Başlangıç Saati</label>
+                          <input
+                            type="time"
+                            value={shift24Start}
+                            onChange={(e) => setShift24Start(e.target.value)}
+                            className={`${inputClass} font-mono tabular-nums`}
+                          />
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div
+                            className={`p-3.5 rounded-xl border space-y-2.5 ${
+                              isLight
+                                ? 'bg-amber-50/45 border-amber-200/80'
+                                : 'bg-amber-950/15 border-amber-500/25'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-amber-500">
+                                Sabah / Gündüz (S)
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-amber-500 tabular-nums">
+                                {shiftDurationInfo.dayHours} Saat
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className={labelClass}>Başlangıç</label>
+                                <input
+                                  type="time"
+                                  value={dayStart}
+                                  onChange={(e) => setDayStart(e.target.value)}
+                                  className={`${inputClass} font-mono tabular-nums`}
+                                />
+                              </div>
+                              <div>
+                                <label className={labelClass}>Bitiş</label>
+                                <input
+                                  type="time"
+                                  value={dayEnd}
+                                  onChange={(e) => setDayEnd(e.target.value)}
+                                  className={`${inputClass} font-mono tabular-nums`}
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div
+                            className={`p-3.5 rounded-xl border space-y-2.5 ${
+                              isLight
+                                ? 'bg-indigo-50/45 border-indigo-200/80'
+                                : 'bg-indigo-950/15 border-indigo-500/25'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-indigo-400">
+                                Akşam / Gece (A)
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-indigo-400 tabular-nums">
+                                {shiftDurationInfo.nightHours} Saat
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className={labelClass}>Başlangıç</label>
+                                <input
+                                  type="time"
+                                  value={nightStart}
+                                  onChange={(e) => setNightStart(e.target.value)}
+                                  className={`${inputClass} font-mono tabular-nums`}
+                                />
+                              </div>
+                              <div>
+                                <label className={labelClass}>Bitiş</label>
+                                <input
+                                  type="time"
+                                  value={nightEnd}
+                                  onChange={(e) => setNightEnd(e.target.value)}
+                                  className={`${inputClass} font-mono tabular-nums`}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Açılır/Kapanır Gelişmiş Döngü & Dinlenme Ayarları */}
+                      <div className={`pt-3 border-t ${borderHairline}`}>
+                        <button
+                          type="button"
+                          onClick={() => setShowAdvancedShiftOptions((v) => !v)}
+                          className={`w-full py-1.5 flex items-center justify-between text-xs font-semibold transition cursor-pointer ${mutedText} hover:text-orange-500`}
+                        >
+                          <span>
+                            Gelişmiş Döngü ve Dinlenme Kuralları (
+                            {groupCycleMode === 'SECURITY_NWH'
+                              ? 'Güvenlik Modu'
+                              : is24Hour
+                              ? `24s · ${restHours}s İzin`
+                              : `${groupCycleMode === 'SEQUENTIAL' ? 'Sıralı' : '112 Klasik'} · ${dayRestHours}s / ${nightRestHours}s İzin`}
+                            )
+                          </span>
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform ${
+                              showAdvancedShiftOptions ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {showAdvancedShiftOptions && (
+                          <div className="pt-3.5 space-y-3.5 animate-fade-in">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div>
+                                <label className={labelClass}>Grup Döngü Sırası</label>
+                                <select
+                                  value={groupCycleMode}
+                                  onChange={(e) => {
+                                    const val = e.target.value as GroupCycleMode;
+                                    const nextMode: GroupCycleMode =
+                                      val === 'SECURITY_NWH'
+                                        ? 'SECURITY_NWH'
+                                        : val === 'SEQUENTIAL'
+                                        ? 'SEQUENTIAL'
+                                        : '112_CLASSIC';
+                                    setGroupCycleMode(nextMode);
+                                    if (nextMode === 'SECURITY_NWH') {
+                                      setIs24Hour(false);
+                                      if (refDate && !isWeekendOrOfficialHoliday(refDate)) {
+                                        setRefType('AKSAM');
+                                      }
+                                    }
+                                  }}
+                                  className={inputClass}
+                                >
+                                  <option value="112_CLASSIC">112 Klasik Döngü</option>
+                                  <option value="SEQUENTIAL">Sıralı Döngü (1 → 2 → 3...)</option>
+                                  <option value="SECURITY_NWH">
+                                    Güvenlik Modu (Hafta İçi Gece · HS/Tatil S/A)
+                                  </option>
+                                </select>
+                              </div>
+
+                              {groupCycleMode !== 'SECURITY_NWH' && !is24Hour && (
+                                <div>
+                                  <label className={labelClass}>Vardiya Geçiş Düzeni</label>
+                                  <select
+                                    value={shiftTransition}
+                                    onChange={(e) =>
+                                      setShiftTransition(
+                                        e.target.value === 'SAME' ? 'SAME' : 'ALTERNATE'
+                                      )
+                                    }
+                                    className={inputClass}
+                                  >
+                                    <option value="ALTERNATE">Dönüşümlü (Gündüz ↔ Gece)</option>
+                                    <option value="SAME">Sabit (Hep Aynı Vardiya)</option>
+                                  </select>
+                                </div>
+                              )}
+                            </div>
+
+                            {groupCycleMode !== 'SECURITY_NWH' &&
+                              (is24Hour ? (
+                                <div className="max-w-md">
+                                  <label className={labelClass}>24 Saat Nöbet Sonrası İzin (Saat)</label>
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      min={12}
+                                      max={168}
+                                      value={restHours}
+                                      onChange={(e) => {
+                                        const val = parseInt(e.target.value, 10);
+                                        if (val >= 12 && val <= 168) {
+                                          setRestHours(val);
+                                          setDayRestHours(val);
+                                          setNightRestHours(val);
+                                        }
+                                      }}
+                                      className={`${inputClass} font-mono tabular-nums`}
+                                    />
+                                    {REST_PRESET_HOURS.map((h) => (
+                                      <button
+                                        key={h}
+                                        type="button"
+                                        onClick={() => {
+                                          setRestHours(h);
+                                          setDayRestHours(h);
+                                          setNightRestHours(h);
+                                        }}
+                                        className={`h-10 px-2.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${
+                                          restHours === h
+                                            ? 'bg-orange-600 border-orange-500 text-white'
+                                            : isLight
+                                            ? 'bg-white border-slate-300 text-slate-700'
+                                            : 'bg-slate-900 border-slate-700 text-slate-300'
+                                        }`}
+                                      >
+                                        {h}s
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <div>
+                                    <label className={labelClass}>Gündüz Sonrası İzin (Saat)</label>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="number"
+                                        min={12}
+                                        max={168}
+                                        value={dayRestHours}
+                                        onChange={(e) => {
+                                          const val = parseInt(e.target.value, 10);
+                                          if (val >= 12 && val <= 168) setDayRestHours(val);
+                                        }}
+                                        className={`${inputClass} font-mono tabular-nums`}
+                                      />
+                                      {REST_PRESET_HOURS.map((h) => (
+                                        <button
+                                          key={`day-rest-${h}`}
+                                          type="button"
+                                          onClick={() => setDayRestHours(h)}
+                                          className={`h-10 px-2.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${
+                                            dayRestHours === h
+                                              ? 'bg-amber-500 border-amber-400 text-slate-950'
+                                              : isLight
+                                              ? 'bg-white border-slate-300 text-slate-700'
+                                              : 'bg-slate-900 border-slate-700 text-slate-300'
+                                          }`}
+                                        >
+                                          {h}s
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <label className={labelClass}>Gece Sonrası İzin (Saat)</label>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="number"
+                                        min={12}
+                                        max={168}
+                                        value={nightRestHours}
+                                        onChange={(e) => {
+                                          const val = parseInt(e.target.value, 10);
+                                          if (val >= 12 && val <= 168) {
+                                            setNightRestHours(val);
+                                            setRestHours(val);
+                                          }
+                                        }}
+                                        className={`${inputClass} font-mono tabular-nums`}
+                                      />
+                                      {REST_PRESET_HOURS.map((h) => (
+                                        <button
+                                          key={`night-rest-${h}`}
+                                          type="button"
+                                          onClick={() => {
+                                            setNightRestHours(h);
+                                            setRestHours(h);
+                                          }}
+                                          className={`h-10 px-2.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${
+                                            nightRestHours === h
+                                              ? 'bg-orange-600 border-orange-500 text-white'
+                                              : isLight
+                                              ? 'bg-white border-slate-300 text-slate-700'
+                                              : 'bg-slate-900 border-slate-700 text-slate-300'
+                                          }`}
+                                        >
+                                          {h}s
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  </div>
+                )}
+
+                {/* =========================================================
+                    CATEGORY B-2: GRUP YAPISI
+                   ========================================================= */}
+                {adminSection === 'staff' && staffSubTab === 'groups' && (
+                  <div className="space-y-5 animate-fade-in">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-bold">Grup Yönetimi</h3>
+                        <p className={`text-xs mt-0.5 ${mutedText}`}>
+                          Grup sayısını, isimlerini ve döngü sıralamasını düzenleyin. Sıralama değişiklikleri referans grubu otomatik korur.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={numGroups <= 2}
+                            onClick={() => {
+                              const lastIdx = numGroups - 1;
+                              const lastMembers = allPersonnelByGroup[lastIdx] || [];
+                              if (lastMembers.length > 0 || refGroupIdx === lastIdx) {
+                                setConfirmDialog({
+                                  title: `${groupNames[lastIdx] || `${lastIdx + 1}. Grup`} Kaldırılsın mı?`,
+                                  description: `Bu grupta ${lastMembers.length} kayıtlı personel bulunuyor. Grubu kaldırırsanız grup sayısı ${numGroups - 1} olarak güncellenecek.`,
+                                  confirmLabel: 'Grubu Kaldır',
+                                  variant: 'danger',
+                                  onConfirm: () => {
+                                    handleRemoveSpecificGroup(lastIdx);
+                                    setConfirmDialog(null);
+                                  },
+                                });
+                              } else {
+                                handleRemoveSpecificGroup(lastIdx);
+                              }
+                            }}
+                            aria-label="Grup azalt"
+                            className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
+                              isLight
+                                ? 'bg-white border-slate-300 text-slate-700'
+                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="text-xs font-extrabold px-2 tabular-nums">
+                            {numGroups} Grup
+                          </span>
+                          <button
+                            type="button"
+                            disabled={numGroups >= 10}
+                            onClick={() => handleChangeGroupCount(numGroups + 1)}
+                            className="h-9 px-3 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-35 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Grup Ekle</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
+                        isLight ? 'divide-slate-200 bg-white' : 'divide-slate-800 bg-[#111827]/85'
+                      }`}
+                    >
+                      {Array.from({ length: numGroups }, (_, gIdx) => {
+                        const members = allPersonnelByGroup[gIdx] || [];
+                        const isRef = refGroupIdx === gIdx;
+                        return (
+                          <div
+                            key={`grp-row-${gIdx}`}
+                            className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <span
+                                className={`w-8 h-8 rounded-xl text-xs font-black flex items-center justify-center shrink-0 tabular-nums ${
+                                  isRef
+                                    ? 'bg-orange-600 text-white'
+                                    : isLight
+                                    ? 'bg-slate-100 text-slate-700'
+                                    : 'bg-slate-800 text-slate-200'
+                                }`}
+                              >
+                                {gIdx + 1}
+                              </span>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <input
+                                    type="text"
+                                    value={groupNames[gIdx] || `${gIdx + 1}. Grup`}
+                                    onChange={(e) => {
+                                      const next = Array.from(
+                                        { length: numGroups },
+                                        (_, i) => groupNames[i] || `${i + 1}. Grup`
+                                      );
+                                      next[gIdx] = e.target.value;
+                                      setGroupNames(next);
+                                    }}
+                                    maxLength={40}
+                                    aria-label={`${gIdx + 1}. Grup Adı`}
+                                    className={`h-9 px-3 rounded-xl border text-xs sm:text-sm font-bold outline-none w-48 max-w-full ${
+                                      isLight
+                                        ? 'bg-slate-50 border-slate-300 text-slate-900 focus:bg-white focus:border-orange-500'
+                                        : 'bg-slate-900 border-slate-700 text-slate-100 focus:border-orange-400'
+                                    }`}
+                                  />
+                                  {isRef && (
+                                    <span className="text-[11px] font-bold text-orange-500 whitespace-nowrap">
+                                      Referans Grubu
+                                    </span>
+                                  )}
+                                </div>
+                                <div className={`text-xs flex items-center gap-1.5 flex-wrap tabular-nums ${mutedText}`}>
+                                  <span>{members.length} Personel</span>
+                                  {members[0] && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="truncate">Sorumlu: {members[0]}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                              <button
+                                type="button"
+                                disabled={gIdx === 0}
+                                onClick={() => handleMoveGroupOrder(gIdx, -1)}
+                                title="Grubu Yukarı Taşı"
+                                className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                  isLight
+                                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                }`}
+                              >
+                                <ArrowUp className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={gIdx === numGroups - 1}
+                                onClick={() => handleMoveGroupOrder(gIdx, 1)}
+                                title="Grubu Aşağı Taşı"
+                                className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                  isLight
+                                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                }`}
+                              >
+                                <ArrowDown className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPersonnelGroupFilter(gIdx);
+                                  setPersonnelSearchQuery('');
+                                  setStaffSubTab('personnel');
+                                }}
+                                className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                                  isLight
+                                    ? 'bg-white hover:bg-orange-50 border-slate-300 text-slate-700 hover:text-orange-700'
+                                    : 'bg-slate-900 hover:bg-orange-950/40 border-slate-700 text-slate-200 hover:text-orange-300'
+                                }`}
+                              >
+                                <Users className="w-3.5 h-3.5 text-orange-500" />
+                                <span>Personeller</span>
+                              </button>
+                              {numGroups > 2 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const gLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
+                                    if (members.length > 0 || isRef) {
+                                      setConfirmDialog({
+                                        title: `${gLabel} Silinsin mi?`,
+                                        description: `${gLabel} silinecek ve bu gruptaki ${members.length} personel kaydı kaldırılacak.`,
+                                        confirmLabel: 'Grubu Sil',
+                                        variant: 'danger',
+                                        onConfirm: () => {
+                                          handleRemoveSpecificGroup(gIdx);
+                                          setConfirmDialog(null);
+                                        },
+                                      });
+                                    } else {
+                                      handleRemoveSpecificGroup(gIdx);
+                                    }
+                                  }}
+                                  title="Grubu Sil"
+                                  className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                                    isLight
+                                      ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
+                                      : 'bg-slate-900 hover:bg-rose-950/60 border-slate-700 text-rose-400'
+                                  }`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* =========================================================
+                    CATEGORY C-2: REFERANS VE DÖNGÜ AYARLARI
+                   ========================================================= */}
+                {adminSection === 'shifts' && shiftsSubTab === 'reference' && (
+                  <div className="space-y-5 animate-fade-in">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div>
+                        <h3 className="text-base font-bold">Referans ve Döngü Ayarları</h3>
+                        <p className={`text-xs mt-0.5 ${mutedText}`}>
+                          Bilinen bir nöbet gününü, nöbetçi grubu ve vardiyasını belirleyin. Tüm grupların döngüsü bu referansa göre hesaplanır.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Kurulum Yöntemi: Manuel vs PDF / Fotoğraf */}
                     <div
                       className={`p-1 rounded-xl border grid grid-cols-2 gap-1.5 ${
                         isLight
@@ -2472,7 +3920,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setRefSetupMode('manual')}
-                        className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                        className={`h-10 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                           refSetupMode === 'manual'
                             ? isLight
                               ? 'bg-white text-slate-900 shadow-xs'
@@ -2480,14 +3928,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             : 'text-slate-400 hover:text-slate-600'
                         }`}
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                        <span className="truncate">Manuel Kurulum &amp; Saatler</span>
+                        <CheckCircle2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                        <span className="truncate">Manuel Referans &amp; Doğrulama</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setRefSetupMode('ai')}
-                        className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                        className={`h-10 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                           refSetupMode === 'ai'
                             ? isLight
                               ? 'bg-white text-emerald-700 shadow-xs'
@@ -2540,828 +3988,438 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             setRefDate(rDate);
                             setRefType(rType);
                           }}
-                          onFeedback={(msg) =>
-                            onTriggerToast('Çizelge Aktarıldı', msg)
-                          }
+                          onFeedback={(msg) => onTriggerToast('Çizelge Aktarıldı', msg)}
                         />
                         <button
                           type="button"
                           onClick={() => setRefSetupMode('manual')}
-                          className={`w-full h-10 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                          className={`w-full h-10 rounded-xl border text-xs font-semibold transition cursor-pointer ${
                             isLight
                               ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                               : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                           }`}
                         >
-                          ← Manuel Nöbet Referansı ve Saat Ayarlarına Dön
+                          ← Manuel Referans Ayarlarına Dön
                         </button>
                       </div>
                     )}
 
                     {refSetupMode === 'manual' && (
                       <>
-                    {/* 1. ADIM: ÇALIŞMA SİSTEMİ, GRUP SAYISI VE SAATLER (TEK MERKEZ) */}
-                    <section className={`p-4 sm:p-5 rounded-xl border space-y-4 ${subtleCardBg}`}>
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                        <div className="flex items-center gap-2.5">
-                          <span className="w-6 h-6 rounded-full bg-sky-500 text-slate-950 text-xs font-black flex items-center justify-center shrink-0">
-                            1
-                          </span>
+                        {/* Referans Seçimi */}
+                        <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
                           <div>
-                            <h4 className="text-sm font-bold">
-                              Çalışma Sistemi, Grup Sayısı ve Saatler
-                            </h4>
-                            <p className={`text-xs ${mutedText}`}>
-                              Hazır bir şablon seçin; gerekirse saatleri ve grup sayısını düzenleyin.
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Tekil Yetkili Grup Sayısı Kontrolü */}
-                        <div className="flex items-center gap-1.5 self-start sm:self-auto shrink-0">
-                          <button
-                            type="button"
-                            disabled={numGroups <= 2}
-                            onClick={() => handleChangeGroupCount(numGroups - 1)}
-                            aria-label="Grup sayısını azalt"
-                            className={`w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
-                              isLight
-                                ? 'bg-white border-slate-300 text-slate-700'
-                                : 'bg-slate-900 border-slate-700 text-slate-200'
-                            }`}
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="text-xs font-bold px-2 tabular-nums">
-                            {numGroups} Grup
-                          </span>
-                          <button
-                            type="button"
-                            disabled={numGroups >= 10}
-                            onClick={() => handleChangeGroupCount(numGroups + 1)}
-                            aria-label="Grup sayısını artır"
-                            className={`w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
-                              isLight
-                                ? 'bg-white border-slate-300 text-slate-700'
-                                : 'bg-slate-900 border-slate-700 text-slate-200'
-                            }`}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Hazır Vardiya Şablonları */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {SHIFT_PRESETS.filter((p) => p.id !== 'CUSTOM').map((preset) => {
-                          const targetMode = preset.groupCycleMode || '112_CLASSIC';
-                          const isPresetActive =
-                            preset.groupCycleMode === 'SECURITY_NWH'
-                              ? groupCycleMode === 'SECURITY_NWH' &&
-                                dayStart === preset.dayStart &&
-                                dayEnd === preset.dayEnd &&
-                                nightStart === preset.nightStart &&
-                                nightEnd === preset.nightEnd
-                              : is24Hour === preset.is24HourSystem &&
-                                groupCycleMode === targetMode &&
-                                dayStart === preset.dayStart &&
-                                dayEnd === preset.dayEnd &&
-                                nightStart === preset.nightStart &&
-                                nightEnd === preset.nightEnd &&
-                                numGroups === preset.numGroups &&
-                                dayRestHours === preset.dayRestHours &&
-                                nightRestHours === preset.nightRestHours;
-
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              onClick={() => {
-                                setIs24Hour(preset.is24HourSystem);
-                                setDayStart(preset.dayStart);
-                                setDayEnd(preset.dayEnd);
-                                setNightStart(preset.nightStart);
-                                setNightEnd(preset.nightEnd);
-                                setShift24Start(preset.shift24Start);
-                                setRestHours(preset.restHours);
-                                setDayRestHours(preset.dayRestHours);
-                                setNightRestHours(preset.nightRestHours);
-                                handleChangeGroupCount(preset.numGroups);
-                                setShiftTransition(preset.shiftTransition);
-                                setGroupCycleMode(targetMode);
-                                if (
-                                  targetMode === 'SECURITY_NWH' &&
-                                  refDate &&
-                                  !isWeekendOrOfficialHoliday(refDate)
-                                ) {
-                                  setRefType('AKSAM');
-                                }
-                              }}
-                              className={`p-3 rounded-xl border text-left transition cursor-pointer flex items-start justify-between gap-2 ${
-                                isPresetActive
-                                  ? isLight
-                                    ? 'bg-indigo-50 border-indigo-400 text-slate-900 shadow-xs'
-                                    : 'bg-indigo-950/40 border-indigo-500/60 text-white shadow-xs'
-                                  : isLight
-                                  ? 'bg-white hover:bg-slate-50 border-slate-200'
-                                  : 'bg-slate-900/90 hover:bg-slate-800/80 border-slate-800'
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold flex items-center gap-1.5">
-                                  <span className="text-indigo-500">{preset.shortBadge}</span>
-                                  <span>·</span>
-                                  <span className="truncate">{preset.name}</span>
-                                </div>
-                                <div className={`text-[11px] mt-1 leading-snug ${mutedText}`}>
-                                  {preset.desc}
-                                </div>
-                              </div>
-                              <span
-                                className={`px-2 py-1 rounded-md text-[10px] font-bold shrink-0 ${
-                                  isPresetActive
-                                    ? 'bg-indigo-600 text-white'
-                                    : isLight
-                                    ? 'bg-slate-100 text-slate-600'
-                                    : 'bg-slate-800 text-slate-300'
-                                }`}
-                              >
-                                {isPresetActive ? 'Seçili ✓' : 'Seç'}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {groupCycleMode === 'SECURITY_NWH' && (
-                        <div
-                          className={`p-3 rounded-xl border text-xs space-y-1 ${
-                            isLight
-                              ? 'bg-teal-50/80 border-teal-200 text-teal-950'
-                              : 'bg-teal-950/30 border-teal-500/35 text-teal-100'
-                          }`}
-                        >
-                          <div className="font-bold">🛂 Güvenlik Nöbet Hesaplaması Aktif</div>
-                          <p className="text-[11px] leading-relaxed opacity-90">
-                            <strong>Hafta içi (Pzt–Cum):</strong> Sadece <strong>{nightStart}–{nightEnd}</strong> gece nöbeti döner.{' '}
-                            <strong>Hafta sonu ve resmi tatiller:</strong> Otomatik algılanarak{' '}
-                            <strong>{dayStart}–{dayEnd} (S)</strong> ve <strong>{nightStart}–{nightEnd} (A)</strong> dönüşümlü hesaplanır.
-                          </p>
-                        </div>
-                      )}
-
-                      {/* Aktif Vardiya Saatleri */}
-                      <div className={`pt-3.5 border-t ${borderHairline}`}>
-                        {is24Hour ? (
-                          <div className="max-w-xs">
-                            <label className={labelClass}>24 Saat Nöbet Başlangıç Saati</label>
-                            <input
-                              type="time"
-                              value={shift24Start}
-                              onChange={(e) => setShift24Start(e.target.value)}
-                              className={`${inputClass} font-mono tabular-nums`}
-                            />
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div
-                              className={`p-3 rounded-xl border space-y-2.5 ${
-                                isLight
-                                  ? 'bg-amber-50/40 border-amber-200/80'
-                                  : 'bg-amber-950/15 border-amber-500/25'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs font-bold text-amber-500">
-                                  ☀️ Sabah / Gündüz (S)
-                                </span>
-                                <span className="text-[11px] font-mono font-bold text-amber-500">
-                                  {shiftDurationInfo.dayHours} Saat
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                  <label className={labelClass}>Başlangıç</label>
-                                  <input
-                                    type="time"
-                                    value={dayStart}
-                                    onChange={(e) => setDayStart(e.target.value)}
-                                    className={`${inputClass} font-mono tabular-nums`}
-                                  />
-                                </div>
-                                <div>
-                                  <label className={labelClass}>Bitiş</label>
-                                  <input
-                                    type="time"
-                                    value={dayEnd}
-                                    onChange={(e) => setDayEnd(e.target.value)}
-                                    className={`${inputClass} font-mono tabular-nums`}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-
-                            <div
-                              className={`p-3 rounded-xl border space-y-2.5 ${
-                                isLight
-                                  ? 'bg-indigo-50/40 border-indigo-200/80'
-                                  : 'bg-indigo-950/15 border-indigo-500/25'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs font-bold text-indigo-400">
-                                  🌙 Akşam / Gece (A)
-                                </span>
-                                <span className="text-[11px] font-mono font-bold text-indigo-400">
-                                  {shiftDurationInfo.nightHours} Saat
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                  <label className={labelClass}>Başlangıç</label>
-                                  <input
-                                    type="time"
-                                    value={nightStart}
-                                    onChange={(e) => setNightStart(e.target.value)}
-                                    className={`${inputClass} font-mono tabular-nums`}
-                                  />
-                                </div>
-                                <div>
-                                  <label className={labelClass}>Bitiş</label>
-                                  <input
-                                    type="time"
-                                    value={nightEnd}
-                                    onChange={(e) => setNightEnd(e.target.value)}
-                                    className={`${inputClass} font-mono tabular-nums`}
-                                  />
-                                </div>
-                              </div>
+                            <label className={labelClass}>Referans Nöbetçi Grup</label>
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                              {Array.from({ length: numGroups }, (_, i) => {
+                                const isSelected = refGroupIdx === i;
+                                return (
+                                  <button
+                                    key={i}
+                                    type="button"
+                                    onClick={() => setRefGroupIdx(i)}
+                                    className={`h-10 px-2.5 rounded-xl border text-xs font-bold transition cursor-pointer truncate ${
+                                      isSelected
+                                        ? 'bg-orange-600 border-orange-500 text-white shadow-xs'
+                                        : isLight
+                                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                    }`}
+                                  >
+                                    {groupNames[i] || `${i + 1}. Grup`}
+                                  </button>
+                                );
+                              })}
                             </div>
                           </div>
-                        )}
-                      </div>
 
-                      {/* Açılır/Kapanır Gelişmiş Döngü & İzin Ayarları (Yalnızca Geçerli Alanlar) */}
-                      <div className={`pt-2 border-t ${borderHairline}`}>
-                        <button
-                          type="button"
-                          onClick={() => setShowAdvancedShiftOptions((v) => !v)}
-                          className={`w-full py-1.5 flex items-center justify-between text-xs font-semibold transition cursor-pointer ${mutedText} hover:text-indigo-400`}
-                        >
-                          <span>
-                            Gelişmiş Döngü ve İzin Ayarları (
-                            {groupCycleMode === 'SECURITY_NWH'
-                              ? 'Güvenlik Modu'
-                              : is24Hour
-                              ? `24s · ${restHours}s İzin`
-                              : `${groupCycleMode === 'SEQUENTIAL' ? 'Sıralı' : '112 Klasik'} · ${dayRestHours}s / ${nightRestHours}s İzin`}
-                            )
-                          </span>
-                          <ChevronDown
-                            className={`w-4 h-4 transition-transform ${
-                              showAdvancedShiftOptions ? 'rotate-180' : ''
-                            }`}
-                          />
-                        </button>
-
-                        {showAdvancedShiftOptions && (
-                          <div className="pt-3 space-y-3.5 animate-fade-in">
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                              <div>
-                                <label className={labelClass}>Grup Döngü Sırası</label>
-                                <select
-                                  value={groupCycleMode}
-                                  onChange={(e) => {
-                                    const val = e.target.value as GroupCycleMode;
-                                    const nextMode: GroupCycleMode =
-                                      val === 'SECURITY_NWH'
-                                        ? 'SECURITY_NWH'
-                                        : val === 'SEQUENTIAL'
-                                        ? 'SEQUENTIAL'
-                                        : '112_CLASSIC';
-                                    setGroupCycleMode(nextMode);
-                                    if (nextMode === 'SECURITY_NWH') {
-                                      setIs24Hour(false);
-                                      if (refDate && !isWeekendOrOfficialHoliday(refDate)) {
-                                        setRefType('AKSAM');
-                                      }
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            <div>
+                              <div className="flex items-center justify-between mb-1.5">
+                                <label className="text-xs font-semibold">Referans Nöbet Tarihi</label>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const todayIso = toISODate(new Date());
+                                    setRefDate(todayIso);
+                                    if (
+                                      groupCycleMode === 'SECURITY_NWH' &&
+                                      !isWeekendOrOfficialHoliday(todayIso)
+                                    ) {
+                                      setRefType('AKSAM');
                                     }
                                   }}
-                                  className={inputClass}
+                                  className="text-[11px] font-semibold text-orange-500 hover:underline cursor-pointer"
                                 >
-                                  <option value="112_CLASSIC">112 Klasik Döngü</option>
-                                  <option value="SEQUENTIAL">Sıralı Döngü (1 → 2 → 3...)</option>
-                                  <option value="SECURITY_NWH">
-                                    Güvenlik Modu (Hafta İçi Gece · HS/Tatil S/A)
-                                  </option>
-                                </select>
+                                  Bugünü Seç
+                                </button>
                               </div>
-
-                              {groupCycleMode !== 'SECURITY_NWH' && (
-                                <>
-                                  <div>
-                                    <label className={labelClass}>Vardiya Süre Tipi</label>
-                                    <select
-                                      value={is24Hour ? '24H' : '12H'}
-                                      onChange={(e) => setIs24Hour(e.target.value === '24H')}
-                                      className={inputClass}
-                                    >
-                                      <option value="12H">Gündüz / Gece (S / A)</option>
-                                      <option value="24H">24 Saat Kesintisiz Nöbet</option>
-                                    </select>
-                                  </div>
-
-                                  {!is24Hour && (
-                                    <div>
-                                      <label className={labelClass}>Vardiya Geçiş Düzeni</label>
-                                      <select
-                                        value={shiftTransition}
-                                        onChange={(e) =>
-                                          setShiftTransition(
-                                            e.target.value === 'SAME' ? 'SAME' : 'ALTERNATE'
-                                          )
-                                        }
-                                        className={inputClass}
-                                      >
-                                        <option value="ALTERNATE">Dönüşümlü (Gündüz ↔ Gece)</option>
-                                        <option value="SAME">Sabit (Hep Aynı Vardiya)</option>
-                                      </select>
-                                    </div>
-                                  )}
-                                </>
-                              )}
+                              <input
+                                type="date"
+                                value={refDate}
+                                onChange={(e) => {
+                                  const nextISO = e.target.value;
+                                  setRefDate(nextISO);
+                                  if (
+                                    groupCycleMode === 'SECURITY_NWH' &&
+                                    nextISO &&
+                                    !isWeekendOrOfficialHoliday(nextISO)
+                                  ) {
+                                    setRefType('AKSAM');
+                                  }
+                                }}
+                                className={`${inputClass} font-mono tabular-nums`}
+                              />
                             </div>
 
-                            {groupCycleMode !== 'SECURITY_NWH' &&
-                              (is24Hour ? (
-                                <div className="max-w-md">
-                                  <label className={labelClass}>24 Saat Nöbet Sonrası İzin (Saat)</label>
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      type="number"
-                                      min={12}
-                                      max={168}
-                                      value={restHours}
-                                      onChange={(e) => {
-                                        const val = parseInt(e.target.value, 10);
-                                        if (val >= 12 && val <= 168) {
-                                          setRestHours(val);
-                                          setDayRestHours(val);
-                                          setNightRestHours(val);
-                                        }
-                                      }}
-                                      className={`${inputClass} font-mono tabular-nums`}
-                                    />
-                                    {REST_PRESET_HOURS.map((h) => (
-                                      <button
-                                        key={h}
-                                        type="button"
-                                        onClick={() => {
-                                          setRestHours(h);
-                                          setDayRestHours(h);
-                                          setNightRestHours(h);
-                                        }}
-                                        className={`h-10 px-2.5 rounded-lg border text-xs font-bold cursor-pointer shrink-0 ${
-                                          restHours === h
-                                            ? 'bg-indigo-600 border-indigo-500 text-white'
-                                            : isLight
-                                            ? 'bg-white border-slate-300 text-slate-700'
-                                            : 'bg-slate-900 border-slate-700 text-slate-300'
-                                        }`}
-                                      >
-                                        {h}s
-                                      </button>
-                                    ))}
-                                  </div>
+                            {!is24Hour && (
+                              <div>
+                                <label className={labelClass}>O Günkü Vardiya Türü</label>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      groupCycleMode === 'SECURITY_NWH' &&
+                                      Boolean(refDate) &&
+                                      !isWeekendOrOfficialHoliday(refDate)
+                                    }
+                                    onClick={() => setRefType('GUNDUZ')}
+                                    className={`h-10 px-3 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                      refType === 'GUNDUZ'
+                                        ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-xs'
+                                        : isLight
+                                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                    }`}
+                                  >
+                                    Sabah / Gündüz (S)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRefType('AKSAM')}
+                                    className={`h-10 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                                      refType === 'AKSAM'
+                                        ? 'bg-orange-600 border-orange-500 text-white shadow-xs'
+                                        : isLight
+                                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                    }`}
+                                  >
+                                    Akşam / Gece (A)
+                                  </button>
                                 </div>
-                              ) : (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                  <div>
-                                    <label className={labelClass}>Gündüz Sonrası İzin (Saat)</label>
-                                    <div className="flex items-center gap-1.5">
-                                      <input
-                                        type="number"
-                                        min={12}
-                                        max={168}
-                                        value={dayRestHours}
-                                        onChange={(e) => {
-                                          const val = parseInt(e.target.value, 10);
-                                          if (val >= 12 && val <= 168) setDayRestHours(val);
-                                        }}
-                                        className={`${inputClass} font-mono tabular-nums`}
-                                      />
-                                      {REST_PRESET_HOURS.map((h) => (
-                                        <button
-                                          key={`day-rest-${h}`}
-                                          type="button"
-                                          onClick={() => setDayRestHours(h)}
-                                          className={`h-10 px-2.5 rounded-lg border text-xs font-bold cursor-pointer shrink-0 ${
-                                            dayRestHours === h
-                                              ? 'bg-amber-500 border-amber-400 text-slate-950'
-                                              : isLight
-                                              ? 'bg-white border-slate-300 text-slate-700'
-                                              : 'bg-slate-900 border-slate-700 text-slate-300'
-                                          }`}
-                                        >
-                                          {h}s
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                  <div>
-                                    <label className={labelClass}>Gece Sonrası İzin (Saat)</label>
-                                    <div className="flex items-center gap-1.5">
-                                      <input
-                                        type="number"
-                                        min={12}
-                                        max={168}
-                                        value={nightRestHours}
-                                        onChange={(e) => {
-                                          const val = parseInt(e.target.value, 10);
-                                          if (val >= 12 && val <= 168) {
-                                            setNightRestHours(val);
-                                            setRestHours(val);
-                                          }
-                                        }}
-                                        className={`${inputClass} font-mono tabular-nums`}
-                                      />
-                                      {REST_PRESET_HOURS.map((h) => (
-                                        <button
-                                          key={`night-rest-${h}`}
-                                          type="button"
-                                          onClick={() => {
-                                            setNightRestHours(h);
-                                            setRestHours(h);
-                                          }}
-                                          className={`h-10 px-2.5 rounded-lg border text-xs font-bold cursor-pointer shrink-0 ${
-                                            nightRestHours === h
-                                              ? 'bg-indigo-600 border-indigo-500 text-white'
-                                              : isLight
-                                              ? 'bg-white border-slate-300 text-slate-700'
-                                              : 'bg-slate-900 border-slate-700 text-slate-300'
-                                          }`}
-                                        >
-                                          {h}s
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                          </div>
-                        )}
-                      </div>
-                    </section>
-
-                    {/* 2. ADIM: NÖBET REFERANS BAŞLANGICI */}
-                    <section className={`p-4 sm:p-5 rounded-xl border space-y-4 ${subtleCardBg}`}>
-                      <div className="flex items-center gap-2.5">
-                        <span className="w-6 h-6 rounded-full bg-amber-500 text-slate-950 text-xs font-black flex items-center justify-center shrink-0">
-                          2
-                        </span>
-                        <div>
-                          <h4 className="text-sm font-bold">
-                            Nöbet Referans Başlangıcı
-                          </h4>
-                          <p className={`text-xs ${mutedText}`}>
-                            Bilinen bir nöbet gününü, o gün nöbetçi olan grubu ve vardiyasını seçin.
-                          </p>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className={labelClass}>Referans Nöbetçi Grup</label>
-                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                          {Array.from({ length: numGroups }, (_, i) => {
-                            const isSelected = refGroupIdx === i;
-                            return (
-                              <button
-                                key={i}
-                                type="button"
-                                onClick={() => setRefGroupIdx(i)}
-                                className={`h-10 px-2.5 rounded-lg border text-xs font-bold transition cursor-pointer truncate ${
-                                  isSelected
-                                    ? 'bg-indigo-600 border-indigo-500 text-white shadow-xs'
-                                    : isLight
-                                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                                }`}
-                              >
-                                {groupNames[i] || `${i + 1}. Grup`}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div>
-                          <div className="flex items-center justify-between mb-1.5">
-                            <label className="text-xs font-semibold">Referans Nöbet Tarihi</label>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const todayIso = toISODate(new Date());
-                                setRefDate(todayIso);
-                                if (
-                                  groupCycleMode === 'SECURITY_NWH' &&
-                                  !isWeekendOrOfficialHoliday(todayIso)
-                                ) {
-                                  setRefType('AKSAM');
-                                }
-                              }}
-                              className="text-[11px] font-semibold text-indigo-500 hover:underline cursor-pointer"
-                            >
-                              Bugünü Seç
-                            </button>
-                          </div>
-                          <input
-                            type="date"
-                            value={refDate}
-                            onChange={(e) => {
-                              const nextISO = e.target.value;
-                              setRefDate(nextISO);
-                              if (
-                                groupCycleMode === 'SECURITY_NWH' &&
-                                nextISO &&
-                                !isWeekendOrOfficialHoliday(nextISO)
-                              ) {
-                                setRefType('AKSAM');
-                              }
-                            }}
-                            className={`${inputClass} font-mono tabular-nums`}
-                          />
-                        </div>
-
-                        {!is24Hour && (
-                          <div>
-                            <label className={labelClass}>O Günkü Vardiya Türü</label>
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                disabled={
-                                  groupCycleMode === 'SECURITY_NWH' &&
+                                {groupCycleMode === 'SECURITY_NWH' &&
                                   Boolean(refDate) &&
-                                  !isWeekendOrOfficialHoliday(refDate)
-                                }
-                                onClick={() => setRefType('GUNDUZ')}
-                                className={`h-10 px-3 rounded-lg border text-xs font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                  refType === 'GUNDUZ'
-                                    ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-xs'
-                                    : isLight
-                                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-                                }`}
-                              >
-                                ☀️ Sabah / Gündüz (S)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setRefType('AKSAM')}
-                                className={`h-10 px-3 rounded-lg border text-xs font-bold transition cursor-pointer ${
-                                  refType === 'AKSAM'
-                                    ? 'bg-indigo-600 border-indigo-500 text-white shadow-xs'
-                                    : isLight
-                                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-                                }`}
-                              >
-                                🌙 Akşam / Gece (A)
-                              </button>
-                            </div>
-                            {groupCycleMode === 'SECURITY_NWH' &&
-                              Boolean(refDate) &&
-                              !isWeekendOrOfficialHoliday(refDate) && (
-                                <p className={`text-[11px] mt-1.5 ${mutedText}`}>
-                                  Hafta içi günlerde güvenlik gündüz nöbeti yoktur; başlangıç Akşam ({nightStart}) üzerinden hesaplanır.
-                                </p>
-                              )}
+                                  !isWeekendOrOfficialHoliday(refDate) && (
+                                    <p className={`text-[11px] mt-1.5 ${mutedText}`}>
+                                      Hafta içi günlerde güvenlik gündüz nöbeti yoktur; başlangıç Akşam ({nightStart}) üzerinden hesaplanır.
+                                    </p>
+                                  )}
+                              </div>
+                            )}
                           </div>
+                        </section>
+
+                        {/* REFERANS DEĞİŞİKLİĞİ ETKİ ANALİZİ UYARISI */}
+                        {hasRefChanged && editingUnitDoc && (
+                          <section
+                            className={`p-4 rounded-2xl border space-y-3 animate-fade-in ${
+                              isLight
+                                ? 'bg-amber-50/85 border-amber-300 text-amber-950'
+                                : 'bg-amber-950/25 border-amber-500/40 text-amber-100'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5">
+                              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                              <div className="min-w-0">
+                                <h4 className="text-xs sm:text-sm font-bold">
+                                  Referans Değişikliği Tüm Grupları Etkileyecek
+                                </h4>
+                                <p className="text-[11px] leading-relaxed opacity-90 mt-0.5">
+                                  Kaydettiğinizde tüm {numGroups} grubun geçmiş ve gelecek vardiya günleri yeni referansa göre güncellenir. Aşağıdaki karşılaştırmayı kontrol edin:
+                                </p>
+                              </div>
+                            </div>
+
+                            {refImpactComparison.length > 0 && (
+                              <div
+                                className={`rounded-xl border overflow-hidden text-xs ${
+                                  isLight
+                                    ? 'bg-white border-amber-200 divide-y divide-amber-100'
+                                    : 'bg-slate-950/70 border-amber-500/25 divide-y divide-slate-800'
+                                }`}
+                              >
+                                <div className="grid grid-cols-3 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider opacity-70">
+                                  <span>Tarih</span>
+                                  <span>Mevcut Kayıtlı</span>
+                                  <span className="text-orange-500">Yeni Döngü</span>
+                                </div>
+                                {refImpactComparison.map((row) => (
+                                  <div
+                                    key={`cmp-${row.iso}`}
+                                    className="grid grid-cols-3 px-3 py-2 items-center gap-2"
+                                  >
+                                    <span className="font-mono tabular-nums font-semibold">
+                                      {trDateFormatter(row.iso)}
+                                    </span>
+                                    <span className={`truncate ${mutedText}`}>{row.oldSummary}</span>
+                                    <span className="font-bold text-orange-500 truncate">
+                                      {row.newSummary}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </section>
                         )}
-                      </div>
-                    </section>
 
-                    {/* 3. ADIM: CANLI NÖBET REFERANSI DOĞRULAMA ÖNİZLEMESİ */}
-                    <section className={`p-4 sm:p-5 rounded-xl border space-y-3 ${subtleCardBg}`}>
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2.5">
-                          <span className="w-6 h-6 rounded-full bg-emerald-500 text-slate-950 text-xs font-black flex items-center justify-center shrink-0">
-                            3
-                          </span>
-                          <h4 className="text-sm font-bold">
-                            Canlı {sevenDayPreview.length} Günlük Doğrulama Önizlemesi
-                          </h4>
-                        </div>
-                        <span className={`text-xs ${mutedText}`}>
-                          Kaydetmeden önce döngüyü kontrol edin
-                        </span>
-                      </div>
+                        {/* Canlı Döngü Doğrulama Önizlemesi */}
+                        <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${subtleCardBg}`}>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <h4 className="text-sm font-bold">
+                              Canlı {sevenDayPreview.length} Günlük Döngü Doğrulaması
+                            </h4>
+                            <span className={`text-xs ${mutedText}`}>
+                              Kaydetmeden önce nöbet sırasını teyit edin
+                            </span>
+                          </div>
 
-                      <div
-                        className={`rounded-xl border overflow-hidden ${borderHairline} ${
-                          isLight ? 'bg-white' : 'bg-slate-950/60'
-                        }`}
-                      >
-                        <div
-                          className={`grid grid-cols-3 px-3.5 py-2 text-[11px] font-bold border-b ${borderHairline} ${
-                            isLight ? 'bg-slate-100 text-slate-600' : 'bg-slate-900 text-slate-400'
-                          }`}
-                        >
-                          <span>Tarih / Gün</span>
-                          <span>☀️ Sabah / Gündüz ({dayStart}–{dayEnd})</span>
-                          <span>🌙 Akşam / Gece ({nightStart}–{nightEnd})</span>
-                        </div>
-                        <div className={`divide-y ${isLight ? 'divide-slate-200' : 'divide-slate-800'}`}>
-                          {sevenDayPreview.map((row) => (
+                          <div
+                            className={`rounded-xl border overflow-hidden ${borderHairline} ${
+                              isLight ? 'bg-white' : 'bg-slate-950/60'
+                            }`}
+                          >
                             <div
-                              key={row.iso}
-                              className={`grid grid-cols-3 px-3.5 py-2 text-xs items-center gap-2 ${
-                                row.isRefDay
-                                  ? isLight
-                                    ? 'bg-amber-50/70 font-bold'
-                                    : 'bg-amber-950/25 font-bold'
-                                  : row.holidayName
-                                  ? isLight
-                                    ? 'bg-rose-50/60'
-                                    : 'bg-rose-950/20'
-                                  : row.isWeekend
-                                  ? isLight
-                                    ? 'bg-sky-50/40'
-                                    : 'bg-sky-950/15'
-                                  : ''
+                              className={`grid grid-cols-3 px-3.5 py-2 text-[11px] font-bold border-b ${borderHairline} ${
+                                isLight ? 'bg-slate-100 text-slate-600' : 'bg-slate-900 text-slate-400'
                               }`}
                             >
-                              <div className="min-w-0">
-                                <div className="font-mono tabular-nums truncate flex items-center gap-1.5">
-                                  <span>{trDateFormatter(row.iso)}</span>
-                                  <span className={`text-[10px] font-sans font-semibold ${row.isWeekend || row.holidayName ? 'text-rose-400' : mutedText}`}>
-                                    {row.weekdayShort}
-                                  </span>
-                                  {row.isRefDay && (
-                                    <span className="text-[10px] font-sans text-amber-500">
-                                      (Ref)
-                                    </span>
-                                  )}
-                                </div>
-                                {row.holidayName && (
-                                  <div className="text-[10px] font-semibold text-rose-400 truncate">
-                                    🇹🇷 {row.holidayName}
-                                  </div>
-                                )}
-                              </div>
-                              <span
-                                className={`font-semibold truncate ${
-                                  row.dayLabel.startsWith('—') ? mutedText : 'text-amber-500'
-                                }`}
-                              >
-                                {row.dayLabel}
-                              </span>
-                              <span className="font-semibold text-indigo-400 truncate">
-                                {row.nightLabel}
-                              </span>
+                              <span>Tarih / Gün</span>
+                              <span>Sabah ({dayStart}–{dayEnd})</span>
+                              <span>Akşam ({nightStart}–{nightEnd})</span>
                             </div>
-                          ))}
-                        </div>
-                      </div>
-                    </section>
+                            <div className={`divide-y ${isLight ? 'divide-slate-200' : 'divide-slate-800'}`}>
+                              {sevenDayPreview.map((row) => (
+                                <div
+                                  key={row.iso}
+                                  className={`grid grid-cols-3 px-3.5 py-2 text-xs items-center gap-2 ${
+                                    row.isRefDay
+                                      ? isLight
+                                        ? 'bg-orange-50/75 font-bold'
+                                        : 'bg-orange-950/25 font-bold'
+                                      : row.holidayName
+                                      ? isLight
+                                        ? 'bg-rose-50/60'
+                                        : 'bg-rose-950/20'
+                                      : row.isWeekend
+                                      ? isLight
+                                        ? 'bg-sky-50/40'
+                                        : 'bg-sky-950/15'
+                                      : ''
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-mono tabular-nums truncate flex items-center gap-1.5">
+                                      <span>{trDateFormatter(row.iso)}</span>
+                                      <span
+                                        className={`text-[10px] font-sans font-semibold ${
+                                          row.isWeekend || row.holidayName
+                                            ? 'text-rose-400'
+                                            : mutedText
+                                        }`}
+                                      >
+                                        {row.weekdayShort}
+                                      </span>
+                                      {row.isRefDay && (
+                                        <span className="text-[10px] font-sans text-orange-500">
+                                          (Ref)
+                                        </span>
+                                      )}
+                                    </div>
+                                    {row.holidayName && (
+                                      <div className="text-[10px] font-semibold text-rose-400 truncate">
+                                        {row.holidayName}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`font-semibold truncate ${
+                                      row.dayLabel.startsWith('—') ? mutedText : 'text-amber-500'
+                                    }`}
+                                  >
+                                    {row.dayLabel}
+                                  </span>
+                                  <span className="font-semibold text-indigo-400 truncate">
+                                    {row.nightLabel}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </section>
                       </>
                     )}
                   </div>
                 )}
 
                 {/* =========================================================
-                    SECTION 4: GRUPLAR VE PERSONEL LİSTESİ (DETAYLI YÖNETİM)
+                    CATEGORY B-1: PERSONEL LİSTESİ
                    ========================================================= */}
-                {adminSection === 'personnel' && (
-                  <div className="space-y-5">
+                {adminSection === 'staff' && staffSubTab === 'personnel' && (
+                  <div className="space-y-5 animate-fade-in">
                     <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
                       <div>
-                        <h3 className="text-base font-bold">Gruplar ve Personel Listesi</h3>
+                        <h3 className="text-base font-bold">Personel Listesi</h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
-                          Her gruptaki 1. isim <strong>Grup Sorumlusu</strong>, 2. isim <strong>Sorumlu Yardımcısı</strong> olarak çizelgeye otomatik yazılır.
+                          1. isim <strong>Grup Sorumlusu</strong>, 2. isim <strong>Sorumlu Yardımcısı</strong> olarak çizelgeye otomatik işlenir.
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-                        {totalPersonnelCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGroupMembers(Array.from({ length: numGroups }, () => ''));
-                              setQuickAddByGroup({});
-                            }}
-                            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-                              isLight
-                                ? 'bg-white hover:bg-rose-50 border-slate-300 text-rose-600'
-                                : 'bg-slate-900 hover:bg-rose-950/40 border-slate-700 text-rose-400'
-                            }`}
-                            title="Tüm gruplardaki personel listesini boşalt"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Listeyi Temizle</span>
-                          </button>
-                        )}
+                      {totalPersonnelCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => setAdminSection('shift_ref')}
-                          className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                          onClick={() => {
+                            setConfirmDialog({
+                              title: 'Tüm Personel Listesi Temizlensin mi?',
+                              description: `${numGroups} gruptaki toplam ${totalPersonnelCount} personel kaydı boşaltılacak. Değişiklik kaydedilmeden sunucuya yansımaz.`,
+                              confirmLabel: 'Listeyi Temizle',
+                              variant: 'danger',
+                              onConfirm: () => {
+                                setGroupMembers(Array.from({ length: numGroups }, () => ''));
+                                setQuickAddByGroup({});
+                                setConfirmDialog(null);
+                              },
+                            });
+                          }}
+                          className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap self-start sm:self-auto shrink-0 ${
                             isLight
-                              ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
-                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                              ? 'bg-white hover:bg-rose-50 border-slate-300 text-rose-600'
+                              : 'bg-slate-900 hover:bg-rose-950/40 border-slate-700 text-rose-400'
                           }`}
-                          title="Grup sayısını Vardiya & Referans adımından değiştirin"
                         >
-                          <CalendarClock className="w-3.5 h-3.5 text-sky-500" />
-                          <span>{numGroups} Grup · Değiştir</span>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Listeyi Temizle</span>
                         </button>
-                      </div>
+                      )}
                     </div>
 
-                    {/* Grup Dağılım Özeti Çubuğu */}
-                    <div
-                      className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${subtleCardBg}`}
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        {Array.from({ length: numGroups }, (_, idx) => (
-                          <span
-                            key={`sum-${idx}`}
-                            className={`px-2.5 py-1 rounded-lg border font-semibold tabular-nums ${
-                              isLight
-                                ? 'bg-white border-slate-200 text-slate-700'
-                                : 'bg-slate-900 border-slate-800 text-slate-200'
-                            }`}
+                    {/* Arama ve Grup Filtresi */}
+                    <div className="space-y-2.5">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={personnelSearchQuery}
+                          onChange={(e) => setPersonnelSearchQuery(e.target.value)}
+                          placeholder="Personel adı ara..."
+                          className={`${inputClass} pl-9`}
+                        />
+                        {personnelSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setPersonnelSearchQuery('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                            aria-label="Aramayı temizle"
                           >
-                            {groupNames[idx] || `${idx + 1}. Grup`}:{' '}
-                            <strong className="text-indigo-500">
-                              {allPersonnelByGroup[idx]?.length || 0}
-                            </strong>{' '}
-                            kişi
-                          </span>
-                        ))}
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
-                      <span className="font-mono font-bold text-emerald-500">
-                        Toplam {totalPersonnelCount} Personel
-                      </span>
+
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                        <button
+                          type="button"
+                          onClick={() => setPersonnelGroupFilter('ALL')}
+                          className={`h-8 px-3 rounded-xl text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                            personnelGroupFilter === 'ALL'
+                              ? 'bg-orange-600 border-orange-500 text-white'
+                              : isLight
+                              ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          Tümü ({totalPersonnelCount})
+                        </button>
+                        {Array.from({ length: numGroups }, (_, idx) => {
+                          const isSelected = personnelGroupFilter === idx;
+                          return (
+                            <button
+                              key={`pfilter-${idx}`}
+                              type="button"
+                              onClick={() => setPersonnelGroupFilter(idx)}
+                              className={`h-8 px-3 rounded-xl text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                                isSelected
+                                  ? 'bg-orange-600 border-orange-500 text-white'
+                                  : isLight
+                                  ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                              }`}
+                            >
+                              {groupNames[idx] || `${idx + 1}. Grup`} ({allPersonnelByGroup[idx]?.length || 0})
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
-                    {/* Grup Kartları */}
+                    {/* Grup Personel Kartları */}
                     <div className="space-y-4">
                       {Array.from({ length: numGroups }, (_, gIdx) => {
+                        if (personnelGroupFilter !== 'ALL' && personnelGroupFilter !== gIdx) {
+                          return null;
+                        }
                         const members = allPersonnelByGroup[gIdx] || [];
+                        const qNorm = personnelSearchQuery.trim().toLocaleLowerCase('tr-TR');
+                        const indexedMembers = members
+                          .map((person, mIdx) => ({ person, mIdx }))
+                          .filter(
+                            ({ person }) =>
+                              !qNorm || person.toLocaleLowerCase('tr-TR').includes(qNorm)
+                          );
+                        if (qNorm && indexedMembers.length === 0) {
+                          return null;
+                        }
+
                         const isBulkOpen = Boolean(expandedBulkByGroup[gIdx]);
                         const quickVal = quickAddByGroup[gIdx] || '';
 
                         return (
                           <div
                             key={gIdx}
-                            className={`p-4 rounded-xl border space-y-3.5 ${subtleCardBg}`}
+                            className={`p-4 rounded-2xl border space-y-3.5 ${subtleCardBg}`}
                           >
                             {/* Grup Başlığı & Araçlar */}
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                               <div className="flex items-center gap-2.5">
-                                <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white text-xs font-black flex items-center justify-center shrink-0">
+                                <span className="w-7 h-7 rounded-lg bg-orange-600 text-white text-xs font-black flex items-center justify-center shrink-0 tabular-nums">
                                   {gIdx + 1}
                                 </span>
-                                <input
-                                  type="text"
-                                  value={groupNames[gIdx] || `${gIdx + 1}. Grup`}
-                                  onChange={(e) => {
-                                    const next = [...groupNames];
-                                    next[gIdx] = e.target.value;
-                                    setGroupNames(next);
-                                  }}
-                                  placeholder={`${gIdx + 1}. Grup`}
-                                  className={`h-9 px-3 rounded-lg border text-xs font-bold outline-none w-44 ${
-                                    isLight
-                                      ? 'bg-white border-slate-300 text-slate-900'
-                                      : 'bg-slate-900 border-slate-700 text-slate-100'
-                                  }`}
-                                />
+                                <span className="text-sm font-bold">
+                                  {groupNames[gIdx] || `${gIdx + 1}. Grup`}
+                                </span>
                                 <span className={`text-xs font-mono tabular-nums ${mutedText}`}>
                                   ({members.length} personel)
                                 </span>
                               </div>
 
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedBulkByGroup((prev) => ({
-                                      ...prev,
-                                      [gIdx]: !prev[gIdx],
-                                    }))
-                                  }
-                                  className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                                    isBulkOpen
-                                      ? 'bg-indigo-600 border-indigo-500 text-white'
-                                      : isLight
-                                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-                                  }`}
-                                >
-                                  {isBulkOpen ? 'Toplu Alanı Kapat' : 'Toplu Liste Yapıştır'}
-                                </button>
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedBulkByGroup((prev) => ({
+                                    ...prev,
+                                    [gIdx]: !prev[gIdx],
+                                  }))
+                                }
+                                className={`h-8 px-3 rounded-xl border text-[11px] font-semibold transition cursor-pointer self-start sm:self-auto ${
+                                  isBulkOpen
+                                    ? 'bg-orange-600 border-orange-500 text-white'
+                                    : isLight
+                                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                }`}
+                              >
+                                {isBulkOpen ? 'Toplu Alanı Kapat' : 'Toplu Liste Yapıştır'}
+                              </button>
                             </div>
 
                             {/* Hızlı Personel Ekleme Satırı */}
@@ -3381,26 +4439,26 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     handleQuickAddMembersToGroup(gIdx);
                                   }
                                 }}
-                                placeholder="Yeni personel adı yazıp Enter'a veya Ekle'ye basın (virgülle çoklu ekleyebilirsiniz)..."
+                                placeholder="Personel adı yazın (virgülle çoklu ekleyebilirsiniz)..."
                                 className={inputClass}
                               />
                               <button
                                 type="button"
                                 disabled={!quickVal.trim()}
                                 onClick={() => handleQuickAddMembersToGroup(gIdx)}
-                                className="h-10 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                                className="h-10 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
                               >
                                 <Plus className="w-4 h-4" />
-                                <span>Personel Ekle</span>
+                                <span>Ekle</span>
                               </button>
                             </div>
 
-                            {/* Sıralı Personel Listesi (Rol Rozetli, Sıra Değiştirmeli ve Grup Aktarmalı) */}
-                            {members.length === 0 ? (
+                            {/* Sıralı Personel Listesi (Satır İçi Düzenleme, Sıra ve Grup Aktarımı) */}
+                            {indexedMembers.length === 0 ? (
                               <div
-                                className={`p-4 rounded-lg border text-center text-xs ${borderHairline} ${mutedText}`}
+                                className={`p-4 rounded-xl border text-center text-xs ${borderHairline} ${mutedText}`}
                               >
-                                Bu grupta henüz kayıtlı personel bulunmuyor. Yukarıdaki kutudan personel ekleyin.
+                                Bu grupta henüz kayıtlı personel bulunmuyor.
                               </div>
                             ) : (
                               <div
@@ -3410,7 +4468,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     : 'divide-slate-800 bg-slate-950/60'
                                 }`}
                               >
-                                {members.map((person, mIdx) => {
+                                {indexedMembers.map(({ person, mIdx }) => {
+                                  const rowKey = `${gIdx}-${mIdx}`;
+                                  const isEditingThis = editingMemberKey === rowKey;
                                   const roleTag =
                                     mIdx === 0
                                       ? 'Grup Sorumlusu'
@@ -3419,7 +4479,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       : 'Personel';
                                   const roleColorClass =
                                     mIdx === 0
-                                      ? 'text-amber-500 font-bold'
+                                      ? 'text-orange-500 font-bold'
                                       : mIdx === 1
                                       ? 'text-sky-400 font-bold'
                                       : mutedText;
@@ -3427,13 +4487,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   return (
                                     <div
                                       key={`${person}-${mIdx}`}
-                                      className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                                      className="px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                                     >
-                                      <div className="flex items-center gap-2.5 min-w-0">
+                                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                         <span
-                                          className={`w-6 h-6 rounded-md text-[11px] font-mono font-bold flex items-center justify-center shrink-0 ${
+                                          className={`w-6 h-6 rounded-md text-[11px] font-mono font-bold flex items-center justify-center shrink-0 tabular-nums ${
                                             mIdx === 0
-                                              ? 'bg-amber-500/20 text-amber-500'
+                                              ? 'bg-orange-500/20 text-orange-500'
                                               : mIdx === 1
                                               ? 'bg-sky-500/20 text-sky-400'
                                               : isLight
@@ -3443,88 +4503,163 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                         >
                                           {mIdx + 1}
                                         </span>
-                                        <span className="text-xs sm:text-sm font-bold truncate">
-                                          {person}
-                                        </span>
-                                        <span className={`text-[11px] shrink-0 ${roleColorClass}`}>
-                                          · {roleTag}
-                                        </span>
+
+                                        {isEditingThis ? (
+                                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                                            <input
+                                              type="text"
+                                              value={editingMemberDraft}
+                                              autoFocus
+                                              onChange={(e) => setEditingMemberDraft(e.target.value)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                  e.preventDefault();
+                                                  handleRenameMemberInGroup(
+                                                    gIdx,
+                                                    mIdx,
+                                                    editingMemberDraft
+                                                  );
+                                                } else if (e.key === 'Escape') {
+                                                  setEditingMemberKey(null);
+                                                  setEditingMemberDraft('');
+                                                }
+                                              }}
+                                              className={`h-8 px-2.5 rounded-lg border text-xs font-bold outline-none flex-1 min-w-0 ${
+                                                isLight
+                                                  ? 'bg-white border-orange-400 text-slate-900'
+                                                  : 'bg-slate-900 border-orange-400 text-white'
+                                              }`}
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleRenameMemberInGroup(
+                                                  gIdx,
+                                                  mIdx,
+                                                  editingMemberDraft
+                                                )
+                                              }
+                                              className="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shrink-0 cursor-pointer"
+                                              title="Adı Kaydet"
+                                            >
+                                              <Check className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingMemberKey(null);
+                                                setEditingMemberDraft('');
+                                              }}
+                                              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer ${
+                                                isLight
+                                                  ? 'bg-white border-slate-300 text-slate-600'
+                                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                                              }`}
+                                              title="İptal"
+                                            >
+                                              <X className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <>
+                                            <span className="text-xs sm:text-sm font-bold truncate">
+                                              {person}
+                                            </span>
+                                            <span className={`text-[11px] shrink-0 ${roleColorClass}`}>
+                                              · {roleTag}
+                                            </span>
+                                          </>
+                                        )}
                                       </div>
 
-                                      <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
-                                        {/* Yukarı / Aşağı Sıra Değiştir */}
-                                        <button
-                                          type="button"
-                                          disabled={mIdx === 0}
-                                          onClick={() => handleMoveMemberOrder(gIdx, mIdx, -1)}
-                                          title="Sırayı Yukarı Taşı"
-                                          className={`w-7 h-7 rounded-md border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
-                                            isLight
-                                              ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-                                          }`}
-                                        >
-                                          <ArrowUp className="w-3.5 h-3.5" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={mIdx === members.length - 1}
-                                          onClick={() => handleMoveMemberOrder(gIdx, mIdx, 1)}
-                                          title="Sırayı Aşağı Taşı"
-                                          className={`w-7 h-7 rounded-md border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
-                                            isLight
-                                              ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-                                          }`}
-                                        >
-                                          <ArrowDown className="w-3.5 h-3.5" />
-                                        </button>
+                                      {!isEditingThis && (
+                                        <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingMemberKey(rowKey);
+                                              setEditingMemberDraft(person);
+                                            }}
+                                            title="Adı Düzenle"
+                                            className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer ${
+                                              isLight
+                                                ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                            }`}
+                                          >
+                                            <Pencil className="w-3.5 h-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={mIdx === 0}
+                                            onClick={() => handleMoveMemberOrder(gIdx, mIdx, -1)}
+                                            title="Yukarı Taşı"
+                                            className={`w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                              isLight
+                                                ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                            }`}
+                                          >
+                                            <ArrowUp className="w-3.5 h-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={mIdx === members.length - 1}
+                                            onClick={() => handleMoveMemberOrder(gIdx, mIdx, 1)}
+                                            title="Aşağı Taşı"
+                                            className={`w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                              isLight
+                                                ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                            }`}
+                                          >
+                                            <ArrowDown className="w-3.5 h-3.5" />
+                                          </button>
 
-                                        {/* Başka Gruba Aktar */}
-                                        <select
-                                          aria-label="Grubunu Değiştir"
-                                          value={gIdx}
-                                          onChange={(e) =>
-                                            handleTransferMemberGroup(
-                                              gIdx,
-                                              mIdx,
-                                              parseInt(e.target.value, 10)
-                                            )
-                                          }
-                                          className={`h-7 px-2 rounded-md border text-[11px] font-semibold outline-none cursor-pointer ${
-                                            isLight
-                                              ? 'bg-slate-50 border-slate-200 text-slate-700'
-                                              : 'bg-slate-900 border-slate-700 text-slate-300'
-                                          }`}
-                                        >
-                                          {Array.from({ length: numGroups }, (_, targetG) => (
-                                            <option key={targetG} value={targetG}>
-                                              {groupNames[targetG] || `${targetG + 1}. Grup`}
-                                            </option>
-                                          ))}
-                                        </select>
+                                          <select
+                                            aria-label="Grubunu Değiştir"
+                                            value={gIdx}
+                                            onChange={(e) =>
+                                              handleTransferMemberGroup(
+                                                gIdx,
+                                                mIdx,
+                                                parseInt(e.target.value, 10)
+                                              )
+                                            }
+                                            className={`h-8 px-2 rounded-lg border text-[11px] font-semibold outline-none cursor-pointer ${
+                                              isLight
+                                                ? 'bg-slate-50 border-slate-200 text-slate-700'
+                                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                                            }`}
+                                          >
+                                            {Array.from({ length: numGroups }, (_, targetG) => (
+                                              <option key={targetG} value={targetG}>
+                                                {groupNames[targetG] || `${targetG + 1}. Grup`}
+                                              </option>
+                                            ))}
+                                          </select>
 
-                                        {/* Sil */}
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRemoveMemberFromGroup(gIdx, mIdx)}
-                                          title="Personeli Gruptan Çıkar"
-                                          className={`w-7 h-7 rounded-md border flex items-center justify-center transition cursor-pointer ${
-                                            isLight
-                                              ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
-                                              : 'bg-slate-900 hover:bg-rose-950/60 border-slate-700 text-rose-400'
-                                          }`}
-                                        >
-                                          <X className="w-3.5 h-3.5" />
-                                        </button>
-                                      </div>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRemoveMemberFromGroup(gIdx, mIdx)}
+                                            title="Personeli Gruptan Çıkar"
+                                            className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer ${
+                                              isLight
+                                                ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
+                                                : 'bg-slate-900 hover:bg-rose-950/60 border-slate-700 text-rose-400'
+                                            }`}
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                      )}
                                     </div>
                                   );
                                 })}
                               </div>
                             )}
 
-                            {/* Açılır/Kapanır Toplu Metin Düzenleme Alanı */}
+                            {/* Toplu Metin Düzenleme Alanı */}
                             {isBulkOpen && (
                               <div className="pt-2 space-y-1.5">
                                 <label className={`block text-[11px] font-semibold ${mutedText}`}>
@@ -3544,10 +4679,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     setGroupMembers(next);
                                   }}
                                   placeholder="1. Grup Sorumlusu, 2. Grup Sorumlusu Yardımcısı, 3. Personel..."
-                                  className={`w-full p-3 rounded-lg border text-xs sm:text-sm font-medium outline-none resize-y ${
+                                  className={`w-full p-3 rounded-xl border text-xs sm:text-sm font-medium outline-none resize-y ${
                                     isLight
-                                      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
-                                      : 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-indigo-400'
+                                      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500'
+                                      : 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-orange-400'
                                   }`}
                                 />
                               </div>
@@ -3560,17 +4695,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 )}
 
                 {/* =========================================================
-                    SECTION 4: İZİN, İCAP & TALEPLER (CLEAN 3-PART WORKFLOW)
+                    CATEGORY D: NÖBET İŞLEMLERİ (İCAP, İZİN, NÖBET DEĞİŞİMİ & BECAYİŞ)
                    ========================================================= */}
-                {adminSection === 'records' && (
-                  <div className="space-y-5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <h3 className="text-base font-bold">İzin, İcap ve Kayıt Yönetimi</h3>
-                        <p className={`text-xs mt-0.5 ${mutedText}`}>
-                          Personel taleplerini onaylayın veya doğrudan resmi çizelge kaydı ekleyin.
-                        </p>
-                      </div>
+                {adminSection === 'operations' && (
+                  <div className="space-y-5 animate-fade-in">
+                    <div>
+                      <h3 className="text-base font-bold">Nöbet İşlemleri</h3>
+                      <p className={`text-xs mt-0.5 ${mutedText}`}>
+                        İcap, nöbet değişimi, becayiş, izin ve ek nöbet taleplerini onaylayın veya yeni kayıt ekleyin.
+                      </p>
                     </div>
 
                     {/* Clean Segmented Sub-View Switcher */}
@@ -3711,20 +4844,42 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={async () => {
-                                      try {
-                                        await rejectOrDeleteUnitLeaveRequestInCloud(
-                                          req.unitId,
-                                          req.id
-                                        );
-                                        onTriggerToast(
-                                          'Talep Reddedildi',
-                                          `${req.personName} talebi silindi.`
-                                        );
-                                      } catch (err) {
-                                        setAuthError(formatFriendlyError(err, 'Talep silinemedi.'));
-                                      }
-                                    }}
+                                    onClick={() =>
+                                      setConfirmDialog({
+                                        title: 'Personel Talebini Reddet',
+                                        description: `${req.personName} personelinin ${req.type} talebi reddedilerek silinecek.`,
+                                        confirmLabel: 'Talebi Reddet',
+                                        variant: 'danger',
+                                        details: [
+                                          `Tarih: ${trDateFormatter(req.startDate)}${
+                                            req.endDate && req.endDate !== req.startDate
+                                              ? ` – ${trDateFormatter(req.endDate)}`
+                                              : ''
+                                          } (${reqDayCount} Gün)`,
+                                        ],
+                                        onConfirm: async () => {
+                                          setConfirmBusy(true);
+                                          try {
+                                            await rejectOrDeleteUnitLeaveRequestInCloud(
+                                              req.unitId,
+                                              req.id
+                                            );
+                                            onTriggerToast(
+                                              'Talep Reddedildi',
+                                              `${req.personName} talebi silindi.`
+                                            );
+                                            setConfirmDialog(null);
+                                          } catch (err) {
+                                            setAuthError(
+                                              formatFriendlyError(err, 'Talep silinemedi.')
+                                            );
+                                            setConfirmDialog(null);
+                                          } finally {
+                                            setConfirmBusy(false);
+                                          }
+                                        },
+                                      })
+                                    }
                                     className={`h-9 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                                       isLight
                                         ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
@@ -3883,9 +5038,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setNoteSwapShiftType('GUNDUZ')}
-                                className={`h-10 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                                className={`h-10 px-3 rounded-xl border text-xs font-semibold transition cursor-pointer ${
                                   noteSwapShiftType === 'GUNDUZ'
-                                    ? 'bg-indigo-600 border-indigo-500 text-white'
+                                    ? 'bg-orange-600 border-orange-500 text-white'
                                     : isLight
                                     ? 'bg-white border-slate-300 text-slate-700'
                                     : 'bg-slate-900 border-slate-700 text-slate-300'
@@ -3896,9 +5051,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setNoteSwapShiftType('AKSAM')}
-                                className={`h-10 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                                className={`h-10 px-3 rounded-xl border text-xs font-semibold transition cursor-pointer ${
                                   noteSwapShiftType === 'AKSAM'
-                                    ? 'bg-indigo-600 border-indigo-500 text-white'
+                                    ? 'bg-orange-600 border-orange-500 text-white'
                                     : isLight
                                     ? 'bg-white border-slate-300 text-slate-700'
                                     : 'bg-slate-900 border-slate-700 text-slate-300'
@@ -3983,7 +5138,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             type="button"
                             onClick={() => void handleAddOfficialRosterRecord()}
                             disabled={savingNote || !canEditSelectedUnit}
-                            className="w-full sm:w-auto h-10 px-5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                            className="w-full sm:w-auto h-10 px-5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                           >
                             <Plus className="w-4 h-4" />
                             <span>{savingNote ? 'Kaydediliyor...' : 'Çizelgeye Kaydet'}</span>
@@ -3996,27 +5151,62 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     {recordsSubView === 'history' && (
                       <div className="space-y-3">
                         {activeUnitCloudNotes.length > 0 && (
-                          <div className="relative">
-                            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                            <input
-                              type="text"
-                              value={recordSearchQuery}
-                              onChange={(e) => setRecordSearchQuery(e.target.value)}
-                              placeholder="Personel, tarih veya kayıt türü ara..."
-                              className={`${inputClass} pl-9`}
-                            />
+                          <div className="space-y-2.5">
+                            <div className="relative">
+                              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={recordSearchQuery}
+                                onChange={(e) => setRecordSearchQuery(e.target.value)}
+                                placeholder="Personel, tarih veya kayıt türü ara..."
+                                className={`${inputClass} pl-9`}
+                              />
+                            </div>
+
+                            {/* Category filter chips */}
+                            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                              {[
+                                { id: 'ALL', label: `Tümü (${groupedCloudNotes.length})` },
+                                { id: 'İcap Nöbeti', label: 'İcap' },
+                                { id: 'Nöbet Değişimi', label: 'Becayiş' },
+                                { id: 'İzin / Rapor', label: 'İzin / Rapor' },
+                                { id: 'Ek Nöbet', label: 'Ek Nöbet' },
+                                { id: '24 Saat Nöbet', label: '24 Saat' },
+                                { id: 'Not', label: 'Resmi Not' },
+                              ].map((chip) => {
+                                const active = recordTypeFilter === chip.id;
+                                return (
+                                  <button
+                                    key={chip.id}
+                                    type="button"
+                                    onClick={() => setRecordTypeFilter(chip.id)}
+                                    className={`h-8 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                                      active
+                                        ? 'bg-orange-600 border-orange-500 text-white'
+                                        : isLight
+                                        ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    {chip.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
                         )}
 
                         {filteredCloudNotes.length === 0 ? (
                           <div
-                            className={`p-8 rounded-xl border text-center text-xs ${subtleCardBg} ${mutedText}`}
+                            className={`p-8 rounded-2xl border text-center text-xs ${subtleCardBg} ${mutedText}`}
                           >
-                            İşlenmiş resmi çizelge kaydı bulunmuyor.
+                            {recordSearchQuery.trim() || recordTypeFilter !== 'ALL'
+                              ? 'Arama veya filtre kriterine uyan kayıt bulunamadı.'
+                              : 'İşlenmiş resmi çizelge kaydı bulunmuyor.'}
                           </div>
                         ) : (
                           <div
-                            className={`rounded-xl border divide-y overflow-hidden ${borderHairline} ${
+                            className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
                               isLight
                                 ? 'divide-slate-200 bg-white'
                                 : 'divide-slate-800 bg-slate-900/40'
@@ -4076,20 +5266,46 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 {canEditSelectedUnit && activeUnit && (
                                   <button
                                     type="button"
-                                    onClick={async () => {
-                                      await Promise.all(
-                                        grp.items.map((cn) =>
-                                          deleteUnitRosterNoteFromCloud(activeUnit.id, cn.id)
-                                        )
-                                      );
-                                      onTriggerToast(
-                                        'Kayıt Silindi',
-                                        grp.dayCount > 1
-                                          ? `${grp.personName} için ${grp.dayCount} günlük ${grp.type} kaydı kaldırıldı.`
-                                          : `${grp.personName} kaydı kaldırıldı.`
-                                      );
-                                    }}
-                                    className={`w-9 h-9 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                                    onClick={() =>
+                                      setConfirmDialog({
+                                        title: 'Çizelge Kaydını Sil',
+                                        description: `${grp.personName} için kayıtlı ${grp.type} kaydı çizelgeden kalıcı olarak kaldırılacak.`,
+                                        confirmLabel: 'Evet, Kaydı Sil',
+                                        variant: 'danger',
+                                        details: [
+                                          `Tarih: ${
+                                            grp.startDate === grp.endDate
+                                              ? trDateFormatter(grp.startDate)
+                                              : `${trDateFormatter(grp.startDate)} – ${trDateFormatter(grp.endDate)}`
+                                          } (${grp.dayCount} Gün)`,
+                                        ],
+                                        onConfirm: async () => {
+                                          setConfirmBusy(true);
+                                          try {
+                                            await Promise.all(
+                                              grp.items.map((cn) =>
+                                                deleteUnitRosterNoteFromCloud(activeUnit.id, cn.id)
+                                              )
+                                            );
+                                            onTriggerToast(
+                                              'Kayıt Silindi',
+                                              grp.dayCount > 1
+                                                ? `${grp.personName} için ${grp.dayCount} günlük ${grp.type} kaydı kaldırıldı.`
+                                                : `${grp.personName} kaydı kaldırıldı.`
+                                            );
+                                            setConfirmDialog(null);
+                                          } catch (err) {
+                                            setAuthError(
+                                              formatFriendlyError(err, 'Kayıt silinemedi.')
+                                            );
+                                            setConfirmDialog(null);
+                                          } finally {
+                                            setConfirmBusy(false);
+                                          }
+                                        },
+                                      })
+                                    }
+                                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                                       isLight
                                         ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
                                         : 'bg-slate-900 hover:bg-rose-950/60 border-slate-800 text-rose-400'
@@ -4110,238 +5326,161 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 )}
 
                 {/* =========================================================
-                    SECTION 5: YETKİLİ ADMİNLER (SUPER ADMIN ONLY)
+                    CATEGORY F: VERİ VE GÜVENLİK (YETKİLER + YEDEKLEME)
                    ========================================================= */}
-                {adminSection === 'admins' && isSuperAdmin && (
-                  <div className="space-y-5">
-                    <div>
-                      <h3 className="text-base font-bold">Yetkili Kurum Adminleri</h3>
-                      <p className={`text-xs mt-0.5 ${mutedText}`}>
-                        Kurum adına vardiya, izin ve icap verisi yönetebilecek Google hesaplarını
-                        yetkilendirin.
-                      </p>
-                    </div>
-
-                    {/* Add New Admin Form */}
-                    <div className={`p-4 sm:p-5 rounded-xl border space-y-3.5 ${subtleCardBg}`}>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div>
-                          <label className={labelClass}>Google E-Posta Adresi</label>
-                          <input
-                            type="email"
-                            value={newAdminEmail}
-                            onChange={(e) => setNewAdminEmail(e.target.value)}
-                            placeholder="ornek@gmail.com"
-                            className={inputClass}
-                          />
-                        </div>
-                        <div>
-                          <label className={labelClass}>Ad Soyad / Ünvan</label>
-                          <input
-                            type="text"
-                            value={newAdminName}
-                            onChange={(e) => setNewAdminName(e.target.value)}
-                            placeholder="Örn: Ahmet Yılmaz (Polis Büro)"
-                            className={inputClass}
-                          />
-                        </div>
-                        <div>
-                          <label className={labelClass}>Yetkili Kurum Türü</label>
-                          <select
-                            value={newAdminInstType}
-                            onChange={(e) =>
-                              setNewAdminInstType(e.target.value as InstitutionType | 'ALL')
+                {adminSection === 'security_data' && (
+                  <AdminSecurityDataSection
+                    isLight={isLight}
+                    initialSubTab={securitySubTab}
+                    currentUser={currentUser}
+                    isSuperAdmin={isSuperAdmin}
+                    allUnits={allUnits}
+                    allAuthorizedAdmins={allAuthorizedAdmins}
+                    allCategoryMetas={allCategoryMetas}
+                    newAdminEmail={newAdminEmail}
+                    newAdminName={newAdminName}
+                    newAdminInstType={newAdminInstType}
+                    newAdminUnitCode={newAdminUnitCode}
+                    savingNewAdmin={savingNewAdmin}
+                    showInfraHelper={showInfraHelper}
+                    settings={settings}
+                    refHistory={refHistory}
+                    notes={notes}
+                    resyncingServer={resyncingServer}
+                    onChangeNewAdminEmail={setNewAdminEmail}
+                    onChangeNewAdminName={setNewAdminName}
+                    onChangeNewAdminInstType={setNewAdminInstType}
+                    onChangeNewAdminUnitCode={setNewAdminUnitCode}
+                    onAddAuthorizedAdmin={handleAddAuthorizedAdmin}
+                    onRemoveAuthorizedAdmin={handleRemoveAuthorizedAdmin}
+                    onToggleInfraHelper={() => setShowInfraHelper((v) => !v)}
+                    onSignOut={async () => {
+                      await signOutBureau();
+                    }}
+                    onOpenFirstLaunchScreen={
+                      onOpenFirstLaunchScreen
+                        ? () => {
+                            onClose();
+                            onOpenFirstLaunchScreen();
+                          }
+                        : undefined
+                    }
+                    onResyncFromServer={
+                      onResyncFromServer
+                        ? async () => {
+                            setResyncingServer(true);
+                            try {
+                              await onResyncFromServer();
+                            } finally {
+                              setResyncingServer(false);
                             }
-                            className={inputClass}
-                          >
-                            <option value="ALL">Tüm Kurumlar</option>
-                            {allCategoryMetas.map((inst) => (
-                              <option key={inst.id} value={inst.id}>
-                                {inst.emoji} {inst.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className={labelClass}>Kurum Kodu (Opsiyonel)</label>
-                          <input
-                            type="text"
-                            list="admin-unit-codes-list"
-                            value={newAdminUnitCode}
-                            onChange={(e) =>
-                              setNewAdminUnitCode(
-                                e.target.value ? sanitizeUnitCode(e.target.value) : ''
-                              )
-                            }
-                            placeholder="Listeden seçin veya kurum kodu yazın..."
-                            className={`${inputClass} font-mono uppercase`}
-                          />
-                          <datalist id="admin-unit-codes-list">
-                            {allUnits.map((u) => (
-                              <option key={u.id} value={u.unitCode}>
-                                {u.city} · {u.name}
-                              </option>
-                            ))}
-                          </datalist>
-                        </div>
-                      </div>
-
-                      <div className="flex justify-end pt-1">
-                        <button
-                          type="button"
-                          onClick={() => void handleAddAuthorizedAdmin()}
-                          disabled={savingNewAdmin || !newAdminEmail.trim()}
-                          className="w-full sm:w-auto h-10 px-5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                        >
-                          <UserPlus className="w-4 h-4" />
-                          <span>
-                            {savingNewAdmin ? 'Yetkilendiriliyor...' : 'Admin Olarak Ekle'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Authorized Admins List */}
-                    <div
-                      className={`rounded-xl border divide-y overflow-hidden ${borderHairline} ${
-                        isLight ? 'divide-slate-200 bg-white' : 'divide-slate-800 bg-slate-900/40'
-                      }`}
-                    >
-                      <div className="p-3.5 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="text-sm font-bold flex items-center gap-2">
-                            <Crown className="w-4 h-4 text-amber-400 shrink-0" />
-                            <span>Ana Yönetici</span>
-                          </div>
-                          <div className={`text-xs mt-0.5 ${mutedText}`}>
-                            Kurucu Yetkili · Tüm Kurumlar
-                          </div>
-                        </div>
-                      </div>
-
-                      {allAuthorizedAdmins.length === 0 ? (
-                        <div className={`p-6 text-center text-xs ${mutedText}`}>
-                          Henüz eklenmiş alt kurum admini bulunmuyor.
-                        </div>
-                      ) : (
-                        allAuthorizedAdmins.map((adm) => (
-                          <div
-                            key={adm.email}
-                            className="p-3.5 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="text-sm font-semibold truncate">{adm.name}</div>
-                              <div
-                                className={`text-xs flex items-center gap-1.5 flex-wrap ${mutedText}`}
-                              >
-                                <span className="font-mono">{adm.email}</span>
-                                <span aria-hidden="true">·</span>
-                                <span>
-                                  {adm.institutionType === 'ALL'
-                                    ? 'Tüm Kurumlar'
-                                    : getInstitutionMeta(adm.institutionType).shortLabel}
-                                </span>
-                                {adm.unitCode && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="font-mono">{adm.unitCode}</span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                            {!isUserSuperAdmin(adm.email) && (
-                              <button
-                                type="button"
-                                onClick={() => void handleRemoveAuthorizedAdmin(adm.email)}
-                                className={`w-9 h-9 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                                  isLight
-                                    ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
-                                    : 'bg-slate-900 hover:bg-rose-950/60 border-slate-800 text-rose-400'
-                                }`}
-                                title="Yetkiyi Kaldır"
-                                aria-label="Yetkiyi Kaldır"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
+                          }
+                        : undefined
+                    }
+                    onUpdateSettings={onUpdateSettings}
+                    onSaveNotes={onSaveNotes}
+                    onResetAll={onResetAll}
+                    onOpenConfirmDialog={(d) => setConfirmDialog(d)}
+                    onCloseConfirmDialog={() => setConfirmDialog(null)}
+                    onSetConfirmBusy={setConfirmBusy}
+                    onTriggerToast={onTriggerToast}
+                  />
                 )}
 
-                {/* Mobile Utility Links (At bottom of scrollable area on mobile only) */}
-                <div className={`md:hidden pt-4 border-t flex items-center justify-end gap-2 flex-wrap ${borderHairline}`}>
-                  <div className="flex items-center gap-2">
-                    {onOpenFirstLaunchScreen && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenFirstLaunchScreen();
-                        }}
-                        className={`h-9 px-3 rounded-lg border text-xs font-medium cursor-pointer ${
-                          isLight
-                            ? 'bg-slate-50 border-slate-200 text-slate-700'
-                            : 'bg-slate-900 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        Giriş Ekranı
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void signOutBureau()}
-                      className={`h-9 px-3 rounded-lg border text-xs font-medium flex items-center gap-1 cursor-pointer ${
-                        isLight
-                          ? 'bg-rose-50 border-rose-200 text-rose-600'
-                          : 'bg-rose-950/40 border-rose-500/30 text-rose-400'
-                      }`}
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>Çıkış</span>
-                    </button>
-                  </div>
-                </div>
+                {/* =========================================================
+                    CATEGORY G: UYGULAMA AYARLARI (TEMA, KONUM, BİLDİRİM, TANI)
+                   ========================================================= */}
+                {adminSection === 'app_settings' && (
+                  <AdminAppSettingsSection
+                    settings={settings}
+                    isLight={isLight}
+                    isSuperAdmin={isSuperAdmin}
+                    senderDefaultName={currentUser?.displayName || settings.activeWorkerName || ''}
+                    unitName={activeUnit?.name || settings.activeUnitName || ''}
+                    onUpdateSettings={onUpdateSettings}
+                    onTriggerToast={onTriggerToast}
+                  />
+                )}
               </div>
 
-              {/* CONTEXTUAL STICKY SAVE FOOTER (Only shown on Kurum Kimliği, Vardiya or Personel) */}
+              {/* CONTEXTUAL STICKY SAVE / DISCARD FOOTER */}
               {showSaveFooter && (
                 <footer
-                  className={`px-4 sm:px-6 py-3 border-t flex items-center justify-between gap-3 shrink-0 ${
-                    isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#0f1523] border-slate-800'
+                  className={`px-4 sm:px-6 py-3 border-t flex items-center justify-between gap-2.5 flex-wrap shrink-0 ${
+                    isLight
+                      ? 'bg-white border-slate-200'
+                      : 'bg-[#0c1220]/95 backdrop-blur-md border-slate-800/85'
                   }`}
                 >
-                  <div className={`text-xs truncate min-w-0 ${mutedText}`}>
-                    {editingUnitDoc ? (
-                      <>
-                        Düzenlenen: <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>{unitName}</strong>
-                      </>
-                    ) : (
-                      <span>Yeni kurum taslağı · {totalPersonnelCount} personel eklendi</span>
+                  <div className={`text-xs truncate min-w-0 flex items-center gap-2 ${mutedText}`}>
+                    {hasUnsavedUnitChanges && (
+                      <span className="w-2 h-2 rounded-full bg-orange-500 shrink-0" />
                     )}
+                    <span className="truncate">
+                      {editingUnitDoc ? (
+                        <>
+                          Düzenlenen:{' '}
+                          <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>
+                            {unitName}
+                          </strong>
+                        </>
+                      ) : (
+                        <>Yeni kurum taslağı · {totalPersonnelCount} personel</>
+                      )}
+                    </span>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {isDraftMode && adminSection === 'identity' && (
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                    {hasUnsavedUnitChanges && editingUnitDoc && (
                       <button
                         type="button"
-                        onClick={() => setAdminSection('shift_ref')}
-                        className={`h-10 px-3.5 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        onClick={handleDiscardChanges}
+                        disabled={savingUnit}
+                        className={`h-10 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                             : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
-                        Vardiya Ayarı →
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>İptal / Geri Al</span>
                       </button>
                     )}
-                    {isDraftMode && adminSection === 'shift_ref' && (
+
+                    {isDraftMode &&
+                      adminSection === 'shifts' &&
+                      shiftsSubTab === 'institution' &&
+                      institutionSubView === 'identity' && (
+                        <button
+                          type="button"
+                          onClick={() => navigateToSection('shift_system')}
+                          className={`h-10 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                            isLight
+                              ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          Vardiya Sistemi →
+                        </button>
+                      )}
+                    {isDraftMode && adminSection === 'shifts' && shiftsSubTab === 'rules' && (
                       <button
                         type="button"
-                        onClick={() => setAdminSection('personnel')}
-                        className={`h-10 px-3.5 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        onClick={() => navigateToSection('reference')}
+                        className={`h-10 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          isLight
+                            ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        Referans &amp; Döngü →
+                      </button>
+                    )}
+                    {isDraftMode && adminSection === 'shifts' && shiftsSubTab === 'reference' && (
+                      <button
+                        type="button"
+                        onClick={() => navigateToSection('personnel')}
+                        className={`h-10 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                             : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
@@ -4350,11 +5489,16 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         Personel Ekle →
                       </button>
                     )}
+
                     <button
                       type="button"
-                      onClick={() => void handlePublishUnitToServer()}
+                      onClick={handleRequestPublishUnit}
                       disabled={savingUnit || !canEditSelectedUnit}
-                      className="h-10 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0"
+                      className={`h-10 px-5 rounded-xl disabled:opacity-40 text-white text-xs font-bold flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        hasUnsavedUnitChanges || isDraftMode
+                          ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 shadow-[0_0_20px_-4px_rgba(249,115,22,0.6)]'
+                          : 'bg-emerald-600 hover:bg-emerald-500'
+                      }`}
                     >
                       <RefreshCw className={`w-4 h-4 ${savingUnit ? 'animate-spin' : ''}`} />
                       <span>
@@ -4380,6 +5524,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
           onClose={() => setLocalPreviewDoc(null)}
         />
       )}
+
+      <AdminConfirmDialog
+        dialog={confirmDialog}
+        isLight={isLight}
+        busy={confirmBusy}
+        onClose={() => setConfirmDialog(null)}
+      />
     </div>
   );
 };

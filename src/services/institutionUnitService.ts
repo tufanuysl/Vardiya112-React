@@ -17,6 +17,9 @@ import {
   AppSettings,
   AppThemeId,
   AuthorizedAdminDoc,
+  DeveloperFeedbackCategory,
+  DeveloperFeedbackDoc,
+  DeveloperFeedbackStatus,
   GroupCycleMode,
   InstitutionType,
   InstitutionUnitDoc,
@@ -1852,4 +1855,138 @@ export function findPersonnelUnitMatch(
 
   return null;
 }
+
+// ============================================================================
+// DEVELOPER FEEDBACK (/developerFeedback/{feedbackId}) — Hidden-Recipient Cloud Inbox
+// ============================================================================
+export interface SubmitDeveloperFeedbackInput {
+  category: DeveloperFeedbackCategory;
+  subject: string;
+  message: string;
+  senderName?: string;
+  contactNote?: string;
+  appRole: AppRoleMode;
+  unitName?: string;
+  appVersion: string;
+}
+
+export async function submitDeveloperFeedbackToCloud(
+  input: SubmitDeveloperFeedbackInput
+): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return null;
+  }
+
+  const cleanSubject = input.subject.trim().slice(0, 120);
+  const cleanMessage = input.message.trim().slice(0, 2000);
+  if (cleanSubject.length < 3 || cleanMessage.length < 10) {
+    throw new Error('Konu en az 3, açıklama en az 10 karakter olmalıdır.');
+  }
+
+  const allowedCategories: DeveloperFeedbackCategory[] = ['feature', 'suggestion', 'bug', 'other'];
+  const cleanCategory: DeveloperFeedbackCategory = allowedCategories.includes(input.category)
+    ? input.category
+    : 'other';
+
+  const feedbackId = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `developerFeedback/${feedbackId}`;
+  const docRef = doc(db, 'developerFeedback', feedbackId);
+
+  const payload = {
+    category: cleanCategory,
+    subject: cleanSubject,
+    message: cleanMessage,
+    senderName: (input.senderName || user.displayName || '').trim().slice(0, 80),
+    contactNote: (input.contactNote || '').trim().slice(0, 100),
+    appRole: input.appRole === 'admin' ? 'admin' : 'personnel',
+    unitName: (input.unitName || '').trim().slice(0, 100),
+    appVersion: (input.appVersion || 'v3.1').trim().slice(0, 32) || 'v3.1',
+    status: 'NEW' as DeveloperFeedbackStatus,
+    authorUid: user.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(docRef, payload);
+    return feedbackId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeToDeveloperFeedbacks(
+  onUpdate: (items: DeveloperFeedbackDoc[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const colRef = collection(db, 'developerFeedback');
+  return onSnapshot(
+    colRef,
+    (snap) => {
+      const list: DeveloperFeedbackDoc[] = snap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          return {
+            id: d.id,
+            category: (data.category as DeveloperFeedbackCategory) || 'other',
+            subject: String(data.subject || ''),
+            message: String(data.message || ''),
+            senderName: String(data.senderName || ''),
+            contactNote: String(data.contactNote || ''),
+            appRole: (data.appRole === 'admin' ? 'admin' : 'personnel') as AppRoleMode,
+            unitName: String(data.unitName || ''),
+            appVersion: String(data.appVersion || ''),
+            status: (data.status as DeveloperFeedbackStatus) || 'NEW',
+            authorUid: String(data.authorUid || ''),
+            createdAt: data.createdAt,
+            updatedAt: data.updatedAt,
+          };
+        })
+        .sort((a, b) => {
+          const getMs = (ts: unknown): number => {
+            if (!ts) return 0;
+            if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
+              return (ts as { toMillis: () => number }).toMillis();
+            }
+            return 0;
+          };
+          return getMs(b.createdAt) - getMs(a.createdAt);
+        });
+      onUpdate(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export async function updateDeveloperFeedbackStatusInCloud(
+  feedbackId: string,
+  status: DeveloperFeedbackStatus
+): Promise<void> {
+  const cleanId = feedbackId.trim();
+  if (!cleanId) return;
+  const path = `developerFeedback/${cleanId}`;
+  try {
+    await updateDoc(doc(db, 'developerFeedback', cleanId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDeveloperFeedbackFromCloud(feedbackId: string): Promise<void> {
+  const cleanId = feedbackId.trim();
+  if (!cleanId) return;
+  const path = `developerFeedback/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'developerFeedback', cleanId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 

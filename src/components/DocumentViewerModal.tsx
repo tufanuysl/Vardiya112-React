@@ -19,10 +19,12 @@ import {
   Loader2,
   Maximize2,
   RotateCw,
+  Share2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { saveOrShareFile } from '../services/files/fileService';
 
 // Configure local Vite-bundled PDF.js worker once
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -673,15 +675,53 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
     setCurrentPage(closestPage);
   }, [docKind, numPages]);
 
-  const handleDownloadFile = useCallback(() => {
-    if (!documentItem.dataUrl) return;
-    const link = document.createElement('a');
-    link.href = documentItem.dataUrl;
-    link.download = documentItem.fileName || 'belge.pdf';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  }, [documentItem]);
+  const [deliveryFeedback, setDeliveryFeedback] = useState<{
+    type: 'ok' | 'error';
+    message: string;
+  } | null>(null);
+  const [deliveringFile, setDeliveringFile] = useState(false);
+
+  const handleDeliverFile = useCallback(
+    async (mode: 'download' | 'share') => {
+      if (!documentItem.dataUrl || deliveringFile) return;
+      setDeliveringFile(true);
+      setDeliveryFeedback(null);
+      try {
+        const res = await saveOrShareFile({
+          fileName: documentItem.fileName || (docKind === 'image' ? 'belge.png' : 'belge.pdf'),
+          mimeType:
+            documentItem.mimeType ||
+            (docKind === 'image' ? 'image/png' : 'application/pdf'),
+          dataUrl: documentItem.dataUrl,
+          mode,
+          title: documentItem.title || documentItem.fileName || 'Vardiya 112 Belgesi',
+          text: documentItem.fileName || 'Resmi Belge',
+          dialogTitle: mode === 'share' ? 'Belgeyi Paylaş' : 'Belgeyi Kaydet / Aç',
+          preferFileOpener: mode === 'download',
+        });
+
+        if (!res.ok) {
+          setDeliveryFeedback({
+            type: 'error',
+            message:
+              res.error ||
+              'Belge cihazınıza kaydedilemedi. Lütfen paylaş seçeneğini deneyin.',
+          });
+        } else if (res.method !== 'cancelled') {
+          setDeliveryFeedback({
+            type: 'ok',
+            message:
+              mode === 'share'
+                ? 'Belge paylaşım menüsüne aktarıldı.'
+                : 'Belge indirildi / açıldı.',
+          });
+        }
+      } finally {
+        setDeliveringFile(false);
+      }
+    },
+    [documentItem, docKind, deliveringFile]
+  );
 
   const pageNumbers = useMemo(
     () => Array.from({ length: numPages }, (_, idx) => idx + 1),
@@ -742,11 +782,27 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={handleDownloadFile}
-              className="h-8.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              disabled={deliveringFile}
+              onClick={() => void handleDeliverFile('share')}
+              className={`h-8.5 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${toolbarBtnClass}`}
+              title="Belgeyi Paylaş"
+            >
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Paylaş</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={deliveringFile}
+              onClick={() => void handleDeliverFile('download')}
+              className="h-8.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
               title="Belgeyi Cihaza İndir"
             >
-              <Download className="w-3.5 h-3.5 shrink-0" />
+              {deliveringFile ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Download className="w-3.5 h-3.5 shrink-0" />
+              )}
               <span className="hidden sm:inline">İndir</span>
             </button>
 
@@ -761,6 +817,25 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             </button>
           </div>
         </header>
+
+        {deliveryFeedback && (
+          <div
+            className={`px-3.5 sm:px-5 py-2 text-xs font-semibold border-b flex items-center justify-between gap-2 shrink-0 ${
+              deliveryFeedback.type === 'error'
+                ? 'bg-rose-500/12 border-rose-500/30 text-rose-500'
+                : 'bg-emerald-500/12 border-emerald-500/30 text-emerald-500'
+            }`}
+          >
+            <span>{deliveryFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setDeliveryFeedback(null)}
+              className="text-[11px] underline cursor-pointer shrink-0"
+            >
+              Kapat
+            </button>
+          </div>
+        )}
 
         {/* CONTROLS TOOLBAR (For PDF & Image) */}
         {(docKind === 'pdf' || docKind === 'image') && (
@@ -896,7 +971,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   <div className="text-xs font-bold leading-relaxed">{pdfError}</div>
                   <button
                     type="button"
-                    onClick={handleDownloadFile}
+                    onClick={() => void handleDeliverFile('download')}
                     className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -983,7 +1058,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={handleDownloadFile}
+                  onClick={() => void handleDeliverFile('download')}
                   className="w-full h-10 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <Download className="w-4 h-4" />

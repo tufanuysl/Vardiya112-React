@@ -4,8 +4,9 @@
   "webDir": "dist",
   "server": {
     "androidScheme": "https",
+    "iosScheme": "capacitor",
     "hostname": "localhost",
-    "cleartext": true,
+    "cleartext": false,
     "allowNavigation": [
       "*.firebaseapp.com",
       "*.googleapis.com",
@@ -15,7 +16,29 @@
       "api.open-meteo.com"
     ]
   },
+  "ios": {
+    "contentInset": "automatic",
+    "allowsLinkPreview": false,
+    "scrollEnabled": true
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
   "plugins": {
+    "StatusBar": {
+      "overlaysWebView": false,
+      "style": "DARK",
+      "backgroundColor": "#020617"
+    },
+    "Keyboard": {
+      "resize": "body",
+      "resizeOnFullScreen": true
+    },
+    "CapacitorHttp": {
+      "enabled": false
+    },
     "GoogleAuth": {
       "scopes": ["profile", "email"],
       "serverClientId": "695298772500-1kckkrdr5ds07rjdq3bnr7kieoca9v6s.apps.googleusercontent.com",
@@ -27,3 +50,4 @@
     }
   }
 }
+

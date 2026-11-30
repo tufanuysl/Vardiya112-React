@@ -18,6 +18,7 @@ import {
   UnitLeaveRequestDoc,
   UnitRosterNoteDoc,
 } from '../types';
+import { AdminSection } from './BureauAdminModal';
 import {
   querySingleDayForGroup,
   toISODate,
@@ -64,12 +65,9 @@ import {
   StickyNote,
   FileText,
   Megaphone,
-  Settings,
   ChevronUp,
   ChevronDown,
   MoreVertical,
-  Maximize2,
-  Minimize2,
 } from 'lucide-react';
 import { useShare } from '../hooks/useShare';
 import { getThemePreset } from '../themes';
@@ -115,15 +113,15 @@ interface ShiftRosterTableModalProps {
   activeUnit?: InstitutionUnitDoc | null;
   isAdminBureauMode?: boolean;
   embeddedAsAdminHome?: boolean;
+  embeddedInViewport?: boolean;
+  isVisible?: boolean;
   dutyQueryDate?: string;
   dutyQueryTime?: string;
   pendingLeaveRequestsCount?: number;
   activeAnnouncementsCount?: number;
   onInspectPersonCalendar?: (personName: string, groupIdx: number) => void;
   onSelectUnit?: (unit: InstitutionUnitDoc | null) => void;
-  onOpenBureauModal?: (
-    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'announcements' | 'records' | 'admins'
-  ) => void;
+  onOpenBureauModal?: (section?: AdminSection) => void;
   onOpenAnnouncementModal?: () => void;
   onOpenSettings?: () => void;
   onClose: () => void;
@@ -423,6 +421,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   activeUnit = null,
   isAdminBureauMode = false,
   embeddedAsAdminHome = false,
+  embeddedInViewport = false,
+  isVisible = true,
   dutyQueryDate,
   dutyQueryTime,
   pendingLeaveRequestsCount = 0,
@@ -488,7 +488,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
   // Full-table auto-fit viewport & natural sheet size measurements + Two-finger pinch-to-zoom
   const tableViewportRef = useRef<HTMLDivElement | null>(null);
+  const sheetWrapperRef = useRef<HTMLDivElement | null>(null);
   const sheetContentRef = useRef<HTMLDivElement | null>(null);
+  const rosterTableRef = useRef<HTMLTableElement | null>(null);
   const [viewportBox, setViewportBox] = useState<{ width: number; height: number }>({
     width: 0,
     height: 0,
@@ -508,6 +510,21 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     contentY: number;
   } | null>(null);
   const pendingScrollAdjustRef = useRef<{ scrollLeft: number; scrollTop: number } | null>(null);
+  const [monthSwipeOffset, setMonthSwipeOffset] = useState<number>(0);
+  const swipeClickTimerRef = useRef<number | null>(null);
+  const swipeSessionRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    isScrollableX: boolean;
+    eligibleDir: 'both' | 'prev' | 'next' | 'none';
+    lockedAxis: 'none' | 'x' | 'y';
+    lastDx: number;
+  } | null>(null);
+  const multiSelectModeRef = useRef<boolean>(false);
+  const isTableEditModeRef = useRef<boolean>(false);
+  const handlePrevMonthRef = useRef<() => void>(() => {});
+  const handleNextMonthRef = useRef<() => void>(() => {});
 
   // Auth & Role Tracking (Ana Yönetici vs Kurum Admini vs Bireysel Kullanıcı)
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
@@ -786,6 +803,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   }, [isAdminBureauMode]);
 
   useEffect(() => {
+    if (!isVisible) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showTableEntryModal) {
@@ -808,6 +826,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    isVisible,
     onClose,
     embeddedAsAdminHome,
     showTableEntryModal,
@@ -838,31 +857,30 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     }
   };
 
-  const resetPinchMultiplier = useCallback(() => {
-    pinchMultiplierRef.current = 1;
-    pendingScrollAdjustRef.current = null;
-    setPinchMultiplier(1);
-  }, []);
+  handlePrevMonthRef.current = handlePrevMonth;
+  handleNextMonthRef.current = handleNextMonth;
+  multiSelectModeRef.current = multiSelectMode;
+  isTableEditModeRef.current = isTableEditMode;
 
-  const cycleZoom = (dir: 1 | -1) => {
-    if (dir < 0 && pinchMultiplierRef.current > 1.05) {
-      const next = Math.max(1, Number((pinchMultiplierRef.current - 0.35).toFixed(2)));
-      const snapped = next < 1.06 ? 1 : next;
-      pinchMultiplierRef.current = snapped;
-      setPinchMultiplier(snapped);
-      return;
-    }
-    if (dir > 0 && zoom === 'large') {
-      const next = Math.min(2.6, Number((pinchMultiplierRef.current + 0.3).toFixed(2)));
-      pinchMultiplierRef.current = next;
-      setPinchMultiplier(next);
-      return;
-    }
-    resetPinchMultiplier();
-    const order: ZoomLevel[] = ['overview', 'compact', 'normal', 'large'];
-    const idx = order.indexOf(zoom);
-    const nextIdx = Math.min(order.length - 1, Math.max(0, idx + dir));
-    setZoom(order[nextIdx]);
+  const prevMonthLabel =
+    calendarMonth === 1
+      ? `${MONTH_NAMES_TR[11]} ${calendarYear - 1}`
+      : `${MONTH_NAMES_TR[calendarMonth - 2]} ${calendarYear}`;
+  const nextMonthLabel =
+    calendarMonth === 12
+      ? `${MONTH_NAMES_TR[0]} ${calendarYear + 1}`
+      : `${MONTH_NAMES_TR[calendarMonth]} ${calendarYear}`;
+
+  // Base proportional zoom steps (1.0x -> 1.5x) continuing up to 3.5x max
+  const PROPORTIONAL_ZOOM_STEPS = [1, 1.12, 1.25, 1.38, 1.5] as const;
+  const MIN_ZOOM_MULT = PROPORTIONAL_ZOOM_STEPS[0];
+  const MAX_ZOOM_MULT = 3.5;
+
+  const formatZoomStepLabel = (mult: number): string => {
+    const rounded = Number(mult.toFixed(2));
+    if (Math.abs(rounded - 1) < 0.015) return '1.0x';
+    if (Number.isInteger(rounded)) return `${rounded.toFixed(1)}x`;
+    return `${rounded}x`;
   };
 
   // All days in selected month
@@ -1355,28 +1373,28 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const fontLg = tablePrefs.fontScale === 'lg';
 
     if (zoom === 'overview') {
-      const grupPx = showGroupColumn ? 22 : 0;
-      const siraPx = 24;
-      const namePx = 114;
+      const grupPx = showGroupColumn ? 24 : 0;
+      const siraPx = 26;
+      const namePx = 122;
       return {
         grupPx,
         siraPx,
         namePx,
-        dayMinPx: 20,
-        grupW: 'w-[22px]',
-        siraW: 'w-[24px]',
-        siraLeft: showGroupColumn ? 'left-[22px]' : 'left-0',
-        nameLeft: showGroupColumn ? 'left-[46px]' : 'left-[24px]',
-        nameW: 'w-[114px]',
-        numRowH: 'h-[20px]',
-        wdTop: 'top-[20px]',
-        headerH: 'h-[52px]',
-        rowH: dense ? 'h-[19px]' : comfy ? 'h-[26px]' : 'h-[22px]',
-        nameText: fontSm ? 'text-[8.5px]' : fontLg ? 'text-[10.5px]' : 'text-[9.5px]',
-        cellText: fontSm ? 'text-[8.5px]' : fontLg ? 'text-[10.5px]' : 'text-[9.5px]',
-        dayNumText: 'text-[9.5px]',
-        weekdayText: 'text-[7.5px]',
-        groupText: 'text-[8px]',
+        dayMinPx: 22,
+        grupW: 'w-[24px]',
+        siraW: 'w-[26px]',
+        siraLeft: showGroupColumn ? 'left-[24px]' : 'left-0',
+        nameLeft: showGroupColumn ? 'left-[50px]' : 'left-[26px]',
+        nameW: 'w-[122px]',
+        numRowH: 'h-[22px]',
+        wdTop: 'top-[22px]',
+        headerH: 'h-[56px]',
+        rowH: dense ? 'h-[21px]' : comfy ? 'h-[29px]' : 'h-[25px]',
+        nameText: fontSm ? 'text-[9px]' : fontLg ? 'text-[11px]' : 'text-[10px]',
+        cellText: fontSm ? 'text-[9px]' : fontLg ? 'text-[11px]' : 'text-[10px]',
+        dayNumText: 'text-[10px]',
+        weekdayText: 'text-[8px]',
+        groupText: 'text-[8.5px]',
       };
     }
     if (zoom === 'compact') {
@@ -1511,42 +1529,210 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (zoom !== 'overview' || viewportBox.width <= 0 || viewportBox.height <= 0) {
       return { scale: 1, sheetWidthPx: null as number | null };
     }
-    const availW = Math.max(120, viewportBox.width - 8);
-    const availH = Math.max(120, viewportBox.height - 8);
-    const sheetChromeX = 14;
+    const availW = Math.max(120, viewportBox.width - 14);
+    const availH = Math.max(120, viewportBox.height - 14);
+    const sheetChromeX = 20;
     const minNaturalW = minTableWidthPx + sheetChromeX;
     const natH = sheetNaturalBox.height > 0 ? sheetNaturalBox.height : 0;
 
-    const scaleX = availW / minNaturalW;
+    // Keep natural aspect ratio clean: fill wide viewports naturally, never stretch when height-limited
+    const sheetWidthPx = availW >= minNaturalW ? Math.floor(availW) : minNaturalW;
+    const scaleX = availW / sheetWidthPx;
     const scaleY = natH > 0 ? availH / natH : 1;
     const scale = Math.max(0.24, Math.min(1, Number(Math.min(scaleX, scaleY).toFixed(4))));
 
-    // Expand unscaled sheet width so (sheetWidthPx * scale) === availW -> ZERO right-side gap on every screen!
-    const sheetWidthPx = Math.max(minNaturalW, Math.floor(availW / scale));
     return { scale, sheetWidthPx };
   }, [zoom, viewportBox.width, viewportBox.height, sheetNaturalBox.height, minTableWidthPx]);
 
   const overviewScale = overviewMetrics.scale;
 
-  // Sync pinchMultiplierRef & commit focal-point scroll offset immediately after scaled layout paints
+  // Compute exact viewport-origin-aware scroll geometry so scaling anchors cleanly to focal point (viewport center by default)
+  const getZoomSheetGeometry = useCallback(
+    (vp: HTMLDivElement, mult: number) => {
+      const cs = window.getComputedStyle(vp);
+      const padL = parseFloat(cs.paddingLeft) || 0;
+      const padR = parseFloat(cs.paddingRight) || 0;
+      const padT = parseFloat(cs.paddingTop) || 0;
+      const padB = parseFloat(cs.paddingBottom) || 0;
+      const vpW = vp.clientWidth;
+      const vpH = vp.clientHeight;
+      const baseScale = zoom === 'overview' ? overviewScale : 1;
+      const baseW =
+        zoom === 'overview' && overviewMetrics.sheetWidthPx
+          ? overviewMetrics.sheetWidthPx
+          : sheetNaturalBox.width || sheetContentRef.current?.offsetWidth || 0;
+      const baseH = sheetNaturalBox.height || sheetContentRef.current?.offsetHeight || 0;
+      const effectiveScale = Math.max(0.1, baseScale * mult);
+      const scaledW = Math.ceil(baseW * effectiveScale);
+      const scaledH = Math.ceil(baseH * effectiveScale);
+      const originX = padL + Math.max(0, (vpW - padL - padR - scaledW) / 2);
+      const originY = padT + Math.max(0, (vpH - padT - padB - scaledH) / 2);
+      const maxScrollX = Math.max(0, padL + scaledW + padR - vpW);
+      const maxScrollY = Math.max(0, padT + scaledH + padB - vpH);
+      return {
+        vpW,
+        vpH,
+        effectiveScale,
+        originX,
+        originY,
+        maxScrollX,
+        maxScrollY,
+      };
+    },
+    [zoom, overviewScale, overviewMetrics.sheetWidthPx, sheetNaturalBox.width, sheetNaturalBox.height]
+  );
+
+  // Keep left personnel names (GRUP, #, PERSONEL ADI SOYADI) and top day headers pinned via GPU translate3d while zoomed
+  const syncPinnedTableAxes = useCallback(() => {
+    const vp = tableViewportRef.current;
+    const wrapper = sheetWrapperRef.current;
+    const sheet = sheetContentRef.current;
+    const tbl = rosterTableRef.current;
+    if (!vp || !wrapper || !sheet) return;
+
+    const isNativeSticky = zoom !== 'overview' && Math.abs(pinchMultiplierRef.current - 1) <= 0.01;
+    if (isNativeSticky || !tbl) {
+      sheet.style.setProperty('--roster-sticky-x', '0px');
+      sheet.style.setProperty('--roster-sticky-y', '0px');
+      sheet.dataset.scrolledX = vp.scrollLeft > 2 ? '1' : '0';
+      return;
+    }
+
+    const baseScale = zoom === 'overview' ? overviewScale : 1;
+    const scale = Math.max(0.1, baseScale * (pinchMultiplierRef.current || 1));
+    const tableLeftInScroll = wrapper.offsetLeft + tbl.offsetLeft * scale;
+    const tableTopInScroll = wrapper.offsetTop + tbl.offsetTop * scale;
+
+    const hiddenLeftScreenPx = Math.max(0, vp.scrollLeft - tableLeftInScroll);
+    const hiddenTopScreenPx = Math.max(0, vp.scrollTop - tableTopInScroll);
+
+    const maxStickyX = Math.max(0, tbl.offsetWidth - 180);
+    const maxStickyY = Math.max(0, tbl.offsetHeight - 90);
+
+    const stickyX = Math.min(maxStickyX, hiddenLeftScreenPx / scale);
+    const stickyY = Math.min(maxStickyY, hiddenTopScreenPx / scale);
+
+    sheet.style.setProperty('--roster-sticky-x', `${stickyX.toFixed(2)}px`);
+    sheet.style.setProperty('--roster-sticky-y', `${stickyY.toFixed(2)}px`);
+    sheet.dataset.scrolledX = hiddenLeftScreenPx > 2 ? '1' : '0';
+  }, [zoom, overviewScale]);
+
+  const applyProportionalZoom = useCallback(
+    (targetMult: number, focalOverride?: { x: number; y: number }) => {
+      const clamped = Math.max(
+        MIN_ZOOM_MULT,
+        Math.min(MAX_ZOOM_MULT, Number(targetMult.toFixed(2)))
+      );
+      const nextMult = clamped < 1.03 ? MIN_ZOOM_MULT : clamped;
+      const prevMult = pinchMultiplierRef.current || 1;
+      const vp = tableViewportRef.current;
+
+      if (zoom !== 'overview') {
+        setZoom('overview');
+      }
+
+      if (vp && Math.abs(nextMult - prevMult) > 0.005) {
+        if (nextMult <= 1.005) {
+          pendingScrollAdjustRef.current = { scrollLeft: 0, scrollTop: 0 };
+        } else {
+          const prevGeo = getZoomSheetGeometry(vp, prevMult);
+          const nextGeo = getZoomSheetGeometry(vp, nextMult);
+          const focalX = focalOverride ? focalOverride.x : prevGeo.vpW / 2;
+          const focalY = focalOverride ? focalOverride.y : prevGeo.vpH / 2;
+
+          // Map viewport focal point into unscaled sheet coordinates, then re-project at next scale
+          const sheetX = (vp.scrollLeft + focalX - prevGeo.originX) / prevGeo.effectiveScale;
+          const sheetY = (vp.scrollTop + focalY - prevGeo.originY) / prevGeo.effectiveScale;
+
+          const nextScrollLeft = Math.max(
+            0,
+            Math.min(nextGeo.maxScrollX, nextGeo.originX + sheetX * nextGeo.effectiveScale - focalX)
+          );
+          const nextScrollTop = Math.max(
+            0,
+            Math.min(nextGeo.maxScrollY, nextGeo.originY + sheetY * nextGeo.effectiveScale - focalY)
+          );
+
+          pendingScrollAdjustRef.current = {
+            scrollLeft: nextScrollLeft,
+            scrollTop: nextScrollTop,
+          };
+        }
+      }
+
+      pinchMultiplierRef.current = nextMult;
+      setPinchMultiplier(nextMult);
+    },
+    [zoom, getZoomSheetGeometry, MIN_ZOOM_MULT, MAX_ZOOM_MULT]
+  );
+
+  const cycleZoom = useCallback(
+    (dir: 1 | -1) => {
+      const current = zoom === 'overview' ? pinchMultiplierRef.current : 1;
+      const lastBaseStep = PROPORTIONAL_ZOOM_STEPS[PROPORTIONAL_ZOOM_STEPS.length - 1];
+      if (dir > 0) {
+        const nextBaseStep = PROPORTIONAL_ZOOM_STEPS.find((s) => s > current + 0.025);
+        if (nextBaseStep !== undefined) {
+          applyProportionalZoom(nextBaseStep);
+        } else {
+          const nextStep = Math.min(
+            MAX_ZOOM_MULT,
+            Math.floor((current + 0.025) / 0.25) * 0.25 + 0.25
+          );
+          applyProportionalZoom(Number(nextStep.toFixed(2)));
+        }
+      } else {
+        if (current > lastBaseStep + 0.025) {
+          const prevStep = Math.ceil((current - 0.025) / 0.25) * 0.25 - 0.25;
+          applyProportionalZoom(Math.max(lastBaseStep, Number(prevStep.toFixed(2))));
+        } else {
+          const prevSteps = PROPORTIONAL_ZOOM_STEPS.filter((s) => s < current - 0.025);
+          applyProportionalZoom(
+            prevSteps.length > 0 ? prevSteps[prevSteps.length - 1] : MIN_ZOOM_MULT
+          );
+        }
+      }
+    },
+    [zoom, applyProportionalZoom, MIN_ZOOM_MULT, MAX_ZOOM_MULT]
+  );
+
+  // Sync pinchMultiplierRef, commit viewport-centered scroll offset, and update pinned axes right after paint
   useLayoutEffect(() => {
     pinchMultiplierRef.current = pinchMultiplier;
     const pending = pendingScrollAdjustRef.current;
     const vp = tableViewportRef.current;
     if (pending && vp) {
-      vp.scrollLeft = pending.scrollLeft;
-      vp.scrollTop = pending.scrollTop;
+      const liveMaxX = Math.max(0, vp.scrollWidth - vp.clientWidth);
+      const liveMaxY = Math.max(0, vp.scrollHeight - vp.clientHeight);
+      vp.scrollLeft = Math.max(0, Math.min(liveMaxX, pending.scrollLeft));
+      vp.scrollTop = Math.max(0, Math.min(liveMaxY, pending.scrollTop));
       pendingScrollAdjustRef.current = null;
     }
-  }, [pinchMultiplier]);
+    syncPinnedTableAxes();
+  }, [
+    pinchMultiplier,
+    overviewScale,
+    viewportBox.width,
+    viewportBox.height,
+    sheetNaturalBox.width,
+    sheetNaturalBox.height,
+    syncPinnedTableAxes,
+  ]);
 
-  // Native two-finger pinch-to-zoom & Ctrl/trackpad wheel zoom on the roster table viewport
+  // Passive scroll listener keeps pinned left personnel names & top day headers locked at 60fps with zero React re-renders
   useEffect(() => {
     const vp = tableViewportRef.current;
     if (!vp) return;
+    const onScroll = () => syncPinnedTableAxes();
+    vp.addEventListener('scroll', onScroll, { passive: true });
+    syncPinnedTableAxes();
+    return () => vp.removeEventListener('scroll', onScroll);
+  }, [syncPinnedTableAxes]);
 
-    const getBounds = () =>
-      zoom === 'overview' ? { min: 1.0, max: 3.6 } : { min: 0.55, max: 3.0 };
+  // Native two-finger pinch-to-zoom & Ctrl/trackpad wheel zoom (unrestricted upper zoom with viewport-anchored math)
+  useEffect(() => {
+    const vp = tableViewportRef.current;
+    if (!vp) return;
 
     const handleTouchStart = (e: TouchEvent) => {
       if (e.touches.length < 2) return;
@@ -1577,12 +1763,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       const rect = vp.getBoundingClientRect();
       const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
       const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+      const startGeo = getZoomSheetGeometry(vp, startMult);
 
       pinchSessionRef.current = {
         startDist,
         startMult,
-        contentX: (vp.scrollLeft + midX) / startMult,
-        contentY: (vp.scrollTop + midY) / startMult,
+        contentX: (vp.scrollLeft + midX - startGeo.originX) / startGeo.effectiveScale,
+        contentY: (vp.scrollTop + midY - startGeo.originY) / startGeo.effectiveScale,
       };
     };
 
@@ -1594,18 +1781,24 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       const t2 = e.touches[1];
       const curDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
       const session = pinchSessionRef.current;
-      const { min, max } = getBounds();
 
       const rawMult = session.startMult * (curDist / session.startDist);
-      const nextMult = Math.max(min, Math.min(max, Number(rawMult.toFixed(3))));
+      const nextMult = Math.max(MIN_ZOOM_MULT, Math.min(MAX_ZOOM_MULT, Number(rawMult.toFixed(3))));
 
       const rect = vp.getBoundingClientRect();
       const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
       const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+      const nextGeo = getZoomSheetGeometry(vp, nextMult);
 
       pendingScrollAdjustRef.current = {
-        scrollLeft: Math.max(0, session.contentX * nextMult - midX),
-        scrollTop: Math.max(0, session.contentY * nextMult - midY),
+        scrollLeft: Math.max(
+          0,
+          Math.min(nextGeo.maxScrollX, nextGeo.originX + session.contentX * nextGeo.effectiveScale - midX)
+        ),
+        scrollTop: Math.max(
+          0,
+          Math.min(nextGeo.maxScrollY, nextGeo.originY + session.contentY * nextGeo.effectiveScale - midY)
+        ),
       };
       pinchMultiplierRef.current = nextMult;
       setPinchMultiplier(nextMult);
@@ -1615,7 +1808,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       if (e.touches.length < 2) {
         pinchSessionRef.current = null;
         if (isPinchingRef.current) {
-          if (Math.abs(pinchMultiplierRef.current - 1) < 0.04) {
+          if (Math.abs(pinchMultiplierRef.current - 1) < 0.03) {
+            pendingScrollAdjustRef.current = { scrollLeft: 0, scrollTop: 0 };
             pinchMultiplierRef.current = 1;
             setPinchMultiplier(1);
           }
@@ -1632,23 +1826,33 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
 
-      const { min, max } = getBounds();
       const prevMult = pinchMultiplierRef.current;
-      const factor = Math.exp(-e.deltaY * 0.006);
+      const factor = Math.exp(-e.deltaY * 0.004);
       const rawNext = prevMult * factor;
-      const clamped = Math.max(min, Math.min(max, Number(rawNext.toFixed(3))));
-      const nextMult = Math.abs(clamped - 1) < 0.025 ? 1 : clamped;
+      const clamped = Math.max(MIN_ZOOM_MULT, Math.min(MAX_ZOOM_MULT, Number(rawNext.toFixed(3))));
+      const nextMult = Math.abs(clamped - 1) < 0.02 ? 1 : clamped;
 
       const rect = vp.getBoundingClientRect();
       const focalX = e.clientX - rect.left;
       const focalY = e.clientY - rect.top;
-      const contentX = (vp.scrollLeft + focalX) / prevMult;
-      const contentY = (vp.scrollTop + focalY) / prevMult;
+      const prevGeo = getZoomSheetGeometry(vp, prevMult);
+      const nextGeo = getZoomSheetGeometry(vp, nextMult);
+      const sheetX = (vp.scrollLeft + focalX - prevGeo.originX) / prevGeo.effectiveScale;
+      const sheetY = (vp.scrollTop + focalY - prevGeo.originY) / prevGeo.effectiveScale;
 
-      pendingScrollAdjustRef.current = {
-        scrollLeft: Math.max(0, contentX * nextMult - focalX),
-        scrollTop: Math.max(0, contentY * nextMult - focalY),
-      };
+      pendingScrollAdjustRef.current =
+        nextMult <= 1.005
+          ? { scrollLeft: 0, scrollTop: 0 }
+          : {
+              scrollLeft: Math.max(
+                0,
+                Math.min(nextGeo.maxScrollX, nextGeo.originX + sheetX * nextGeo.effectiveScale - focalX)
+              ),
+              scrollTop: Math.max(
+                0,
+                Math.min(nextGeo.maxScrollY, nextGeo.originY + sheetY * nextGeo.effectiveScale - focalY)
+              ),
+            };
       pinchMultiplierRef.current = nextMult;
       setPinchMultiplier(nextMult);
     };
@@ -1670,7 +1874,168 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       vp.removeEventListener('touchcancel', handleTouchEnd);
       vp.removeEventListener('wheel', handleWheel);
     };
-  }, [zoom]);
+  }, [zoom, getZoomSheetGeometry, MIN_ZOOM_MULT, MAX_ZOOM_MULT]);
+
+  // Horizontal swipe on the roster sheet switches to previous / next month
+  // (Works freely at 1.0x fit view, and as clean edge-pull when zoomed in so panning stays natural)
+  useEffect(() => {
+    const vp = tableViewportRef.current;
+    if (!vp) return;
+
+    const resetSwipe = () => {
+      swipeSessionRef.current = null;
+      setMonthSwipeOffset(0);
+    };
+
+    const onSwipeStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        resetSwipe();
+        return;
+      }
+      if (
+        isPinchingRef.current ||
+        isDragSelectingRef.current ||
+        multiSelectModeRef.current ||
+        isTableEditModeRef.current
+      ) {
+        resetSwipe();
+        return;
+      }
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl && targetEl.closest('input, select, textarea')) {
+        resetSwipe();
+        return;
+      }
+
+      const maxScrollLeft = Math.max(0, vp.scrollWidth - vp.clientWidth);
+      const isScrollableX = maxScrollLeft > 8;
+      let eligibleDir: 'both' | 'prev' | 'next' | 'none' = 'both';
+      if (isScrollableX) {
+        const atLeft = vp.scrollLeft <= 6;
+        const atRight = vp.scrollLeft >= maxScrollLeft - 6;
+        if (atLeft && atRight) {
+          eligibleDir = 'both';
+        } else if (atLeft) {
+          eligibleDir = 'prev';
+        } else if (atRight) {
+          eligibleDir = 'next';
+        } else {
+          eligibleDir = 'none';
+        }
+      }
+
+      const t = e.touches[0];
+      swipeSessionRef.current = {
+        startX: t.clientX,
+        startY: t.clientY,
+        startTime: Date.now(),
+        isScrollableX,
+        eligibleDir,
+        lockedAxis: 'none',
+        lastDx: 0,
+      };
+    };
+
+    const onSwipeMove = (e: TouchEvent) => {
+      const s = swipeSessionRef.current;
+      if (!s) return;
+      if (e.touches.length !== 1 || isPinchingRef.current || isDragSelectingRef.current) {
+        resetSwipe();
+        return;
+      }
+
+      const t = e.touches[0];
+      const dx = t.clientX - s.startX;
+      const dy = t.clientY - s.startY;
+
+      if (s.lockedAxis === 'none') {
+        if (Math.hypot(dx, dy) < 12) return;
+        const isHorizontal = Math.abs(dx) > Math.abs(dy) * 1.25;
+        if (!isHorizontal) {
+          s.lockedAxis = 'y';
+          return;
+        }
+        const canMoveThisWay =
+          (dx > 0 && (s.eligibleDir === 'both' || s.eligibleDir === 'prev')) ||
+          (dx < 0 && (s.eligibleDir === 'both' || s.eligibleDir === 'next'));
+        if (!canMoveThisWay) {
+          s.lockedAxis = 'y';
+          return;
+        }
+        s.lockedAxis = 'x';
+        // Cancel cell press-and-hold timer immediately so swiping never triggers multi-select
+        if (holdTimerRef.current !== null) {
+          window.clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+        }
+        pointerStartRef.current = null;
+      }
+
+      if (s.lockedAxis === 'x') {
+        if (
+          s.isScrollableX &&
+          ((s.eligibleDir === 'prev' && dx < -4) || (s.eligibleDir === 'next' && dx > 4))
+        ) {
+          resetSwipe();
+          return;
+        }
+        e.preventDefault();
+        s.lastDx = dx;
+        const clampedVisual = Math.max(-54, Math.min(54, Math.round(dx * 0.35)));
+        setMonthSwipeOffset(clampedVisual);
+      }
+    };
+
+    const onSwipeEnd = () => {
+      const s = swipeSessionRef.current;
+      if (!s) return;
+      if (s.lockedAxis === 'x') {
+        const elapsed = Date.now() - s.startTime;
+        const baseThreshold = s.isScrollableX ? 72 : 52;
+        const isQuickFlick = !s.isScrollableX && elapsed < 260 && Math.abs(s.lastDx) >= 36;
+        const shouldSwitchNext =
+          (s.lastDx <= -baseThreshold || (isQuickFlick && s.lastDx < 0)) &&
+          (s.eligibleDir === 'both' || s.eligibleDir === 'next');
+        const shouldSwitchPrev =
+          (s.lastDx >= baseThreshold || (isQuickFlick && s.lastDx > 0)) &&
+          (s.eligibleDir === 'both' || s.eligibleDir === 'prev');
+
+        if (shouldSwitchNext || shouldSwitchPrev) {
+          suppressNextClickRef.current = true;
+          if (swipeClickTimerRef.current !== null) {
+            window.clearTimeout(swipeClickTimerRef.current);
+          }
+          swipeClickTimerRef.current = window.setTimeout(() => {
+            suppressNextClickRef.current = false;
+            swipeClickTimerRef.current = null;
+          }, 180);
+
+          if (shouldSwitchNext) {
+            handleNextMonthRef.current();
+          } else {
+            handlePrevMonthRef.current();
+          }
+        }
+      }
+      resetSwipe();
+    };
+
+    vp.addEventListener('touchstart', onSwipeStart, { passive: true });
+    vp.addEventListener('touchmove', onSwipeMove, { passive: false });
+    vp.addEventListener('touchend', onSwipeEnd, { passive: true });
+    vp.addEventListener('touchcancel', onSwipeEnd, { passive: true });
+
+    return () => {
+      if (swipeClickTimerRef.current !== null) {
+        window.clearTimeout(swipeClickTimerRef.current);
+        swipeClickTimerRef.current = null;
+      }
+      vp.removeEventListener('touchstart', onSwipeStart);
+      vp.removeEventListener('touchmove', onSwipeMove);
+      vp.removeEventListener('touchend', onSwipeEnd);
+      vp.removeEventListener('touchcancel', onSwipeEnd);
+    };
+  }, []);
 
   // Monthly shift count & total hours per row (for optional Totals column & PNG export)
   const rowTotalsMap = useMemo(() => {
@@ -2912,6 +3277,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   };
 
   const handleOpenPngPreview = async () => {
+    if (!isAdminBureauMode) {
+      setShowOfficialMetaEditor(false);
+    }
     const canvas = await buildRosterCanvasAsync();
     const dataUrl = canvas.toDataURL('image/png');
     const fileName = `nobet-cizelgesi-${calendarYear}-${String(calendarMonth).padStart(2, '0')}.png`;
@@ -3028,8 +3396,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
 
   const isOverviewFitted = zoom === 'overview' && pinchMultiplier <= 1.02;
-  const hasActiveSecondaryTool =
-    isTableEditMode || multiSelectMode || rosterMode === 'groups' || zoom !== 'overview';
 
   const handleToggleInlineEditMode = () => {
     if (activeUnit && !isAuthorizedAdmin) {
@@ -3042,8 +3408,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     setInlineRenameSlot(null);
     setIsTableEditMode((prev) => {
       const next = !prev;
-      if (next && zoom === 'overview') {
-        setZoom('normal');
+      if (next && overviewScale < 0.72 && pinchMultiplierRef.current < 1.38) {
+        applyProportionalZoom(1.38);
       }
       return next;
     });
@@ -3057,143 +3423,72 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         color: themePreset.textPrimary,
       }}
       className={
-        embeddedAsAdminHome
+        embeddedAsAdminHome || embeddedInViewport
           ? 'relative flex-1 w-full h-full min-h-0 flex flex-col select-none overflow-hidden transition-colors duration-200'
           : 'fixed inset-0 z-40 flex flex-col select-none transition-colors duration-200'
       }
     >
-      {/* TOP APP BAR (M3 COMPACT 3-ZONE HEADER · TOUCH TARGETS >= 40PX) */}
+      {/* TOP BAR: FULL-WIDTH COMPACT MONTH SWITCHER (CLEAN, ZERO TITLE CLUTTER) */}
       <header
-        className={`min-h-[52px] flex items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 border-b flex-shrink-0 ${chromeBarBgClass}`}
+        className={`flex items-center gap-1.5 px-2 sm:px-4 py-1.5 border-b flex-shrink-0 ${
+          !embeddedAsAdminHome && !embeddedInViewport ? 'safe-pt' : ''
+        } ${chromeBarBgClass}`}
       >
-        {/* Zone 1: Brand Identity (Admin Home) OR Back Action (Modal) */}
-        {embeddedAsAdminHome ? (
-          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-            <span
-              className="w-9 h-9 rounded-xl text-white text-xs font-display font-black flex items-center justify-center shrink-0 tabular-nums shadow-xs"
-              style={{ backgroundColor: '#dc2626' }}
-            >
-              112
-            </span>
-            <div className="hidden sm:flex flex-col min-w-0 leading-tight">
-              <span className="font-display text-[13.5px] font-bold tracking-tight truncate max-w-[170px]">
-                Nöbet Çizelgesi
-              </span>
-              <span className={`text-[11px] font-medium truncate max-w-[170px] ${chromeMutedTextClass}`}>
-                {activeUnit?.city || settings.weatherCity || 'Merkez'}
-              </span>
-            </div>
-          </div>
-        ) : (
+        {!embeddedAsAdminHome && !embeddedInViewport && (
           <button
             type="button"
             onClick={onClose}
-            className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap ${chromeSubtleBtnClass}`}
+            className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap ${chromeSubtleBtnClass}`}
+            aria-label="Takvime Dön"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
-            <span>Takvim</span>
+            <span className="hidden sm:inline">Takvim</span>
           </button>
         )}
 
-        {/* Zone 2: Tactile Month Switcher */}
-        <div className="flex items-center justify-center min-w-0 flex-1">
-          <div
-            className={`inline-flex items-center gap-0.5 border rounded-2xl p-0.5 max-w-full ${chromeSegmentedBgClass}`}
-          >
-            <button
-              type="button"
-              onClick={handlePrevMonth}
-              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
-                isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
-              }`}
-              aria-label="Önceki Ay"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="font-display text-xs sm:text-sm font-bold tracking-tight px-2 sm:px-3 whitespace-nowrap tabular-nums truncate">
-              {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
-            </span>
-            <button
-              type="button"
-              onClick={handleNextMonth}
-              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
-                isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
-              }`}
-              aria-label="Sonraki Ay"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Zone 3: Primary Export & M3 Overflow Tools Sheet Trigger */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div
+          className={`flex-1 min-w-0 flex items-center justify-between gap-1 border rounded-xl p-0.5 ${chromeSegmentedBgClass}`}
+        >
           <button
             type="button"
-            onClick={() => void handleOpenPngPreview()}
-            className={`min-w-[40px] min-h-[40px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${chromeSubtleBtnClass}`}
-            title="Resmi Çizelge Önizle ve İndir (PDF / PNG)"
-            aria-label="Resmi Çizelge Önizle ve İndir"
+            onClick={handlePrevMonth}
+            className={`w-10 h-9 rounded-lg flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
+              isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+            }`}
+            title={`Önceki Ay (${prevMonthLabel})`}
+            aria-label="Önceki Ay"
           >
-            <Download className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">PDF / İndir</span>
+            <ChevronLeft className="w-4 h-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => void handleExportTablePng('share')}
-            style={shareDone ? undefined : { backgroundColor: themePreset.accentHex }}
-            className={`hidden md:inline-flex min-h-[40px] px-3 rounded-xl text-xs font-semibold items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 text-white hover:opacity-90 ${
-              shareDone ? 'bg-emerald-600' : ''
-            }`}
-            title="Tabloyu Görsel Olarak Paylaş"
-            aria-label="Paylaş"
-          >
-            {shareDone ? (
-              <Check className="w-4 h-4 shrink-0" />
-            ) : (
-              <Share2 className="w-4 h-4 shrink-0" />
-            )}
-            <span>{shareDone ? 'Hazır' : 'Paylaş'}</span>
-          </button>
+          <span className="flex-1 text-center font-display text-sm font-bold tracking-tight px-2 whitespace-nowrap tabular-nums truncate select-none">
+            {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+          </span>
 
           <button
             type="button"
-            onClick={() => {
-              setShowCustomizePanel(false);
-              setShowToolsSheet(true);
-            }}
-            className={`relative min-w-[40px] min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 ${
-              showToolsSheet
-                ? 'bg-sky-600 border-sky-500 text-white'
-                : chromeSubtleBtnClass
+            onClick={handleNextMonth}
+            className={`w-10 h-9 rounded-lg flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
+              isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
             }`}
-            title="Tablo Araçları ve Diğer İşlemler"
-            aria-label="Tablo Araçları ve Diğer İşlemler"
+            title={`Sonraki Ay (${nextMonthLabel})`}
+            aria-label="Sonraki Ay"
           >
-            <MoreVertical className="w-4 h-4 shrink-0" />
-            <span className="hidden xl:inline">Araçlar</span>
-            {hasActiveSecondaryTool && !showToolsSheet && (
-              <span
-                className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
-                style={{ backgroundColor: themePreset.accentHex }}
-                aria-hidden="true"
-              />
-            )}
+            <ChevronRight className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      {/* COMPACT ERGONOMIC CONTEXT & QUICK-ACTION TOOLBAR (SINGLE CLEAN ROW) */}
+      {/* COMPACT ERGONOMIC CONTEXT & ACTION TOOLBAR (SINGLE CLEAN ROW) */}
       <div
-        className={`px-2.5 sm:px-4 py-1.5 border-b flex-shrink-0 ${chromeToolbarBgClass}`}
+        className={`px-2 sm:px-4 py-1.5 border-b flex-shrink-0 ${chromeToolbarBgClass}`}
       >
-        <div className="w-full flex items-center justify-between gap-2">
+        <div className="w-full flex items-center justify-between gap-1.5 sm:gap-2">
           {/* Left: Institution Switcher (Admin) OR Personnel Identity (User) */}
           {isAdminBureauMode ? (
-            <div className="flex items-center gap-2 min-w-0 flex-1 max-w-md">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 max-w-md">
               <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${chromeTonalBtnClass}`}
+                className={`hidden sm:flex w-9 h-9 rounded-xl items-center justify-center shrink-0 ${chromeTonalBtnClass}`}
                 aria-hidden="true"
               >
                 <Building2 className="w-4 h-4" style={{ color: themePreset.accentHex }} />
@@ -3211,7 +3506,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       if (target) onSelectUnit(target);
                     }
                   }}
-                  className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold outline-none cursor-pointer min-w-0 flex-1 truncate transition-colors ${chromeInputClass}`}
+                  className={`min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold outline-none cursor-pointer min-w-0 flex-1 truncate transition-colors ${chromeInputClass}`}
                 >
                   <option value="__LOCAL__">Kişisel / Yerel Çizelgem</option>
                   {allUnits.map((u) => {
@@ -3230,9 +3525,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               )}
             </div>
           ) : (
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <div
-                className={`min-w-0 flex-1 min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 overflow-hidden ${
+                className={`min-w-0 flex-1 min-h-[36px] sm:min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 overflow-hidden ${
                   isLight
                     ? 'bg-sky-50/90 border-sky-200 text-sky-950'
                     : 'bg-sky-950/50 border-sky-500/30 text-sky-100'
@@ -3246,15 +3541,15 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     : activeProfileDisplayName
                 }`}
               >
-                <UserCheck className="w-4 h-4 text-sky-500 shrink-0" />
+                <UserCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-500 shrink-0" />
                 <span className="truncate">{activeProfileDisplayName}</span>
                 {matchedActivePersonnel && (
-                  <span className={`font-medium shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-300/85'}`}>
+                  <span className={`hidden sm:inline font-medium shrink-0 ${isLight ? 'text-sky-700' : 'text-sky-300/85'}`}>
                     · {formatGroupTag(matchedActivePersonnel.groupName, matchedActivePersonnel.groupIdx)}
                   </span>
                 )}
                 {(activeUnit?.name || settings.activeUnitName) && (
-                  <span className={`hidden sm:inline font-medium truncate ${isLight ? 'text-sky-800/80' : 'text-sky-200/85'}`}>
+                  <span className={`hidden md:inline font-medium truncate ${isLight ? 'text-sky-800/80' : 'text-sky-200/85'}`}>
                     · {activeUnit?.name || settings.activeUnitName}
                   </span>
                 )}
@@ -3263,81 +3558,69 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleOpenTableEntryModal('user')}
-                className="min-h-[40px] px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap shadow-xs"
+                className="min-w-[36px] min-h-[36px] sm:min-h-[38px] px-2 sm:px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-1 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap shadow-xs"
+                title="Talep Gir"
+                aria-label="Talep Gir"
               >
                 <Plus className="w-4 h-4 shrink-0" />
-                <span className="hidden xs:inline sm:inline">Talep Gir</span>
+                <span className="hidden sm:inline">Talep Gir</span>
               </button>
             </div>
           )}
 
-          {/* Right: Compact Ergonomic Tool Controls (Mobile-Minimal / Desktop-Expanded) */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Fit vs Readable Scroll Toggle (Always 1 tap away) */}
+          {/* Right: Stepped Zoom + Multi-Select + Download + Share + Tools Overflow */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* Stepped Viewport-Centered Zoom Control (- | 1.0x..3.5x | +) */}
             <div
               className={`inline-flex items-center p-0.5 rounded-xl border shrink-0 ${chromeSegmentedBgClass}`}
             >
               <button
                 type="button"
-                onClick={() => {
-                  if (isOverviewFitted) {
-                    resetPinchMultiplier();
-                    setZoom('normal');
-                  } else {
-                    resetPinchMultiplier();
-                    setZoom('overview');
-                  }
-                }}
-                className={`min-h-[34px] px-2.5 rounded-[10px] text-[11px] font-semibold flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap ${
-                  isOverviewFitted
+                onClick={() => cycleZoom(-1)}
+                disabled={isOverviewFitted}
+                className={`w-7 sm:w-8 h-[30px] sm:h-[32px] rounded-[9px] disabled:opacity-30 flex items-center justify-center transition active:scale-95 cursor-pointer ${
+                  isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+                }`}
+                title="Kademeli Uzaklaştır"
+                aria-label="Uzaklaştır"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => applyProportionalZoom(isOverviewFitted ? 1.12 : 1)}
+                className={`min-h-[30px] sm:min-h-[32px] min-w-[40px] sm:min-w-[44px] px-1.5 rounded-[9px] text-[11px] font-bold font-mono tabular-nums flex items-center justify-center transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                  !isOverviewFitted
                     ? 'bg-emerald-600 text-white shadow-2xs'
                     : isLight
                     ? 'text-slate-700 hover:text-slate-950 hover:bg-white/80'
                     : 'text-slate-200 hover:text-white hover:bg-white/10'
                 }`}
-                title={isOverviewFitted ? 'Okunabilir Yakın Görünüme Geç' : 'Tablonun Tamamını Ekrana Sığdır'}
+                title={
+                  isOverviewFitted
+                    ? 'Kademeli Yakınlaştır (1.12x)'
+                    : '1.0x Görünümüne Sıfırla'
+                }
               >
-                {isOverviewFitted ? (
-                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span className="hidden sm:inline">
-                  {pinchMultiplier > 1.02
-                    ? `%${Math.round(pinchMultiplier * 100)}`
-                    : isOverviewFitted
-                    ? 'Sığdır'
-                    : 'Yakın'}
-                </span>
+                {formatZoomStepLabel(pinchMultiplier)}
               </button>
 
               <button
                 type="button"
-                onClick={() => cycleZoom(-1)}
-                disabled={isOverviewFitted}
-                className={`hidden md:flex w-8 h-[34px] rounded-[10px] disabled:opacity-35 items-center justify-center transition cursor-pointer ${
-                  isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
-                }`}
-                title="Uzaklaştır"
-                aria-label="Uzaklaştır"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
                 onClick={() => cycleZoom(1)}
-                disabled={zoom === 'large' && pinchMultiplier >= 2.55}
-                className={`hidden md:flex w-8 h-[34px] rounded-[10px] disabled:opacity-35 items-center justify-center transition cursor-pointer ${
+                disabled={pinchMultiplier >= MAX_ZOOM_MULT - 0.01}
+                className={`w-7 sm:w-8 h-[30px] sm:h-[32px] rounded-[9px] disabled:opacity-30 flex items-center justify-center transition active:scale-95 cursor-pointer ${
                   isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
                 }`}
-                title="Yakınlaştır"
+                title="Kademeli Yakınlaştır"
                 aria-label="Yakınlaştır"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            {/* Desktop-only Inline Secondary Controls (accessible via M3 Tools Sheet on mobile) */}
+            {/* Desktop-only Inline Secondary Controls (accessible via Tools Sheet on mobile) */}
             <button
               type="button"
               onClick={() => setRosterMode((m) => (m === 'personnel' ? 'groups' : 'personnel'))}
@@ -3370,7 +3653,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   setShowCustomizePanel(false);
                 }
               }}
-              className={`min-w-[40px] min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`w-9 h-9 sm:w-auto sm:min-h-[38px] sm:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
                 multiSelectMode || selectedCellsList.length > 1
                   ? 'bg-indigo-600 border-indigo-500 text-white shadow-xs'
                   : chromeSubtleBtnClass
@@ -3382,24 +3665,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               <span className="hidden md:inline">
                 {selectedCellsList.length > 0 ? `Seçili (${selectedCellsList.length})` : 'Toplu Seç'}
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowToolsSheet(false);
-                setShowCustomizePanel((prev) => !prev);
-              }}
-              className={`min-w-[40px] min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
-                showCustomizePanel
-                  ? 'bg-sky-600 border-sky-500 text-white shadow-xs'
-                  : chromeSubtleBtnClass
-              }`}
-              title="Tablo Görünümünü Özelleştir"
-              aria-label="Özelleştir"
-            >
-              <SlidersHorizontal className="w-4 h-4 shrink-0" />
-              <span className="hidden md:inline">Özelleştir</span>
             </button>
 
             {isAdminBureauMode && (
@@ -3448,6 +3713,53 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 )}
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => void handleOpenPngPreview()}
+              className={`w-9 h-9 sm:w-auto sm:min-h-[38px] sm:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${chromeSubtleBtnClass}`}
+              title="Resmi Çizelge Önizle ve İndir (PDF / PNG)"
+              aria-label="Resmi Çizelge Önizle ve İndir"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span className="hidden lg:inline">PDF / İndir</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportTablePng('share')}
+              style={shareDone ? undefined : { backgroundColor: themePreset.accentHex }}
+              className={`hidden md:inline-flex min-h-[38px] px-3 rounded-xl text-xs font-semibold items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 text-white hover:opacity-90 ${
+                shareDone ? 'bg-emerald-600' : ''
+              }`}
+              title="Tabloyu Görsel Olarak Paylaş"
+              aria-label="Paylaş"
+            >
+              {shareDone ? (
+                <Check className="w-4 h-4 shrink-0" />
+              ) : (
+                <Share2 className="w-4 h-4 shrink-0" />
+              )}
+              <span>{shareDone ? 'Hazır' : 'Paylaş'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowCustomizePanel(false);
+                setShowToolsSheet(true);
+              }}
+              className={`w-9 h-9 sm:w-auto sm:min-h-[38px] sm:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 ${
+                showToolsSheet
+                  ? 'bg-sky-600 border-sky-500 text-white'
+                  : chromeSubtleBtnClass
+              }`}
+              title="Tablo Araçları ve Diğer İşlemler"
+              aria-label="Tablo Araçları ve Diğer İşlemler"
+            >
+              <MoreVertical className="w-4 h-4 shrink-0" />
+              <span className="hidden xl:inline">Araçlar</span>
+            </button>
           </div>
         </div>
       </div>
@@ -3471,7 +3783,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               <div>
                 <h2 className="font-display text-sm font-bold tracking-tight">Tablo Araçları</h2>
                 <p className={`text-[11px] font-medium ${chromeMutedTextClass}`}>
-                  Görünüm ölçeği, düzenleme araçları ve dışa aktarım
+                  Düzenleme araçları, görünüm ve dışa aktarım
                 </p>
               </div>
               <button
@@ -3485,49 +3797,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             </div>
 
             <div className="p-4 space-y-4 overflow-y-auto">
-              {/* Section 1: Scale & Zoom Segmented Control */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className={`text-xs font-semibold ${chromeMutedTextClass}`}>
-                    Tablo Ölçeği ve Yakınlaştırma
-                  </span>
-                  {pinchMultiplier > 1.02 && (
-                    <span className="text-[11px] font-mono font-bold tabular-nums text-emerald-500">
-                      %{Math.round(pinchMultiplier * 100)}
-                    </span>
-                  )}
-                </div>
-                <div className={`grid grid-cols-4 gap-1 p-1 rounded-2xl border ${chromeSegmentedBgClass}`}>
-                  {(
-                    [
-                      { id: 'overview', label: 'Sığdır' },
-                      { id: 'compact', label: 'Kompakt' },
-                      { id: 'normal', label: 'Normal' },
-                      { id: 'large', label: 'Büyük' },
-                    ] as Array<{ id: ZoomLevel; label: string }>
-                  ).map((zOpt) => (
-                    <button
-                      key={zOpt.id}
-                      type="button"
-                      onClick={() => {
-                        resetPinchMultiplier();
-                        setZoom(zOpt.id);
-                      }}
-                      className={`min-h-[40px] px-2 rounded-xl text-xs font-semibold transition-all duration-150 cursor-pointer ${
-                        zoom === zOpt.id && pinchMultiplier <= 1.02
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : isLight
-                          ? 'text-slate-700 hover:bg-white/80'
-                          : 'text-slate-300 hover:bg-white/10'
-                      }`}
-                    >
-                      {zOpt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Section 2: Roster View Mode */}
+              {/* Section 1: Roster View Mode */}
               <div className="space-y-2">
                 <span className={`block text-xs font-semibold ${chromeMutedTextClass}`}>
                   Listeleme Modu
@@ -4052,17 +4322,35 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           ? 'border-slate-400'
           : 'border-slate-900';
 
+        const strongBorderBottom = isDarkSheet
+          ? 'border-b-slate-500'
+          : isModernSheet
+          ? 'border-b-slate-400'
+          : 'border-b-slate-900';
+
+        const strongBorderRight = isDarkSheet
+          ? 'border-r-slate-500'
+          : isModernSheet
+          ? 'border-r-slate-400'
+          : 'border-r-slate-900';
+
+        const strongBorderLeft = isDarkSheet
+          ? 'border-l-slate-500'
+          : isModernSheet
+          ? 'border-l-slate-400'
+          : 'border-l-slate-900';
+
         const headerBaseBg = isDarkSheet
           ? 'bg-[#11192d] text-slate-100'
           : isModernSheet
           ? 'bg-slate-50 text-slate-900'
-          : 'bg-slate-50/70 text-slate-900';
+          : 'bg-slate-50 text-slate-900';
 
         const todayHeaderBg = isDarkSheet
-          ? 'bg-sky-900/75 text-sky-100 border-t-2 border-t-sky-400'
+          ? 'bg-[#0c3554] text-sky-100 border-t-2 border-t-sky-400'
           : 'bg-sky-100 text-sky-950 border-t-2 border-t-sky-600';
 
-        const weekendHeaderBg = isDarkSheet ? 'bg-[#21182c]' : 'bg-rose-50/90';
+        const weekendHeaderBg = isDarkSheet ? 'bg-[#21182c]' : 'bg-rose-50';
 
         // Semantic Status Color Tokens (consistent light/dark design system)
         const semanticTokens = {
@@ -4095,34 +4383,77 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         const isPinchZoomed = Math.abs(pinchMultiplier - 1) > 0.01;
         const isTransformedSheet = Math.abs(effectiveScale - 1) > 0.001;
         const useStickyHeaders = zoom !== 'overview' && !isPinchZoomed;
+        const useTransformSticky = !useStickyHeaders;
+        const stickyCornerTransformStyle: React.CSSProperties | undefined = useTransformSticky
+          ? {
+              transform:
+                'translate3d(var(--roster-sticky-x, 0px), var(--roster-sticky-y, 0px), 0)',
+              willChange: 'transform',
+            }
+          : undefined;
+        const stickyTopTransformStyle: React.CSSProperties | undefined = useTransformSticky
+          ? {
+              transform: 'translate3d(0px, var(--roster-sticky-y, 0px), 0)',
+              willChange: 'transform',
+            }
+          : undefined;
+        const stickyLeftTransformStyle: React.CSSProperties | undefined = useTransformSticky
+          ? {
+              transform: 'translate3d(var(--roster-sticky-x, 0px), 0px, 0)',
+              willChange: 'transform',
+            }
+          : undefined;
         const effectiveEditNameW = 'w-[202px] sm:w-[234px]';
-        const stickyNameShadow = useStickyHeaders
-          ? isDarkSheet
-            ? 'shadow-[4px_0_10px_-2px_rgba(0,0,0,0.55)]'
-            : 'shadow-[4px_0_10px_-3px_rgba(15,23,42,0.16)]'
-          : '';
+        const stickyNameShadow =
+          useStickyHeaders || isPinchZoomed
+            ? isDarkSheet
+              ? 'shadow-[4px_0_10px_-2px_rgba(0,0,0,0.55)]'
+              : 'shadow-[4px_0_10px_-3px_rgba(15,23,42,0.18)]'
+            : '';
 
         return (
           <div
             ref={tableViewportRef}
             style={{ backgroundColor: outerViewportBgColor }}
-            className={`flex-1 min-h-0 overflow-auto overscroll-x-contain ${
-              zoom === 'overview'
-                ? pinchMultiplier <= 1.01
-                  ? embeddedAsAdminHome
-                    ? 'p-1.5 sm:p-2.5 flex items-start justify-center'
-                    : 'p-1.5 sm:p-2 flex items-center justify-center'
-                  : 'p-1.5 block'
-                : 'p-1.5 sm:p-2.5'
-            } ${
+            className={`relative flex-1 min-h-0 overflow-auto overscroll-x-contain flex p-1.5 sm:p-2.5 ${
               isDragSelecting ? 'touch-none' : 'touch-pan-x touch-pan-y'
             }`}
           >
+            {monthSwipeOffset >= 14 && (
+              <div
+                className={`pointer-events-none fixed left-3 top-1/2 -translate-y-1/2 z-30 px-3 py-2 rounded-2xl border shadow-lg text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
+                  monthSwipeOffset >= 18
+                    ? 'bg-sky-600 border-sky-400 text-white'
+                    : isLight
+                    ? 'bg-white/95 border-slate-300 text-slate-800'
+                    : 'bg-slate-900/95 border-slate-700 text-slate-100'
+                }`}
+              >
+                <ChevronLeft className="w-4 h-4 shrink-0" />
+                <span>{prevMonthLabel}</span>
+              </div>
+            )}
+            {monthSwipeOffset <= -14 && (
+              <div
+                className={`pointer-events-none fixed right-3 top-1/2 -translate-y-1/2 z-30 px-3 py-2 rounded-2xl border shadow-lg text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
+                  monthSwipeOffset <= -18
+                    ? 'bg-sky-600 border-sky-400 text-white'
+                    : isLight
+                    ? 'bg-white/95 border-slate-300 text-slate-800'
+                    : 'bg-slate-900/95 border-slate-700 text-slate-100'
+                }`}
+              >
+                <span>{nextMonthLabel}</span>
+                <ChevronRight className="w-4 h-4 shrink-0" />
+              </div>
+            )}
+
             <div
-              style={
-                zoom === 'overview' && overviewMetrics.sheetWidthPx && sheetNaturalBox.height > 0
+              ref={sheetWrapperRef}
+              style={{
+                ...(zoom === 'overview' && overviewMetrics.sheetWidthPx && sheetNaturalBox.height > 0
                   ? {
-                      width: `${Math.floor(overviewMetrics.sheetWidthPx * effectiveScale)}px`,
+                      width: `${Math.ceil(overviewMetrics.sheetWidthPx * effectiveScale)}px`,
                       height: `${Math.ceil(sheetNaturalBox.height * effectiveScale)}px`,
                     }
                   : zoom !== 'overview' &&
@@ -4133,12 +4464,20 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       width: `${Math.ceil(sheetNaturalBox.width * effectiveScale)}px`,
                       height: `${Math.ceil(sheetNaturalBox.height * effectiveScale)}px`,
                     }
-                  : undefined
-              }
+                  : {}),
+                ...(monthSwipeOffset !== 0
+                  ? {
+                      transform: `translate3d(${monthSwipeOffset}px, 0, 0)`,
+                      transition: 'none',
+                    }
+                  : {
+                      transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    }),
+              }}
               className={
                 zoom === 'overview' || isTransformedSheet
-                  ? 'relative shrink-0 overflow-hidden rounded-xl'
-                  : 'block w-full min-w-full'
+                  ? 'relative shrink-0 m-auto'
+                  : 'relative block w-full min-w-full my-auto'
               }
             >
               <div
@@ -4163,7 +4502,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       }
                     : undefined
                 }
-                className={`${
+                className={`relative ${
                   zoom === 'overview' ? 'block' : 'block w-full min-w-max'
                 } rounded-xl border p-2 sm:p-2.5 ${sheetCardClass}`}
               >
@@ -4193,12 +4532,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   </span>
                 </div>
 
-                {/* MATRIX TABLE (Full-width table-fixed: clean sticky name boundary + equal day columns) */}
+                {/* MATRIX TABLE (Full-width table-fixed: GPU-pinned left names & headers while zoomed) */}
                 <table
+                  ref={rosterTableRef}
                   style={
                     zoom !== 'overview' ? { minWidth: `${minTableWidthPx}px` } : undefined
                   }
-                  className={`w-full border-collapse table-fixed ${
+                  className={`w-full border-separate border-spacing-0 table-fixed ${
                     isDarkSheet ? 'bg-[#0b1222] text-slate-100' : 'bg-white text-slate-900'
                   }`}
                 >
@@ -4223,9 +4563,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       {showGroupColumn && (
                         <th
                           rowSpan={2}
+                          style={stickyCornerTransformStyle}
                           className={`${
-                            useStickyHeaders ? 'sticky top-0 left-0 z-30' : ''
-                          } border ${cellBorderColor} ${headerBaseBg} text-center font-bold align-middle p-0 overflow-hidden ${sizeConfig.grupW}`}
+                            useStickyHeaders ? 'sticky top-0 left-0 z-30' : 'relative z-40'
+                          } border-t border-l border-r border-b-[2px] ${cellBorderColor} ${strongBorderBottom} ${headerBaseBg} text-center font-bold align-middle p-0 overflow-hidden ${sizeConfig.grupW}`}
                         >
                           <div className="w-full h-full flex items-center justify-center overflow-hidden">
                             <span
@@ -4242,9 +4583,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       )}
                       <th
                         rowSpan={2}
+                        style={stickyCornerTransformStyle}
                         className={`${
-                          useStickyHeaders ? `sticky top-0 ${sizeConfig.siraLeft} z-30` : ''
-                        } border ${cellBorderColor} ${headerBaseBg} text-center font-bold leading-tight align-middle px-0.5 overflow-hidden ${sizeConfig.siraW} ${sizeConfig.dayNumText}`}
+                          useStickyHeaders ? `sticky top-0 ${sizeConfig.siraLeft} z-30` : 'relative z-40'
+                        } border-t ${!showGroupColumn ? 'border-l ' : ''}border-r border-b-[2px] ${cellBorderColor} ${strongBorderBottom} ${headerBaseBg} text-center font-bold leading-tight align-middle px-0.5 overflow-hidden ${sizeConfig.siraW} ${sizeConfig.dayNumText}`}
                       >
                         <div className="flex flex-col items-center justify-center leading-tight">
                           <span>{zoom === 'overview' ? '#' : 'NO'}</span>
@@ -4252,9 +4594,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       </th>
                       <th
                         rowSpan={2}
+                        style={stickyCornerTransformStyle}
                         className={`${
-                          useStickyHeaders ? `sticky top-0 ${sizeConfig.nameLeft} z-30` : ''
-                        } border ${cellBorderColor} border-r-[2px] ${strongBorderColor} ${stickyNameShadow} ${headerBaseBg} text-left font-bold leading-tight align-middle px-2 overflow-hidden ${
+                          useStickyHeaders ? `sticky top-0 ${sizeConfig.nameLeft} z-30` : 'relative z-40'
+                        } border-t border-r-[2px] border-b-[2px] ${cellBorderColor} ${strongBorderRight} ${strongBorderBottom} ${stickyNameShadow} ${headerBaseBg} text-left font-bold leading-tight align-middle px-2 overflow-hidden ${
                           isTableEditMode ? effectiveEditNameW : sizeConfig.nameW
                         } ${sizeConfig.dayNumText}`}
                       >
@@ -4270,6 +4613,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                         return (
                           <th
                             key={`num-${d.isoDate}`}
+                            style={stickyTopTransformStyle}
                             onClick={() => {
                               if (multiSelectMode || selectedCellsList.length > 0) {
                                 handleSelectEntireDayColumn(dIdx);
@@ -4283,16 +4627,16 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 : undefined
                             }
                             className={`${
-                              useStickyHeaders ? 'sticky top-0 z-20' : ''
-                            } border ${cellBorderColor} text-center font-bold tabular-nums p-0 overflow-hidden ${sizeConfig.numRowH} ${sizeConfig.dayNumText} ${
+                              useStickyHeaders ? 'sticky top-0 z-20' : 'relative z-30'
+                            } border-t border-r border-b ${cellBorderColor} text-center font-bold tabular-nums p-0 overflow-hidden ${sizeConfig.numRowH} ${sizeConfig.dayNumText} ${
                               multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/20' : ''
                             } ${
                               tablePrefs.highlightToday && d.isToday
                                 ? todayHeaderBg
                                 : holidayName
                                 ? isDarkSheet
-                                  ? 'bg-rose-950/75 text-rose-200'
-                                  : 'bg-rose-100/95 text-rose-900'
+                                  ? 'bg-[#421322] text-rose-200'
+                                  : 'bg-rose-100 text-rose-900'
                                 : tablePrefs.highlightWeekends && d.isWeekend
                                 ? weekendHeaderBg
                                 : headerBaseBg
@@ -4305,9 +4649,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       {tablePrefs.showTotalsColumn && (
                         <th
                           rowSpan={2}
+                          style={stickyTopTransformStyle}
                           className={`${
-                            useStickyHeaders ? 'sticky top-0 z-20' : ''
-                          } border ${cellBorderColor} border-l-[2px] ${strongBorderColor} ${headerBaseBg} text-center font-bold leading-tight align-middle px-0.5 overflow-hidden ${sizeConfig.dayNumText}`}
+                            useStickyHeaders ? 'sticky top-0 z-20' : 'relative z-30'
+                          } border-t border-r border-l-[2px] border-b-[2px] ${cellBorderColor} ${strongBorderLeft} ${strongBorderBottom} ${headerBaseBg} text-center font-bold leading-tight align-middle px-0.5 overflow-hidden ${sizeConfig.dayNumText}`}
                         >
                           <div className="flex flex-col items-center justify-center leading-tight">
                             <span>TOP</span>
@@ -4324,24 +4669,25 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                         return (
                           <th
                             key={`wd-${d.isoDate}`}
+                            style={stickyTopTransformStyle}
                             onClick={() => {
                               if (multiSelectMode || selectedCellsList.length > 0) {
                                 handleSelectEntireDayColumn(dIdx);
                               }
                             }}
                             className={`${
-                              useStickyHeaders ? `sticky ${sizeConfig.wdTop} z-20` : ''
-                            } border ${cellBorderColor} border-b-[2px] ${strongBorderColor} align-middle p-0 overflow-hidden ${sizeConfig.headerH} ${
+                              useStickyHeaders ? `sticky ${sizeConfig.wdTop} z-20` : 'relative z-30'
+                            } border-r border-b-[2px] ${cellBorderColor} ${strongBorderBottom} align-middle p-0 overflow-hidden ${sizeConfig.headerH} ${
                               multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/20' : ''
                             } ${
                               tablePrefs.highlightToday && d.isToday
                                 ? isDarkSheet
-                                  ? 'bg-sky-900/75'
+                                  ? 'bg-[#0c3554]'
                                   : 'bg-sky-100'
                                 : holidayName
                                 ? isDarkSheet
-                                  ? 'bg-rose-950/55'
-                                  : 'bg-rose-100/80'
+                                  ? 'bg-[#38101d]'
+                                  : 'bg-rose-100'
                                 : tablePrefs.highlightWeekends && d.isWeekend
                                 ? weekendHeaderBg
                                 : headerBaseBg
@@ -4414,7 +4760,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                         ? 'bg-[#0b1222]'
                         : 'bg-white';
 
-                      // Distinct subtle tonal surface on pinned name column for strong visual separation from day grid
+                      // Opaque tonal surface on pinned name column so scrolling day cells never bleed through
                       const pinnedNameBg = row.isCurrentUser
                         ? isDarkSheet
                           ? 'bg-[#2d2411]'
@@ -4422,22 +4768,22 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                         : isAltGroup
                         ? isDarkSheet
                           ? 'bg-[#152036]'
-                          : 'bg-slate-100/90'
+                          : 'bg-slate-100'
                         : isDarkSheet
                         ? 'bg-[#0f172a]'
-                        : 'bg-slate-50/75';
+                        : 'bg-slate-50';
 
                       const groupColSurfaceBg =
                         row.groupIdx === myGroupIdx
                           ? isDarkSheet
-                            ? 'bg-sky-950/95 text-sky-200'
+                            ? 'bg-[#0b2740] text-sky-200'
                             : 'bg-sky-50 text-sky-900'
                           : row.groupIdx % 2 === 1
                           ? isDarkSheet
-                            ? 'bg-slate-800/95 text-slate-200'
+                            ? 'bg-[#1e293b] text-slate-200'
                             : 'bg-slate-100 text-slate-800'
                           : isDarkSheet
-                          ? 'bg-slate-900 text-slate-200'
+                          ? 'bg-[#0f172a] text-slate-200'
                           : 'bg-slate-50 text-slate-900';
 
                       const nameColorClass =
@@ -4460,14 +4806,15 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                           key={row.rowKey}
                           className={`${sizeConfig.rowH} ${rowSurfaceBg} transition-colors duration-100`}
                         >
-                          {/* Single Merged Vertical GRUP Column per Group */}
+                          {/* Single Merged Vertical GRUP Column per Group (Pinned while zoomed) */}
                           {showGroupColumn && row.isFirstInGroup && (
                             <td
                               rowSpan={row.groupRowSpan}
                               title={row.groupTag}
+                              style={stickyLeftTransformStyle}
                               className={`${
-                                useStickyHeaders ? 'sticky left-0 z-10' : ''
-                              } border-x ${cellBorderColor} ${groupDividerBottomClass} text-center align-middle p-0 overflow-hidden ${sizeConfig.grupW} ${groupColSurfaceBg}`}
+                                useStickyHeaders ? 'sticky left-0 z-10' : 'relative z-20'
+                              } border-l border-r ${cellBorderColor} ${groupDividerBottomClass} text-center align-middle p-0 overflow-hidden ${sizeConfig.grupW} ${groupColSurfaceBg}`}
                             >
                               <div className="w-full h-full flex items-center justify-center overflow-hidden px-0.5">
                                 {row.groupRowSpan >= 2 ? (
@@ -4491,8 +4838,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                             </td>
                           )}
 
-                          {/* Sticky SIRA NO */}
+                          {/* Pinned SIRA NO */}
                           <td
+                            style={stickyLeftTransformStyle}
                             onClick={() => {
                               if (multiSelectMode || selectedCellsList.length > 0) {
                                 handleSelectEntireRow(row);
@@ -4504,24 +4852,25 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 : undefined
                             }
                             className={`${
-                              useStickyHeaders ? `sticky ${sizeConfig.siraLeft} z-10` : ''
-                            } border-x ${cellBorderColor} ${groupBorderClass} text-center font-semibold tabular-nums px-0.5 overflow-hidden ${sizeConfig.siraW} ${sizeConfig.nameText} ${pinnedNameBg} ${
+                              useStickyHeaders ? `sticky ${sizeConfig.siraLeft} z-10` : 'relative z-20'
+                            } ${!showGroupColumn ? 'border-l ' : ''}border-r ${cellBorderColor} ${groupBorderClass} text-center font-semibold tabular-nums px-0.5 overflow-hidden ${sizeConfig.siraW} ${sizeConfig.nameText} ${pinnedNameBg} ${
                               isDarkSheet ? 'text-slate-400' : 'text-slate-500'
                             } ${multiSelectMode ? 'cursor-pointer hover:bg-indigo-500/20' : ''}`}
                           >
                             {row.siraNo}
                           </td>
 
-                          {/* Sticky PERSONEL ADI SOYADI (Distinct visual boundary from day columns) */}
+                          {/* Pinned PERSONEL ADI SOYADI (Stays visible while zoomed & scrolling days) */}
                           <td
+                            style={stickyLeftTransformStyle}
                             onClick={() => {
                               if (!isTableEditMode && (multiSelectMode || selectedCellsList.length > 0)) {
                                 handleSelectEntireRow(row);
                               }
                             }}
                             className={`${
-                              useStickyHeaders ? `sticky ${sizeConfig.nameLeft} z-10` : ''
-                            } border-r-[2px] ${strongBorderColor} ${stickyNameShadow} border-l ${cellBorderColor} ${groupBorderClass} text-left px-1.5 sm:px-2 overflow-hidden ${
+                              useStickyHeaders ? `sticky ${sizeConfig.nameLeft} z-10` : 'relative z-20'
+                            } border-r-[2px] ${strongBorderRight} ${stickyNameShadow} ${groupBorderClass} text-left px-1.5 sm:px-2 overflow-hidden ${
                               isTableEditMode
                                 ? effectiveEditNameW
                                 : `${sizeConfig.nameW} truncate`
@@ -4729,7 +5078,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 onClick={(e) => handleCellClick(e, row, rIdx, dIdx, day.isoDate)}
                                 onContextMenu={(e) => e.preventDefault()}
                                 style={customBgHex ? { backgroundColor: customBgHex } : undefined}
-                                className={`relative border-x ${cellBorderColor} ${groupBorderClass} text-center align-middle p-0 cursor-pointer transition-colors duration-100 overflow-hidden ${
+                                className={`relative border-r ${cellBorderColor} ${groupBorderClass} text-center align-middle p-0 cursor-pointer transition-colors duration-100 overflow-hidden ${
                                   customBgHex ? '' : bgClass
                                 } ${
                                   isMultiSelected
@@ -5213,7 +5562,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       {embeddedAsAdminHome && isAdminBureauMode && (
         <section
           aria-label="Yönetici Canlı Durum ve Alt Gezinme Paneli"
-          className={`border-t flex flex-col flex-shrink-0 ${chromeToolbarBgClass}`}
+          className={`border-t flex flex-col flex-shrink-0 safe-pb ${chromeToolbarBgClass}`}
         >
           {/* Collapsible Live Status Card Area (Auto-yields space while inspecting/editing cells) */}
           {!selectedDetail &&
@@ -5254,34 +5603,34 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     dutyQueryDate={resolvedDutyDate}
                     dutyQueryTime={resolvedDutyTime}
                     onOpenShiftRefSettings={
-                      onOpenBureauModal ? () => onOpenBureauModal('shift_ref') : undefined
+                      onOpenBureauModal ? () => onOpenBureauModal('reference') : undefined
                     }
                   />
                 )}
               </div>
             )}
 
-          {/* Balanced Android-Native Material Design 3 Bottom Navigation Bar */}
+          {/* Clean 2-Action Admin Bottom Bar (Zero duplicate navigation) */}
           <nav
             aria-label="Yönetici Hızlı Gezinme"
             className={`border-t px-2 sm:px-4 py-1.5 ${chromeBarBgClass}`}
           >
-            <div className="w-full max-w-5xl mx-auto grid grid-cols-4 gap-1">
-              {/* Nav 1: Yönetici Paneli */}
+            <div className="w-full max-w-md mx-auto grid grid-cols-2 gap-2">
+              {/* Nav 1: Yönetim Merkezi */}
               {onOpenBureauModal && (
                 <button
                   type="button"
-                  onClick={() => onOpenBureauModal('units')}
+                  onClick={() => onOpenBureauModal('overview')}
                   className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
-                  title="Kurum Yönetimi, Vardiya Ayarları ve İzin Talepleri"
+                  title="Yönetim Merkezi: Personel, Vardiya Sistemi, Nöbet İşlemleri ve Ayarlar"
                 >
                   <span
                     className={`relative h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
                       effectivePendingBadgeCount > 0
-                        ? 'bg-amber-500 text-slate-950'
+                        ? 'bg-orange-500 text-white shadow-[0_0_14px_-3px_rgba(249,115,22,0.75)]'
                         : isLight
-                        ? 'bg-rose-100/90 group-hover:bg-rose-200/80 text-rose-700'
-                        : 'bg-rose-500/20 group-hover:bg-rose-500/30 text-rose-300'
+                        ? 'bg-orange-100/90 group-hover:bg-orange-200/80 text-orange-700'
+                        : 'bg-orange-500/20 group-hover:bg-orange-500/30 text-orange-300'
                     }`}
                   >
                     <ShieldCheck className="w-[18px] h-[18px]" />
@@ -5292,41 +5641,22 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     )}
                   </span>
                   <span className="text-[11px] font-semibold tracking-tight leading-none truncate max-w-full">
-                    Yönetici
+                    Yönetim
                   </span>
                 </button>
               )}
 
-              {/* Nav 2: Personel Listesi */}
-              {onOpenBureauModal && (
+              {/* Nav 2: Duyuru ve Notlar */}
+              {(onOpenBureauModal || onOpenAnnouncementModal) && (
                 <button
                   type="button"
-                  onClick={() => onOpenBureauModal('personnel')}
+                  onClick={() =>
+                    onOpenBureauModal
+                      ? onOpenBureauModal('announcements')
+                      : onOpenAnnouncementModal?.()
+                  }
                   className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
-                  title="Personel Listesi ve Gruplar"
-                >
-                  <span
-                    className={`h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
-                      isLight
-                        ? 'text-slate-700 group-hover:bg-slate-200/75'
-                        : 'text-slate-300 group-hover:bg-white/10'
-                    }`}
-                  >
-                    <Users className="w-[18px] h-[18px]" />
-                  </span>
-                  <span className={`text-[11px] font-semibold tracking-tight leading-none truncate max-w-full ${chromeMutedTextClass} group-hover:text-current`}>
-                    Personel
-                  </span>
-                </button>
-              )}
-
-              {/* Nav 3: Duyurular */}
-              {onOpenAnnouncementModal && (
-                <button
-                  type="button"
-                  onClick={onOpenAnnouncementModal}
-                  className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
-                  title="Yeni Kurum Duyurusu Ekle ve Duyuruları Yönet"
+                  title="Duyuru ve Acil Notları Yönet"
                 >
                   <span
                     className={`relative h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
@@ -5340,37 +5670,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     }`}
                   >
                     <Megaphone className="w-[18px] h-[18px]" />
-                    {activeAnnouncementsCount > 0 && (
-                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
-                        {activeAnnouncementsCount}
-                      </span>
-                    )}
                   </span>
                   <span className={`text-[11px] font-semibold tracking-tight leading-none truncate max-w-full ${chromeMutedTextClass} group-hover:text-current`}>
                     Duyurular
-                  </span>
-                </button>
-              )}
-
-              {/* Nav 4: Ayarlar */}
-              {onOpenSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
-                  title="Tema, Uygulama ve Hesap Ayarları"
-                >
-                  <span
-                    className={`h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
-                      isLight
-                        ? 'text-slate-700 group-hover:bg-slate-200/75'
-                        : 'text-slate-300 group-hover:bg-white/10'
-                    }`}
-                  >
-                    <Settings className="w-[18px] h-[18px]" />
-                  </span>
-                  <span className={`text-[11px] font-semibold tracking-tight leading-none truncate max-w-full ${chromeMutedTextClass} group-hover:text-current`}>
-                    Ayarlar
                   </span>
                 </button>
               )}
@@ -6474,18 +6776,20 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowOfficialMetaEditor((v) => !v)}
-                  className={`h-8 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
-                    showOfficialMetaEditor
-                      ? 'bg-indigo-600 border-indigo-500 text-white'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <Pencil className="w-3.5 h-3.5 shrink-0" />
-                  <span>Alt Yazılar & İmza</span>
-                </button>
+                {isAdminBureauMode && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOfficialMetaEditor((v) => !v)}
+                    className={`h-8 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
+                      showOfficialMetaEditor
+                        ? 'bg-indigo-600 border-indigo-500 text-white'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span>Alt Yazılar & İmza</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPreviewPng(null)}
@@ -6497,7 +6801,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               </div>
             </div>
 
-            {showOfficialMetaEditor && (() => {
+            {isAdminBureauMode && showOfficialMetaEditor && (() => {
               const currentShiftHoursNote = settings.is24HourSystem
                 ? `24 Saat (${settings.shift24Start})`
                 : settings.groupCycleMode === 'SECURITY_NWH'

@@ -42,17 +42,21 @@ import {
 } from './shiftEngine';
 import { HomeTab } from './components/HomeTab';
 import { CalendarTab } from './components/CalendarTab';
-import { SettingsTab } from './components/SettingsTab';
+import { SettingsTab, SettingsSubPage } from './components/SettingsTab';
 import { QuickNoteModal } from './components/QuickNoteModal';
 import { DeveloperInfoModal } from './components/DeveloperInfoModal';
 import { BuiltInTestModal } from './components/BuiltInTestModal';
 import { ProfileManagerModal } from './components/ProfileManagerModal';
 import { ShiftRosterTableModal } from './components/ShiftRosterTableModal';
-import { BureauAdminModal } from './components/BureauAdminModal';
+import { AdminSection, BureauAdminModal } from './components/BureauAdminModal';
 import { DocumentViewerModal, PreviewDocumentItem } from './components/DocumentViewerModal';
 import { FirstLaunchAuthScreen } from './components/FirstLaunchAuthScreen';
 import { ToastNotification, ToastMessage } from './components/ToastNotification';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { getThemePreset, resolveEffectiveThemeId } from './themes';
+import { saveOrShareFile } from './services/files/fileService';
+import { syncSystemChrome } from './services/platform/platformService';
+import { useAndroidBackButton } from './hooks/useAppLifecycle';
 import {
   addUnitAnnouncementToCloud,
   applyUnitDocToLocalState,
@@ -163,10 +167,11 @@ export const App: React.FC = () => {
   const [showDevModal, setShowDevModal] = useState<boolean>(false);
   const [showTestModal, setShowTestModal] = useState<boolean>(false);
   const [showRosterTable, setShowRosterTable] = useState<boolean>(false);
+  const [hasMountedRoster, setHasMountedRoster] = useState<boolean>(false);
+  const [skipSlideTransition, setSkipSlideTransition] = useState<boolean>(false);
   const [showBureauModal, setShowBureauModal] = useState<boolean>(false);
-  const [bureauInitialSection, setBureauInitialSection] = useState<
-    'units' | 'identity' | 'shift_ref' | 'personnel' | 'announcements' | 'records' | 'admins'
-  >('units');
+  const [bureauInitialSection, setBureauInitialSection] = useState<AdminSection>('overview');
+  const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsSubPage>('main');
   const [showAnnouncementModal, setShowAnnouncementModal] = useState<boolean>(false);
   const [previewDocument, setPreviewDocument] = useState<PreviewDocumentItem | null>(null);
   const [selectedCalendarDateForNote, setSelectedCalendarDateForNote] = useState<string | null>(null);
@@ -1729,13 +1734,97 @@ export const App: React.FC = () => {
     }
     root.style.setProperty('--bg-primary', themePreset.bgPrimary);
     root.style.setProperty('--text-primary', themePreset.textPrimary);
+    void syncSystemChrome({
+      isLight: themePreset.isLight,
+      themeColorHex: themePreset.bgPrimary,
+    });
   }, [themePreset]);
+
+  // Android hardware back button support (Capacitor App plugin) — closes active overlays step-by-step
+  useAndroidBackButton(
+    useCallback(() => {
+      if (previewDocument) {
+        setPreviewDocument(null);
+        return true;
+      }
+      if (selectedCalendarDateForNote) {
+        setSelectedCalendarDateForNote(null);
+        return true;
+      }
+      if (showAnnouncementModal) {
+        setShowAnnouncementModal(false);
+        return true;
+      }
+      if (showSettingsModal) {
+        setShowSettingsModal(false);
+        return true;
+      }
+      if (showBureauModal) {
+        setShowBureauModal(false);
+        return true;
+      }
+      if (showProfileModal) {
+        setShowProfileModal(false);
+        return true;
+      }
+      if (showDevModal) {
+        setShowDevModal(false);
+        return true;
+      }
+      if (showTestModal) {
+        setShowTestModal(false);
+        return true;
+      }
+      if (showRosterTable) {
+        setShowRosterTable(false);
+        return true;
+      }
+      if (!isAdminBureauMode && activeTab === 'calendar') {
+        setActiveTab('home');
+        return true;
+      }
+      return false;
+    }, [
+      previewDocument,
+      selectedCalendarDateForNote,
+      showAnnouncementModal,
+      showSettingsModal,
+      showBureauModal,
+      showProfileModal,
+      showDevModal,
+      showTestModal,
+      showRosterTable,
+      isAdminBureauMode,
+      activeTab,
+    ])
+  );
 
   useEffect(() => {
     if (isAdminBureauMode && activeTab !== 'home') {
       setActiveTab('home');
     }
   }, [isAdminBureauMode, activeTab]);
+
+  useEffect(() => {
+    if (showRosterTable && !hasMountedRoster) {
+      setHasMountedRoster(true);
+    }
+  }, [showRosterTable, hasMountedRoster]);
+
+  const switchPersonnelTab = (targetTab: 'home' | 'calendar') => {
+    if (showRosterTable) {
+      setSkipSlideTransition(true);
+      setShowRosterTable(false);
+      setActiveTab(targetTab);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          setSkipSlideTransition(false);
+        });
+      });
+    } else {
+      setActiveTab(targetTab);
+    }
+  };
 
   const finishHorizontalSwipe = () => {
     const state = swipeStartRef.current;
@@ -1860,15 +1949,30 @@ export const App: React.FC = () => {
     setShowAnnouncementModal(false);
   }, [dismissedAnnouncementIds, unifiedAnnouncements, persistDismissedAnnouncementIds]);
 
-  const handleDownloadAnnouncementAttachment = useCallback((ann: UnitAnnouncementDoc) => {
-    if (!ann.attachmentDataUrl) return;
-    const link = document.createElement('a');
-    link.href = ann.attachmentDataUrl;
-    link.download = ann.attachmentName || 'resmi_yazi.pdf';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  }, []);
+  const handleDownloadAnnouncementAttachment = useCallback(
+    async (ann: UnitAnnouncementDoc) => {
+      if (!ann.attachmentDataUrl) return;
+      const res = await saveOrShareFile({
+        fileName: ann.attachmentName || 'resmi_yazi.pdf',
+        mimeType: ann.attachmentType || 'application/pdf',
+        dataUrl: ann.attachmentDataUrl,
+        mode: 'download',
+        title: ann.title || 'Resmi Duyuru Eki',
+        text: ann.attachmentName || 'Resmi Belge',
+        dialogTitle: 'Duyuru Ekini Kaydet / Aç',
+        preferFileOpener: true,
+      });
+
+      if (!res.ok) {
+        triggerShiftToast(
+          'Dosya İndirilemedi',
+          res.error || 'Duyuru eki cihazınıza kaydedilemedi. Lütfen önizleme üzerinden Paylaş seçeneğini deneyin.',
+          'custom'
+        );
+      }
+    },
+    [triggerShiftToast]
+  );
 
   // Admin Quick Announcement Publisher State
   const [adminAnnTitle, setAdminAnnTitle] = useState<string>('');
@@ -1985,8 +2089,11 @@ export const App: React.FC = () => {
         backgroundColor: themePreset.bgPrimary,
         color: themePreset.textPrimary,
       }}
-      className="relative w-full h-dvh max-h-screen transition-colors duration-200 overflow-hidden flex flex-col justify-between"
+      className="relative w-full h-dvh max-h-screen safe-pt transition-colors duration-200 overflow-hidden flex flex-col justify-between"
     >
+      {/* Offline Connection Indicator (Web/PWA & Mobile) */}
+      <OfflineIndicator />
+
       {/* Toast Notification */}
       <ToastNotification
         toast={activeToast}
@@ -2013,7 +2120,7 @@ export const App: React.FC = () => {
       ) : (
         <>
           {/* FLOATING NOTIFICATION BUTTON STAYING DIRECTLY ON TOP OF THE THEME */}
-          {!isAdminBureauMode && hasUnreadAnnouncement && (
+          {!isAdminBureauMode && !showRosterTable && hasUnreadAnnouncement && (
             <div className="fixed top-3 right-3 z-40 pointer-events-none">
               <div className="pointer-events-auto flex items-center gap-1">
                 <button
@@ -2077,18 +2184,63 @@ export const App: React.FC = () => {
                 pendingLeaveRequestsCount={pendingLeaveRequestsCount}
                 activeAnnouncementsCount={unifiedAnnouncements.length}
                 onSelectUnit={(unit) => handleSelectActiveUnit(unit, unit?.refGroupIdx)}
-                onOpenBureauModal={(section = 'units') => {
+                onOpenBureauModal={(section = 'overview') => {
                   setBureauInitialSection(section);
                   setShowBureauModal(true);
                 }}
                 onOpenAnnouncementModal={handleOpenAnnouncementModal}
-                onOpenSettings={() => setShowSettingsModal(true)}
+                onOpenSettings={() => {
+                  setSettingsInitialPage('main');
+                  setShowSettingsModal(true);
+                }}
                 onClose={() => {}}
               />
             </main>
           ) : (
-          <main
-            className="flex-1 max-w-md mx-auto w-full pb-1 overflow-hidden relative z-10 flex flex-col justify-center touch-pan-y select-none"
+            <>
+              {hasMountedRoster && (
+                <main
+                  className={
+                    showRosterTable
+                      ? 'flex-1 w-full min-h-0 overflow-hidden relative z-10 flex flex-col'
+                      : 'hidden'
+                  }
+                >
+                  <ShiftRosterTableModal
+                    key={`personnel_${activeUnit?.id || settings.activeUnitId || 'local'}`}
+                    settings={effectiveSettings}
+                    refHistory={refHistory}
+                    notes={combinedNotes}
+                    localNotes={notes}
+                    activeUnitCloudNotes={activeUnitCloudNotes}
+                    activeUnitLeaveRequests={activeUnitLeaveRequests}
+                    onSaveLocalNotes={(newLocalNotes) => handleSaveNotes(newLocalNotes, refHistory)}
+                    onUpdateSettings={handleUpdateSettings}
+                    onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
+                    activeProfileName={activeProfile?.name}
+                    calendarYear={calendarYear}
+                    calendarMonth={calendarMonth}
+                    onMonthChange={(y, m) => {
+                      setCalendarYear(y);
+                      setCalendarMonth(m);
+                    }}
+                    onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
+                    allUnits={allUnits}
+                    activeUnit={activeUnit}
+                    isAdminBureauMode={false}
+                    embeddedInViewport={true}
+                    isVisible={showRosterTable}
+                    onClose={() => setShowRosterTable(false)}
+                  />
+                </main>
+              )}
+
+              <main
+                className={
+                  showRosterTable
+                    ? 'hidden'
+                    : 'flex-1 max-w-md mx-auto w-full pb-1 overflow-hidden relative z-10 flex flex-col justify-center touch-pan-y select-none'
+                }
             onTouchStart={(e) => {
               if (isAdminBureauMode) return;
               const target = e.target as HTMLElement | null;
@@ -2160,7 +2312,7 @@ export const App: React.FC = () => {
           >
             <div
               className={`flex w-[200%] h-full will-change-transform ${
-                isSwiping ? '' : 'transition-transform duration-300 ease-out'
+                isSwiping || skipSlideTransition ? '' : 'transition-transform duration-300 ease-out'
               }`}
               style={{
                 transform: `translate3d(calc(${
@@ -2214,10 +2366,13 @@ export const App: React.FC = () => {
                   singleQueryDate={singleQueryDate}
                   onSingleDateChange={setSingleQueryDate}
                   onOpenQuickNote={(d) => setSelectedCalendarDateForNote(d)}
-                  onOpenSettings={() => setShowSettingsModal(true)}
+                  onOpenSettings={() => {
+                    setSettingsInitialPage('main');
+                    setShowSettingsModal(true);
+                  }}
                   onOpenBureauModal={
                     isAdminBureauMode
-                      ? (section = 'units') => {
+                      ? (section = 'overview') => {
                           setBureauInitialSection(section);
                           setShowBureauModal(true);
                         }
@@ -2294,7 +2449,7 @@ export const App: React.FC = () => {
                   onOpenRosterTable={() => setShowRosterTable(true)}
                   onOpenBureauModal={
                     isAdminBureauMode
-                      ? (section = 'units') => {
+                      ? (section = 'overview') => {
                           setBureauInitialSection(section);
                           setShowBureauModal(true);
                         }
@@ -2304,11 +2459,20 @@ export const App: React.FC = () => {
               </div>
             </div>
           </main>
+            </>
           )}
 
-      {/* THUMB-FRIENDLY BOTTOM NAVIGATION DOCK (Personnel Mode Only — Admin Mode has no bottom dock) */}
+      {/* THUMB-FRIENDLY BOTTOM NAVIGATION DOCK (Personnel Mode Only — Stays Fixed Above/Below Roster Table) */}
       {!isAdminBureauMode && (
-        <div className="w-full flex justify-center pb-3 pt-1 px-3 flex-shrink-0 z-30 no-share relative">
+        <div
+          className={`w-full flex justify-center pb-3 pt-1.5 px-3 safe-pb flex-shrink-0 z-30 no-share relative ${
+            showRosterTable
+              ? isLight
+                ? 'border-t border-slate-200/90'
+                : 'border-t border-white/10'
+              : ''
+          }`}
+        >
           <nav
             className={`w-full max-w-md flex items-center justify-between gap-1 p-1.5 rounded-full border shadow-lg transition-all ${themePreset.dockBgClass}`}
           >
@@ -2318,6 +2482,7 @@ export const App: React.FC = () => {
                 if (dockLongPressTimerRef.current) window.clearTimeout(dockLongPressTimerRef.current);
                 dockLongPressTimerRef.current = window.setTimeout(() => {
                   handleUpdateSettings({ ...settings, defaultStartTab: 'home' });
+                  setShowRosterTable(false);
                   setActiveTab('home');
                   triggerShiftToast(
                     'Nöbet Ekranı Ana Sayfa Yapıldı',
@@ -2329,13 +2494,16 @@ export const App: React.FC = () => {
               onPointerUp={() => {
                 if (dockLongPressTimerRef.current) window.clearTimeout(dockLongPressTimerRef.current);
               }}
+              onPointerCancel={() => {
+                if (dockLongPressTimerRef.current) window.clearTimeout(dockLongPressTimerRef.current);
+              }}
               onPointerLeave={() => {
                 if (dockLongPressTimerRef.current) window.clearTimeout(dockLongPressTimerRef.current);
               }}
-              onClick={() => setActiveTab('home')}
+              onClick={() => switchPersonnelTab('home')}
               title="Nöbet Ana Ekranı"
               className={`flex-1 py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                activeTab === 'home'
+                !showRosterTable && activeTab === 'home'
                   ? themePreset.dockActiveBtnClass
                   : isLight
                   ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -2357,7 +2525,7 @@ export const App: React.FC = () => {
                 if (dockLongPressTimerRef.current) window.clearTimeout(dockLongPressTimerRef.current);
                 dockLongPressTimerRef.current = window.setTimeout(() => {
                   handleUpdateSettings({ ...settings, defaultStartTab: 'calendar' });
-                  setActiveTab('calendar');
+                  switchPersonnelTab('calendar');
                   triggerShiftToast(
                     'Takvim Ana Sayfa Yapıldı',
                     'Uygulama açılışında ilk olarak Takvim sayfası açılacak.',
@@ -2368,13 +2536,16 @@ export const App: React.FC = () => {
               onPointerUp={() => {
                 if (dockLongPressTimerRef.current) window.clearTimeout(dockLongPressTimerRef.current);
               }}
+              onPointerCancel={() => {
+                if (dockLongPressTimerRef.current) window.clearTimeout(dockLongPressTimerRef.current);
+              }}
               onPointerLeave={() => {
                 if (dockLongPressTimerRef.current) window.clearTimeout(dockLongPressTimerRef.current);
               }}
-              onClick={() => setActiveTab('calendar')}
+              onClick={() => switchPersonnelTab('calendar')}
               title="Takvim Ekranı (Ana sayfa yapmak için basılı tutun)"
               className={`flex-1 py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                activeTab === 'calendar'
+                !showRosterTable && activeTab === 'calendar'
                   ? themePreset.dockActiveBtnClass
                   : isLight
                   ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -2417,7 +2588,10 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setShowSettingsModal(true)}
+              onClick={() => {
+                setSettingsInitialPage('main');
+                setShowSettingsModal(true);
+              }}
               className={`h-9 px-2.5 rounded-full flex items-center justify-center gap-1 text-xs font-bold transition cursor-pointer shrink-0 ${
                 isLight
                   ? 'bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900'
@@ -2451,6 +2625,7 @@ export const App: React.FC = () => {
           onSelectActiveUnit={handleSelectActiveUnit}
           onUpdateSettings={handleUpdateSettings}
           onSaveNotes={handleSaveNotes}
+          onResetAll={handleResetAll}
           onResyncFromServer={handleResyncFromServer}
           onOpenRosterTable={() => {
             setShowBureauModal(false);
@@ -2508,11 +2683,11 @@ export const App: React.FC = () => {
       {showSettingsModal && (
         <div
           onClick={() => setShowSettingsModal(false)}
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in cursor-pointer"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fade-in cursor-pointer"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-lg max-h-[82vh] rounded-3xl border overflow-y-auto shadow-2xl p-3 md:p-5 cursor-default ${themePreset.modalBgClass}`}
+            className={`w-full max-w-3xl h-[88vh] max-h-[760px] rounded-2xl sm:rounded-3xl border overflow-hidden shadow-2xl flex flex-col cursor-default ${themePreset.modalBgClass}`}
           >
             <SettingsTab
               settings={effectiveSettings}
@@ -2521,6 +2696,7 @@ export const App: React.FC = () => {
               profiles={profiles}
               activeProfileId={activeProfileId}
               defaultDate={singleQueryDate}
+              initialPage={settingsInitialPage}
               activeUnit={activeUnit}
               currentUser={currentUser}
               isAuthorizedAdmin={effectiveIsAdmin}
@@ -2530,7 +2706,7 @@ export const App: React.FC = () => {
               }}
               onOpenBureauModal={
                 isAdminBureauMode
-                  ? (section = 'units') => {
+                  ? (section = 'overview') => {
                       setShowSettingsModal(false);
                       setBureauInitialSection(section);
                       setShowBureauModal(true);
@@ -2562,33 +2738,6 @@ export const App: React.FC = () => {
 
       {showTestModal && (
         <BuiltInTestModal settings={effectiveSettings} onDismiss={() => setShowTestModal(false)} />
-      )}
-
-      {!isAdminBureauMode && showRosterTable && (
-        <ShiftRosterTableModal
-          key={`personnel_${activeUnit?.id || settings.activeUnitId || 'local'}`}
-          settings={effectiveSettings}
-          refHistory={refHistory}
-          notes={combinedNotes}
-          localNotes={notes}
-          activeUnitCloudNotes={activeUnitCloudNotes}
-          activeUnitLeaveRequests={activeUnitLeaveRequests}
-          onSaveLocalNotes={(newLocalNotes) => handleSaveNotes(newLocalNotes, refHistory)}
-          onUpdateSettings={handleUpdateSettings}
-          onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
-          activeProfileName={activeProfile?.name}
-          calendarYear={calendarYear}
-          calendarMonth={calendarMonth}
-          onMonthChange={(y, m) => {
-            setCalendarYear(y);
-            setCalendarMonth(m);
-          }}
-          onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
-          allUnits={allUnits}
-          activeUnit={activeUnit}
-          isAdminBureauMode={false}
-          onClose={() => setShowRosterTable(false)}
-        />
       )}
 
       {/* ANDROID APK CHROME GOOGLE AUTH BRIDGE OVERLAY (?android_auth=1) */}

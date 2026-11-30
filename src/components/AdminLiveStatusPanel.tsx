@@ -117,7 +117,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       <div className="flex items-stretch">
         {/* Left: Authentic 112 Acil Çağrı Merkezi & Province Emblem Zone */}
         <div
-          className={`w-[84px] sm:w-[96px] px-2 py-2.5 shrink-0 flex flex-col items-center justify-center border-r ${dividerClass} ${
+          className={`w-[84px] sm:w-[96px] px-2 py-2 shrink-0 flex flex-col items-center justify-center border-r ${dividerClass} ${
             isLight
               ? isSand
                 ? 'bg-stone-100/60'
@@ -125,27 +125,18 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
               : 'bg-white/[0.025]'
           }`}
         >
-          <div className="relative z-10 -mb-1.5 px-2 py-0.5 rounded-full bg-gradient-to-b from-[#ef4444] to-[#dc2626] border border-rose-300/80 shadow-[0_1px_4px_rgba(220,38,38,0.35)] max-w-[76px] flex items-center justify-center">
+          <div className="relative z-10 mb-1 px-2 py-0.5 rounded-full bg-gradient-to-b from-[#ef4444] to-[#dc2626] border border-rose-300/80 shadow-[0_1px_4px_rgba(220,38,38,0.35)] max-w-[76px] flex items-center justify-center">
             <span className="font-display text-[7.5px] sm:text-[8px] font-black tracking-wider text-white uppercase leading-none truncate">
               {selectedCityName.toLocaleUpperCase('tr-TR')}
             </span>
           </div>
 
-          <div className="w-full max-w-[68px] rounded-[11px] overflow-hidden border-[1.5px] border-[#dc2626] shadow-[0_2px_8px_rgba(220,38,38,0.22)] flex flex-col">
-            <div className="bg-gradient-to-b from-[#e11d48] via-[#dc2626] to-[#b91c1c] pt-2 pb-0.5 px-1 flex items-center justify-center">
-              <span className="font-display text-[20px] sm:text-[23px] font-black leading-none tracking-tight text-white tabular-nums">
-                112
-              </span>
-            </div>
-            <div className="bg-white py-0.5 px-1 flex flex-col items-center justify-center">
-              <span className="font-display text-[8.5px] sm:text-[9.5px] font-black leading-none tracking-tight text-[#dc2626]">
-                ACİL
-              </span>
-              <span className="font-display text-[5.3px] sm:text-[5.8px] font-extrabold leading-tight tracking-tight text-[#dc2626] mt-0.5 whitespace-nowrap">
-                ÇAĞRI MERKEZİ
-              </span>
-            </div>
-          </div>
+          <img
+            src="/assets/official-112-badge.png"
+            alt={`${selectedCityName} 112 Acil Çağrı Merkezi`}
+            draggable={false}
+            className="w-[62px] h-[62px] sm:w-[68px] sm:h-[68px] object-contain rounded-[11px] shadow-[0_2px_8px_rgba(220,38,38,0.22)] select-none"
+          />
         </div>
 
         {/* Right: Live Group, Shift Phase, Remaining Time & On-Duty Personnel */}

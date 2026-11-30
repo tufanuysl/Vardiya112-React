@@ -1,0 +1,149 @@
+// Centralized Environment & API Configuration for Web, PWA, Android & iOS (Capacitor)
+// Keeps server endpoints, environment routing, and HTTPS safety rules in one place.
+
+export type AppEnvironment = 'development' | 'staging' | 'production';
+
+export const DEFAULT_CLOUD_API_BASE =
+  'https://ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
+
+const PREF_KEY_API_BASE = 'VARDIYA_112_API_BASE_URL';
+
+export const API_TIMEOUTS = {
+  DEFAULT_MS: 15_000,
+  UPLOAD_MS: 25_000,
+  AI_ANALYSIS_MS: 50_000,
+  VOICE_TRANSCRIBE_MS: 30_000,
+  WEATHER_MS: 8_000,
+} as const;
+
+export const API_ENDPOINTS = {
+  HEALTH: '/api/health',
+  SHIFT_SCHEDULE_ANALYZE: '/api/shift-schedule/analyze',
+  CALENDAR_ICS: '/api/calendar/ics',
+  CALENDAR_IMAGE: '/api/calendar/image',
+  CALENDAR_PDF: '/api/calendar/pdf',
+  VOICE_TRANSCRIBE: '/api/voice/transcribe',
+  WEATHER: '/api/weather',
+  DEVELOPER_FEEDBACK: '/api/developer-feedback',
+} as const;
+
+export function getAppEnvironment(): AppEnvironment {
+  const raw = String(import.meta.env.VITE_APP_ENV || import.meta.env.MODE || 'development')
+    .trim()
+    .toLowerCase();
+  if (raw === 'production' || raw === 'prod') return 'production';
+  if (raw === 'staging' || raw === 'test' || raw === 'preview') return 'staging';
+  return 'development';
+}
+
+export function isProductionBuild(): boolean {
+  return getAppEnvironment() === 'production' || Boolean(import.meta.env.PROD);
+}
+
+/**
+ * Validates that an API base URL is safe to use:
+ * - Always allows HTTPS on trusted Cloud Run / current host / explicit env host.
+ * - Blocks plain HTTP in production (only localhost/127.0.0.1 permitted in local dev).
+ */
+export function isTrustedApiBaseUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:') {
+      if (parsed.hostname.endsWith('.run.app')) return true;
+      if (typeof window !== 'undefined' && parsed.hostname === window.location?.hostname) {
+        return true;
+      }
+      // Allow custom production HTTPS domains configured via build-time VITE_API_BASE_URL*
+      const configuredHosts = [
+        import.meta.env.VITE_API_BASE_URL,
+        import.meta.env.VITE_API_BASE_URL_DEV,
+        import.meta.env.VITE_API_BASE_URL_STAGING,
+        import.meta.env.VITE_API_BASE_URL_PROD,
+      ]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => {
+          try {
+            return new URL(v.trim()).hostname;
+          } catch {
+            return '';
+          }
+        })
+        .filter(Boolean);
+      return configuredHosts.includes(parsed.hostname);
+    }
+
+    if (
+      parsed.protocol === 'http:' &&
+      !isProductionBuild() &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function getCustomApiBaseUrl(): string {
+  try {
+    if (typeof localStorage === 'undefined') return '';
+    const stored = localStorage.getItem(PREF_KEY_API_BASE)?.trim() || '';
+    if (!stored) return '';
+    if (!isTrustedApiBaseUrl(stored)) {
+      localStorage.removeItem(PREF_KEY_API_BASE);
+      return '';
+    }
+    return stored.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function setCustomApiBaseUrl(url: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const clean = url.trim().replace(/\/+$/, '');
+    if (clean && isTrustedApiBaseUrl(clean)) {
+      localStorage.setItem(PREF_KEY_API_BASE, clean);
+    } else {
+      localStorage.removeItem(PREF_KEY_API_BASE);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function getEnvSpecificApiBaseUrl(): string {
+  const env = getAppEnvironment();
+  const candidates =
+    env === 'production'
+      ? [import.meta.env.VITE_API_BASE_URL_PROD, import.meta.env.VITE_API_BASE_URL]
+      : env === 'staging'
+      ? [import.meta.env.VITE_API_BASE_URL_STAGING, import.meta.env.VITE_API_BASE_URL]
+      : [import.meta.env.VITE_API_BASE_URL_DEV, import.meta.env.VITE_API_BASE_URL];
+
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim()) {
+      const clean = raw.trim().replace(/\/+$/, '');
+      if (isTrustedApiBaseUrl(clean)) {
+        return clean;
+      }
+    }
+  }
+  return '';
+}
+
+export function resolveApiBaseUrl(isNativePlatform: boolean): string {
+  const custom = getCustomApiBaseUrl();
+  if (custom) return custom;
+
+  const envUrl = getEnvSpecificApiBaseUrl();
+  if (envUrl) return envUrl;
+
+  if (isNativePlatform) {
+    return DEFAULT_CLOUD_API_BASE;
+  }
+
+  return '';
+}

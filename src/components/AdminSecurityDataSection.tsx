@@ -1,0 +1,735 @@
+import React, { useRef, useState } from 'react';
+import { User } from 'firebase/auth';
+import {
+  CheckCircle2,
+  Copy,
+  Crown,
+  Database,
+  Download,
+  Lock,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  UserPlus,
+} from 'lucide-react';
+import {
+  AppSettings,
+  AuthorizedAdminDoc,
+  InstitutionType,
+  InstitutionUnitDoc,
+  NoteItem,
+  RefRecord,
+} from '../types';
+import { toISODate } from '../shiftEngine';
+import { saveOrShareFile } from '../services/files/fileService';
+import { copyTextToClipboard } from '../services/share/shareService';
+import {
+  getInstitutionMeta,
+  isUserSuperAdmin,
+  sanitizeUnitCode,
+} from '../services/institutionUnitService';
+import { ConfirmDialogState } from './AdminConfirmDialog';
+
+interface CategoryMetaItem {
+  id: InstitutionType;
+  label: string;
+  emoji: string;
+}
+
+interface AdminSecurityDataSectionProps {
+  isLight: boolean;
+  initialSubTab?: 'security' | 'backup';
+  currentUser: User | null;
+  isSuperAdmin: boolean;
+  allUnits: InstitutionUnitDoc[];
+  allAuthorizedAdmins: AuthorizedAdminDoc[];
+  allCategoryMetas: CategoryMetaItem[];
+  newAdminEmail: string;
+  newAdminName: string;
+  newAdminInstType: InstitutionType | 'ALL';
+  newAdminUnitCode: string;
+  savingNewAdmin: boolean;
+  showInfraHelper: boolean;
+  settings: AppSettings;
+  refHistory: RefRecord[];
+  notes: NoteItem[];
+  resyncingServer: boolean;
+  onChangeNewAdminEmail: (v: string) => void;
+  onChangeNewAdminName: (v: string) => void;
+  onChangeNewAdminInstType: (v: InstitutionType | 'ALL') => void;
+  onChangeNewAdminUnitCode: (v: string) => void;
+  onAddAuthorizedAdmin: () => Promise<void>;
+  onRemoveAuthorizedAdmin: (email: string) => Promise<void>;
+  onToggleInfraHelper: () => void;
+  onSignOut: () => Promise<void>;
+  onOpenFirstLaunchScreen?: () => void;
+  onResyncFromServer?: () => Promise<void>;
+  onUpdateSettings?: (s: AppSettings) => void;
+  onSaveNotes?: (notes: NoteItem[], refs: RefRecord[]) => void;
+  onResetAll?: () => void;
+  onOpenConfirmDialog: (dialog: ConfirmDialogState) => void;
+  onCloseConfirmDialog: () => void;
+  onSetConfirmBusy: (busy: boolean) => void;
+  onTriggerToast: (title: string, message: string) => void;
+}
+
+export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> = ({
+  isLight,
+  initialSubTab = 'security',
+  currentUser,
+  isSuperAdmin,
+  allUnits,
+  allAuthorizedAdmins,
+  allCategoryMetas,
+  newAdminEmail,
+  newAdminName,
+  newAdminInstType,
+  newAdminUnitCode,
+  savingNewAdmin,
+  showInfraHelper,
+  settings,
+  refHistory,
+  notes,
+  resyncingServer,
+  onChangeNewAdminEmail,
+  onChangeNewAdminName,
+  onChangeNewAdminInstType,
+  onChangeNewAdminUnitCode,
+  onAddAuthorizedAdmin,
+  onRemoveAuthorizedAdmin,
+  onToggleInfraHelper,
+  onSignOut,
+  onOpenFirstLaunchScreen,
+  onResyncFromServer,
+  onUpdateSettings,
+  onSaveNotes,
+  onResetAll,
+  onOpenConfirmDialog,
+  onCloseConfirmDialog,
+  onSetConfirmBusy,
+  onTriggerToast,
+}) => {
+  const [subTab, setSubTab] = useState<'security' | 'backup'>(initialSubTab);
+  const [showJsonPaste, setShowJsonPaste] = useState(false);
+  const [importJsonText, setImportJsonText] = useState('');
+  const [showDangerZone, setShowDangerZone] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const cardSurface = isLight
+    ? 'bg-white border-slate-200/90'
+    : 'bg-[#0e1525]/90 border-slate-800/85';
+  const borderHairline = isLight ? 'border-slate-200/90' : 'border-slate-800/85';
+  const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
+  const labelClass = `block text-xs font-semibold mb-1.5 ${
+    isLight ? 'text-slate-700' : 'text-slate-300'
+  }`;
+  const inputClass = `w-full h-10 px-3 rounded-xl border text-sm font-medium outline-none transition ${
+    isLight
+      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15'
+      : 'bg-slate-900/90 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-orange-400 focus:ring-2 focus:ring-orange-500/20'
+  }`;
+
+  const buildBackupPayload = () =>
+    JSON.stringify(
+      {
+        version: '2.1',
+        exportedAt: new Date().toISOString(),
+        settings,
+        refHistory,
+        notes,
+      },
+      null,
+      2
+    );
+
+  const handleDownloadBackup = async () => {
+    const dataStr = buildBackupPayload();
+    const fileName = `vardiya112_yedek_${toISODate(new Date())}.json`;
+
+    const res = await saveOrShareFile({
+      fileName,
+      mimeType: 'application/json',
+      textContent: dataStr,
+      mode: 'download',
+      title: 'Vardiya 112 Yedek',
+      text: 'Vardiya 112 JSON Yedek Dosyası',
+      dialogTitle: 'Yedek Dosyasını Kaydet / Paylaş',
+    });
+
+    if (res.ok) {
+      if (res.method === 'capacitor-share' || res.method === 'web-share') {
+        onTriggerToast('Yedek Paylaşıldı', fileName);
+      } else if (res.method !== 'cancelled') {
+        onTriggerToast('Yedek İndirildi', `${fileName} cihazınıza kaydedildi.`);
+      }
+    } else {
+      onTriggerToast(
+        'Yedek İndirilemedi',
+        res.error || 'Dosya kaydedilemedi. Alternatif olarak "Panoya Kopyala" butonunu kullanabilirsiniz.'
+      );
+    }
+  };
+
+  const handleCopyBackup = async () => {
+    const copied = await copyTextToClipboard(buildBackupPayload());
+    if (copied) {
+      onTriggerToast('Panoya Kopyalandı', 'JSON yedek içeriği panoya kopyalandı.');
+    } else {
+      onTriggerToast('Kopyalanamadı', 'Cihaz pano erişimine izin vermedi.');
+    }
+  };
+
+  const applyBackupPayload = (rawJson: string) => {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (!parsed || typeof parsed !== 'object' || !parsed.settings) {
+        onTriggerToast('Geçersiz Yedek', 'Seçilen dosya geçerli bir Vardiya 112 yedeği değil.');
+        return;
+      }
+      const nextSettings: AppSettings = {
+        ...settings,
+        ...parsed.settings,
+        groupNames: Array.isArray(parsed.settings.groupNames)
+          ? parsed.settings.groupNames
+          : settings.groupNames,
+        groupMembers: Array.isArray(parsed.settings.groupMembers)
+          ? parsed.settings.groupMembers
+          : settings.groupMembers,
+      };
+      const nextRefs: RefRecord[] = Array.isArray(parsed.refHistory)
+        ? parsed.refHistory
+        : refHistory;
+      const nextNotes: NoteItem[] = Array.isArray(parsed.notes) ? parsed.notes : notes;
+
+      onUpdateSettings?.(nextSettings);
+      onSaveNotes?.(nextNotes, nextRefs);
+      setImportJsonText('');
+      setShowJsonPaste(false);
+      onTriggerToast('Yedek Geri Yüklendi', 'Ayarlar ve kayıtlar başarıyla uygulandı.');
+    } catch {
+      onTriggerToast('Okuma Hatası', 'JSON yedek verisi okunamadı.');
+    }
+  };
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-bold">Veri ve Güvenlik</h3>
+          <p className={`text-xs mt-0.5 ${mutedText}`}>
+            Yönetici yetkileri, oturum güvenliği, JSON yedekleme ve bulut senkronizasyonu.
+          </p>
+        </div>
+
+        {/* Clean 2-tab internal switcher */}
+        <div
+          className={`grid grid-cols-2 p-1 rounded-xl border shrink-0 ${
+            isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#080d18] border-slate-800'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setSubTab('security')}
+            className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              subTab === 'security'
+                ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
+                : mutedText
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>Güvenlik ve Yetkiler</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('backup')}
+            className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              subTab === 'backup'
+                ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
+                : mutedText
+            }`}
+          >
+            <Database className="w-3.5 h-3.5 shrink-0" />
+            <span>Yedekleme ve Veri</span>
+          </button>
+        </div>
+      </div>
+
+      {/* SUB-TAB 1: SECURITY & ADMIN PERMISSIONS */}
+      {subTab === 'security' && (
+        <div className="space-y-5">
+          {/* Active Session Summary */}
+          <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                    isLight
+                      ? 'bg-orange-50 border-orange-200 text-orange-600'
+                      : 'bg-orange-500/12 border-orange-500/30 text-orange-400'
+                  }`}
+                >
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold truncate">
+                    {currentUser?.displayName || 'Yetkili Yönetici'}
+                  </div>
+                  <div className={`text-xs truncate ${mutedText}`}>
+                    {currentUser?.email || 'Google OAuth oturumu doğrulandı'}
+                  </div>
+                </div>
+              </div>
+
+              <span
+                className={`text-xs font-bold shrink-0 ${
+                  isSuperAdmin ? 'text-amber-500' : 'text-emerald-500'
+                }`}
+              >
+                {isSuperAdmin ? 'Ana Yönetici' : 'Yetkili Kurum Admini'}
+              </span>
+            </div>
+
+            <div
+              className={`pt-3.5 border-t grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs ${borderHairline}`}
+            >
+              <div className="space-y-0.5">
+                <div className={`text-[11px] font-medium ${mutedText}`}>Kimlik Doğrulama</div>
+                <div className="font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Google OAuth + Firestore Yetki Doğrulaması</span>
+                </div>
+              </div>
+              <div className="space-y-0.5">
+                <div className={`text-[11px] font-medium ${mutedText}`}>Kritik İşlem Koruması</div>
+                <div className="font-semibold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                  <span>Referans, grup ve kayıt silmede ikinci onay aktif</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {onOpenFirstLaunchScreen && (
+                <button
+                  type="button"
+                  onClick={onOpenFirstLaunchScreen}
+                  className={`h-9 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  Giriş Ekranına Dön
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onToggleInfraHelper}
+                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                {showInfraHelper ? 'Bağlantı Bilgisini Gizle' : 'APK / OAuth Bağlantı Bilgisi'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenConfirmDialog({
+                    title: 'Yönetici Oturumunu Kapat',
+                    description:
+                      'Google yönetici oturumunuzdan çıkış yapılacak. Tekrar yönetim yapmak için yeniden giriş yapmanız gerekir.',
+                    confirmLabel: 'Çıkış Yap',
+                    variant: 'warning',
+                    onConfirm: async () => {
+                      onSetConfirmBusy(true);
+                      try {
+                        await onSignOut();
+                        onCloseConfirmDialog();
+                      } finally {
+                        onSetConfirmBusy(false);
+                      }
+                    },
+                  })
+                }
+                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  isLight
+                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                    : 'bg-rose-950/40 hover:bg-rose-900/60 border-rose-500/30 text-rose-300'
+                }`}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Oturumu Kapat</span>
+              </button>
+            </div>
+          </section>
+
+          {/* Super Admin Authorized Admins Management */}
+          {isSuperAdmin && (
+            <div className="space-y-4">
+              <div>
+                <h4 className="text-sm font-bold">Yetkili Kurum Adminleri</h4>
+                <p className={`text-xs mt-0.5 ${mutedText}`}>
+                  Kurum adına vardiya, izin ve icap verisi yönetebilecek Google hesaplarını
+                  yetkilendirin.
+                </p>
+              </div>
+
+              <div className={`p-4 sm:p-5 rounded-2xl border space-y-3.5 ${cardSurface}`}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className={labelClass}>Google E-Posta Adresi</label>
+                    <input
+                      type="email"
+                      value={newAdminEmail}
+                      onChange={(e) => onChangeNewAdminEmail(e.target.value)}
+                      placeholder="ornek@gmail.com"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>Ad Soyad / Ünvan</label>
+                    <input
+                      type="text"
+                      value={newAdminName}
+                      onChange={(e) => onChangeNewAdminName(e.target.value)}
+                      placeholder="Örn: Ahmet Yılmaz (Polis Büro)"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>Yetkili Kurum Türü</label>
+                    <select
+                      value={newAdminInstType}
+                      onChange={(e) =>
+                        onChangeNewAdminInstType(e.target.value as InstitutionType | 'ALL')
+                      }
+                      className={inputClass}
+                    >
+                      <option value="ALL">Tüm Kurumlar</option>
+                      {allCategoryMetas.map((inst) => (
+                        <option key={inst.id} value={inst.id}>
+                          {inst.emoji} {inst.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelClass}>Kurum Kodu (Opsiyonel)</label>
+                    <input
+                      type="text"
+                      list="admin-unit-codes-list"
+                      value={newAdminUnitCode}
+                      onChange={(e) =>
+                        onChangeNewAdminUnitCode(
+                          e.target.value ? sanitizeUnitCode(e.target.value) : ''
+                        )
+                      }
+                      placeholder="Listeden seçin veya kurum kodu yazın..."
+                      className={`${inputClass} font-mono uppercase`}
+                    />
+                    <datalist id="admin-unit-codes-list">
+                      {allUnits.map((u) => (
+                        <option key={u.id} value={u.unitCode}>
+                          {u.city} · {u.name}
+                        </option>
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void onAddAuthorizedAdmin()}
+                    disabled={savingNewAdmin || !newAdminEmail.trim()}
+                    className="w-full sm:w-auto h-10 px-5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>{savingNewAdmin ? 'Yetkilendiriliyor...' : 'Admin Olarak Ekle'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
+                  isLight ? 'divide-slate-200 bg-white' : 'divide-slate-800/80 bg-[#0e1525]/90'
+                }`}
+              >
+                <div className="p-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold flex items-center gap-2">
+                      <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span>Ana Yönetici</span>
+                    </div>
+                    <div className={`text-xs mt-0.5 ${mutedText}`}>
+                      Kurucu Yetkili · Tüm Kurumlar
+                    </div>
+                  </div>
+                </div>
+
+                {allAuthorizedAdmins.length === 0 ? (
+                  <div className={`p-6 text-center text-xs ${mutedText}`}>
+                    Henüz eklenmiş alt kurum admini bulunmuyor.
+                  </div>
+                ) : (
+                  allAuthorizedAdmins.map((adm) => (
+                    <div
+                      key={adm.email}
+                      className="p-3.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-sm font-semibold truncate">{adm.name}</div>
+                        <div className={`text-xs flex items-center gap-1.5 flex-wrap ${mutedText}`}>
+                          <span className="font-mono">{adm.email}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {adm.institutionType === 'ALL'
+                              ? 'Tüm Kurumlar'
+                              : getInstitutionMeta(adm.institutionType).shortLabel}
+                          </span>
+                          {adm.unitCode && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono">{adm.unitCode}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {!isUserSuperAdmin(adm.email) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenConfirmDialog({
+                              title: 'Admin Yetkisini Kaldır',
+                              description: `${adm.name} (${adm.email}) hesabının yönetici yetkisi iptal edilecek.`,
+                              confirmLabel: 'Yetkiyi Kaldır',
+                              variant: 'danger',
+                              onConfirm: async () => {
+                                onSetConfirmBusy(true);
+                                try {
+                                  await onRemoveAuthorizedAdmin(adm.email);
+                                  onCloseConfirmDialog();
+                                } finally {
+                                  onSetConfirmBusy(false);
+                                }
+                              },
+                            })
+                          }
+                          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                            isLight
+                              ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
+                              : 'bg-slate-900 hover:bg-rose-950/60 border-slate-800 text-rose-400'
+                          }`}
+                          title="Yetkiyi Kaldır"
+                          aria-label="Yetkiyi Kaldır"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 2: BACKUP, SYNC & DATA MANAGEMENT */}
+      {subTab === 'backup' && (
+        <div className="space-y-4">
+          {/* Cloud Server Resync */}
+          {onResyncFromServer && (
+            <section
+              className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardSurface}`}
+            >
+              <div className="min-w-0">
+                <div className="text-sm font-bold flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>Sunucu Senkronizasyonu</span>
+                </div>
+                <p className={`text-xs mt-0.5 ${mutedText}`}>
+                  Buluttaki güncel kurum, vardiya, izin ve duyuru verilerini cihaza yeniden çekin.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={resyncingServer}
+                onClick={() => void onResyncFromServer()}
+                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${resyncingServer ? 'animate-spin' : ''}`} />
+                <span>{resyncingServer ? 'Yenileniyor...' : 'Şimdi Senkronize Et'}</span>
+              </button>
+            </section>
+          )}
+
+          {/* Export JSON Backup */}
+          <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
+            <div>
+              <h4 className="text-sm font-bold">Veri Dışa Aktarma (JSON Yedek)</h4>
+              <p className={`text-xs mt-0.5 ${mutedText}`}>
+                Vardiya ayarlarınızı, referans geçmişinizi ve kayıtları JSON dosyası olarak
+                indirin veya panoya kopyalayın.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleDownloadBackup()}
+                className="h-10 px-4 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span>JSON Yedek İndir</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyBackup()}
+                className={`h-10 px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                <Copy className="w-4 h-4 shrink-0" />
+                <span>Panoya Kopyala</span>
+              </button>
+            </div>
+          </section>
+
+          {/* Restore JSON Backup */}
+          <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
+            <div>
+              <h4 className="text-sm font-bold">Yedekten Geri Yükle</h4>
+              <p className={`text-xs mt-0.5 ${mutedText}`}>
+                Daha önce aldığınız JSON yedek dosyasını seçerek veya içeriğini yapıştırarak
+                uygulama ayarlarını geri yükleyin.
+              </p>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (ev) => {
+                  const content = String(ev.target?.result || '');
+                  if (content) applyBackupPayload(content);
+                };
+                reader.readAsText(file);
+                e.target.value = '';
+              }}
+            />
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className={`flex-1 h-10 px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                <Upload className="w-4 h-4 text-orange-500 shrink-0" />
+                <span>JSON Yedek Dosyası Seç</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowJsonPaste((v) => !v)}
+                className={`h-10 px-4 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                {showJsonPaste ? 'Metin Alanını Gizle' : 'JSON Yapıştır'}
+              </button>
+            </div>
+
+            {showJsonPaste && (
+              <div className="space-y-2 pt-1 animate-fade-in">
+                <textarea
+                  rows={4}
+                  value={importJsonText}
+                  onChange={(e) => setImportJsonText(e.target.value)}
+                  placeholder='{"version":"2.1","settings":...}'
+                  className={`w-full p-3 rounded-xl border text-xs font-mono outline-none resize-y ${
+                    isLight
+                      ? 'bg-white border-slate-300 text-slate-900'
+                      : 'bg-slate-900 border-slate-700 text-slate-100'
+                  }`}
+                />
+                <button
+                  type="button"
+                  disabled={!importJsonText.trim()}
+                  onClick={() => applyBackupPayload(importJsonText)}
+                  className="h-9 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  Yapıştırılan Yedeği Yükle
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Guarded Local Cache Reset */}
+          {onResetAll && (
+            <section className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowDangerZone((v) => !v)}
+                className={`w-full py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-between transition cursor-pointer ${mutedText} hover:text-rose-400`}
+              >
+                <span>Yerel Cihaz Önbelleğini Sıfırla</span>
+                <span>{showDangerZone ? 'Gizle ▲' : 'Göster ▼'}</span>
+              </button>
+
+              {showDangerZone && (
+                <div
+                  className={`mt-2 p-4 rounded-2xl border space-y-3 animate-fade-in ${
+                    isLight
+                      ? 'bg-rose-50/75 border-rose-200'
+                      : 'bg-rose-950/20 border-rose-500/30'
+                  }`}
+                >
+                  <p className={`text-xs leading-relaxed ${mutedText}`}>
+                    Bu işlem yalnızca bu cihazdaki yerel önbellek ve oturum tercihlerini sıfırlar.
+                    Sunucuda kayıtlı kurum, personel ve nöbet verileriniz silinmez.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenConfirmDialog({
+                        title: 'Cihaz Önbelleğini Sıfırla',
+                        description:
+                          'Bu cihazdaki yerel ayarlar ve oturum tercihleri temizlenecek. Sunucudaki kurum verileri korunur.',
+                        confirmLabel: 'Evet, Sıfırla',
+                        variant: 'danger',
+                        onConfirm: () => {
+                          onResetAll();
+                          onCloseConfirmDialog();
+                        },
+                      })
+                    }
+                    className="w-full h-10 px-4 rounded-xl border border-rose-500/40 text-rose-500 hover:bg-rose-500/10 text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Cihaz Verilerini Sıfırla</span>
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

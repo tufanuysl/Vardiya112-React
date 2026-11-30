@@ -16,6 +16,7 @@ import {
   runBuiltInTests,
   querySingleDayForGroup,
   groupConsecutiveRecords,
+  isSamePersonNameTR,
 } from '../shiftEngine';
 import {
   AVATAR_COLORS,
@@ -23,19 +24,27 @@ import {
   formatMemberListTitleCaseTR,
   formatTitleCaseTR,
 } from '../storage';
+import { AdminSection } from './BureauAdminModal';
 import { requestSystemNotificationPermission } from './ToastNotification';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
+import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
+import { isUserSuperAdmin } from '../services/institutionUnitService';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
+import { PWAInstallButton } from './PWAInstallButton';
+import { saveOrShareFile } from '../services/files/fileService';
+import { copyTextToClipboard } from '../services/share/shareService';
+import { requestCurrentLocation } from '../services/permissions/permissionService';
+import { isCapacitorNative } from '../services/platform/platformService';
 import {
-  apiUrl,
-  blobToBase64,
+  acquireMicrophoneStream,
+  ensureMicrophoneAccess,
   getNativeSpeechRecognitionPlugin,
-  isCapacitorNative,
-  requestCurrentLocation,
-  shareOrOpenNativeFile,
-} from '../utils/nativeBridge';
-import { getAuthHeaders } from '../firebase';
+  getWebSpeechRecognitionCtor,
+  pickBestAudioRecordingMimeType,
+  transcribeVoiceAudioBlob,
+} from '../services/audio/voiceInputService';
+import { formatFriendlyApiError } from '../services/api/apiClient';
 import {
   DEFAULT_WEATHER_CITY,
   findNearestProvinceByCoords,
@@ -73,6 +82,7 @@ import {
   LogOut,
   RefreshCw,
   Building2,
+  MessageSquarePlus,
 } from 'lucide-react';
 
 const PROFILE_AVATAR_BG: Record<ProfileAvatarColor, string> = {
@@ -102,6 +112,7 @@ interface SettingsTabProps {
   profiles: UserProfile[];
   activeProfileId: string;
   defaultDate: string;
+  initialPage?: SettingsSubPage;
   onUpdateSettings: (s: AppSettings) => void;
   onSaveNotes: (notes: NoteItem[], refs: RefRecord[]) => void;
   onSelectProfile: (profileId: string) => void;
@@ -122,15 +133,13 @@ interface SettingsTabProps {
   currentUser?: User | null;
   isAuthorizedAdmin?: boolean;
   onOpenFirstLaunchScreen?: () => void;
-  onOpenBureauModal?: (
-    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'records' | 'admins'
-  ) => void;
+  onOpenBureauModal?: (section?: AdminSection) => void;
   onTriggerToast?: (title: string, message: string) => void;
   onTriggerTestReminder?: (title: string, message: string) => void;
   onClose?: () => void;
 }
 
-type SettingsSubPage =
+export type SettingsSubPage =
   | 'main'
   | 'profiles'
   | 'reference'
@@ -140,6 +149,7 @@ type SettingsSubPage =
   | 'themes'
   | 'backup'
   | 'diagnostics'
+  | 'feedback'
   | 'about';
 
 const NOTE_TYPES = [
@@ -159,6 +169,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   profiles,
   activeProfileId,
   defaultDate,
+  initialPage = 'main',
   onUpdateSettings,
   onSaveNotes,
   onSaveProfile,
@@ -166,6 +177,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onResetAll,
   onResyncFromServer,
   activeUnit = null,
+  activeUnitProfileLocks = [],
   currentUser = null,
   onOpenFirstLaunchScreen,
   onOpenBureauModal,
@@ -177,7 +189,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const activeProfile =
     profiles.find((p) => p.id === activeProfileId) || profiles[0];
 
-  const [activePage, setActivePage] = useState<SettingsSubPage>('main');
+  const [activePage, setActivePage] = useState<SettingsSubPage>(initialPage);
+  const [showDiagnosticsTests, setShowDiagnosticsTests] = useState(false);
+  const [showJsonPasteRestore, setShowJsonPasteRestore] = useState(false);
+
+  useEffect(() => {
+    setActivePage(initialPage);
+  }, [initialPage]);
+
   const [profileRoleDraft, setProfileRoleDraft] = useState<string>(
     activeProfile?.role || '112 Personeli'
   );
@@ -367,6 +386,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [swapTargetDate, setSwapTargetDate] = useState(defaultDate);
   const [swapShiftType, setSwapShiftType] = useState<'GUNDUZ' | 'AKSAM'>('GUNDUZ');
   const [swapWithPerson, setSwapWithPerson] = useState('');
+  const [swapGroupFilter, setSwapGroupFilter] = useState<number | 'ALL'>('ALL');
   const [swapMyPerson, setSwapMyPerson] = useState(() => {
     const cleanProf =
       activeProfile?.name && activeProfile.name.trim() !== 'Ana Profilim'
@@ -493,25 +513,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setIsTranscribingVoice(true);
     setVoiceErrorMsg(null);
     try {
-      const base64Data = await blobToBase64(audioBlob);
-      const mimeType = audioBlob.type || 'audio/webm';
-      const response = await fetch(apiUrl('/api/voice/transcribe'), {
-        method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify({ base64Data, mimeType }),
-      });
-
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error('Ses çözümleme sunucusuna ulaşılamadı. İnternet bağlantınızı kontrol edin.');
-      }
-
-      const data = (await response.json()) as { transcript?: string; error?: string };
-      if (!response.ok || data.error) {
-        throw new Error(data.error || 'Ses metne çevrilemedi.');
-      }
-
-      const transcript = String(data.transcript || '').trim();
+      const transcript = await transcribeVoiceAudioBlob(audioBlob);
       const parsed = parseSpokenNamesToPeople(transcript);
       if (parsed.length > 0) {
         appendPeopleToGroup(groupIdx, parsed);
@@ -520,40 +522,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         setVoiceErrorMsg('Konuşmada isim algılanamadı. Mikrofona yakın konuşup tekrar deneyin.');
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '';
-      setVoiceErrorMsg(
-        /failed to fetch|networkerror|load failed/i.test(msg)
-          ? 'İnternet bağlantısı yok. Ses çözümleme için bağlantı gerekir veya aşağıdaki kutuyu kullanabilirsiniz.'
-          : msg || 'Ses metne çevrilemedi. Tekrar deneyin.'
-      );
+      setVoiceErrorMsg(formatFriendlyApiError(err));
     } finally {
       setIsTranscribingVoice(false);
     }
   };
 
   const startAudioRecorderFallback = async (groupIdx: number): Promise<boolean> => {
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function' ||
-      typeof MediaRecorder === 'undefined'
-    ) {
+    if (typeof MediaRecorder === 'undefined') {
       return false;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await acquireMicrophoneStream();
       mediaStreamRef.current = stream;
 
-      const candidateTypes = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4',
-        'audio/ogg;codecs=opus',
-      ];
-      const chosenType = candidateTypes.find(
-        (t) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(t)
-      );
+      const chosenType = pickBestAudioRecordingMimeType();
 
       const recorder = chosenType
         ? new MediaRecorder(stream, { mimeType: chosenType })
@@ -700,11 +684,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   };
 
   const startRecognitionInstance = (groupIdx: number) => {
-    const SpeechRecognitionAPI =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const SpeechRecognitionAPI = getWebSpeechRecognitionCtor();
 
     if (!SpeechRecognitionAPI) {
-      // Automatically switch to MediaRecorder + AI transcription (works in Capacitor Android WebView)
+      // Automatically switch to MediaRecorder + AI transcription (works in Capacitor Android/iOS WebView)
       void startAudioRecorderFallback(groupIdx);
       return;
     }
@@ -882,23 +865,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
 
     // Layer 2: Browser Web Speech API (Chrome/Safari/Edge)
-    const SpeechRecognitionAPI =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const SpeechRecognitionAPI = getWebSpeechRecognitionCtor();
 
     if (SpeechRecognitionAPI) {
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          stream.getTracks().forEach((track) => track.stop());
-        } catch {
-          setVoiceErrorMsg(
-            isCapacitorNative()
-              ? 'Mikrofon izni verilmedi. Telefon Ayarları > Uygulamalar > Vardiya 112 > İzinler bölümünden Mikrofon iznini açın.'
-              : 'Mikrofon izni verilmedi. Aşağıdaki kutuda klavye mikrofonunu kullanabilirsiniz.'
-          );
-          window.setTimeout(() => quickInputRef.current?.focus(), 80);
-          return;
-        }
+      try {
+        await ensureMicrophoneAccess();
+      } catch (err: unknown) {
+        setVoiceErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Mikrofon izni verilmedi. Aşağıdaki kutuda klavye mikrofonunu kullanabilirsiniz.'
+        );
+        window.setTimeout(() => quickInputRef.current?.focus(), 80);
+        return;
       }
 
       shouldKeepListeningRef.current = groupIdx;
@@ -1056,42 +1035,30 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     const dataStr = buildBackupPayload();
     const fileName = `vardiya112_yedek_${toISODate(new Date())}.json`;
 
-    if (isCapacitorNative()) {
-      const nativeRes = await shareOrOpenNativeFile({
-        fileName,
-        mimeType: 'application/json',
-        textContent: dataStr,
-        title: 'Vardiya 112 Yedek',
-        text: 'Vardiya 112 JSON Yedek Dosyası',
-        dialogTitle: 'Yedek Dosyasını Kaydet / Paylaş',
-      });
-      if (nativeRes.handled) {
-        showTemporaryFeedback('Yedek paylaşıldı');
-        return;
-      }
-    }
+    const res = await saveOrShareFile({
+      fileName,
+      mimeType: 'application/json',
+      textContent: dataStr,
+      mode: 'download',
+      title: 'Vardiya 112 Yedek',
+      text: 'Vardiya 112 JSON Yedek Dosyası',
+      dialogTitle: 'Yedek Dosyasını Kaydet / Paylaş',
+    });
 
-    const blob = new Blob([dataStr], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.setTimeout(() => {
-      URL.revokeObjectURL(url);
-    }, 30000);
-    showTemporaryFeedback('Yedek indirildi');
+    if (res.ok) {
+      if (res.method === 'capacitor-share' || res.method === 'web-share') {
+        showTemporaryFeedback('Yedek paylaşıldı');
+      } else if (res.method !== 'cancelled') {
+        showTemporaryFeedback('Yedek indirildi');
+      }
+    } else {
+      showTemporaryFeedback(res.error || 'Yedek kaydedilemedi, Panoya Kopyala seçeneğini deneyin');
+    }
   };
 
   const handleCopyBackup = async () => {
-    try {
-      await navigator.clipboard.writeText(buildBackupPayload());
-      showTemporaryFeedback('Panoya kopyalandı');
-    } catch {
-      showTemporaryFeedback('Kopyalanamadı');
-    }
+    const copied = await copyTextToClipboard(buildBackupPayload());
+    showTemporaryFeedback(copied ? 'Panoya kopyalandı' : 'Kopyalanamadı');
   };
 
   const applyBackupPayload = (rawJson: string) => {
@@ -1136,6 +1103,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     themes: 'Görünüm ve Temalar',
     backup: 'Yedekleme',
     diagnostics: 'Sistem Doğrulama',
+    feedback: 'Geliştiriciye Bildir',
     about: 'Hakkında',
   };
 
@@ -1196,35 +1164,115 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const sectionLabelClass = 'text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2 mt-4';
   const listDivideClass = isLight ? 'divide-y divide-slate-200/50' : 'divide-y divide-slate-800/50';
 
+  const settingsNavItems: Array<{
+    id: SettingsSubPage;
+    label: string;
+    shortLabel: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
+    {
+      id: 'main',
+      label: 'Genel ve Bildirimler',
+      shortLabel: 'Genel',
+      icon: <Bell className="w-4 h-4 shrink-0" />,
+    },
+    ...(!isAdminMode && activeProfile
+      ? [
+          {
+            id: 'profiles' as const,
+            label: 'Profil Bilgilerim',
+            shortLabel: 'Profilim',
+            icon: <Users className="w-4 h-4 shrink-0" />,
+          },
+        ]
+      : []),
+    {
+      id: 'themes',
+      label: 'Görünüm ve Temalar',
+      shortLabel: 'Görünüm',
+      icon: <Palette className="w-4 h-4 shrink-0" />,
+    },
+    ...(!isAdminMode || notes.length > 0
+      ? [
+          {
+            id: 'notes' as const,
+            label: 'Becayiş ve Notlar',
+            shortLabel: 'Notlar',
+            icon: <Calendar className="w-4 h-4 shrink-0" />,
+            badge: notes.length > 0 ? notes.length : undefined,
+          },
+        ]
+      : []),
+    {
+      id: 'backup',
+      label: 'Yedekleme ve Veri',
+      shortLabel: 'Yedekleme',
+      icon: <Database className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'feedback',
+      label: 'Geliştiriciye Bildir',
+      shortLabel: 'Geri Bildirim',
+      icon: <MessageSquarePlus className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'about',
+      label: 'Hakkında ve Sistem',
+      shortLabel: 'Hakkında',
+      icon: <Info className="w-4 h-4 shrink-0" />,
+    },
+  ];
+
+  const shellBorderClass = isLight ? 'border-slate-200/80' : 'border-slate-800/85';
+  const sidebarSurfaceClass = isLight ? 'bg-slate-50/90' : 'bg-[#0b101c]/90';
+
   return (
-    <div className="flex flex-col w-full max-w-lg mx-auto select-none">
-      {/* MINIMAL HEADER */}
+    <div className="flex flex-col w-full h-full select-none overflow-hidden">
+      {/* TOP CONTEXTUAL HEADER WITH BREADCRUMB */}
       <div
-        className={`sticky top-0 z-20 flex items-center justify-between py-2.5 mb-3 border-b ${
+        className={`flex items-center justify-between px-4 sm:px-5 py-3 border-b shrink-0 ${
           isLight
-            ? 'bg-[#F8FAFC]/95 border-slate-200/70 text-slate-900'
-            : 'bg-[#0F172A]/95 border-slate-800/80 text-white'
+            ? 'bg-white border-slate-200/80 text-slate-900'
+            : 'bg-[#0d1320] border-slate-800/90 text-white'
         }`}
       >
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           {activePage !== 'main' && (
             <button
               type="button"
               onClick={() => setActivePage('main')}
-              className="flex items-center gap-0.5 pr-2 py-1 -ml-1 rounded-lg text-xs font-semibold text-sky-500 hover:opacity-80 transition cursor-pointer"
+              className={`md:hidden h-8 px-2 -ml-1 rounded-lg text-xs font-semibold inline-flex items-center gap-0.5 transition cursor-pointer shrink-0 ${
+                isLight
+                  ? 'text-orange-600 hover:bg-orange-50'
+                  : 'text-orange-400 hover:bg-orange-500/10'
+              }`}
             >
               <ChevronLeft className="w-4 h-4" />
-              <span>Geri</span>
+              <span>Genel</span>
             </button>
           )}
-          <h2 className="text-base font-bold tracking-tight truncate">
-            {pageTitles[activePage]}
-          </h2>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 leading-none mb-0.5">
+              <span>Uygulama Ayarları</span>
+              {activePage !== 'main' && (
+                <>
+                  <span aria-hidden="true">/</span>
+                  <span className="truncate font-semibold text-orange-500">
+                    {pageTitles[activePage]}
+                  </span>
+                </>
+              )}
+            </div>
+            <h2 className="text-sm sm:text-base font-extrabold tracking-tight truncate">
+              {pageTitles[activePage]}
+            </h2>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           {statusFeedback && (
-            <span className="text-xs font-medium text-emerald-500 animate-fade-in">
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-500 text-[11px] font-bold animate-fade-in whitespace-nowrap">
               {statusFeedback}
             </span>
           )}
@@ -1232,9 +1280,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className={`p-1.5 rounded-lg transition cursor-pointer ${
+              className={`w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer ${
                 isLight
-                  ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-200/60'
+                  ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
                   : 'text-slate-400 hover:text-white hover:bg-slate-800'
               }`}
               aria-label="Kapat"
@@ -1245,8 +1293,109 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       </div>
 
+      {/* MOBILE COMPACT CATEGORY STRIP */}
+      <div
+        className={`md:hidden flex items-center gap-1.5 px-3 py-2 border-b overflow-x-auto shrink-0 ${shellBorderClass} ${
+          isLight ? 'bg-slate-50/90' : 'bg-[#0b101c]'
+        }`}
+      >
+        {settingsNavItems.map((item) => {
+          const isActive = activePage === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActivePage(item.id)}
+              className={`h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                isActive
+                  ? 'bg-orange-600 text-white shadow-xs'
+                  : isLight
+                  ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {item.icon}
+              <span>{item.shortLabel}</span>
+              {item.badge !== undefined && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                    isActive ? 'bg-white/20 text-white' : 'bg-slate-500/20 text-slate-400'
+                  }`}
+                >
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* BODY: DESKTOP LEFT SIDEBAR + SCROLLABLE CATEGORY CONTENT */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* Desktop Sidebar */}
+        <aside
+          className={`hidden md:flex md:w-56 shrink-0 flex-col justify-between border-r p-3 overflow-y-auto ${shellBorderClass} ${sidebarSurfaceClass}`}
+        >
+          <nav className="space-y-1" aria-label="Ayar Kategorileri">
+            {settingsNavItems.map((item) => {
+              const isActive = activePage === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActivePage(item.id)}
+                  className={`w-full h-10 px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition cursor-pointer ${
+                    isActive
+                      ? 'bg-orange-600 text-white shadow-xs'
+                      : isLight
+                      ? 'text-slate-700 hover:bg-slate-200/70'
+                      : 'text-slate-300 hover:bg-slate-800/70'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    {item.icon}
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge !== undefined && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                        isActive ? 'bg-white/20 text-white' : 'bg-slate-500/20 text-slate-400'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Bottom Role Summary in Sidebar */}
+          <div className={`mt-4 pt-3 border-t space-y-2 ${shellBorderClass}`}>
+            {isAdminMode && onOpenBureauModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onClose) onClose();
+                  onOpenBureauModal('overview');
+                }}
+                className="w-full h-9 px-3 rounded-xl bg-orange-600/15 hover:bg-orange-600/25 border border-orange-500/30 text-orange-500 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Kontrol Merkezi</span>
+              </button>
+            )}
+            <div className="px-1 text-[10.5px] text-slate-400 flex items-center justify-between">
+              <span>{isAdminMode ? 'Yönetici Modu' : 'Personel Modu'}</span>
+              <span className="font-mono">{APP_VERSION_LABEL}</span>
+            </div>
+          </div>
+        </aside>
+
+        {/* Right Scrollable Category Panel */}
+        <div className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-5">
       {/* =====================================================================
-          MAIN SETTINGS DASHBOARD (STANDARD GROUPED SETTINGS UI)
+          MAIN SETTINGS DASHBOARD (GENEL & BİLDİRİMLER)
          ===================================================================== */}
       {activePage === 'main' && (() => {
         const totalPersonnelCount = settings.groupMembers
@@ -1278,6 +1427,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
         return (
           <div className="flex flex-col gap-4 pb-5 animate-fade-in">
+            {/* PWA Install Action (Auto-hides when already installed or inside Capacitor APK/IPA) */}
+            <PWAInstallButton isLight={isLight} />
+
             {/* =================================================================
                 1. HESAP & KURUM KARTI (PERSONEL vs YÖNETİCİ)
                ================================================================= */}
@@ -1425,11 +1577,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           type="button"
                           onClick={() => {
                             if (onClose) onClose();
-                            onOpenBureauModal('units');
+                            onOpenBureauModal('overview');
                           }}
-                          className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-rose-600 hover:bg-rose-500 text-white shrink-0 transition cursor-pointer shadow-2xs"
+                          className="h-9 px-3.5 rounded-xl text-xs font-bold bg-orange-600 hover:bg-orange-500 text-white shrink-0 transition cursor-pointer shadow-2xs whitespace-nowrap"
                         >
-                          Yönetici Paneli
+                          Kontrol Merkezi
                         </button>
                       )}
                     </div>
@@ -1773,6 +1925,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setActivePage('feedback')}
+                  className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className={iconBoxClass('amber')}>
+                      <MessageSquarePlus className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold">Geliştiriciye Öneri & Hata Bildir</div>
+                      <div className="text-[10.5px] text-slate-400 truncate">
+                        Özellik isteği, tavsiye veya hata bildirimi gönderin
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-orange-500 transition shrink-0" />
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setActivePage('about')}
                   className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer group"
                 >
@@ -2096,9 +2267,51 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
 
               {noteType === 'Nöbet Değişimi' && (() => {
-                // Karşılık gününde nöbetçi olan grubu ve personellerini bul
+                // Tüm gruplardaki personelleri (settings + aktif kurum birimi + profil kilitleri) topla
+                const totalGroups = Math.max(
+                  settings.numGroups || 0,
+                  activeUnit?.numGroups || 0,
+                  settings.groupMembers?.length || 0,
+                  activeUnit?.groupMembers?.length || 0
+                );
+                const allGroups: Array<{ groupIdx: number; groupName: string; people: string[] }> =
+                  [];
+                for (let g = 0; g < totalGroups; g++) {
+                  const gName =
+                    settings.groupNames?.[g] || activeUnit?.groupNames?.[g] || `${g + 1}. Grup`;
+                  const combinedRaw = [
+                    settings.groupMembers?.[g] || '',
+                    activeUnit?.groupMembers?.[g] || '',
+                  ]
+                    .filter(Boolean)
+                    .join(',');
+                  const seen: string[] = [];
+                  combinedRaw
+                    .split(/[,;\n]+/)
+                    .map((p) => formatTitleCaseTR(p))
+                    .filter(Boolean)
+                    .forEach((name) => {
+                      if (!seen.some((existing) => isSamePersonNameTR(existing, name))) {
+                        seen.push(name);
+                      }
+                    });
+                  (activeUnitProfileLocks || []).forEach((lock) => {
+                    if (lock.groupIdx === g && lock.personName?.trim()) {
+                      const formatted = formatTitleCaseTR(lock.personName);
+                      if (
+                        formatted &&
+                        !seen.some((existing) => isSamePersonNameTR(existing, formatted))
+                      ) {
+                        seen.push(formatted);
+                      }
+                    }
+                  });
+                  allGroups.push({ groupIdx: g, groupName: gName, people: seen });
+                }
+
+                // Karşılık gününde nöbetçi olan hedef grubu bul
+                let targetGroupIdx: number | null = null;
                 let targetGroupTitle = '';
-                let targetGroupPeople: string[] = [];
                 if (refHistory.length > 0 && swapTargetDate) {
                   for (let g = 0; g < settings.numGroups; g++) {
                     const gInfo = querySingleDayForGroup(swapTargetDate, g, settings, refHistory, []);
@@ -2108,20 +2321,44 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       ? Boolean(gInfo.dayShift)
                       : Boolean(gInfo.nightShift);
                     if (matched) {
+                      targetGroupIdx = g;
                       targetGroupTitle = settings.groupNames[g] || `${g + 1}. Grup`;
-                      targetGroupPeople = (settings.groupMembers[g] || '')
-                        .split(/[,;\n]+/)
-                        .map((p) => formatTitleCaseTR(p))
-                        .filter(Boolean);
                       break;
                     }
                   }
                 }
 
-                const myGroupPeople = (settings.groupMembers[activeGroupIdx] || '')
-                  .split(/[,;\n]+/)
-                  .map((p) => formatTitleCaseTR(p))
-                  .filter(Boolean);
+                const groupsWithPeople = allGroups.filter((g) => g.people.length > 0);
+                const orderedGroups =
+                  targetGroupIdx !== null
+                    ? [
+                        ...groupsWithPeople.filter((g) => g.groupIdx === targetGroupIdx),
+                        ...groupsWithPeople.filter((g) => g.groupIdx !== targetGroupIdx),
+                      ]
+                    : groupsWithPeople;
+
+                const allCandidates = orderedGroups.flatMap((g) =>
+                  g.people.map((name) => ({ name, groupIdx: g.groupIdx, groupName: g.groupName }))
+                );
+                const selectedPartnerMeta = swapWithPerson.trim()
+                  ? allCandidates.find((c) => isSamePersonNameTR(c.name, swapWithPerson)) || null
+                  : null;
+
+                const baseCandidates =
+                  swapGroupFilter === 'ALL'
+                    ? allCandidates
+                    : allCandidates.filter((c) => c.groupIdx === swapGroupFilter);
+                const queryTR = swapWithPerson.trim().toLocaleLowerCase('tr-TR');
+                const visibleCandidates =
+                  !queryTR || Boolean(selectedPartnerMeta)
+                    ? baseCandidates
+                    : baseCandidates.filter(
+                        (c) =>
+                          c.name.toLocaleLowerCase('tr-TR').includes(queryTR) ||
+                          c.groupName.toLocaleLowerCase('tr-TR').includes(queryTR)
+                      );
+
+                const myGroupPeople = allGroups[activeGroupIdx]?.people || [];
 
                 return (
                   <div
@@ -2173,45 +2410,118 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     </div>
 
                     {/* Nöbet Değişimi Yapılan Kişi */}
-                    <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-500/10">
-                      <div className="flex items-center justify-between">
+                    <div className="flex flex-col gap-2 pt-2 border-t border-slate-500/10">
+                      <div className="flex items-center justify-between gap-2">
                         <label className="text-xs font-bold text-emerald-500">
                           Nöbet Değişimi Yapılan Kişi
                         </label>
-                        {targetGroupTitle && (
-                          <span className="text-[10px] font-semibold text-slate-400">
-                            Hedef Grup: {targetGroupTitle}
+                        {selectedPartnerMeta ? (
+                          <span className="text-[10px] font-bold text-emerald-400">
+                            ✓ {selectedPartnerMeta.groupName}
                           </span>
-                        )}
+                        ) : targetGroupTitle ? (
+                          <span className="text-[10px] font-semibold text-slate-400">
+                            Hedef Gün: {targetGroupTitle}
+                          </span>
+                        ) : null}
                       </div>
+
+                      {orderedGroups.length > 0 && (
+                        <select
+                          value={selectedPartnerMeta ? selectedPartnerMeta.name : ''}
+                          onChange={(e) => {
+                            if (e.target.value) setSwapWithPerson(e.target.value);
+                          }}
+                          className={`w-full p-2 rounded-lg text-xs font-bold border outline-none cursor-pointer ${inputClass}`}
+                        >
+                          <option value="">Tüm personellerden seçin...</option>
+                          {orderedGroups.map((grp) => (
+                            <optgroup
+                              key={`st-swap-grp-${grp.groupIdx}`}
+                              label={
+                                targetGroupIdx === grp.groupIdx
+                                  ? `★ ${grp.groupName} (Hedef Gün Nöbetçi)`
+                                  : grp.groupName
+                              }
+                            >
+                              {grp.people.map((person) => (
+                                <option key={`st-swap-opt-${grp.groupIdx}-${person}`} value={person}>
+                                  {person} ({grp.groupName})
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                      )}
+
                       <input
                         type="text"
                         value={swapWithPerson}
                         onChange={(e) => setSwapWithPerson(e.target.value)}
-                        placeholder="Değişim yapılan kişinin adı (Örn: Ahmet Yılmaz)..."
+                        placeholder="İsim ara veya manuel yaz (Örn: Ahmet Yılmaz)..."
                         className={`w-full p-2 rounded-lg text-xs font-semibold border outline-none ${inputClass}`}
                       />
-                      {targetGroupPeople.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-0.5">
-                          {targetGroupPeople.map((person) => {
-                            const isSel =
-                              swapWithPerson.trim().toLocaleLowerCase('tr-TR') ===
-                              person.toLocaleLowerCase('tr-TR');
-                            return (
+
+                      {orderedGroups.length > 0 && (
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setSwapGroupFilter('ALL')}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 transition cursor-pointer ${
+                                swapGroupFilter === 'ALL'
+                                  ? 'bg-emerald-600 text-white'
+                                  : secondaryBtnClass
+                              }`}
+                            >
+                              Tümü ({allCandidates.length})
+                            </button>
+                            {orderedGroups.map((grp) => (
                               <button
-                                key={person}
+                                key={`st-tab-${grp.groupIdx}`}
                                 type="button"
-                                onClick={() => setSwapWithPerson(person)}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                                  isSel
+                                onClick={() => setSwapGroupFilter(grp.groupIdx)}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 transition cursor-pointer ${
+                                  swapGroupFilter === grp.groupIdx
                                     ? 'bg-emerald-600 text-white'
                                     : secondaryBtnClass
                                 }`}
                               >
-                                {person}
+                                {targetGroupIdx === grp.groupIdx ? '★ ' : ''}
+                                {grp.groupName}
                               </button>
-                            );
-                          })}
+                            ))}
+                          </div>
+                          {visibleCandidates.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-0.5">
+                              {visibleCandidates.map((cand) => {
+                                const isSel = isSamePersonNameTR(swapWithPerson, cand.name);
+                                return (
+                                  <button
+                                    key={`st-chip-${cand.groupIdx}-${cand.name}`}
+                                    type="button"
+                                    onClick={() => setSwapWithPerson(cand.name)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer flex items-center gap-1 ${
+                                      isSel
+                                        ? 'bg-emerald-600 text-white'
+                                        : secondaryBtnClass
+                                    }`}
+                                  >
+                                    <span>{cand.name}</span>
+                                    {swapGroupFilter === 'ALL' && (
+                                      <span
+                                        className={`text-[9.5px] font-semibold ${
+                                          isSel ? 'text-emerald-100' : 'text-slate-400'
+                                        }`}
+                                      >
+                                        · {cand.groupName}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2374,10 +2684,49 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       })()}
 
       {/* =====================================================================
-          SUB-PAGE 5: YEDEKLEME VE GERİ YÜKLEME (SADE STANDART TASARIM)
+          SUB-PAGE 5: YEDEKLEME VE VERİ YÖNETİMİ
          ===================================================================== */}
       {activePage === 'backup' && (
         <div className="flex flex-col gap-4 pb-4 animate-fade-in">
+          {/* Cloud Resync Card */}
+          {onResyncFromServer && (
+            <div
+              className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isLight
+                  ? 'bg-white border-slate-200/85 shadow-2xs'
+                  : 'bg-slate-900/55 border-slate-800/85'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold flex items-center gap-1.5">
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Sunucu Senkronizasyonu</span>
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Buluttaki güncel kurum, vardiya, izin ve duyuru verilerini cihaza yeniden çekin.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isResyncingServer}
+                onClick={async () => {
+                  setIsResyncingServer(true);
+                  try {
+                    await onResyncFromServer();
+                    showTemporaryFeedback('Sunucu verileri yenilendi');
+                  } finally {
+                    setIsResyncingServer(false);
+                  }
+                }}
+                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isResyncingServer ? 'animate-spin' : ''}`} />
+                <span>{isResyncingServer ? 'Yenileniyor...' : 'Şimdi Senkronize Et'}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Export / Download & Copy JSON Backup */}
           <div
             className={`p-4 rounded-2xl border flex flex-col gap-3 ${
               isLight
@@ -2386,21 +2735,32 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             }`}
           >
             <div>
-              <div className="text-xs font-extrabold">Yedek Dosyası İndir</div>
+              <div className="text-xs font-extrabold">Veri Dışa Aktarma (JSON Yedek)</div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                Nöbet ayarlarınızı, profilinizi ve takvim notlarınızı cihazınıza yedek dosyası olarak kaydedin.
+                Vardiya ayarlarınızı, referans geçmişinizi ve takvim notlarınızı yedek dosyası olarak kaydedin veya panoya kopyalayın.
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleDownloadBackup}
-              className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${primaryBtnClass}`}
-            >
-              <Download className="w-4 h-4" />
-              <span>Yedek Dosyasını Cihaza İndir</span>
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadBackup}
+                className="h-10 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span>JSON Dosyası İndir</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyBackup}
+                className={`h-10 px-3.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${secondaryBtnClass}`}
+              >
+                <Copy className="w-4 h-4 shrink-0" />
+                <span>Panoya Kopyala</span>
+              </button>
+            </div>
           </div>
 
+          {/* Import / Restore Backup */}
           <div
             className={`p-4 rounded-2xl border flex flex-col gap-3 ${
               isLight
@@ -2409,9 +2769,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             }`}
           >
             <div>
-              <div className="text-xs font-extrabold">Yedek Dosyasından Geri Yükle</div>
+              <div className="text-xs font-extrabold">Yedekten Geri Yükle</div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                Daha önce indirdiğiniz yedek dosyasını seçerek ayarlarınızı ve kayıtlarınızı geri yükleyin.
+                Daha önce aldığınız JSON yedek dosyasını seçerek veya içeriğini yapıştırarak ayarlarınızı geri yükleyin.
               </div>
             </div>
 
@@ -2432,22 +2792,51 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               }}
             />
 
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${secondaryBtnClass}`}
-            >
-              <Upload className="w-4 h-4 text-sky-500" />
-              <span>Yedek Dosyası Seç ve Yükle</span>
-            </button>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className={`flex-1 h-10 px-3.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${secondaryBtnClass}`}
+              >
+                <Upload className="w-4 h-4 text-orange-500 shrink-0" />
+                <span>JSON Yedek Dosyası Seç</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowJsonPasteRestore((v) => !v)}
+                className={`h-10 px-3.5 rounded-xl text-xs font-semibold cursor-pointer transition ${secondaryBtnClass}`}
+              >
+                {showJsonPasteRestore ? 'Metin Alanını Gizle' : 'JSON Metni Yapıştır'}
+              </button>
+            </div>
+
+            {showJsonPasteRestore && (
+              <div className="space-y-2 pt-1 animate-fade-in">
+                <textarea
+                  rows={4}
+                  value={importJsonText}
+                  onChange={(e) => setImportJsonText(e.target.value)}
+                  placeholder='{"version":"2.1","settings":...}'
+                  className={`w-full p-2.5 rounded-xl border text-xs font-mono outline-none resize-y ${inputClass}`}
+                />
+                <button
+                  type="button"
+                  disabled={!importJsonText.trim()}
+                  onClick={() => applyBackupPayload(importJsonText)}
+                  className="h-9 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer transition"
+                >
+                  Yapıştırılan Yedeği Yükle
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Gelişmiş Veri Yönetimi (Yanlışlıkla Tıklamayı Önlemek İçin Gizli Alan) */}
-          <div className="pt-2">
+          <div className="pt-1">
             <button
               type="button"
               onClick={() => setShowAdvancedResetZone((v) => !v)}
-              className="w-full py-2 px-3 rounded-xl text-[11px] font-semibold text-slate-400 hover:text-slate-300 flex items-center justify-between transition cursor-pointer"
+              className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-300 flex items-center justify-between transition cursor-pointer"
             >
               <span>Gelişmiş Cihaz Veri Yönetimi</span>
               <span>{showAdvancedResetZone ? 'Gizle ▲' : 'Göster ▼'}</span>
@@ -2455,13 +2844,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
             {showAdvancedResetZone && (
               <div
-                className={`mt-2 p-3.5 rounded-2xl border flex flex-col gap-2.5 animate-fade-in ${
+                className={`mt-2 p-4 rounded-2xl border flex flex-col gap-3 animate-fade-in ${
                   isLight
                     ? 'bg-rose-50/70 border-rose-200/80'
                     : 'bg-rose-950/20 border-rose-500/25'
                 }`}
               >
-                <div className="text-[11px] text-slate-400 leading-relaxed">
+                <div className="text-xs text-slate-400 leading-relaxed">
                   Bu işlem yalnızca bu cihazdaki yerel önbelleği ve oturum tercihlerini sıfırlar.
                   Sunucudaki kurum ve nöbet verileriniz silinmez.
                 </div>
@@ -2471,9 +2860,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     setResetConfirmChecked(false);
                     setShowResetConfirm(true);
                   }}
-                  className="w-full py-2 px-3 rounded-xl text-xs font-bold border border-rose-500/40 text-rose-500 hover:bg-rose-500/10 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  className="w-full h-10 px-3 rounded-xl text-xs font-bold border border-rose-500/40 text-rose-500 hover:bg-rose-500/10 flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-4 h-4" />
                   <span>Cihaz Verilerini Sıfırla...</span>
                 </button>
               </div>
@@ -2483,7 +2872,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* =====================================================================
-          SUB-PAGE 7: UYGULAMA HAKKINDA (SADE VE ANLAŞILIR)
+          SUB-PAGE 7: UYGULAMA HAKKINDA & SİSTEM DOĞRULAMA
          ===================================================================== */}
       {activePage === 'about' && (
         <div className="flex flex-col gap-3.5 pb-4 animate-fade-in text-xs">
@@ -2499,7 +2888,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <img
                 src="/vardiya112logo.png"
                 alt="Vardiya 112"
-                className="w-11 h-11 rounded-2xl border border-rose-500/40 object-cover shrink-0"
+                className="w-11 h-11 rounded-2xl border border-orange-500/40 object-cover shrink-0"
               />
               <div className="min-w-0">
                 <div className="font-extrabold text-sm truncate">Vardiya 112</div>
@@ -2508,7 +2897,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-500 border border-emerald-500/25 shrink-0">
+            <span className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold bg-emerald-500/15 text-emerald-500 border border-emerald-500/25 shrink-0">
               {APP_VERSION_LABEL}
             </span>
           </div>
@@ -2524,6 +2913,65 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             Nöbet usulü çalışan personelin vardiya günlerini, izinlerini, kurum duyurularını ve
             aylık nöbet çizelgelerini kolayca takip edebilmesi için hazırlanmıştır.
           </p>
+
+          {/* Collapsible Calculation Verification Tests */}
+          <div
+            className={`rounded-2xl border overflow-hidden ${
+              isLight
+                ? 'bg-white border-slate-200/85'
+                : 'bg-slate-900/55 border-slate-800/85'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (!showDiagnosticsTests) {
+                  setTestResults(runBuiltInTests());
+                }
+                setShowDiagnosticsTests((v) => !v);
+              }}
+              className="w-full p-3.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Activity className="w-4 h-4 text-orange-500 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold">Hesaplama Motoru Doğrulama</div>
+                  <div className="text-[10.5px] text-slate-400 truncate">
+                    {testResults.length} yerleşik nöbet döngüsü testi hazır
+                  </div>
+                </div>
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 transition-transform ${
+                  showDiagnosticsTests ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {showDiagnosticsTests && (
+              <div
+                className={`px-3.5 pb-3.5 pt-2 border-t space-y-1.5 ${
+                  isLight ? 'border-slate-100' : 'border-slate-800'
+                }`}
+              >
+                {testResults.map((line, i) => (
+                  <div
+                    key={i}
+                    className={`text-[11px] font-mono px-2.5 py-1.5 rounded-lg ${
+                      line.includes('✅') || line.includes('PASS') || line.includes('BAŞARILI')
+                        ? isLight
+                          ? 'bg-emerald-50 text-emerald-800'
+                          : 'bg-emerald-950/35 text-emerald-300'
+                        : isLight
+                        ? 'bg-slate-50 text-slate-700'
+                        : 'bg-slate-800/60 text-slate-300'
+                    }`}
+                  >
+                    {line}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Simple Timeline from v1.0 to Latest */}
           <div className="flex flex-col gap-2">
@@ -2582,7 +3030,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 : 'bg-slate-900/55 border-slate-800/85 text-white'
             }`}
           >
-            <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-rose-500/80 bg-slate-800 shrink-0 flex items-center justify-center font-black text-white">
+            <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-orange-500/80 bg-slate-800 shrink-0 flex items-center justify-center font-black text-white">
               <img
                 src="/tufan_profil.jpeg"
                 alt="Tufan UYSAL"
@@ -3004,6 +3452,27 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           )}
         </div>
       )}
+
+      {/* =====================================================================
+          SUB-PAGE: GELİŞTİRİCİYE ÖNERİ, ÖZELLİK VE HATA BİLDİRİMİ
+         ===================================================================== */}
+      {activePage === 'feedback' && (
+        <div className="flex flex-col gap-4 pb-6 animate-fade-in">
+          <DeveloperFeedbackCard
+            isLight={isLight}
+            appRole={isAdminMode ? 'admin' : 'personnel'}
+            senderDefaultName={
+              settings.activeWorkerName || activeProfile?.name || currentUser?.displayName || ''
+            }
+            unitName={activeUnit?.name || settings.activeUnitName || ''}
+            isSuperAdmin={isUserSuperAdmin(currentUser?.email)}
+            showAdminInbox={isAdminMode && isUserSuperAdmin(currentUser?.email)}
+            onTriggerToast={(title) => showTemporaryFeedback(title)}
+          />
+        </div>
+      )}
+        </div>
+      </div>
 
       {/* RESET CONFIRMATION DIALOG */}
       {showResetConfirm && (

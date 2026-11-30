@@ -24,7 +24,7 @@ import {
   addUnitRosterNoteRangeToCloud,
   submitUnitLeaveRequestToCloud,
 } from '../services/institutionUnitService';
-import { Trash2, ArrowRight, Users, Send, CheckCircle2, Clock, ShieldCheck } from 'lucide-react';
+import { Trash2, ArrowRight, Users, Send, CheckCircle2, Clock, ShieldCheck, X } from 'lucide-react';
 
 interface QuickNoteModalProps {
   dateISO: string;
@@ -132,14 +132,68 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     return nowH >= 19 || nowH < 8 ? 'AKSAM' : 'GUNDUZ';
   });
 
+  // Tüm gruplardaki personelleri (settings + aktif kurum birimi + profil kilitleri) tekilleştirerek topla
+  const allSwapCandidateGroups = useMemo(() => {
+    const totalGroups = Math.max(
+      settings.numGroups || 0,
+      activeUnit?.numGroups || 0,
+      settings.groupMembers?.length || 0,
+      activeUnit?.groupMembers?.length || 0
+    );
+    const groups: Array<{ groupIdx: number; groupName: string; people: string[] }> = [];
+
+    for (let g = 0; g < totalGroups; g++) {
+      const groupName =
+        settings.groupNames?.[g] || activeUnit?.groupNames?.[g] || `${g + 1}. Grup`;
+      const combinedRaw = [settings.groupMembers?.[g] || '', activeUnit?.groupMembers?.[g] || '']
+        .filter(Boolean)
+        .join(',');
+      const seen: string[] = [];
+      combinedRaw
+        .split(/[,;\n]+/)
+        .map((p) => formatTitleCaseTR(p))
+        .filter(Boolean)
+        .forEach((name) => {
+          if (!seen.some((existing) => isSamePersonNameTR(existing, name))) {
+            seen.push(name);
+          }
+        });
+
+      // Kurum profil kilitlerinde bu gruba kayıtlı olup listede eksik kalmış isimleri de ekle
+      activeUnitProfileLocks.forEach((lock) => {
+        if (lock.groupIdx === g && lock.personName?.trim()) {
+          const formatted = formatTitleCaseTR(lock.personName);
+          if (formatted && !seen.some((existing) => isSamePersonNameTR(existing, formatted))) {
+            seen.push(formatted);
+          }
+        }
+      });
+
+      groups.push({ groupIdx: g, groupName, people: seen });
+    }
+    return groups;
+  }, [
+    settings.numGroups,
+    settings.groupNames,
+    settings.groupMembers,
+    activeUnit,
+    activeUnitProfileLocks,
+  ]);
+
+  const allSwapCandidates = useMemo(() => {
+    const flat: Array<{ name: string; groupIdx: number; groupName: string }> = [];
+    allSwapCandidateGroups.forEach((grp) => {
+      grp.people.forEach((name) => {
+        flat.push({ name, groupIdx: grp.groupIdx, groupName: grp.groupName });
+      });
+    });
+    return flat;
+  }, [allSwapCandidateGroups]);
+
   // Seçili gruptaki personeller
   const myGroupMembers = useMemo(() => {
-    const raw = settings.groupMembers[myGroupIdx] || '';
-    return raw
-      .split(/[,;\n]+/)
-      .map((p) => formatTitleCaseTR(p))
-      .filter(Boolean);
-  }, [settings.groupMembers, myGroupIdx]);
+    return allSwapCandidateGroups[myGroupIdx]?.people || [];
+  }, [allSwapCandidateGroups, myGroupIdx]);
 
   // Varsayılan personel
   const defaultMyPerson = useMemo(() => {
@@ -158,6 +212,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
 
   const [swapMyPerson, setSwapMyPerson] = useState<string>(defaultMyPerson);
   const [swapWithPerson, setSwapWithPerson] = useState<string>('');
+  const [swapGroupFilter, setSwapGroupFilter] = useState<number | 'ALL'>('ALL');
 
   useEffect(() => {
     if (isAdminBureauMode && myGroupMembers.length > 0) {
@@ -180,25 +235,61 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         : Boolean(gInfo.nightShift);
       if (isMatch) {
         const gName = settings.groupNames[g] || `${g + 1}. Grup`;
-        const people = (settings.groupMembers[g] || '')
-          .split(/[,;\n]+/)
-          .map((p) => formatTitleCaseTR(p))
-          .filter(Boolean);
+        const people = allSwapCandidateGroups[g]?.people || [];
         return { groupIdx: g, groupName: gName, people };
       }
     }
     return null;
-  }, [swapTargetDate, swapShiftType, settings, refHistory]);
+  }, [swapTargetDate, swapShiftType, settings, refHistory, allSwapCandidateGroups]);
 
-  useEffect(() => {
-    if (
-      targetDutyGroupInfo &&
-      targetDutyGroupInfo.people.length === 1 &&
-      !swapWithPerson.trim()
-    ) {
-      setSwapWithPerson(targetDutyGroupInfo.people[0]);
-    }
-  }, [targetDutyGroupInfo]);
+  // Seçili değişim personelinin bulunduğu grup bilgisi
+  const selectedSwapPartnerMeta = useMemo(() => {
+    const trimmed = swapWithPerson.trim();
+    if (!trimmed) return null;
+    return (
+      allSwapCandidates.find((cand) => isSamePersonNameTR(cand.name, trimmed)) || null
+    );
+  }, [swapWithPerson, allSwapCandidates]);
+
+  // Dropdown için grupları sırala (hedef gün nöbetçi grubu varsa en üstte, ardından tüm diğer gruplar)
+  const orderedSwapGroups = useMemo(() => {
+    const withPeople = allSwapCandidateGroups.filter((g) => g.people.length > 0);
+    if (!targetDutyGroupInfo) return withPeople;
+    const targetGrp = withPeople.find((g) => g.groupIdx === targetDutyGroupInfo.groupIdx);
+    const others = withPeople.filter((g) => g.groupIdx !== targetDutyGroupInfo.groupIdx);
+    return targetGrp ? [targetGrp, ...others] : withPeople;
+  }, [allSwapCandidateGroups, targetDutyGroupInfo]);
+
+  // Hızlı seçim listesi: grup filtresi + metin araması (seçili kişi tam eşleşiyorsa diğer adayları gizleme)
+  const filteredSwapCandidates = useMemo(() => {
+    const base =
+      swapGroupFilter === 'ALL'
+        ? orderedSwapGroups.flatMap((g) =>
+            g.people.map((name) => ({ name, groupIdx: g.groupIdx, groupName: g.groupName }))
+          )
+        : (allSwapCandidateGroups[swapGroupFilter]?.people || []).map((name) => ({
+            name,
+            groupIdx: swapGroupFilter,
+            groupName:
+              allSwapCandidateGroups[swapGroupFilter]?.groupName || `${swapGroupFilter + 1}. Grup`,
+          }));
+
+    const query = swapWithPerson.trim().toLocaleLowerCase('tr-TR');
+    if (!query) return base;
+    const isExactSelection = allSwapCandidates.some((c) => isSamePersonNameTR(c.name, query));
+    if (isExactSelection) return base;
+    return base.filter(
+      (c) =>
+        c.name.toLocaleLowerCase('tr-TR').includes(query) ||
+        c.groupName.toLocaleLowerCase('tr-TR').includes(query)
+    );
+  }, [
+    swapGroupFilter,
+    orderedSwapGroups,
+    allSwapCandidateGroups,
+    swapWithPerson,
+    allSwapCandidates,
+  ]);
 
   // Group consecutive multi-day records into a single range entry with total day count
   const dayNotes = dayInfo.notes || [];
@@ -853,59 +944,166 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                 isLight ? 'bg-slate-50 border-slate-200/80' : 'bg-slate-900/60 border-slate-800'
               }`}
             >
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-bold text-emerald-500 flex items-center gap-1">
                     <Users className="w-3.5 h-3.5" />
                     <span>Nöbet Değişimi Yapılan Kişi</span>
                   </label>
-                  {targetDutyGroupInfo && (
-                    <span className="text-[10px] font-bold text-slate-400">
-                      Hedef: {targetDutyGroupInfo.groupName}
+                  {selectedSwapPartnerMeta ? (
+                    <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400">
+                      ✓ {selectedSwapPartnerMeta.groupName}
                     </span>
+                  ) : targetDutyGroupInfo ? (
+                    <span className="text-[10px] font-bold text-slate-400">
+                      Hedef Gün: {targetDutyGroupInfo.groupName}
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* Tüm Gruplardan Doğrudan Seçim Listesi */}
+                {orderedSwapGroups.length > 0 && (
+                  <select
+                    value={selectedSwapPartnerMeta ? selectedSwapPartnerMeta.name : ''}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setSwapWithPerson(e.target.value);
+                      }
+                    }}
+                    className={`w-full p-2.5 rounded-lg text-xs font-bold border outline-none cursor-pointer ${
+                      isLight
+                        ? 'bg-white border-emerald-300 text-slate-900 focus:border-emerald-500'
+                        : 'bg-[#111622] border-emerald-500/40 text-white focus:border-emerald-400'
+                    }`}
+                  >
+                    <option value="">Tüm personellerden seçin...</option>
+                    {orderedSwapGroups.map((grp) => {
+                      const isTargetGrp = targetDutyGroupInfo?.groupIdx === grp.groupIdx;
+                      return (
+                        <optgroup
+                          key={`swap-optgrp-${grp.groupIdx}`}
+                          label={
+                            isTargetGrp
+                              ? `★ ${grp.groupName} (Hedef Gün Nöbetçi)`
+                              : grp.groupName
+                          }
+                        >
+                          {grp.people.map((person) => (
+                            <option key={`swap-opt-${grp.groupIdx}-${person}`} value={person}>
+                              {person} ({grp.groupName})
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
+                  </select>
+                )}
+
+                {/* Arama / Manuel İsim Girişi */}
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={swapWithPerson}
+                    onChange={(e) => setSwapWithPerson(e.target.value)}
+                    placeholder="İsim ara veya manuel yaz (Örn: Ahmet Yılmaz)..."
+                    className={`w-full p-2.5 pr-8 rounded-lg text-xs font-semibold border outline-none ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
+                        : 'bg-[#111622] border-slate-700 text-white focus:border-emerald-400'
+                    }`}
+                  />
+                  {swapWithPerson.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setSwapWithPerson('')}
+                      title="Temizle"
+                      className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md transition cursor-pointer ${
+                        isLight
+                          ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                          : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   )}
                 </div>
 
-                <input
-                  type="text"
-                  value={swapWithPerson}
-                  onChange={(e) => setSwapWithPerson(e.target.value)}
-                  placeholder="Değişim yapılan personelin adı (Örn: Ahmet Yılmaz)..."
-                  className={`w-full p-2.5 rounded-lg text-xs font-semibold border outline-none ${
-                    isLight
-                      ? 'bg-white border-emerald-300 text-slate-900 focus:border-emerald-500'
-                      : 'bg-[#111622] border-emerald-500/40 text-white focus:border-emerald-400'
-                  }`}
-                />
-
-                {targetDutyGroupInfo && targetDutyGroupInfo.people.length > 0 && (
-                  <div className="flex flex-col gap-1 pt-0.5">
-                    <span className="text-[10px] text-slate-400">
-                      {targetDutyGroupInfo.groupName} personellerinden seçin:
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {targetDutyGroupInfo.people.map((person) => {
-                        const isSel =
-                          swapWithPerson.trim().toLocaleLowerCase('tr-TR') ===
-                          person.toLocaleLowerCase('tr-TR');
+                {/* Grup Filtresi + Tüm Personeller Hızlı Seçim */}
+                {orderedSwapGroups.length > 0 && (
+                  <div className="flex flex-col gap-1.5 pt-0.5">
+                    <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setSwapGroupFilter('ALL')}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 border transition cursor-pointer ${
+                          swapGroupFilter === 'ALL'
+                            ? 'bg-emerald-600 border-emerald-500 text-white'
+                            : isLight
+                            ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                            : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Tümü ({allSwapCandidates.length})
+                      </button>
+                      {orderedSwapGroups.map((grp) => {
+                        const isTargetGrp = targetDutyGroupInfo?.groupIdx === grp.groupIdx;
+                        const active = swapGroupFilter === grp.groupIdx;
                         return (
                           <button
-                            key={person}
+                            key={`swap-tab-${grp.groupIdx}`}
                             type="button"
-                            onClick={() => setSwapWithPerson(person)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                              isSel
-                                ? 'bg-emerald-600 text-white shadow-xs'
+                            onClick={() => setSwapGroupFilter(grp.groupIdx)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 border transition cursor-pointer ${
+                              active
+                                ? 'bg-emerald-600 border-emerald-500 text-white'
                                 : isLight
-                                ? 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50'
-                                : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
+                                ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-white'
                             }`}
                           >
-                            {person}
+                            {isTargetGrp ? '★ ' : ''}
+                            {grp.groupName}
                           </button>
                         );
                       })}
                     </div>
+
+                    {filteredSwapCandidates.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-0.5">
+                        {filteredSwapCandidates.map((cand) => {
+                          const isSel = isSamePersonNameTR(swapWithPerson, cand.name);
+                          return (
+                            <button
+                              key={`swap-chip-${cand.groupIdx}-${cand.name}`}
+                              type="button"
+                              onClick={() => setSwapWithPerson(cand.name)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer flex items-center gap-1 ${
+                                isSel
+                                  ? 'bg-emerald-600 text-white shadow-xs'
+                                  : isLight
+                                  ? 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50'
+                                  : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700'
+                              }`}
+                            >
+                              <span>{cand.name}</span>
+                              {swapGroupFilter === 'ALL' && (
+                                <span
+                                  className={`text-[9.5px] font-semibold ${
+                                    isSel ? 'text-emerald-100' : 'text-slate-400'
+                                  }`}
+                                >
+                                  · {cand.groupName}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className="text-[10.5px] text-slate-400">
+                        Eşleşen personel yok — yazdığınız isim manuel olarak kaydedilecektir.
+                      </span>
+                    )}
                   </div>
                 )}
               </div>

@@ -462,6 +462,53 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    // 5f. Entity Validation Blueprint: DeveloperFeedback (Hidden-Recipient Developer Inbox)
+    function isValidDeveloperFeedback(data) {
+      return data.keys().hasAll([
+        'category',
+        'subject',
+        'message',
+        'senderName',
+        'contactNote',
+        'appRole',
+        'unitName',
+        'appVersion',
+        'status',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'category',
+        'subject',
+        'message',
+        'senderName',
+        'contactNote',
+        'appRole',
+        'unitName',
+        'appVersion',
+        'status',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.category is string && data.category.size() >= 3 && data.category.size() <= 16 &&
+      data.category in ['feature', 'suggestion', 'bug', 'other'] &&
+      data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120 &&
+      data.message is string && data.message.size() >= 10 && data.message.size() <= 2000 &&
+      data.senderName is string && data.senderName.size() <= 80 &&
+      data.contactNote is string && data.contactNote.size() <= 100 &&
+      data.appRole is string && data.appRole.size() >= 5 && data.appRole.size() <= 9 &&
+      data.appRole in ['personnel', 'admin'] &&
+      data.unitName is string && data.unitName.size() <= 100 &&
+      data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
+      data.status is string && data.status.size() >= 3 && data.status.size() <= 10 &&
+      data.status in ['NEW', 'REVIEWED', 'RESOLVED'] &&
+      data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // 6. Master Gate Helper for Subcollections under /units/{unitId}
     function isParentUnitBureauAdmin(unitId) {
       return isAuthorizedAdmin() &&
@@ -828,6 +875,30 @@ service cloud.firestore {
           isValidId(annId) &&
           isParentUnitBureauAdmin(unitId);
       }
+    }
+
+    // 14. Collection: /developerFeedback/{feedbackId} (Hidden-Recipient Developer Feedback Inbox)
+    match /developerFeedback/{feedbackId} {
+      allow get: if isSuperAdmin() && isValidId(feedbackId);
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(feedbackId) &&
+        isValidDeveloperFeedback(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().status == 'NEW' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSuperAdmin() &&
+        isValidId(feedbackId) &&
+        isValidDeveloperFeedback(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSuperAdmin() && isValidId(feedbackId);
     }
   }
 }

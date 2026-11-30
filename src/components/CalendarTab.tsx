@@ -23,16 +23,10 @@ import {
   Building2,
 } from 'lucide-react';
 import { useShare } from '../hooks/useShare';
+import { AdminSection } from './BureauAdminModal';
 import { getThemePreset } from '../themes';
 import { getInstitutionMeta } from '../services/institutionUnitService';
-import {
-  apiUrl,
-  isCapacitorNative,
-  openExternalSystemUrl,
-  shareOrOpenNativeFile,
-  toAbsoluteApiUrl,
-} from '../utils/nativeBridge';
-import { getAuthHeaders } from '../firebase';
+import { saveOrShareFile } from '../services/files/fileService';
 
 interface CalendarTabProps {
   settings: AppSettings;
@@ -61,9 +55,7 @@ interface CalendarTabProps {
   onDutyTimeChange: (time: string) => void;
   onResetLive: () => void;
   onOpenRosterTable: () => void;
-  onOpenBureauModal?: (
-    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'announcements' | 'records' | 'admins'
-  ) => void;
+  onOpenBureauModal?: (section?: AdminSection) => void;
   onOpenAnnouncementModal?: () => void;
   onOpenSettings?: () => void;
 }
@@ -605,94 +597,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     );
     const filename = `vardiya_${calendarYear}_${String(calendarMonth).padStart(2, '0')}.ics`;
 
-    const flashIcsSuccess = () => {
+    const res = await saveOrShareFile({
+      fileName: filename,
+      mimeType: 'text/calendar',
+      textContent: icsContent,
+      mode: 'download',
+      title: filename,
+      text: 'Vardiya 112 Takvim Dosyası (.ics)',
+      dialogTitle: 'Takvim Uygulaması ile Aç',
+      preferFileOpener: true,
+    });
+
+    if (res.ok && res.method !== 'cancelled') {
       setIcsExported(true);
       window.setTimeout(() => setIcsExported(false), 2000);
-    };
-
-    if (isCapacitorNative()) {
-      const nativeRes = await shareOrOpenNativeFile({
-        fileName: filename,
-        mimeType: 'text/calendar',
-        textContent: icsContent,
-        title: filename,
-        text: 'Vardiya 112 Takvim Dosyası (.ics)',
-        dialogTitle: 'Takvim Uygulaması ile Aç',
-        preferFileOpener: true,
-      });
-      if (nativeRes.handled) {
-        flashIcsSuccess();
-        return;
-      }
     }
-
-    try {
-      const response = await fetch(apiUrl('/api/calendar/ics'), {
-        method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify({ icsContent, filename }),
-      });
-
-      if (response.ok) {
-        const data = (await response.json()) as {
-          downloadUrl?: string;
-          inlineUrl?: string;
-        };
-        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
-        const targetUrl = isIOS ? data.inlineUrl || data.downloadUrl : data.downloadUrl;
-        if (targetUrl) {
-          const fullUrl = toAbsoluteApiUrl(targetUrl);
-          if (isCapacitorNative()) {
-            const opened = await openExternalSystemUrl(fullUrl);
-            if (opened) {
-              flashIcsSuccess();
-              return;
-            }
-          } else {
-            const link = document.createElement('a');
-            link.href = fullUrl;
-            if (!isIOS) {
-              link.download = filename;
-            }
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            flashIcsSuccess();
-            return;
-          }
-        }
-      }
-    } catch {
-      // Offline / fallback below
-    }
-
-    try {
-      const icsFile = new File([icsContent], filename, { type: 'text/calendar' });
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [icsFile] })) {
-        await navigator.share({
-          files: [icsFile],
-          title: filename,
-          text: 'Vardiya 112 Takvim Dosyası',
-        });
-        flashIcsSuccess();
-        return;
-      }
-    } catch {
-      // Fall through to Blob download
-    }
-
-    const blob = new Blob([icsContent], { type: 'text/calendar' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    flashIcsSuccess();
-    window.setTimeout(() => {
-      URL.revokeObjectURL(url);
-    }, 60000);
   };
 
   const handleCopyMonthText = async () => {

@@ -13,6 +13,7 @@ import {
 } from '../shiftEngine';
 import { Real3DEarth } from './Real3DEarth';
 import { CalendarTab } from './CalendarTab';
+import { AdminSection } from './BureauAdminModal';
 import { getThemePreset } from '../themes';
 import {
   DEFAULT_WEATHER_CITY,
@@ -43,9 +44,7 @@ interface HomeTabProps {
   onSingleDateChange: (date: string) => void;
   onOpenQuickNote: (date: string) => void;
   onOpenSettings: () => void;
-  onOpenBureauModal?: (
-    section?: 'units' | 'identity' | 'shift_ref' | 'personnel' | 'announcements' | 'records' | 'admins'
-  ) => void;
+  onOpenBureauModal?: (section?: AdminSection) => void;
   onOpenAnnouncementModal?: () => void;
   calendarYear?: number;
   calendarMonth?: number;
@@ -88,7 +87,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 }) => {
   const [selectedGroupIdx, setSelectedGroupIdx] = useState<number | null>(null);
 
-  const selectedCityName = getProvinceByName(settings.weatherCity || DEFAULT_WEATHER_CITY).name;
+  const selectedCityName = getProvinceByName(
+    settings.weatherCity || activeUnit?.city || DEFAULT_WEATHER_CITY
+  ).name;
   const [weather, setWeather] = useState<LiveWeatherInfo | null>(() =>
     loadCachedWeather(selectedCityName)
   );
@@ -452,32 +453,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 : 'bg-[#101521]/95 border-slate-800/90'
             }`}
           >
-            {/* Top Overlapping Province Pill */}
-            <div className="relative z-10 -mb-2 px-2.5 py-0.5 rounded-full bg-gradient-to-b from-[#ef4444] to-[#dc2626] border border-rose-300/80 shadow-[0_2px_6px_rgba(220,38,38,0.45)] max-w-[88px] flex items-center justify-center">
+            {/* Top Province Pill */}
+            <div className="relative z-10 mb-1 px-2.5 py-0.5 rounded-full bg-gradient-to-b from-[#ef4444] to-[#dc2626] border border-rose-300/80 shadow-[0_2px_6px_rgba(220,38,38,0.45)] max-w-[88px] flex items-center justify-center">
               <span className="font-display text-[8.5px] sm:text-[9px] font-black tracking-wider text-white uppercase leading-none truncate">
                 {selectedCityName.toLocaleUpperCase('tr-TR')}
               </span>
             </div>
 
-            {/* Official 112 Acil Çağrı Merkezi Two-Tone Emblem */}
-            <div className="w-full max-w-[78px] rounded-[14px] overflow-hidden border-[1.5px] border-[#ef4444] shadow-[0_4px_14px_rgba(220,38,38,0.32)] flex flex-col">
-              {/* Upper Red Block: 112 */}
-              <div className="bg-gradient-to-b from-[#e11d48] via-[#dc2626] to-[#b91c1c] pt-2.5 pb-1 px-1 flex items-center justify-center">
-                <span className="font-display text-[25px] sm:text-[27px] font-black leading-none tracking-tight text-white drop-shadow-xs tabular-nums">
-                  112
-                </span>
-              </div>
-
-              {/* Lower White Block: ACİL ÇAĞRI MERKEZİ */}
-              <div className="bg-white py-1 px-1 flex flex-col items-center justify-center">
-                <span className="font-display text-[10.5px] sm:text-[11px] font-black leading-none tracking-tight text-[#dc2626]">
-                  ACİL
-                </span>
-                <span className="font-display text-[6.3px] sm:text-[6.8px] font-extrabold leading-tight tracking-tight text-[#dc2626] mt-0.5 whitespace-nowrap">
-                  ÇAĞRI MERKEZİ
-                </span>
-              </div>
-            </div>
+            {/* Official 112 Acil Çağrı Badge Image */}
+            <img
+              src="/assets/official-112-badge.png"
+              alt={`${selectedCityName} 112 Acil Çağrı Merkezi`}
+              draggable={false}
+              className="w-[70px] h-[70px] sm:w-[74px] sm:h-[74px] object-contain rounded-[13px] shadow-[0_4px_14px_rgba(220,38,38,0.32)] select-none"
+            />
           </div>
 
           {/* Right: Horizontally Aligned Bar-Form Info Container (flex-1 min-w-0, stretched to match Earth card height) */}
@@ -655,6 +644,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           remainText={remainText}
           progressFrac={progressFrac}
           isPaused={!isActive}
+          cityName={selectedCityName}
         />
 
         {/* If user selected a custom date/time from Calendar tab, show a compact badge to return to Live */}

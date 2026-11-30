@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import nodemailer from 'nodemailer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -90,7 +91,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), payment=(), usb=(), microphone=(self), geolocation=(self)');
+  res.setHeader('Permissions-Policy', 'camera=(self), payment=(), usb=(), microphone=(self), geolocation=(self)');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   next();
 });
@@ -108,6 +109,22 @@ const STATIC_TRUSTED_ORIGINS = new Set<string>([
   'http://localhost:3000',
   'http://127.0.0.1:3000',
 ]);
+
+// Allow optional comma-separated HTTPS origins from ALLOWED_CORS_ORIGINS env var (e.g. custom domain / staging)
+const extraCorsOrigins = (process.env.ALLOWED_CORS_ORIGINS || '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean);
+for (const origin of extraCorsOrigins) {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'capacitor:' || !IS_PRODUCTION) {
+      STATIC_TRUSTED_ORIGINS.add(parsed.origin);
+    }
+  } catch {
+    // Ignore malformed origin entries
+  }
+}
 
 function isTrustedOrigin(origin: string | undefined, req: Request): boolean {
   if (!origin) return true; // Same-origin navigation / non-CORS request
@@ -249,6 +266,12 @@ const exportRateLimiter = createRateLimiter({
   windowMs: 60_000,
   maxRequests: 60,
   routeLabel: 'export-weather',
+});
+
+const feedbackRateLimiter = createRateLimiter({
+  windowMs: 10 * 60_000,
+  maxRequests: 8,
+  routeLabel: 'developer-feedback',
 });
 
 // ============================================================================
@@ -440,9 +463,12 @@ function sanitizePlainText(input: unknown, maxLen = 60): string {
 // 7. ROUTES
 // ============================================================================
 app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true,
     app: 'Vardiya 112',
+    environment: IS_PRODUCTION ? 'production' : 'development',
+    apiVersion: 1,
     timestamp: new Date().toISOString(),
   });
 });
@@ -897,6 +923,88 @@ app.get('/api/calendar/image/:id/:filename', exportRateLimiter, (req: Request, r
   res.end(entry.buffer);
 });
 
+// Temporary in-memory store for PDF sharing/downloading on iOS Safari & Android WebView (10-min TTL, max 100 items)
+const pdfStore = new Map<string, { buffer: Buffer; filename: string; createdAt: number }>();
+
+app.post(
+  '/api/calendar/pdf',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  (req: Request, res: Response) => {
+    const { base64Data, filename } = req.body || {};
+    if (typeof base64Data !== 'string' || base64Data.length < 32) {
+      res.status(400).json({ error: 'Geçersiz PDF verisi.' });
+      return;
+    }
+
+    const cleanBase64 = base64Data
+      .replace(/^data:application\/pdf(?:;charset=[^;]+)?;base64,/i, '')
+      .trim();
+    const buffer = Buffer.from(cleanBase64, 'base64');
+    const MAX_PDF_BYTES = 8 * 1024 * 1024; // 8 MB
+
+    if (buffer.length > MAX_PDF_BYTES || !verifyFileMagicBytes(buffer, 'application/pdf')) {
+      logSecurityEvent('BLOCK', 'INVALID_PDF_EXPORT', req, `PDF size=${buffer.length}`);
+      res.status(400).json({ error: 'Geçerli bir PDF dosyası oluşturulamadı.' });
+      return;
+    }
+
+    const now = Date.now();
+    for (const [k, v] of pdfStore.entries()) {
+      if (now - v.createdAt > EXPORT_TOKEN_TTL_MS) {
+        pdfStore.delete(k);
+      }
+    }
+    if (pdfStore.size >= MAX_EXPORT_STORE_ITEMS) {
+      const oldestKey = pdfStore.keys().next().value;
+      if (oldestKey) pdfStore.delete(oldestKey);
+    }
+
+    const safeFilename =
+      typeof filename === 'string' && /^[a-zA-Z0-9_.-]{1,80}\.pdf$/i.test(filename)
+        ? filename
+        : 'vardiya_112.pdf';
+    const id = crypto.randomBytes(16).toString('hex');
+    pdfStore.set(id, {
+      buffer,
+      filename: safeFilename,
+      createdAt: now,
+    });
+
+    res.json({
+      id,
+      downloadUrl: `/api/calendar/pdf/${id}/${safeFilename}`,
+      inlineUrl: `/api/calendar/pdf/${id}/${safeFilename}?inline=1`,
+    });
+  }
+);
+
+app.get('/api/calendar/pdf/:id/:filename', exportRateLimiter, (req: Request, res: Response) => {
+  const id = String(req.params.id || '');
+  if (!/^[a-f0-9]{32}$/.test(id)) {
+    res.status(400).send('Geçersiz PDF bağlantısı.');
+    return;
+  }
+
+  const entry = pdfStore.get(id);
+  if (!entry || Date.now() - entry.createdAt > EXPORT_TOKEN_TTL_MS) {
+    pdfStore.delete(id);
+    res.status(404).send('PDF bağlantısının süresi doldu veya bulunamadı.');
+    return;
+  }
+
+  const isInline = req.query.inline === '1';
+  const encodedName = encodeURIComponent(entry.filename);
+  res.writeHead(200, {
+    'Content-Type': 'application/pdf',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${entry.filename}"; filename*=UTF-8''${encodedName}`,
+    'Content-Length': String(entry.buffer.length),
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+  });
+  res.end(entry.buffer);
+});
+
 // Server-side Turkish Audio Transcription for Android WebView / Capacitor
 app.post(
   '/api/voice/transcribe',
@@ -1031,13 +1139,284 @@ app.get('/api/weather', exportRateLimiter, async (req: Request, res: Response) =
   }
 });
 
+// ============================================================================
+// DEVELOPER FEEDBACK & BUG REPORT NOTIFICATION (Hidden Developer Email)
+// ============================================================================
+const FEEDBACK_CATEGORIES: Record<string, string> = {
+  feature: 'Yeni Özellik Ekleme',
+  suggestion: 'Tavsiye / Öneri',
+  bug: 'Hata Bildirimi',
+  other: 'Diğer Bildirim',
+};
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeMultilineText(input: unknown, maxLen: number): string {
+  if (typeof input !== 'string') return '';
+  return input
+    .replace(/\r\n/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+app.post(
+  '/api/developer-feedback',
+  feedbackRateLimiter,
+  async (req: Request, res: Response) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
+      if (!body) {
+        res.status(400).json({ error: 'Geçersiz bildirim verisi.' });
+        return;
+      }
+
+      const rawCategory = typeof body.category === 'string' ? body.category.trim().toLowerCase() : '';
+      const category = Object.prototype.hasOwnProperty.call(FEEDBACK_CATEGORIES, rawCategory)
+        ? rawCategory
+        : '';
+      const subject = sanitizePlainText(body.subject, 120);
+      const message = sanitizeMultilineText(body.message, 2000);
+      const senderName = sanitizePlainText(body.senderName, 80) || 'Anonim Kullanıcı';
+      const contactNote = sanitizePlainText(body.contactNote, 100);
+      const appRole = body.appRole === 'admin' ? 'Yönetici' : 'Personel';
+      const unitName = sanitizePlainText(body.unitName, 100) || 'Belirtilmedi';
+      const appVersion = sanitizePlainText(body.appVersion, 32) || 'Bilinmiyor';
+      const deviceInfo = sanitizePlainText(body.deviceInfo, 160);
+
+      if (!category) {
+        res.status(400).json({ error: 'Lütfen geçerli bir bildirim türü seçin.' });
+        return;
+      }
+      if (subject.length < 3) {
+        res.status(400).json({ error: 'Konu başlığı en az 3 karakter olmalıdır.' });
+        return;
+      }
+      if (message.length < 10) {
+        res.status(400).json({ error: 'Açıklama en az 10 karakter olmalıdır.' });
+        return;
+      }
+
+      // Optional cryptographic Firebase Auth verification (never trusts spoofed client UID/email)
+      let verifiedUid = '';
+      let verifiedEmail = '';
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        const token = authHeader.slice('Bearer '.length).trim();
+        if (token.length >= 20 && token.length <= 4096) {
+          try {
+            const verified = await verifyFirebaseIdToken(token);
+            if (verified) {
+              verifiedUid = verified.uid;
+              verifiedEmail = verified.email || '';
+            }
+          } catch {
+            // Optional auth — proceed without verified metadata
+          }
+        }
+      }
+
+      const referenceId = `FB-${Date.now().toString(36).toUpperCase()}-${crypto
+        .randomBytes(2)
+        .toString('hex')
+        .toUpperCase()}`;
+      const categoryLabel = FEEDBACK_CATEGORIES[category];
+      const submittedAtTr = new Intl.DateTimeFormat('tr-TR', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: 'Europe/Istanbul',
+      }).format(new Date());
+
+      const mailSubject = `[Vardiya 112 - ${categoryLabel}] ${subject}`;
+      const plainTextLines = [
+        `Vardiya 112 Yeni Kullanıcı Bildirimi (${referenceId})`,
+        `====================================================`,
+        `Tür: ${categoryLabel}`,
+        `Konu: ${subject}`,
+        `Tarih: ${submittedAtTr}`,
+        `Gönderen: ${senderName} (${appRole})`,
+        `Kurum / Birim: ${unitName}`,
+        `Sürüm: ${appVersion}`,
+        contactNote ? `Geri Dönüş Notu: ${contactNote}` : '',
+        verifiedEmail ? `Doğrulanmış Hesap: ${verifiedEmail}` : '',
+        verifiedUid ? `Kullanıcı ID: ${verifiedUid}` : '',
+        deviceInfo ? `Cihaz: ${deviceInfo}` : '',
+        ``,
+        `Mesaj:`,
+        message,
+      ].filter(Boolean);
+      const plainBody = plainTextLines.join('\n');
+
+      const htmlBody = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; color: #0f172a; background: #f8fafc; padding: 20px; border-radius: 14px; border: 1px solid #e2e8f0;">
+          <div style="background: #0f172a; color: #ffffff; padding: 14px 18px; border-radius: 10px; margin-bottom: 16px;">
+            <div style="font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #fb923c; font-weight: 700;">Vardiya 112 · Geliştirici Bildirimi</div>
+            <div style="font-size: 17px; font-weight: 800; margin-top: 4px;">${escapeHtml(subject)}</div>
+          </div>
+          <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 16px; background: #ffffff; border-radius: 10px; overflow: hidden; border: 1px solid #e2e8f0;">
+            <tr><td style="padding: 8px 12px; color: #64748b; width: 140px; border-bottom: 1px solid #f1f5f9;">Referans</td><td style="padding: 8px 12px; font-weight: 700; border-bottom: 1px solid #f1f5f9;">${escapeHtml(referenceId)}</td></tr>
+            <tr><td style="padding: 8px 12px; color: #64748b; border-bottom: 1px solid #f1f5f9;">Bildirim Türü</td><td style="padding: 8px 12px; font-weight: 700; color: #ea580c; border-bottom: 1px solid #f1f5f9;">${escapeHtml(categoryLabel)}</td></tr>
+            <tr><td style="padding: 8px 12px; color: #64748b; border-bottom: 1px solid #f1f5f9;">Gönderen</td><td style="padding: 8px 12px; border-bottom: 1px solid #f1f5f9;">${escapeHtml(senderName)} (${escapeHtml(appRole)})</td></tr>
+            <tr><td style="padding: 8px 12px; color: #64748b; border-bottom: 1px solid #f1f5f9;">Kurum / Birim</td><td style="padding: 8px 12px; border-bottom: 1px solid #f1f5f9;">${escapeHtml(unitName)}</td></tr>
+            <tr><td style="padding: 8px 12px; color: #64748b; border-bottom: 1px solid #f1f5f9;">Tarih / Sürüm</td><td style="padding: 8px 12px; border-bottom: 1px solid #f1f5f9;">${escapeHtml(submittedAtTr)} · ${escapeHtml(appVersion)}</td></tr>
+            ${contactNote ? `<tr><td style="padding: 8px 12px; color: #64748b; border-bottom: 1px solid #f1f5f9;">İletişim Notu</td><td style="padding: 8px 12px; border-bottom: 1px solid #f1f5f9;">${escapeHtml(contactNote)}</td></tr>` : ''}
+            ${verifiedEmail ? `<tr><td style="padding: 8px 12px; color: #64748b;">Hesap</td><td style="padding: 8px 12px;">${escapeHtml(verifiedEmail)}</td></tr>` : ''}
+          </table>
+          <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; font-size: 14px; line-height: 1.6; white-space: pre-wrap;">${escapeHtml(message)}</div>
+        </div>
+      `;
+
+      // Strictly server-side recipient — NEVER sent to client or exposed in API responses
+      const recipientEmail = (process.env.DEVELOPER_NOTIFY_EMAIL || '').trim();
+      const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+      const smtpHost = (process.env.SMTP_HOST || '').trim();
+      const smtpPort = Number(process.env.SMTP_PORT) || 465;
+      const smtpUser = (process.env.SMTP_USER || '').trim();
+      const smtpPass = (process.env.SMTP_PASS || '').trim();
+      const fromAddress =
+        (process.env.SMTP_FROM || '').trim() ||
+        (smtpUser ? `Vardiya 112 <${smtpUser}>` : 'Vardiya 112 <onboarding@resend.dev>');
+
+      let emailDelivered = false;
+
+      if (recipientEmail && resendApiKey) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 10000);
+          try {
+            const resendResp = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${resendApiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                from: fromAddress,
+                to: [recipientEmail],
+                subject: mailSubject,
+                text: plainBody,
+                html: htmlBody,
+              }),
+              signal: controller.signal,
+            });
+            emailDelivered = resendResp.ok;
+          } finally {
+            clearTimeout(timer);
+          }
+        } catch (err) {
+          console.error('Developer feedback Resend delivery failed:', err instanceof Error ? err.message : 'unknown');
+        }
+      } else if (recipientEmail && smtpHost && smtpUser && smtpPass) {
+        try {
+          const transporter = nodemailer.createTransport({
+            host: smtpHost,
+            port: smtpPort,
+            secure: smtpPort === 465,
+            auth: {
+              user: smtpUser,
+              pass: smtpPass,
+            },
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+            socketTimeout: 12000,
+          });
+          await transporter.sendMail({
+            from: fromAddress,
+            to: recipientEmail,
+            subject: mailSubject,
+            text: plainBody,
+            html: htmlBody,
+          });
+          emailDelivered = true;
+        } catch (err) {
+          console.error('Developer feedback SMTP delivery failed:', err instanceof Error ? err.message : 'unknown');
+        }
+      }
+
+      // Intentionally return only sanitized confirmation without exposing any email address or mail config
+      res.status(200).json({
+        ok: true,
+        referenceId,
+        emailDelivered,
+      });
+    } catch {
+      res.status(500).json({ error: 'Bildirim iletilirken beklenmeyen bir hata oluştu.' });
+    }
+  }
+);
+
 async function startServer() {
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+
+    // HMR is disabled in proxied preview environments; serve a clean zero-WebSocket
+    // /@vite/client shim so CSS injection and import.meta.hot stay functional without WS errors.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.send(`
+const sheetsMap = new Map();
+if (typeof document !== 'undefined') {
+  document.querySelectorAll('style[data-vite-dev-id]').forEach((el) => {
+    const id = el.getAttribute('data-vite-dev-id');
+    if (id) sheetsMap.set(id, el);
+  });
+}
+export function updateStyle(id, content) {
+  if (typeof document === 'undefined') return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export class ErrorOverlay {}
+`);
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');

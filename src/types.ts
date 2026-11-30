@@ -308,5 +308,24 @@ export interface UserCloudProfileDoc {
   updatedAt?: unknown;
 }
 
+export type DeveloperFeedbackCategory = 'feature' | 'suggestion' | 'bug' | 'other';
+export type DeveloperFeedbackStatus = 'NEW' | 'REVIEWED' | 'RESOLVED';
+
+export interface DeveloperFeedbackDoc {
+  id: string;
+  category: DeveloperFeedbackCategory;
+  subject: string;
+  message: string;
+  senderName: string;
+  contactNote: string;
+  appRole: AppRoleMode;
+  unitName: string;
+  appVersion: string;
+  status: DeveloperFeedbackStatus;
+  authorUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 
 

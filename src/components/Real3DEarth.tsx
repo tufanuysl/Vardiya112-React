@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AppThemeId } from '../types';
 import { getThemePreset } from '../themes';
+import { getProvinceByName } from '../utils/weather';
 
 interface Real3DEarthProps {
   groupName: string;
@@ -156,6 +157,128 @@ function ensureMoonSpriteLoaded(onReady?: () => void) {
   return null;
 }
 
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const _pinLocalNormal = new THREE.Vector3();
+const _pinWorldPos = new THREE.Vector3();
+const _pinWorldNormal = new THREE.Vector3();
+const _toCamera = new THREE.Vector3();
+
+function latLngToEarthVector3(latDeg: number, lngDeg: number, radius: number, target = new THREE.Vector3()): THREE.Vector3 {
+  const phi = ((lngDeg + 180) * Math.PI) / 180;
+  const theta = ((90 - latDeg) * Math.PI) / 180;
+  const sinTheta = Math.sin(theta);
+  target.set(
+    -radius * Math.cos(phi) * sinTheta,
+    radius * Math.cos(theta),
+    radius * Math.sin(phi) * sinTheta
+  );
+  return target;
+}
+
+function createPinLabelTexture(
+  labelText: string,
+  maxAnisotropy: number
+): { texture: THREE.CanvasTexture; aspect: number } {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const height = 96;
+  const font = '800 32px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif';
+
+  let textWidth = 220;
+  if (ctx) {
+    ctx.font = font;
+    textWidth = Math.ceil(ctx.measureText(labelText).width);
+  }
+
+  const paddingLeft = 44;
+  const paddingRight = 24;
+  const width = Math.max(200, Math.min(720, textWidth + paddingLeft + paddingRight));
+  canvas.width = width;
+  canvas.height = height;
+
+  if (ctx) {
+    const pillH = 66;
+    const pillY = 8;
+    const radius = pillH / 2;
+
+    const traceRoundedRect = (x: number, y: number, w: number, h: number, r: number) => {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.lineTo(x + w - rr, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+      ctx.lineTo(x + w, y + h - rr);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+      ctx.lineTo(x + rr, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+      ctx.lineTo(x, y + rr);
+      ctx.quadraticCurveTo(x, y, x + rr, y);
+      ctx.closePath();
+    };
+
+    // Soft outer drop shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
+
+    // Rounded capsule background
+    traceRoundedRect(6, pillY, width - 12, pillH, radius);
+    ctx.fillStyle = 'rgba(9, 14, 26, 0.92)';
+    ctx.fill();
+    ctx.restore();
+
+    // Pointer triangle underneath pointing toward the 3D pin head
+    const triX = width / 2;
+    const triTop = pillY + pillH - 2;
+    ctx.beginPath();
+    ctx.moveTo(triX - 10, triTop);
+    ctx.lineTo(triX + 10, triTop);
+    ctx.lineTo(triX, triTop + 14);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(9, 14, 26, 0.92)';
+    ctx.fill();
+
+    // Crisp crimson/amber emergency border
+    traceRoundedRect(6, pillY, width - 12, pillH, radius);
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.88)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // 112 red beacon dot on the left
+    const dotX = 28;
+    const dotY = pillY + pillH / 2;
+    ctx.beginPath();
+    ctx.arc(dotX, dotY, 9.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ef4444';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(dotX, dotY, 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+
+    // Crisp high-contrast label text
+    ctx.font = font;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+    ctx.shadowBlur = 4;
+    ctx.fillText(labelText, paddingLeft, pillY + pillH / 2 + 1);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = maxAnisotropy;
+  texture.needsUpdate = true;
+
+  return { texture, aspect: width / height };
+}
+
 export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   groupName,
   shiftType,
@@ -176,6 +299,9 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   const dragVelocityRef = useRef<number>(0);
   const isPausedRef = useRef<boolean>(isPaused);
   isPausedRef.current = isPaused;
+  const cityNameRef = useRef<string | undefined>(cityName);
+  cityNameRef.current = cityName;
+  const updateProvincePinRef = useRef<((nextCity?: string) => void) | null>(null);
 
   const activeThemeId: AppThemeId = themeId || (isLight ? 'light' : 'dark');
   const themePreset = getThemePreset(activeThemeId);
@@ -907,12 +1033,15 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     const earthGeometry = new THREE.SphereGeometry(earthRadius, 64, 64);
     const globeBaseMap = isDarkTheme ? nightTexture : dayTexture;
 
+    const initialProvince = getProvinceByName(cityNameRef.current);
+    const initialRotY = -((90 + initialProvince.lng) * Math.PI) / 180;
+
     const earthMaterial = new THREE.MeshLambertMaterial({
       map: globeBaseMap,
       color: 0xffffff,
     });
     const earthMesh = new THREE.Mesh(earthGeometry, earthMaterial);
-    earthMesh.rotation.y = -2.1;
+    earthMesh.rotation.y = initialRotY;
     earthMesh.rotation.x = 0.18;
     scene.add(earthMesh);
 
@@ -927,7 +1056,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       depthWrite: false,
     });
     const cloudMesh = new THREE.Mesh(cloudGeometry, cloudMaterial);
-    cloudMesh.rotation.y = -2.1;
+    cloudMesh.rotation.y = initialRotY;
     cloudMesh.rotation.x = 0.18;
     scene.add(cloudMesh);
 
@@ -947,6 +1076,143 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       disposableMaterials.push(m);
       return m;
     };
+
+    // =========================================================================
+    // 2B. TURKEY PROVINCE 3D LOCATION PIN & READABLE LABEL ("<İl> 112 AÇM")
+    //     Attached directly to earthMesh so it actively rotates 1:1 with Earth
+    // =========================================================================
+    const provincePinGroup = new THREE.Group();
+    earthMesh.add(provincePinGroup);
+
+    // 1) Base contact ring flush on the province surface
+    const pinBaseMat = registerMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xfef2f2,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    );
+    const pinBaseRing = new THREE.Mesh(
+      registerGeo(new THREE.RingGeometry(0.009, 0.016, 24)),
+      pinBaseMat
+    );
+    pinBaseRing.rotation.x = -Math.PI / 2;
+    pinBaseRing.position.y = 0.004;
+    provincePinGroup.add(pinBaseRing);
+
+    // 2) Active expanding radar ripple ring around the province anchor
+    const pinRippleMat = registerMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xf87171,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    const pinRippleRing = new THREE.Mesh(
+      registerGeo(new THREE.RingGeometry(0.015, 0.023, 28)),
+      pinRippleMat
+    );
+    pinRippleRing.rotation.x = -Math.PI / 2;
+    pinRippleRing.position.y = 0.005;
+    provincePinGroup.add(pinRippleRing);
+
+    // 3) Brushed metallic tapered needle rising along the surface normal
+    const pinStemMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf1f5f9,
+        metalness: 0.78,
+        roughness: 0.22,
+      })
+    );
+    const pinStem = new THREE.Mesh(
+      registerGeo(new THREE.CylinderGeometry(0.0042, 0.0014, 0.044, 12)),
+      pinStemMat
+    );
+    pinStem.position.y = 0.024;
+    provincePinGroup.add(pinStem);
+
+    // 4) Glossy 112 crimson pin head + crisp white center beacon
+    const pinHeadMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xef4444,
+        emissive: 0xdc2626,
+        emissiveIntensity: 0.6,
+        metalness: 0.18,
+        roughness: 0.2,
+      })
+    );
+    const pinHead = new THREE.Mesh(
+      registerGeo(new THREE.SphereGeometry(0.0165, 20, 20)),
+      pinHeadMat
+    );
+    pinHead.position.y = 0.052;
+    provincePinGroup.add(pinHead);
+
+    const pinDotMat = registerMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+      })
+    );
+    const pinDot = new THREE.Mesh(
+      registerGeo(new THREE.SphereGeometry(0.006, 12, 12)),
+      pinDotMat
+    );
+    pinDot.position.y = 0.064;
+    provincePinGroup.add(pinDot);
+
+    // 5) Crisp high-DPI floating label sprite ("Kütahya 112 AÇM") — shown on full globe
+    let currentPinLabelTex: THREE.CanvasTexture | null = null;
+    let pinLabelSprite: THREE.Sprite | null = null;
+    let pinLabelMat: THREE.SpriteMaterial | null = null;
+
+    if (!compact) {
+      pinLabelMat = registerMat(
+        new THREE.SpriteMaterial({
+          transparent: true,
+          opacity: 1,
+          depthTest: true,
+          depthWrite: false,
+        })
+      );
+      pinLabelSprite = new THREE.Sprite(pinLabelMat);
+      pinLabelSprite.center.set(0.5, 0);
+      pinLabelSprite.position.set(0, 0.074, 0);
+      pinLabelSprite.renderOrder = 12;
+      provincePinGroup.add(pinLabelSprite);
+    }
+
+    const pinLocalNormal = new THREE.Vector3();
+
+    const applyProvincePin = (nextCity?: string) => {
+      const prov = getProvinceByName(nextCity);
+      const surfacePos = latLngToEarthVector3(prov.lat, prov.lng, earthRadius + 0.003);
+      provincePinGroup.position.copy(surfacePos);
+      pinLocalNormal.copy(surfacePos).normalize();
+      provincePinGroup.quaternion.setFromUnitVectors(UP_AXIS, pinLocalNormal);
+
+      if (pinLabelSprite && pinLabelMat) {
+        const labelText = `${prov.name} 112 AÇM`;
+        const { texture, aspect } = createPinLabelTexture(labelText, maxAnisotropy);
+        if (currentPinLabelTex) {
+          currentPinLabelTex.dispose();
+        }
+        currentPinLabelTex = texture;
+        pinLabelMat.map = texture;
+        pinLabelMat.needsUpdate = true;
+
+        const spriteH = 0.112;
+        pinLabelSprite.scale.set(spriteH * aspect, spriteH, 1);
+      }
+    };
+
+    applyProvincePin(cityNameRef.current);
+    updateProvincePinRef.current = applyProvincePin;
 
     let customUpdateArtifact: ((elapsed: number) => void) | null = null;
 
@@ -1438,6 +1704,29 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         customUpdateArtifact(elapsed);
       }
 
+      // Animate active surface radar ripple on the selected province pin
+      const ripplePhase = (elapsed * 0.72) % 1;
+      const rippleScale = 1 + ripplePhase * 2.1;
+      pinRippleRing.scale.set(rippleScale, rippleScale, 1);
+      pinRippleMat.opacity = (1 - ripplePhase) * (1 - ripplePhase) * 0.72;
+
+      // Smoothly show/hide label sprite depending on whether Turkey faces the camera
+      if (pinLabelSprite && pinLabelMat) {
+        earthMesh.updateMatrixWorld(false);
+        _pinLocalNormal.copy(pinLocalNormal);
+        _pinWorldNormal.copy(_pinLocalNormal).applyQuaternion(earthMesh.quaternion).normalize();
+        _pinWorldPos.copy(provincePinGroup.position).applyMatrix4(earthMesh.matrixWorld);
+        _toCamera.subVectors(camera.position, _pinWorldPos).normalize();
+
+        const facing = _pinWorldNormal.dot(_toCamera);
+        if (facing > 0.05) {
+          pinLabelSprite.visible = true;
+          pinLabelMat.opacity = THREE.MathUtils.smoothstep(facing, 0.05, 0.28);
+        } else {
+          pinLabelSprite.visible = false;
+        }
+      }
+
       renderer.render(scene, camera);
       hasRenderedInitialFrame = true;
     };
@@ -1496,6 +1785,11 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       earthMaterial.dispose();
       cloudGeometry.dispose();
       cloudMaterial.dispose();
+      if (currentPinLabelTex) {
+        currentPinLabelTex.dispose();
+        currentPinLabelTex = null;
+      }
+      updateProvincePinRef.current = null;
       for (const g of disposableGeometries) g.dispose();
       for (const m of disposableMaterials) m.dispose();
       envTarget.dispose();
@@ -1505,6 +1799,13 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       }
     };
   }, [isDarkTheme, isLight, activeThemeId, themePreset, compact]);
+
+  // Dynamically reposition the 3D province pin & update label text without recreating WebGL
+  useEffect(() => {
+    if (updateProvincePinRef.current) {
+      updateProvincePinRef.current(cityName);
+    }
+  }, [cityName]);
 
   const progressPct = Math.min(100, Math.max(0, Math.round(progressFrac * 100)));
 

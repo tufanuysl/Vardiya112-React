@@ -18,8 +18,8 @@ import { AppSettings, NoteItem, RefRecord, ShiftPresetId } from '../types';
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
 import { trDateFormatter } from '../shiftEngine';
 import { findMatchingGroupByName, formatTitleCaseTR } from '../storage';
-import { apiUrl } from '../utils/nativeBridge';
-import { getAuthHeaders } from '../firebase';
+import { API_ENDPOINTS, API_TIMEOUTS } from '../config/appConfig';
+import { apiPostJson } from '../services/api/apiClient';
 
 export interface AnalyzedShiftData {
   documentSummary: string;
@@ -201,31 +201,21 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
       const now = new Date();
       const currentYearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
-      const response = await fetch(apiUrl('/api/shift-schedule/analyze'), {
-        method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify({
+      const result = await apiPostJson<AnalyzedShiftData & { error?: string }>(
+        API_ENDPOINTS.SHIFT_SCHEDULE_ANALYZE,
+        {
           mimeType,
           base64Data,
           currentGroupNames: settings.groupNames,
           currentNumGroups: settings.numGroups,
           currentYearMonth,
-        }),
-      });
-
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error(
-          'Analiz sunucusuna ulaşılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.'
-        );
+        },
+        { timeoutMs: API_TIMEOUTS.AI_ANALYSIS_MS }
+      );
+      if (result.error) {
+        throw new Error(result.error);
       }
 
-      const data = await response.json();
-      if (!response.ok || data.error) {
-        throw new Error(data.error || 'Vardiya listesi okunamadı.');
-      }
-
-      const result = data as AnalyzedShiftData;
       setAnalysisResult(result);
 
       // Initialize approval fields from suggestedReference or matched profile name

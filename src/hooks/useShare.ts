@@ -1,32 +1,6 @@
 import domtoimage from 'dom-to-image';
 import { useCallback } from 'react';
-import {
-  apiUrl,
-  blobToBase64,
-  isCapacitorNative,
-  openExternalSystemUrl,
-  shareOrOpenNativeFile,
-  toAbsoluteApiUrl,
-} from '../utils/nativeBridge';
-import { getAuthHeaders } from '../firebase';
-
-function dataUrlToBlob(dataUrl: string, fallbackMime = 'image/png'): Blob {
-  const parts = dataUrl.split(',');
-  const header = parts[0] || '';
-  const base64 = parts[1] || '';
-  if (!base64 || base64.length < 16) {
-    throw new Error('Geçersiz veya boş PNG verisi.');
-  }
-  const mimeMatch = header.match(/data:([^;]+);base64/i);
-  const mime = mimeMatch ? mimeMatch[1] : fallbackMime;
-  const binary = atob(base64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mime });
-}
+import { dataUrlToBlob, saveOrShareFile } from '../services/files/fileService';
 
 function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
@@ -137,35 +111,6 @@ async function captureElementAsPng(element: HTMLElement, bgcolor: string): Promi
   }
 }
 
-async function uploadPngToServer(
-  blob: Blob,
-  fileName: string
-): Promise<{ downloadUrl: string; inlineUrl: string } | null> {
-  try {
-    const base64Content = await blobToBase64(blob);
-    const res = await fetch(apiUrl('/api/calendar/image'), {
-      method: 'POST',
-      headers: await getAuthHeaders(),
-      body: JSON.stringify({
-        base64Data: base64Content,
-        filename: fileName,
-      }),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      downloadUrl?: string;
-      inlineUrl?: string;
-    };
-    if (!data.downloadUrl) return null;
-    return {
-      downloadUrl: data.downloadUrl,
-      inlineUrl: data.inlineUrl || data.downloadUrl,
-    };
-  } catch {
-    return null;
-  }
-}
-
 async function deliverPngBlob(
   blob: Blob,
   fileName: string,
@@ -178,79 +123,17 @@ async function deliverPngBlob(
     return false;
   }
 
-  const triggerUrlDownload = (href: string, revokeAfter = false) => {
-    const a = document.createElement('a');
-    a.href = href;
-    a.download = fileName;
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    if (revokeAfter) {
-      window.setTimeout(() => {
-        URL.revokeObjectURL(href);
-      }, 60000);
-    }
-  };
-
-  // 1. Capacitor Native Share / FileOpener (@capacitor/filesystem + @capacitor/share)
-  if (isCapacitorNative()) {
-    const base64Content = await blobToBase64(blob);
-    const nativeRes = await shareOrOpenNativeFile({
-      fileName,
-      mimeType: 'image/png',
-      base64Content,
-      title: shareTitle,
-      text: shareText,
-      dialogTitle: mode === 'download' ? 'Görseli Kaydet / Aç' : 'Nöbet Çizelgesini Paylaş',
-      preferFileOpener: mode === 'download',
-    });
-    if (nativeRes.handled) {
-      return true;
-    }
-
-    const uploaded = await uploadPngToServer(blob, fileName);
-    if (uploaded) {
-      const target = mode === 'download' ? uploaded.downloadUrl : uploaded.inlineUrl;
-      const opened = await openExternalSystemUrl(toAbsoluteApiUrl(target));
-      if (opened) return true;
-    }
-  }
-
-  // 2. Web Share API (when mode === 'share')
-  if (mode === 'share') {
-    try {
-      const file = new File([blob], fileName, { type: 'image/png' });
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: shareTitle,
-          text: shareText,
-        });
-        return true;
-      }
-    } catch (shareErr: unknown) {
-      const errName = shareErr instanceof Error ? shareErr.name : '';
-      const errMsg = shareErr instanceof Error ? shareErr.message : String(shareErr);
-      if (errName === 'AbortError' || /cancel|abort/i.test(errMsg)) {
-        return true;
-      }
-      // Fall through to real HTTP PNG download
-    }
-  }
-
-  // 3. Real HTTP server-backed PNG download (Content-Type: image/png + Content-Disposition: attachment)
-  // Prevents Android Chrome / WebView / iframe from stripping .png extension on blob: URLs
-  const uploaded = await uploadPngToServer(blob, fileName);
-  if (uploaded) {
-    triggerUrlDownload(toAbsoluteApiUrl(uploaded.downloadUrl), false);
-    return true;
-  }
-
-  // 4. Offline Blob Download Fallback
-  const objectUrl = URL.createObjectURL(blob);
-  triggerUrlDownload(objectUrl, true);
-  return true;
+  const res = await saveOrShareFile({
+    fileName,
+    mimeType: 'image/png',
+    blob,
+    mode,
+    title: shareTitle,
+    text: shareText,
+    dialogTitle: mode === 'download' ? 'Görseli Kaydet / Aç' : 'Nöbet Çizelgesini Paylaş',
+    preferFileOpener: mode === 'download',
+  });
+  return res.ok;
 }
 
 async function deliverPdfBlob(
@@ -262,52 +145,17 @@ async function deliverPdfBlob(
 ): Promise<boolean> {
   if (!blob || blob.size < 100) return false;
 
-  if (isCapacitorNative()) {
-    const base64Content = await blobToBase64(blob);
-    const nativeRes = await shareOrOpenNativeFile({
-      fileName,
-      mimeType: 'application/pdf',
-      base64Content,
-      title: shareTitle,
-      text: shareText,
-      dialogTitle: mode === 'download' ? 'PDF Çizelgeyi Kaydet / Aç' : 'PDF Çizelgeyi Paylaş',
-      preferFileOpener: mode === 'download',
-    });
-    if (nativeRes.handled) {
-      return true;
-    }
-  }
-
-  if (mode === 'share') {
-    try {
-      const file = new File([blob], fileName, { type: 'application/pdf' });
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: shareTitle,
-          text: shareText,
-        });
-        return true;
-      }
-    } catch (shareErr: unknown) {
-      const errName = shareErr instanceof Error ? shareErr.name : '';
-      const errMsg = shareErr instanceof Error ? shareErr.message : String(shareErr);
-      if (errName === 'AbortError' || /cancel|abort/i.test(errMsg)) {
-        return true;
-      }
-    }
-  }
-
-  const objectUrl = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = objectUrl;
-  a.download = fileName;
-  a.rel = 'noopener noreferrer';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
-  return true;
+  const res = await saveOrShareFile({
+    fileName,
+    mimeType: 'application/pdf',
+    blob,
+    mode,
+    title: shareTitle,
+    text: shareText,
+    dialogTitle: mode === 'download' ? 'PDF Çizelgeyi Kaydet / Aç' : 'PDF Çizelgeyi Paylaş',
+    preferFileOpener: mode === 'download',
+  });
+  return res.ok;
 }
 
 export const useShare = () => {

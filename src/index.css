@@ -12,6 +12,10 @@
   color-scheme: dark;
   --bg-primary: #090D16;
   --text-primary: #F1F5F9;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
 }
 
 :root.light {
@@ -26,16 +30,55 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior-y: none;
+    height: 100%;
   }
   body {
     font-family: var(--font-sans);
     user-select: none;
     -webkit-user-select: none;
     -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
     background-color: var(--bg-primary);
     color: var(--text-primary);
+    overscroll-behavior-y: none;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+  input,
+  textarea,
+  select {
+    user-select: text;
+    -webkit-user-select: text;
   }
 }
+
+/* Mobile Safe Area & Dynamic Viewport Helpers (iOS Dynamic Island / Notch & Android Gesture Bar) */
+.safe-pt {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.safe-pl {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.safe-pr {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.safe-px {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.app-min-h-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+.app-h-screen {
+  height: 100vh;
+  height: 100dvh;
+}
+
 
 /* Custom Scrollbar */
 ::-webkit-scrollbar {

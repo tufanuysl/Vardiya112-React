@@ -26,4 +26,6 @@
 12. **Value Poisoning on Update**: Admin updates whitelisted key `numGroups` with a string `"five"` instead of an integer `2..10` -> `PERMISSION_DENIED` because `isValidInstitutionUnit(incoming())` wraps the update block.
 13. **Cross-User Profile Read/Write (`UserCloudProfile`)**: Authenticated user `uid_attacker` attempts to read or overwrite `/userProfiles/uid_victim` -> `PERMISSION_DENIED` (`request.auth.uid == userId` & `allow list: if false`).
 14. **Unauthorized Table Customization Overwrite (`UnitTableMeta`)**: Non-admin worker attempts to write `/units/unit_A/tableMeta/style` or inject > 500 cell highlight keys -> `PERMISSION_DENIED` (`isParentUnitBureauAdmin(unitId)` & `cellHighlights.size() <= 500`).
+15. **Unauthorized Developer Feedback Read/Tamper (`DeveloperFeedback`)**: Any non-SuperAdmin user attempts to `get`, `list`, `update`, or `delete` `/developerFeedback/{feedbackId}`, or attempts to `create` with `status != 'NEW'` or spoofed `authorUid != request.auth.uid` -> `PERMISSION_DENIED`.
+
 
