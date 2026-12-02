@@ -75,7 +75,10 @@ export interface AppSettings {
   activeUnitType?: InstitutionType;
   activeUnitAnnouncement?: string;
   activeWorkerName?: string;
+  personnelWorkerName?: string;
+  personnelGroupIdx?: number;
   appRoleMode?: AppRoleMode;
+  verifiedAuthRole?: AppRoleMode;
   onboardingCompleted?: boolean;
   kvkkAccepted?: boolean;
   kvkkAcceptedAt?: string;
@@ -217,6 +220,7 @@ export interface NoteItem {
   swapMyPerson?: string; // Kendi grubumdan nöbeti değişen (eski) personel
   targetGroupIdx?: number; // İlgili personelin grup indeksi (0-based)
   cloudNoteId?: string;
+  unitId?: string; // Kurum bazlı izolasyon için kurum ID'si
 }
 
 export interface ShiftInstance {

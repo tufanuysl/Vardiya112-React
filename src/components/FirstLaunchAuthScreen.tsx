@@ -250,28 +250,47 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const [showKvkkModal, setShowKvkkModal] = useState<boolean>(false);
 
   const [hasManuallyEditedForm, setHasManuallyEditedForm] = useState<boolean>(false);
+  const [hasManuallyEditedAdminForm, setHasManuallyEditedAdminForm] = useState<boolean>(false);
   const [hasRestoredCloudProfile, setHasRestoredCloudProfile] = useState<boolean>(false);
+
+  // Separate Admin (İdari Büro) Form State — completely independent from Personnel Login selections
+  const initialAdminUnit = useMemo(() => {
+    if (settings.adminUnitId) {
+      const byAdminId = allUnits.find((u) => u.id === settings.adminUnitId);
+      if (byAdminId) return byAdminId;
+    }
+    if (settings.appRoleMode === 'admin') {
+      if (activeUnit) return activeUnit;
+      if (settings.activeUnitId) {
+        return allUnits.find((u) => u.id === settings.activeUnitId) || null;
+      }
+    }
+    return null;
+  }, [settings.adminUnitId, settings.appRoleMode, settings.activeUnitId, activeUnit, allUnits]);
+
+  const [adminSelectedCity, setAdminSelectedCity] = useState<string>(() => {
+    if (initialAdminUnit?.city) return initialAdminUnit.city;
+    return '';
+  });
+
+  const [adminSelectedUnitId, setAdminSelectedUnitId] = useState<string>(() => {
+    if (initialAdminUnit?.id) return initialAdminUnit.id;
+    if (settings.adminUnitId) return settings.adminUnitId;
+    return '';
+  });
+
+  // Strict per-role authentication session tracker:
+  // Even if the same person is both an admin and a personnel, authenticating for Personnel NEVER auto-authenticates Admin, and vice versa.
+  const [verifiedRoleSession, setVerifiedRoleSession] = useState<AppRoleMode | null>(null);
 
   const switchRoleTab = (nextRole: AppRoleMode) => {
     setSelectedRole(nextRole);
     setErrorMsg('');
-    if (nextRole === 'admin') {
-      if (selectedCity === '__LOCAL__') {
-        setSelectedCity('');
-        setSelectedUnitId('');
-      }
-      if (!hasManuallyEditedForm) {
-        const preferredAdminId = settings.adminUnitId || activeUnit?.id || settings.activeUnitId;
-        const adminUnit = preferredAdminId
-          ? allUnits.find((u) => u.id === preferredAdminId) || null
-          : null;
-        if (adminUnit) {
-          setSelectedCity(adminUnit.city || '');
-          setSelectedUnitId(adminUnit.id);
-        }
-      }
-    } else if (personnelOwnMatch && (!hasManuallyEditedForm || selectedUnitId !== personnelOwnMatch.unit.id)) {
-      // Snap back to the personnel's own institution when returning to Personel Girişi
+    if (
+      nextRole === 'personnel' &&
+      personnelOwnMatch &&
+      (!hasManuallyEditedForm || selectedUnitId !== personnelOwnMatch.unit.id)
+    ) {
       setSelectedCity(personnelOwnMatch.unit.city || '');
       setSelectedUnitId(personnelOwnMatch.unit.id);
       setSelectedGroupIdx(personnelOwnMatch.groupIdx);
@@ -379,7 +398,29 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     kvkkAccepted,
   ]);
 
-  // Filter server units by Step 1 (selectedCity)
+  // Restore saved Admin institution independently once allUnits loads
+  useEffect(() => {
+    if (hasManuallyEditedAdminForm || allUnits.length === 0) return;
+    const savedAdminUnitId =
+      settings.adminUnitId || (settings.appRoleMode === 'admin' ? settings.activeUnitId : '');
+    if (savedAdminUnitId) {
+      const found = allUnits.find((u) => u.id === savedAdminUnitId);
+      if (found) {
+        if (!adminSelectedCity) setAdminSelectedCity(found.city || '');
+        if (!adminSelectedUnitId) setAdminSelectedUnitId(found.id);
+      }
+    }
+  }, [
+    allUnits,
+    hasManuallyEditedAdminForm,
+    settings.adminUnitId,
+    settings.appRoleMode,
+    settings.activeUnitId,
+    adminSelectedCity,
+    adminSelectedUnitId,
+  ]);
+
+  // Filter server units by Step 1 (selectedCity for Personnel)
   const cityUnits = useMemo(() => {
     if (!selectedCity || selectedCity === '__LOCAL__') return [];
     return allUnits.filter((u) => isSamePersonNameTR(u.city || 'Kütahya', selectedCity));
@@ -389,6 +430,17 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     if (!selectedCity || selectedCity === '__LOCAL__' || !selectedUnitId) return null;
     return cityUnits.find((u) => u.id === selectedUnitId) || null;
   }, [selectedCity, selectedUnitId, cityUnits]);
+
+  // Filter server units by Step 1 (adminSelectedCity for Admin)
+  const adminCityUnits = useMemo(() => {
+    if (!adminSelectedCity || adminSelectedCity === '__LOCAL__') return [];
+    return allUnits.filter((u) => isSamePersonNameTR(u.city || 'Kütahya', adminSelectedCity));
+  }, [allUnits, adminSelectedCity]);
+
+  const adminChosenUnit = useMemo(() => {
+    if (!adminSelectedCity || adminSelectedCity === '__LOCAL__' || !adminSelectedUnitId) return null;
+    return adminCityUnits.find((u) => u.id === adminSelectedUnitId) || null;
+  }, [adminSelectedCity, adminSelectedUnitId, adminCityUnits]);
 
   const effectiveNumGroups = chosenUnit ? chosenUnit.numGroups : settings.numGroups;
   const effectiveGroupNames = chosenUnit ? chosenUnit.groupNames : settings.groupNames;
@@ -454,11 +506,12 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     return null;
   }, [chosenUnit, currentUser]);
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (targetRole: AppRoleMode) => {
     setErrorMsg('');
     setAuthBusy(true);
     try {
       await signInBureauWithGoogle();
+      setVerifiedRoleSession(targetRole);
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : String(err || '');
       if (raw.includes('popup-closed-by-user') || raw.includes('cancelled-popup-request')) {
@@ -473,12 +526,16 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
   const handleGoogleSignOut = async () => {
     setErrorMsg('');
+    setVerifiedRoleSession(null);
     try {
       await signOutBureau();
     } catch {
       // ignore
     }
   };
+
+  const isPersonnelSessionVerified = Boolean(currentUser) && verifiedRoleSession === 'personnel';
+  const isAdminSessionVerified = Boolean(currentUser) && verifiedRoleSession === 'admin';
 
   const handlePersonnelSubmit = () => {
     setErrorMsg('');
@@ -509,9 +566,9 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       return;
     }
 
-    if (!currentUser) {
+    if (!currentUser || !isPersonnelSessionVerified) {
       setErrorMsg(
-        'Personel girişi için personel adınızı seçtikten sonra Google hesabınızla giriş yapmalısınız.'
+        'Güvenlik gereği Personel girişi için 5. adımda Google hesabınızla personel oturumunu ayrıca doğrulamalısınız.'
       );
       return;
     }
@@ -549,17 +606,17 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
   const handleAdminSubmit = (openBureauCreator = false) => {
     setErrorMsg('');
-    if (!selectedCity) {
-      setErrorMsg('Lütfen 1. adımda il seçimi yapın.');
+    if (!adminSelectedCity) {
+      setErrorMsg('Lütfen 1. adımda yönetici il seçimi yapın.');
       return;
     }
-    if (cityUnits.length > 0 && !chosenUnit) {
-      setErrorMsg('Lütfen 2. adımda kurum seçimi yapın.');
+    if (adminCityUnits.length > 0 && !adminChosenUnit) {
+      setErrorMsg('Lütfen 2. adımda yönetilecek kurumu seçin.');
       return;
     }
-    if (!currentUser) {
+    if (!currentUser || !isAdminSessionVerified) {
       setErrorMsg(
-        'Admin (İdari Büro) girişi için önce Google hesabınızla yönetici doğrulaması yapmalısınız.'
+        'Güvenlik gereği Admin (İdari Büro) girişi için 3. adımda yönetici oturumunu ayrıca Google ile doğrulamalısınız.'
       );
       return;
     }
@@ -571,15 +628,10 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     }
     onCompleteLogin({
       roleMode: 'admin',
-      selectedUnit: chosenUnit || null,
-      selectedCity: selectedCity !== '__LOCAL__' ? selectedCity : undefined,
-      groupIdx: matchedMemberInUnit?.groupIdx ?? (selectedGroupIdx ?? 0),
-      workerName:
-        matchedMemberInUnit?.name ||
-        workerName.trim() ||
-        settings.activeWorkerName ||
-        cloudUserProfile?.workerName ||
-        '',
+      selectedUnit: adminChosenUnit || null,
+      selectedCity: adminSelectedCity !== '__LOCAL__' ? adminSelectedCity : undefined,
+      groupIdx: adminChosenUnit?.refGroupIdx ?? 0,
+      workerName: '',
       openBureauCreator,
       kvkkAccepted: true,
     });
@@ -597,14 +649,14 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     selectedGroupIdx !== null &&
     selectedGroupIdx >= 0 &&
     Boolean(workerName.trim()) &&
-    Boolean(currentUser) &&
+    isPersonnelSessionVerified &&
     googleIdentityCheck.matched &&
     kvkkAccepted;
 
   const canEnterAdmin =
-    Boolean(selectedCity) &&
-    (cityUnits.length === 0 || Boolean(chosenUnit)) &&
-    Boolean(currentUser) &&
+    Boolean(adminSelectedCity) &&
+    (adminCityUnits.length === 0 || Boolean(adminChosenUnit)) &&
+    isAdminSessionVerified &&
     isAuthorizedAdmin;
 
   const inputClass = `w-full h-10 sm:h-11 px-2.5 rounded-xl border text-xs sm:text-sm font-semibold outline-none transition-colors disabled:opacity-55 disabled:cursor-not-allowed ${
@@ -896,11 +948,11 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </div>
                 <div
                   className={`py-1 px-0.5 rounded-lg truncate ${
-                    currentUser && googleIdentityCheck.matched && kvkkAccepted
+                    isPersonnelSessionVerified && googleIdentityCheck.matched && kvkkAccepted
                       ? isLight
                         ? 'bg-emerald-100 text-emerald-800'
                         : 'bg-emerald-500/20 text-emerald-300'
-                      : currentUser && !googleIdentityCheck.matched
+                      : isPersonnelSessionVerified && !googleIdentityCheck.matched
                       ? isLight
                         ? 'bg-rose-100 text-rose-700'
                         : 'bg-rose-500/20 text-rose-300'
@@ -1157,12 +1209,12 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </div>
               )}
 
-              {/* Step 5: Mandatory Google Sign-In & Real Name Identity Matching for Personnel */}
+              {/* Step 5: Mandatory Google Sign-In & Real Name Identity Matching for Personnel (Separate Role Session) */}
               <div>
                 <label className={labelClass}>
-                  5. Google Hesabı ile Kimlik Eşleştirme (Zorunlu)
+                  5. Personel Kimlik Doğrulama — Ayrı Güvenlik Oturumu (Zorunlu)
                 </label>
-                {currentUser ? (
+                {isPersonnelSessionVerified && currentUser ? (
                   googleIdentityCheck.matched ? (
                     <div
                       className={`min-h-[42px] px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
@@ -1175,7 +1227,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                         <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
                         <div className="min-w-0">
                           <div className="font-extrabold truncate">
-                            Kimlik Eşleşti · {workerName}
+                            Personel Kimliği Doğrulandı · {workerName}
                           </div>
                           <div className="text-[10.5px] opacity-80 truncate">
                             Google: {maskedAccountLabel}
@@ -1252,11 +1304,28 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                     </div>
                   )
                 ) : (
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
+                    {currentUser && !isPersonnelSessionVerified && (
+                      <div
+                        className={`p-2 rounded-xl border text-[11px] leading-snug ${
+                          isLight
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-amber-950/30 border-amber-500/35 text-amber-200'
+                        }`}
+                      >
+                        <div className="font-extrabold flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>Personel Oturumu İçin Ayrı Doğrulama Gerekli</span>
+                        </div>
+                        <p className="mt-0.5 opacity-90">
+                          Güvenlik gereği Yönetici ve Personel girişleri ayrı ayrı alınır. Aynı kişi hem yönetici hem personel olsa bile personel girişi için aşağıdaki butonla doğrulama yapılmalıdır.
+                        </p>
+                      </div>
+                    )}
                     <button
                       type="button"
                       disabled={authBusy}
-                      onClick={() => void handleGoogleSignIn()}
+                      onClick={() => void handleGoogleSignIn('personnel')}
                       className={`w-full h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
                         isLight
                           ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-800'
@@ -1267,7 +1336,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                       <span className="truncate">
                         {authBusy
                           ? 'Google bağlantısı açılıyor...'
-                          : 'Google ile Giriş Yap & İsmi Doğrula'}
+                          : 'Google ile Personel Girişini Doğrula'}
                       </span>
                     </button>
                     <p
@@ -1342,8 +1411,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                     ? '3. Adımda Nöbet Grubunu Seçin'
                     : !workerName.trim()
                     ? '4. Adımda Personel Adınızı Seçin'
-                    : !currentUser
-                    ? '5. Adımda Google ile Giriş Yapın'
+                    : !isPersonnelSessionVerified
+                    ? '5. Adımda Personel Girişini Doğrulayın'
                     : !googleIdentityCheck.matched
                     ? 'Google Hesap İsmi Eşleşmiyor'
                     : !kvkkAccepted
@@ -1355,7 +1424,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               </div>
             </div>
 
-            {/* PAGE 2: ADMIN (İDARİ BÜRO) GİRİŞİ */}
+            {/* PAGE 2: ADMIN (İDARİ BÜRO) GİRİŞİ — Completely separate state & separate auth verification */}
             <div className="w-1/2 shrink-0 p-3 sm:p-4 space-y-3">
               {/* Step Flow Indicator Strip — Admin */}
               <div
@@ -1367,7 +1436,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               >
                 <div
                   className={`py-1 px-1 rounded-lg truncate ${
-                    selectedCity
+                    adminSelectedCity
                       ? isLight
                         ? 'bg-rose-100 text-rose-800'
                         : 'bg-rose-500/20 text-rose-300'
@@ -1378,7 +1447,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </div>
                 <div
                   className={`py-1 px-1 rounded-lg truncate ${
-                    chosenUnit
+                    adminChosenUnit
                       ? isLight
                         ? 'bg-rose-100 text-rose-800'
                         : 'bg-rose-500/20 text-rose-300'
@@ -1389,7 +1458,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </div>
                 <div
                   className={`py-1 px-1 rounded-lg truncate ${
-                    currentUser && isAuthorizedAdmin
+                    isAdminSessionVerified && isAuthorizedAdmin
                       ? isLight
                         ? 'bg-emerald-100 text-emerald-800'
                         : 'bg-emerald-500/20 text-emerald-300'
@@ -1401,16 +1470,16 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               </div>
 
               <div className="space-y-3">
-                {/* Row 1: Step 1 (İl Seçimi) & Step 2 (Seçilen İldeki Kurumlar) */}
+                {/* Row 1: Step 1 (İl Seçimi) & Step 2 (Seçilen İldeki Kurumlar) — Separate Admin State */}
               <div className="grid grid-cols-12 gap-2">
                 <div className="col-span-5">
-                  <label className={labelClass}>1. İl Seçimi</label>
+                  <label className={labelClass}>1. İl Seçimi (Yönetici)</label>
                   <select
-                    value={selectedCity === '__LOCAL__' ? '' : selectedCity}
+                    value={adminSelectedCity === '__LOCAL__' ? '' : adminSelectedCity}
                     onChange={(e) => {
-                      setHasManuallyEditedForm(true);
-                      setSelectedCity(e.target.value);
-                      setSelectedUnitId('');
+                      setHasManuallyEditedAdminForm(true);
+                      setAdminSelectedCity(e.target.value);
+                      setAdminSelectedUnitId('');
                       setErrorMsg('');
                     }}
                     className={`${inputClass} cursor-pointer`}
@@ -1437,26 +1506,26 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
                 <div className="col-span-7">
                   <label className={labelClass}>
-                    {selectedCity && selectedCity !== '__LOCAL__'
-                      ? `2. ${selectedCity} Kurumları`
-                      : '2. Kurum Seçimi'}
+                    {adminSelectedCity && adminSelectedCity !== '__LOCAL__'
+                      ? `2. ${adminSelectedCity} Kurumları`
+                      : '2. Kurum Seçimi (Yönetici)'}
                   </label>
-                  {!selectedCity || selectedCity === '__LOCAL__' ? (
+                  {!adminSelectedCity || adminSelectedCity === '__LOCAL__' ? (
                     <select disabled value="" className={inputClass}>
                       <option value="">Önce il seçin...</option>
                     </select>
-                  ) : cityUnits.length > 0 ? (
+                  ) : adminCityUnits.length > 0 ? (
                     <select
-                      value={selectedUnitId}
+                      value={adminSelectedUnitId}
                       onChange={(e) => {
-                        setHasManuallyEditedForm(true);
-                        setSelectedUnitId(e.target.value);
+                        setHasManuallyEditedAdminForm(true);
+                        setAdminSelectedUnitId(e.target.value);
                         setErrorMsg('');
                       }}
                       className={`${inputClass} cursor-pointer`}
                     >
                       <option value="">Kurum seçin...</option>
-                      {cityUnits.map((u) => {
+                      {adminCityUnits.map((u) => {
                         const meta = getInstitutionMeta(u.institutionType);
                         return (
                           <option key={u.id} value={u.id}>
@@ -1479,10 +1548,12 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </div>
               </div>
 
-              {/* Step 3: Mandatory Google Admin Auth Row */}
+              {/* Step 3: Mandatory Google Admin Auth Row — Separate Admin Session Verification */}
               <div>
-                <label className={labelClass}>3. Yönetici Hesabı Doğrulama (Zorunlu)</label>
-                {currentUser ? (
+                <label className={labelClass}>
+                  3. Yönetici Hesabı Doğrulama — Ayrı Güvenlik Oturumu (Zorunlu)
+                </label>
+                {isAdminSessionVerified && currentUser ? (
                   <div
                     className={`min-h-[42px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
                       isAuthorizedAdmin
@@ -1499,9 +1570,9 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                       <div className="min-w-0">
                         <div className="font-bold truncate">
                           {isSuperAdmin
-                            ? 'Ana Yönetici Doğrulandı'
+                            ? 'Ana Yönetici Oturumu Doğrulandı'
                             : isAuthorizedAdmin
-                            ? 'Kurum Admini Doğrulandı'
+                            ? 'Kurum Admini Oturumu Doğrulandı'
                             : 'Yönetici Yetkisi Bulunmuyor'}
                         </div>
                         {!isSuperAdmin && (
@@ -1521,25 +1592,46 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={authBusy}
-                    onClick={() => void handleGoogleSignIn()}
-                    className={`w-full h-11 px-3 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
-                      isLight
-                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-800'
-                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
-                    }`}
-                  >
-                    <LogIn className="w-4 h-4 text-rose-400 shrink-0" />
-                    <span>
-                      {authBusy ? 'Giriş Yapılıyor...' : 'Google ile Yönetici Doğrula'}
-                    </span>
-                  </button>
+                  <div className="space-y-1.5">
+                    {currentUser && !isAdminSessionVerified && (
+                      <div
+                        className={`p-2 rounded-xl border text-[11px] leading-snug ${
+                          isLight
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-amber-950/30 border-amber-500/35 text-amber-200'
+                        }`}
+                      >
+                        <div className="font-extrabold flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>Yönetici Oturumu İçin Ayrı Doğrulama Gerekli</span>
+                        </div>
+                        <p className="mt-0.5 opacity-90">
+                          Güvenlik gereği Yönetici ve Personel girişleri ayrı ayrı alınır. Aynı kişi hem yönetici hem personel olsa bile yönetici (İdari Büro) girişi için ayrı doğrulama zorunludur.
+                        </p>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={() => void handleGoogleSignIn('admin')}
+                      className={`w-full h-11 px-3 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                        isLight
+                          ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-800'
+                          : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                      }`}
+                    >
+                      <LogIn className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>
+                        {authBusy
+                          ? 'Yönetici Doğrulanıyor...'
+                          : 'Google ile Yönetici Girişini Doğrula'}
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
 
-              {/* Primary Admin Entry CTA (Strictly gated by selection + Google Admin verification) */}
+              {/* Primary Admin Entry CTA (Strictly gated by selection + explicit Google Admin session verification) */}
               <div className="space-y-1.5 pt-0.5">
                 <button
                   type="button"
@@ -1548,12 +1640,12 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   className="w-full h-11 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-md shadow-rose-600/20 transition cursor-pointer whitespace-nowrap"
                 >
                   <span>
-                    {!selectedCity || selectedCity === '__LOCAL__'
+                    {!adminSelectedCity || adminSelectedCity === '__LOCAL__'
                       ? '1. Adımda İl Seçin'
-                      : cityUnits.length > 0 && !chosenUnit
+                      : adminCityUnits.length > 0 && !adminChosenUnit
                       ? '2. Adımda Kurum Seçin'
-                      : !currentUser
-                      ? '3. Adımda Google ile Doğrulayın'
+                      : !isAdminSessionVerified
+                      ? '3. Adımda Yönetici Girişini Doğrulayın'
                       : !isAuthorizedAdmin
                       ? 'Yetkili Yönetici Hesabı Gerekli'
                       : 'Admin (İdari Büro) Girişi'}

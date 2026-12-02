@@ -56,17 +56,25 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { getThemePreset, resolveEffectiveThemeId } from './themes';
 import { saveOrShareFile } from './services/files/fileService';
 import { syncSystemChrome } from './services/platform/platformService';
+import {
+  playShiftAlarmTone,
+  syncNativeLocalNotificationsForShifts,
+} from './services/notifications/shiftAlarmService';
 import { useAndroidBackButton } from './hooks/useAppLifecycle';
 import {
   addUnitAnnouncementToCloud,
   applyUnitDocToLocalState,
   convertCloudNotesToLocalNotes,
   deleteUnitAnnouncementFromCloud,
+  deleteUnitRosterNoteFromCloud,
   fetchAllUnitsFromServer,
   findMemberInUnit,
   findPersonnelUnitMatch,
   getInstitutionMeta,
+  isKutahyaSecurityGuardName,
+  isLeakedSecurityRosterOnNonSecurityUnit,
   isUserSuperAdmin,
+  resolveSlotPersonnelList,
   saveUserCloudProfileToCloud,
   subscribeToActiveUnit,
   subscribeToAllUnits,
@@ -329,6 +337,7 @@ export const App: React.FC = () => {
           const key = `${iso}_${time}_24h_start`;
           if (!hasNotifiedShiftKey(key)) {
             markNotifiedShiftKey(key);
+            playShiftAlarmTone(settings.notificationSound || 'telsiz');
             triggerShiftToast(
               '24 Saat Nöbet Başladı',
               `${gName} için 24 saatlik nöbet görevi başladı.`,
@@ -341,6 +350,7 @@ export const App: React.FC = () => {
           const key = `${iso}_${time}_day_start`;
           if (!hasNotifiedShiftKey(key)) {
             markNotifiedShiftKey(key);
+            playShiftAlarmTone(settings.notificationSound || 'telsiz');
             triggerShiftToast(
               'Gündüz Nöbeti Başladı',
               `${gName} için ${settings.dayStart} - ${settings.dayEnd} gündüz nöbeti başladı.`,
@@ -352,6 +362,7 @@ export const App: React.FC = () => {
           const key = `${iso}_${time}_night_start`;
           if (!hasNotifiedShiftKey(key)) {
             markNotifiedShiftKey(key);
+            playShiftAlarmTone(settings.notificationSound || 'telsiz');
             triggerShiftToast(
               'Gece Nöbeti Başladı',
               `${gName} için ${settings.nightStart} - ${settings.nightEnd} gece nöbeti başladı.`,
@@ -409,13 +420,14 @@ export const App: React.FC = () => {
             const preKey = `${candISO}_${targetStart}_pre_${leadMin}`;
             if (!hasNotifiedShiftKey(preKey)) {
               markNotifiedShiftKey(preKey);
+              playShiftAlarmTone(settings.notificationSound || 'telsiz');
               const shiftLabel = settings.is24HourSystem
                 ? '24 Saat'
                 : isNight
                 ? 'Gece'
                 : 'Gündüz';
               triggerShiftToast(
-                `Nöbete ${diffMin} Dakika Kaldı`,
+                `⏰ Nöbete ${diffMin} Dakika Kaldı`,
                 `${gName} ${shiftLabel} nöbetiniz saat ${targetStart} itibarıyla başlayacak.`,
                 isNight ? 'night-start' : 'day-start'
               );
@@ -440,6 +452,21 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isLiveDutyMode, settings, refHistory, notes, triggerShiftToast]);
+
+  // Keep native device LocalNotifications (if running inside mobile wrapper) synced with personnel shifts
+  useEffect(() => {
+    void syncNativeLocalNotificationsForShifts(settings, refHistory, notes);
+  }, [
+    settings.appRoleMode,
+    settings.reminderMinutesBefore,
+    settings.is24HourSystem,
+    settings.dayStart,
+    settings.nightStart,
+    settings.shift24Start,
+    settings.activeUnitId,
+    refHistory,
+    notes,
+  ]);
 
   const persistUserCloudProfile = useCallback(
     (
@@ -502,13 +529,15 @@ export const App: React.FC = () => {
         return;
       }
 
+      const targetUnitId = unit.id;
       if (unitSettingsSyncTimerRef.current !== null) {
         window.clearTimeout(unitSettingsSyncTimerRef.current);
       }
 
       unitSettingsSyncTimerRef.current = window.setTimeout(() => {
+        unitSettingsSyncTimerRef.current = null;
         const latestUnit = activeUnitRef.current;
-        if (!latestUnit) return;
+        if (!latestUnit || latestUnit.id !== targetUnitId) return;
         void syncUnitSettingsToCloud({
           unit: latestUnit,
           settings: nextSettings,
@@ -591,12 +620,17 @@ export const App: React.FC = () => {
 
   const handleSaveNotes = useCallback(
     (newNotes: NoteItem[], newRefs: RefRecord[]) => {
+      const localOnlyNotes = newNotes.filter((n) => !n.cloudNoteId);
+      const currentUnitId = activeUnitRef.current?.id;
+      const scopedNotes = currentUnitId
+        ? localOnlyNotes.map((n) => (n.unitId ? n : { ...n, unitId: currentUnitId }))
+        : localOnlyNotes;
       const prevPrimaryRef = refHistoryRef.current[0];
       const nextPrimaryRef = newRefs[0];
-      setNotes(newNotes);
+      setNotes(scopedNotes);
       setRefHistory(newRefs);
       refHistoryRef.current = newRefs;
-      saveStoredNotes(newNotes);
+      saveStoredNotes(scopedNotes);
       saveStoredRefHistory(newRefs);
       if (newRefs.length > 0 && !configuredRef.current) {
         setConfigured(true);
@@ -624,7 +658,7 @@ export const App: React.FC = () => {
                 groupIdx: newRefs[0] ? newRefs[0].myGroupIdx : p.groupIdx,
                 isGroupConfirmed: newRefs.length > 0 ? true : p.isGroupConfirmed,
                 refHistory: newRefs,
-                notes: newNotes,
+                notes: scopedNotes,
               }
             : p
         );
@@ -639,6 +673,73 @@ export const App: React.FC = () => {
   useEffect(() => {
     refHistoryRef.current = refHistory;
   }, [refHistory]);
+
+  const handleSaveDirectReference = useCallback(
+    async (nextRef: RefRecord, nextSettings?: AppSettings) => {
+      const finalSettings = nextSettings ? { ...settingsRef.current, ...nextSettings } : settingsRef.current;
+      if (nextSettings) {
+        setSettings(finalSettings);
+        settingsRef.current = finalSettings;
+        saveStoredSettings(finalSettings);
+      }
+
+      const updatedRefs = [...refHistoryRef.current];
+      const normalizedRef: RefRecord = {
+        validFrom: nextRef.validFrom || '1970-01-01',
+        myGroupIdx: Math.max(0, Math.min(Math.max(1, finalSettings.numGroups) - 1, nextRef.myGroupIdx)),
+        refDate: nextRef.refDate,
+        refType: nextRef.refType,
+      };
+      if (updatedRefs.length > 0) {
+        updatedRefs[0] = normalizedRef;
+      } else {
+        updatedRefs.push(normalizedRef);
+      }
+
+      setRefHistory(updatedRefs);
+      refHistoryRef.current = updatedRefs;
+      saveStoredRefHistory(updatedRefs);
+      if (!configuredRef.current) {
+        setConfigured(true);
+        configuredRef.current = true;
+        saveStoredConfigured(true);
+      }
+
+      setProfiles((prev) => {
+        const next = prev.map((p) =>
+          p.id === activeProfileId
+            ? {
+                ...p,
+                groupIdx: normalizedRef.myGroupIdx,
+                isGroupConfirmed: true,
+                refHistory: updatedRefs,
+              }
+            : p
+        );
+        saveStoredProfiles(next);
+        return next;
+      });
+
+      const unit = activeUnitRef.current;
+      if (
+        unit &&
+        finalSettings.appRoleMode === 'admin' &&
+        isAuthorizedAdmin &&
+        auth.currentUser
+      ) {
+        if (unitSettingsSyncTimerRef.current !== null) {
+          window.clearTimeout(unitSettingsSyncTimerRef.current);
+          unitSettingsSyncTimerRef.current = null;
+        }
+        await syncUnitSettingsToCloud({
+          unit,
+          settings: finalSettings,
+          refRecord: normalizedRef,
+        });
+      }
+    },
+    [activeProfileId, isAuthorizedAdmin]
+  );
 
   const isolateNotesForWorker = useCallback(
     (sourceNotes: NoteItem[], targetWorkerName?: string): NoteItem[] => {
@@ -947,6 +1048,11 @@ export const App: React.FC = () => {
 
   // 2. Subscribe to the worker's currently active InstitutionUnit & its official bureau roster notes + leave requests + announcements
   useEffect(() => {
+    if (unitSettingsSyncTimerRef.current !== null) {
+      window.clearTimeout(unitSettingsSyncTimerRef.current);
+      unitSettingsSyncTimerRef.current = null;
+    }
+
     const unitId = settings.activeUnitId;
     if (!unitId) {
       setActiveUnit(null);
@@ -959,7 +1065,62 @@ export const App: React.FC = () => {
 
     const unsub = subscribeToActiveUnit(
       unitId,
-      (unitDoc) => {
+      (rawUnitDoc) => {
+        let unitDoc = rawUnitDoc;
+        // Auto-heal if a non-Security unit (e.g. Teknik Personel) had Security's 4 guards or SECURITY_NWH leaked into it
+        if (unitDoc && isLeakedSecurityRosterOnNonSecurityUnit(unitDoc)) {
+          const cleanedMembers = unitDoc.groupMembers.map((raw) => {
+            const kept = (raw || '')
+              .split(/[,;\n]+/)
+              .map((s) => s.trim())
+              .filter((s) => Boolean(s) && !isKutahyaSecurityGuardName(s));
+            return kept.join(', ');
+          });
+          const cleanedGroupNames = unitDoc.groupNames.map((gName, idx) =>
+            isKutahyaSecurityGuardName(gName) ? `${idx + 1}. Grup` : gName
+          );
+          const cleanedMode =
+            unitDoc.groupCycleMode === 'SECURITY_NWH' ? '112_CLASSIC' : unitDoc.groupCycleMode;
+          unitDoc = {
+            ...unitDoc,
+            groupCycleMode: cleanedMode,
+            groupNames: cleanedGroupNames,
+            groupMembers: cleanedMembers,
+          };
+          if (
+            settingsRef.current.appRoleMode === 'admin' &&
+            auth.currentUser
+          ) {
+            const healedSettings: AppSettings = {
+              ...settingsRef.current,
+              numGroups: unitDoc.numGroups,
+              is24HourSystem: unitDoc.is24HourSystem,
+              dayStart: unitDoc.dayStart,
+              dayEnd: unitDoc.dayEnd,
+              nightStart: unitDoc.nightStart,
+              nightEnd: unitDoc.nightEnd,
+              shift24Start: unitDoc.shift24Start,
+              restHours: unitDoc.restHours,
+              dayRestHours: unitDoc.dayRestHours,
+              nightRestHours: unitDoc.nightRestHours,
+              shiftTransition: unitDoc.shiftTransition,
+              groupCycleMode: cleanedMode,
+              groupNames: cleanedGroupNames,
+              groupMembers: cleanedMembers,
+            };
+            void syncUnitSettingsToCloud({
+              unit: unitDoc,
+              settings: healedSettings,
+              refRecord: {
+                validFrom: '2020-01-01',
+                myGroupIdx: unitDoc.refGroupIdx,
+                refDate: unitDoc.refDate,
+                refType: unitDoc.refType,
+              },
+            }).catch(() => {});
+          }
+        }
+
         setActiveUnit(unitDoc);
         activeUnitRef.current = unitDoc;
         if (unitDoc) {
@@ -1028,6 +1189,36 @@ export const App: React.FC = () => {
         }
       },
       (cloudNotes) => {
+        const currentUnit = activeUnitRef.current;
+        const isCurrentSecurity =
+          currentUnit?.institutionType === 'GUVENLIK' ||
+          /güvenlik|guvenlik|koruma/i.test(`${currentUnit?.name || ''} ${currentUnit?.unitCode || ''}`);
+
+        if (currentUnit && !isCurrentSecurity) {
+          const validUnitMembers: string[] = [];
+          for (let g = 0; g < currentUnit.numGroups; g++) {
+            validUnitMembers.push(
+              ...resolveSlotPersonnelList(currentUnit.groupNames[g], currentUnit.groupMembers[g])
+            );
+          }
+          const leakedNotes = cloudNotes.filter(
+            (cn) =>
+              isKutahyaSecurityGuardName(cn.personName) &&
+              !validUnitMembers.some((m) => isSamePersonNameTR(m, cn.personName))
+          );
+          if (leakedNotes.length > 0) {
+            const cleanCloudNotes = cloudNotes.filter(
+              (cn) => !leakedNotes.some((ln) => ln.id === cn.id)
+            );
+            setActiveUnitCloudNotes(cleanCloudNotes);
+            if (settingsRef.current.appRoleMode === 'admin' && auth.currentUser) {
+              for (const ln of leakedNotes) {
+                void deleteUnitRosterNoteFromCloud(currentUnit.id, ln.id).catch(() => {});
+              }
+            }
+            return;
+          }
+        }
         setActiveUnitCloudNotes(cloudNotes);
       },
       (leaveRequests) => {
@@ -1044,6 +1235,10 @@ export const App: React.FC = () => {
 
   const handleSelectActiveUnit = useCallback(
     (unit: InstitutionUnitDoc | null, preferredGroupIdx?: number, preferredWorkerName?: string) => {
+      if (unitSettingsSyncTimerRef.current !== null) {
+        window.clearTimeout(unitSettingsSyncTimerRef.current);
+        unitSettingsSyncTimerRef.current = null;
+      }
       const prev = settingsRef.current;
       const isAdminSelection = prev.appRoleMode === 'admin';
 
@@ -1075,6 +1270,9 @@ export const App: React.FC = () => {
 
       setActiveUnit(unit);
       activeUnitRef.current = unit;
+      setActiveUnitCloudNotes([]);
+      setActiveUnitLeaveRequests([]);
+      setActiveUnitAnnouncements([]);
       applyingCloudUnitRef.current = true;
       const { nextSettings, nextRefs } = applyUnitDocToLocalState(
         unit,
@@ -1227,15 +1425,47 @@ export const App: React.FC = () => {
     persistUserCloudProfile,
   ]);
 
+  // Admin Institution Guard:
+  // In Admin view, there is no "Personal / Local Schedule" mode — always ensure an active institution is selected.
+  useEffect(() => {
+    if (settings.appRoleMode !== 'admin' || showFirstLaunchAuth || allUnits.length === 0) {
+      return;
+    }
+    const hasValidActiveUnit =
+      Boolean(settings.activeUnitId) &&
+      allUnits.some((u) => u.id === settings.activeUnitId);
+    if (!hasValidActiveUnit) {
+      const targetAdminUnit =
+        (settings.adminUnitId && allUnits.find((u) => u.id === settings.adminUnitId)) ||
+        allUnits[0];
+      if (targetAdminUnit) {
+        handleSelectActiveUnit(targetAdminUnit);
+      }
+    }
+  }, [
+    settings.appRoleMode,
+    settings.activeUnitId,
+    settings.adminUnitId,
+    showFirstLaunchAuth,
+    allUnits,
+    handleSelectActiveUnit,
+  ]);
+
   const isAdminBureauMode =
     settings.appRoleMode === 'admin' && Boolean(currentUser) && isAuthorizedAdmin;
   const effectiveIsAdmin = isAdminBureauMode && isAuthorizedAdmin;
   const effectiveIsSuperAdmin = isAdminBureauMode && isSuperAdmin;
 
-  // Enforce mandatory Google verification (both Personnel & Admin), Google-name match & KVKK acceptance (Personnel)
+  // Enforce mandatory Google verification (both Personnel & Admin), separate role authentication, Google-name match & KVKK acceptance (Personnel)
   useEffect(() => {
     if (!authResolved) return;
     if (!currentUser) {
+      setShowBureauModal(false);
+      setShowFirstLaunchAuth(true);
+      return;
+    }
+    const currentRoleMode: AppRoleMode = settings.appRoleMode === 'admin' ? 'admin' : 'personnel';
+    if (settings.verifiedAuthRole && settings.verifiedAuthRole !== currentRoleMode) {
       setShowBureauModal(false);
       setShowFirstLaunchAuth(true);
       return;
@@ -1268,6 +1498,7 @@ export const App: React.FC = () => {
     currentUser,
     isAuthorizedAdmin,
     settings.appRoleMode,
+    settings.verifiedAuthRole,
     settings.kvkkAccepted,
     settings.activeWorkerName,
     profiles,
@@ -1434,14 +1665,19 @@ export const App: React.FC = () => {
 
       const consentTimestamp = settings.kvkkAcceptedAt || new Date().toISOString();
 
-      const preservedWorkerName =
-        workerName.trim() ||
-        settingsRef.current.activeWorkerName?.trim() ||
-        (activeProfile?.name && activeProfile.name.trim() !== 'Ana Profilim'
-          ? activeProfile.name.trim()
-          : '') ||
-        cloudUserProfile?.workerName?.trim() ||
-        '';
+      const cleanPersonnelName = workerName.trim();
+      const preservedPersonnelWorkerName =
+        roleMode === 'personnel'
+          ? cleanPersonnelName
+          : settingsRef.current.personnelWorkerName?.trim() ||
+            settingsRef.current.activeWorkerName?.trim() ||
+            '';
+      const preservedPersonnelGroupIdx =
+        roleMode === 'personnel'
+          ? groupIdx
+          : typeof settingsRef.current.personnelGroupIdx === 'number'
+          ? settingsRef.current.personnelGroupIdx
+          : undefined;
 
       if (selectedUnit) {
         setActiveUnit(selectedUnit);
@@ -1450,8 +1686,8 @@ export const App: React.FC = () => {
           selectedUnit,
           settingsRef.current,
           refHistoryRef.current,
-          roleMode === 'admin' && !preservedWorkerName ? selectedUnit.refGroupIdx : groupIdx,
-          preservedWorkerName || undefined
+          roleMode === 'admin' ? selectedUnit.refGroupIdx : groupIdx,
+          roleMode === 'personnel' ? cleanPersonnelName || undefined : undefined
         );
         const finalizedSettings: AppSettings = {
           ...nextSettings,
@@ -1462,7 +1698,11 @@ export const App: React.FC = () => {
             roleMode === 'personnel' ? selectedUnit.id : settingsRef.current.personnelUnitId,
           adminUnitId:
             roleMode === 'admin' ? selectedUnit.id : settingsRef.current.adminUnitId,
+          activeWorkerName: roleMode === 'personnel' ? cleanPersonnelName || undefined : undefined,
+          personnelWorkerName: preservedPersonnelWorkerName || undefined,
+          personnelGroupIdx: preservedPersonnelGroupIdx,
           appRoleMode: roleMode,
+          verifiedAuthRole: roleMode,
           onboardingCompleted: true,
           kvkkAccepted: true,
           kvkkAcceptedAt: consentTimestamp,
@@ -1518,8 +1758,11 @@ export const App: React.FC = () => {
           activeUnitCode: undefined,
           activeUnitType: undefined,
           activeUnitAnnouncement: undefined,
-          activeWorkerName: preservedWorkerName || undefined,
+          activeWorkerName: roleMode === 'personnel' ? cleanPersonnelName || undefined : undefined,
+          personnelWorkerName: preservedPersonnelWorkerName || undefined,
+          personnelGroupIdx: preservedPersonnelGroupIdx,
           appRoleMode: roleMode,
+          verifiedAuthRole: roleMode,
           onboardingCompleted: true,
           kvkkAccepted: true,
           kvkkAcceptedAt: consentTimestamp,
@@ -1576,13 +1819,67 @@ export const App: React.FC = () => {
     ]
   );
 
-  // Merge personal local notes with official bureau cloud notes for the active institution (used in full Monthly Roster Table)
+  // Merge personal local notes with official bureau cloud notes STRICTLY isolated to the active institution
   const combinedNotes = useMemo<NoteItem[]>(() => {
-    if (!activeUnit || activeUnitCloudNotes.length === 0) {
+    if (!activeUnit) {
       return notes;
     }
-    const cloudConverted = convertCloudNotesToLocalNotes(activeUnitCloudNotes);
-    return [...cloudConverted, ...notes];
+
+    const isSecurityInstitution =
+      activeUnit.institutionType === 'GUVENLIK' ||
+      /güvenlik|guvenlik|koruma/i.test(`${activeUnit.name || ''} ${activeUnit.unitCode || ''}`);
+
+    const activeUnitMembers: string[] = [];
+    for (let g = 0; g < activeUnit.numGroups; g++) {
+      activeUnitMembers.push(
+        ...resolveSlotPersonnelList(activeUnit.groupNames[g], activeUnit.groupMembers[g])
+      );
+    }
+
+    const filteredCloudNotes = activeUnitCloudNotes.filter((cn) => {
+      if (cn.unitId && cn.unitId !== activeUnit.id) return false;
+      if (
+        !isSecurityInstitution &&
+        isKutahyaSecurityGuardName(cn.personName) &&
+        !activeUnitMembers.some((m) => isSamePersonNameTR(m, cn.personName))
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const cloudConverted = convertCloudNotesToLocalNotes(filteredCloudNotes);
+
+    const matchingLocalNotes = notes.filter((ln) => {
+      // Never leak Kütahya Security guard notes into a non-Security institution
+      if (
+        !isSecurityInstitution &&
+        isKutahyaSecurityGuardName(ln.swapMyPerson) &&
+        !activeUnitMembers.some((m) => isSamePersonNameTR(m, ln.swapMyPerson || ''))
+      ) {
+        return false;
+      }
+      // Deduplicate any local note that already exists in official cloud notes for the same date, type, and person
+      const isDuplicateOfCloud = cloudConverted.some(
+        (cn) =>
+          cn.date === ln.date &&
+          cn.type === ln.type &&
+          isSamePersonNameTR(cn.swapMyPerson || '', ln.swapMyPerson || '') &&
+          isSamePersonNameTR(cn.swapWithPerson || '', ln.swapWithPerson || '')
+      );
+      if (isDuplicateOfCloud) {
+        return false;
+      }
+      if (ln.unitId) {
+        return ln.unitId === activeUnit.id;
+      }
+      // For legacy local notes without unitId, only include if the note's person is explicitly in this activeUnit
+      const notePerson = (ln.swapMyPerson || '').trim();
+      if (!notePerson) return false;
+      return activeUnitMembers.some((m) => isSamePersonNameTR(m, notePerson));
+    });
+
+    return [...cloudConverted, ...matchingLocalNotes];
   }, [notes, activeUnit, activeUnitCloudNotes]);
 
   const activeProfile =
@@ -1605,14 +1902,11 @@ export const App: React.FC = () => {
 
     const allMembers: string[] = [];
     for (let g = 0; g < settings.numGroups; g++) {
-      const members = (settings.groupMembers[g] || '')
-        .split(/[,;\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const members = resolveSlotPersonnelList(settings.groupNames[g], settings.groupMembers[g]);
       allMembers.push(...members);
     }
 
-    // 1. Prefer any candidate that matches an official member in settings.groupMembers
+    // 1. Prefer any candidate that matches an official member in settings.groupMembers or 1-person groupNames
     for (const cand of candidates) {
       const canonical = allMembers.find((m) => isSamePersonNameTR(m, cand));
       if (canonical) return canonical;
@@ -1637,6 +1931,7 @@ export const App: React.FC = () => {
   }, [
     settings.activeWorkerName,
     settings.numGroups,
+    settings.groupNames,
     settings.groupMembers,
     activeProfile?.name,
     cloudUserProfile?.workerName,
@@ -1683,6 +1978,11 @@ export const App: React.FC = () => {
         );
       }
 
+      // If an institution is selected in individual mode but no worker name is resolved yet, never show unit notes
+      if (activeUnit) {
+        return false;
+      }
+
       // If no worker name is set (anonymous local usage), never show cloud notes
       if (it.cloudNoteId) {
         return false;
@@ -1703,6 +2003,7 @@ export const App: React.FC = () => {
     effectiveWorkerName,
     refHistory,
     settings.appRoleMode,
+    activeUnit,
   ]);
 
   const effectiveThemeId = useMemo(
@@ -1986,10 +2287,10 @@ export const App: React.FC = () => {
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
-      if (file.size > 665600) {
+      if (file.size > 5 * 1024 * 1024) {
         triggerShiftToast(
           'Dosya Boyutu Sınırı',
-          'Eklenen resmi yazı veya PDF dosyası en fazla 650 KB olabilir.',
+          'Eklenen resmi yazı veya PDF dosyası en fazla 5 MB olabilir.',
           'custom'
         );
         e.target.value = '';
@@ -2166,8 +2467,9 @@ export const App: React.FC = () => {
                 activeUnitLeaveRequests={activeUnitLeaveRequests}
                 onSaveLocalNotes={(newLocalNotes) => handleSaveNotes(newLocalNotes, refHistory)}
                 onUpdateSettings={handleUpdateSettings}
+                onSaveReference={handleSaveDirectReference}
                 onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
-                activeProfileName={effectiveWorkerName || activeProfile?.name}
+                activeProfileName={undefined}
                 calendarYear={calendarYear}
                 calendarMonth={calendarMonth}
                 onMonthChange={(y, m) => {
@@ -2216,6 +2518,7 @@ export const App: React.FC = () => {
                     activeUnitLeaveRequests={activeUnitLeaveRequests}
                     onSaveLocalNotes={(newLocalNotes) => handleSaveNotes(newLocalNotes, refHistory)}
                     onUpdateSettings={handleUpdateSettings}
+                    onSaveReference={handleSaveDirectReference}
                     onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
                     activeProfileName={activeProfile?.name}
                     calendarYear={calendarYear}
@@ -2857,6 +3160,7 @@ export const App: React.FC = () => {
           settings={effectiveSettings}
           refHistory={refHistory}
           notes={isAdminBureauMode ? combinedNotes : personalCombinedNotes}
+          allNotes={combinedNotes}
           activeProfileName={activeProfile?.name}
           activeUnit={activeUnit}
           activeUnitLeaveRequests={activeUnitLeaveRequests}
@@ -3024,7 +3328,7 @@ export const App: React.FC = () => {
                           }`}
                         >
                           <Paperclip className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                          <span>Resmi Yazı / PDF Ekle</span>
+                          <span>Resmi Yazı / PDF Ekle (Maks. 5 MB)</span>
                           <input
                             type="file"
                             accept=".pdf,application/pdf,image/*,.doc,.docx"

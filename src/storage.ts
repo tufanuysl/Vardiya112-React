@@ -31,7 +31,7 @@ export const SHIFT_PRESETS: ShiftPresetOption[] = [
     id: 'SECURITY_NWH_4G',
     name: 'Güvenlik (Hafta İçi Gece · HS/Tatil S-A)',
     shortBadge: 'Güvenlik · 09/18',
-    desc: 'Hafta içi gündüz yok, sadece 18:00-09:00 gece; hafta sonu ve resmi tatillerde 09:00-18:00 sabah + 18:00-09:00 akşam sırayla döner',
+    desc: 'Hafta içi 18:00-09:00 gece; HS/Resmi tatilde geceden 48s sonra (uzun izinde 3 kişiyle 24s sonra) 09:00-18:00 gündüz; kısa izinde icapçı gelir, aynı anda en fazla 1 kişi izin alabilir',
     is24HourSystem: false,
     dayStart: '09:00',
     dayEnd: '18:00',
@@ -323,12 +323,25 @@ export const findMatchingGroupByName = (
 
   let partialCandidate: ProfileGroupMatchResult | null = null;
 
-  for (let i = 0; i < groupMembers.length; i++) {
+  const totalSlots = Math.max(groupMembers.length, groupNames.length);
+  for (let i = 0; i < totalSlots; i++) {
     const rawGroup = groupMembers[i] || '';
-    const entries = rawGroup
+    const explicitEntries = rawGroup
       .split(/[,;\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const groupTitle = (groupNames[i] || '').trim();
+    const isGenericTitle =
+      !groupTitle ||
+      /^(\d+\s*\.?\s*(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|bölük|boluk|posta)|(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|posta)\s*\d+|[a-zçğıöşü]\s*(grubu|grup|vardiyası|vardiyasi|ekibi)|\d+\s*\.?)$/i.test(
+        groupTitle.toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim()
+      );
+    const entries =
+      explicitEntries.length > 0
+        ? explicitEntries
+        : !isGenericTitle
+        ? [groupTitle]
+        : [];
 
     for (const entry of entries) {
       const entryNorm = normalizeTurkishText(entry);

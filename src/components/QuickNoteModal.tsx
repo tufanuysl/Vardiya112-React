@@ -17,6 +17,9 @@ import {
   isSamePersonNameTR,
   countInclusiveDays,
   groupConsecutiveRecords,
+  expandDateRangeISO,
+  findSecurityConcurrentLeaveConflict,
+  isSecurityNwhMode,
 } from '../shiftEngine';
 import { formatTitleCaseTR } from '../storage';
 import { isLightTheme } from '../themes';
@@ -31,6 +34,7 @@ interface QuickNoteModalProps {
   settings: AppSettings;
   refHistory: RefRecord[];
   notes: NoteItem[];
+  allNotes?: NoteItem[];
   activeUnit?: InstitutionUnitDoc | null;
   activeUnitLeaveRequests?: UnitLeaveRequestDoc[];
   activeUnitProfileLocks?: UnitProfileLockDoc[];
@@ -61,6 +65,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   settings,
   refHistory,
   notes,
+  allNotes,
   activeUnit = null,
   activeUnitLeaveRequests = [],
   activeUnitProfileLocks = [],
@@ -406,6 +411,26 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         ? endDateISO.trim()
         : effectiveSourceDate;
     const requestedDayCount = countInclusiveDays(effectiveSourceDate, effectiveEndForRange);
+
+    if (noteType === 'İzin / Rapor' && isSecurityNwhMode(settings)) {
+      const requestedDates = expandDateRangeISO(effectiveSourceDate, effectiveEndForRange);
+      const conflict = findSecurityConcurrentLeaveConflict(
+        requestedDates,
+        cleanMy,
+        allNotes || notes,
+        settings
+      );
+      if (conflict) {
+        onTriggerToast?.(
+          'Eşzamanlı İzin Engeli (Güvenlik)',
+          `Bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+            .slice(0, 3)
+            .map(trDateFormatter)
+            .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+        );
+        return;
+      }
+    }
 
     // 0. Admin Bureau Mode + Active Unit -> Write directly to official Firestore `/units/{unitId}/rosterNotes`
     if (isAdminBureauMode && activeUnit) {

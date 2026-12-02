@@ -866,6 +866,47 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UnitAnnouncementChunk": {
+      "title": "Kurum Duyuru Dosya Parçası",
+      "description": "5 MB'a kadar olan büyük resmi yazı ve PDF eklerinin 1 MB Firestore belge sınırını aşmaması için parçalı (chunked) saklanan veri blokları",
+      "type": "object",
+      "properties": {
+        "unitId": {
+          "type": "string",
+          "description": "Duyurunun bağlı olduğu kurum biriminin ID değeri",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "announcementId": {
+          "type": "string",
+          "description": "Duyuru belgesinin ID değeri",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "description": "Sıralı parça indeksi (0..15)"
+        },
+        "chunkData": {
+          "type": "string",
+          "description": "Base64 Data URL parçasının metin içeriği",
+          "minLength": 1,
+          "maxLength": 800000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Oluşturulma zamanı"
+        }
+      },
+      "required": [
+        "unitId",
+        "announcementId",
+        "chunkIndex",
+        "chunkData",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -910,6 +951,12 @@
         "$ref": "UnitAnnouncement"
       },
       "description": "Kurum yöneticisinin yayınladığı resmi duyurular ve PDF/resmi yazı ekleri"
+    },
+    "/units/{unitId}/announcements/{annId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "UnitAnnouncementChunk"
+      },
+      "description": "Duyuru ekli PDF ve resmi yazı dosyalarının (5 MB'a kadar) parçalı veri blokları"
     },
     "/userProfiles/{userId}": {
       "schema": {

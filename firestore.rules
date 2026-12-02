@@ -462,6 +462,29 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    // 5e-chunk. Entity Validation Blueprint: UnitAnnouncementChunk (Chunked 5 MB PDF / Official Letter Blocks)
+    function isValidUnitAnnouncementChunk(data, unitId, annId) {
+      return data.keys().hasAll([
+        'unitId',
+        'announcementId',
+        'chunkIndex',
+        'chunkData',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitId',
+        'announcementId',
+        'chunkIndex',
+        'chunkData',
+        'createdAt'
+      ]) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.announcementId is string && data.announcementId.size() >= 1 && data.announcementId.size() <= 128 && data.announcementId == annId &&
+      data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 15 &&
+      data.chunkData is string && data.chunkData.size() >= 1 && data.chunkData.size() <= 800000 &&
+      data.createdAt is timestamp;
+    }
+
     // 5f. Entity Validation Blueprint: DeveloperFeedback (Hidden-Recipient Developer Inbox)
     function isValidDeveloperFeedback(data) {
       return data.keys().hasAll([
@@ -874,6 +897,40 @@ service cloud.firestore {
           isValidId(unitId) &&
           isValidId(annId) &&
           isParentUnitBureauAdmin(unitId);
+
+        // 13a. Subcollection: /units/{unitId}/announcements/{annId}/chunks/{chunkId} (Chunked 5 MB Attachment Blocks)
+        match /chunks/{chunkId} {
+          allow get: if isValidId(unitId) && isValidId(annId) && isValidId(chunkId);
+          allow list: if isValidId(unitId) &&
+            isValidId(annId) &&
+            existing().unitId == unitId &&
+            existing().announcementId == annId;
+
+          allow create: if isAuthorizedAdmin() &&
+            isValidId(unitId) &&
+            isValidId(annId) &&
+            isValidId(chunkId) &&
+            isValidUnitAnnouncementChunk(incoming(), unitId, annId) &&
+            incoming().createdAt == request.time &&
+            isParentUnitBureauAdmin(unitId);
+
+          allow update: if isAuthorizedAdmin() &&
+            isValidId(unitId) &&
+            isValidId(annId) &&
+            isValidId(chunkId) &&
+            isValidUnitAnnouncementChunk(incoming(), unitId, annId) &&
+            incoming().unitId == existing().unitId &&
+            incoming().announcementId == existing().announcementId &&
+            incoming().createdAt == existing().createdAt &&
+            isParentUnitBureauAdmin(unitId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['chunkIndex', 'chunkData']);
+
+          allow delete: if isAuthorizedAdmin() &&
+            isValidId(unitId) &&
+            isValidId(annId) &&
+            isValidId(chunkId) &&
+            isParentUnitBureauAdmin(unitId);
+        }
       }
     }
 

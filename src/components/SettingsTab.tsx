@@ -4,6 +4,7 @@ import {
   AppSettings,
   InstitutionUnitDoc,
   NoteItem,
+  NotificationSoundId,
   ProfileAvatarColor,
   RefRecord,
   ShiftPresetOption,
@@ -13,11 +14,22 @@ import {
 import {
   trDateFormatter,
   toISODate,
+  addDays,
+  createLocalDate,
+  countInclusiveDays,
+  expandDateRangeISO,
+  findSecurityConcurrentLeaveConflict,
   runBuiltInTests,
   querySingleDayForGroup,
   groupConsecutiveRecords,
   isSamePersonNameTR,
+  isSecurityNwhMode,
+  resolveSecurityDaySchedule,
 } from '../shiftEngine';
+import {
+  getTurkishOfficialHolidayName,
+  isWeekendOrOfficialHoliday,
+} from '../utils/turkishHolidays';
 import {
   AVATAR_COLORS,
   SHIFT_PRESETS,
@@ -25,11 +37,25 @@ import {
   formatTitleCaseTR,
 } from '../storage';
 import { AdminSection } from './BureauAdminModal';
-import { requestSystemNotificationPermission } from './ToastNotification';
+import {
+  requestSystemNotificationPermission,
+  triggerSystemNotification,
+} from './ToastNotification';
+import {
+  exportMonthlyShiftsWithNativeAlarmICS,
+  findNextUpcomingShiftForUser,
+  openDeviceNativeAlarmClock,
+  playShiftAlarmTone,
+  syncNativeLocalNotificationsForShifts,
+} from '../services/notifications/shiftAlarmService';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
-import { isUserSuperAdmin } from '../services/institutionUnitService';
+import {
+  addUnitRosterNoteRangeToCloud,
+  isUserSuperAdmin,
+  submitUnitLeaveRequestToCloud,
+} from '../services/institutionUnitService';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
 import { PWAInstallButton } from './PWAInstallButton';
 import { saveOrShareFile } from '../services/files/fileService';
@@ -153,12 +179,47 @@ export type SettingsSubPage =
   | 'about';
 
 const NOTE_TYPES = [
+  'İzin / Rapor',
+  'Yıllık İzin',
+  'İdari İzin',
+  'Mazeret İzni',
+  'Ücretsiz İzin',
+  'Raporlu',
   'Nöbet Değişimi',
-  'Grup Değişikliği',
   'İcap Nöbeti',
+  '24 Saat Nöbet',
+  'Ek Nöbet',
+  'Görevlendirme',
+  'Nöbet Boşa Çıkarma',
+  'Grup Değişikliği',
   'Acil Durum',
+  'Not',
   'Diğer',
 ];
+
+const LEAVE_SUB_TYPES = [
+  'Yıllık İzin',
+  'İdari İzin',
+  'Ücretsiz İzin',
+  'Raporlu',
+  'Mazeret İzni',
+] as const;
+type LeaveSubType = (typeof LEAVE_SUB_TYPES)[number];
+
+const isLeaveSelectionType = (t: string): boolean =>
+  t === 'İzin / Rapor' ||
+  t === 'Yıllık İzin' ||
+  t === 'İdari İzin' ||
+  t === 'Mazeret İzni' ||
+  t === 'Ücretsiz İzin' ||
+  t === 'Raporlu';
+
+const isMultiDayNoteType = (t: string): boolean =>
+  isLeaveSelectionType(t) ||
+  t === 'İcap Nöbeti' ||
+  t === '24 Saat Nöbet' ||
+  t === 'Ek Nöbet' ||
+  t === 'Görevlendirme';
 
 const REST_PRESETS = [24, 48, 72, 96];
 
@@ -181,6 +242,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   currentUser = null,
   onOpenFirstLaunchScreen,
   onOpenBureauModal,
+  onTriggerToast,
   onClose,
 }) => {
   const isAdminMode = settings.appRoleMode === 'admin';
@@ -376,8 +438,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   // Notes & Exceptions State
   const [notesTab, setNotesTab] = useState<'list' | 'add' | 'chain'>('list');
   const [noteDate, setNoteDate] = useState(defaultDate);
-  const [noteType, setNoteType] = useState('Nöbet Değişimi');
+  const [noteEndDate, setNoteEndDate] = useState('');
+  const [noteType, setNoteType] = useState('İzin / Rapor');
+  const [leaveSubType, setLeaveSubType] = useState<LeaveSubType>('Yıllık İzin');
   const [noteDesc, setNoteDesc] = useState('');
+  const [sendForAdminApproval, setSendForAdminApproval] = useState<boolean>(() =>
+    Boolean(activeUnit)
+  );
+  const [submittingNoteApproval, setSubmittingNoteApproval] = useState<boolean>(false);
   const [isNewRef, setIsNewRef] = useState(false);
   const [newRefGroup, setNewRefGroup] = useState(
     primaryRef.myGroupIdx >= 0 ? primaryRef.myGroupIdx : 0
@@ -388,6 +456,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [swapWithPerson, setSwapWithPerson] = useState('');
   const [swapGroupFilter, setSwapGroupFilter] = useState<number | 'ALL'>('ALL');
   const [swapMyPerson, setSwapMyPerson] = useState(() => {
+    if (settings.activeWorkerName?.trim()) {
+      return formatTitleCaseTR(settings.activeWorkerName);
+    }
     const cleanProf =
       activeProfile?.name && activeProfile.name.trim() !== 'Ana Profilim'
         ? formatTitleCaseTR(activeProfile.name)
@@ -933,11 +1004,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const handleSavePrimaryRef = () => {
     const updatedRefs = [...refHistory];
+    const effShiftType: 'GUNDUZ' | 'AKSAM' =
+      isSecurityNwhMode(settings) && refDateVal && !isWeekendOrOfficialHoliday(refDateVal)
+        ? 'AKSAM'
+        : refShiftType;
     const newPrimary: RefRecord = {
       validFrom: '1970-01-01',
       myGroupIdx: refGroupIdx,
       refDate: refDateVal,
-      refType: refShiftType,
+      refType: effShiftType,
     };
     if (updatedRefs.length > 0) {
       updatedRefs[0] = newPrimary;
@@ -949,17 +1024,46 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setActivePage('main');
   };
 
-  const handleSaveNote = () => {
+  const handleSaveNote = async () => {
     const cleanWith = formatTitleCaseTR(swapWithPerson);
     const cleanMy = formatTitleCaseTR(swapMyPerson);
     const partnerPart = cleanWith ? ` (${cleanWith} ile)` : '';
 
+    const isLeave = isLeaveSelectionType(noteType);
+    const canonicalType = isLeave ? 'İzin / Rapor' : noteType;
+    const effectiveLeaveSub: LeaveSubType =
+      noteType === 'Yıllık İzin' ||
+      noteType === 'İdari İzin' ||
+      noteType === 'Mazeret İzni' ||
+      noteType === 'Ücretsiz İzin' ||
+      noteType === 'Raporlu'
+        ? noteType
+        : leaveSubType;
+
+    const rawDesc = noteDesc.trim();
+    const resolvedLeaveDesc = isLeave
+      ? !rawDesc
+        ? effectiveLeaveSub
+        : rawDesc.toLocaleLowerCase('tr-TR').includes(effectiveLeaveSub.toLocaleLowerCase('tr-TR'))
+        ? rawDesc
+        : `${effectiveLeaveSub} · ${rawDesc}`
+      : rawDesc;
+
     const finalDesc =
-      noteType === 'Nöbet Değişimi' && !noteDesc.trim()
+      canonicalType === 'Nöbet Değişimi' && !rawDesc
         ? `${trDateFormatter(noteDate)} nöbeti → ${trDateFormatter(swapTargetDate)} (${
             swapShiftType === 'GUNDUZ' ? 'Gündüz' : 'Gece'
           })${partnerPart} ile değiştirildi.`
-        : noteDesc.trim() || noteType;
+        : resolvedLeaveDesc ||
+          (isLeave
+            ? effectiveLeaveSub
+            : canonicalType === 'İcap Nöbeti'
+            ? `İcap Nöbeti (${swapShiftType === 'AKSAM' ? 'Gece' : 'Gündüz'})`
+            : canonicalType === 'Ek Nöbet'
+            ? `Ek Nöbet (${swapShiftType === 'AKSAM' ? 'Gece' : 'Gündüz'})`
+            : canonicalType === '24 Saat Nöbet'
+            ? '24 Saat Nöbet (Tam Gün)'
+            : canonicalType);
 
     const resolvedOwner =
       cleanMy ||
@@ -971,20 +1075,154 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     const curGroupIdx =
       refHistory.length > 0 ? refHistory[refHistory.length - 1].myGroupIdx : 0;
 
-    const newNote: NoteItem = {
-      id: Date.now(),
-      date: noteDate,
-      type: noteType,
-      desc: finalDesc,
-      isNewRef,
-      swapTargetDate: noteType === 'Nöbet Değişimi' ? swapTargetDate : '',
-      swapShiftType: noteType === 'Nöbet Değişimi' ? swapShiftType : 'GUNDUZ',
-      swapWithPerson: noteType === 'Nöbet Değişimi' ? cleanWith : undefined,
-      swapMyPerson: resolvedOwner || undefined,
-      targetGroupIdx: curGroupIdx,
-    };
+    const isMultiDay = isMultiDayNoteType(noteType);
+    const effectiveEnd =
+      isMultiDay && noteEndDate.trim() && noteEndDate.trim() >= noteDate
+        ? noteEndDate.trim()
+        : noteDate;
+    const totalDays = Math.min(60, countInclusiveDays(noteDate, effectiveEnd));
 
-    const updatedNotes = [...notes, newNote];
+    if (isLeave && isSecurityNwhMode(settings) && resolvedOwner) {
+      const requestedDates = expandDateRangeISO(noteDate, effectiveEnd);
+      const conflict = findSecurityConcurrentLeaveConflict(
+        requestedDates,
+        resolvedOwner,
+        notes,
+        settings
+      );
+      if (conflict) {
+        onTriggerToast?.(
+          'Eşzamanlı İzin Engeli (Güvenlik)',
+          `Bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+            .slice(0, 3)
+            .map(trDateFormatter)
+            .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+        );
+        showTemporaryFeedback('Çakışan izin tespit edildi');
+        return;
+      }
+    }
+
+    const cloudRecordType = (
+      canonicalType === 'Nöbet Değişimi' ||
+      canonicalType === 'İzin / Rapor' ||
+      canonicalType === 'İcap Nöbeti' ||
+      canonicalType === 'Nöbet Boşa Çıkarma' ||
+      canonicalType === 'Ek Nöbet' ||
+      canonicalType === '24 Saat Nöbet' ||
+      canonicalType === 'Görevlendirme' ||
+      canonicalType === 'Not' ||
+      canonicalType === 'Diğer'
+        ? canonicalType
+        : 'Not'
+    ) as
+      | 'Nöbet Değişimi'
+      | 'İzin / Rapor'
+      | 'İcap Nöbeti'
+      | 'Nöbet Boşa Çıkarma'
+      | 'Ek Nöbet'
+      | '24 Saat Nöbet'
+      | 'Görevlendirme'
+      | 'Not'
+      | 'Diğer';
+
+    if (isAdminMode && activeUnit && !isNewRef) {
+      setSubmittingNoteApproval(true);
+      try {
+        const addedDays = await addUnitRosterNoteRangeToCloud({
+          unitId: activeUnit.id,
+          startDate: noteDate,
+          endDate: isMultiDay && effectiveEnd > noteDate ? effectiveEnd : undefined,
+          type: cloudRecordType,
+          personName: resolvedOwner || 'Personel',
+          groupIdx: curGroupIdx,
+          swapWithPerson: canonicalType === 'Nöbet Değişimi' ? cleanWith : '',
+          swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
+          swapShiftType,
+          desc: finalDesc,
+        });
+        onTriggerToast?.(
+          'Kurum Sunucusuna Kaydedildi',
+          addedDays > 1
+            ? `${resolvedOwner || 'Personel'} için ${trDateFormatter(noteDate)} – ${trDateFormatter(
+                effectiveEnd
+              )} (${addedDays} Gün) ${canonicalType} kaydı işlendi.`
+            : `${resolvedOwner || 'Personel'} için ${canonicalType} kaydı resmi kurum sunucusuna işlendi.`
+        );
+        setNoteDesc('');
+        setNoteEndDate('');
+        setSwapWithPerson('');
+        setNotesTab('list');
+        showTemporaryFeedback('Sunucuya kaydedildi');
+        return;
+      } catch {
+        // Fallback to local save below if offline
+      } finally {
+        setSubmittingNoteApproval(false);
+      }
+    }
+
+    if (!isAdminMode && activeUnit && sendForAdminApproval) {
+      setSubmittingNoteApproval(true);
+      try {
+        await submitUnitLeaveRequestToCloud({
+          unitId: activeUnit.id,
+          startDate: noteDate,
+          endDate: effectiveEnd,
+          type: cloudRecordType,
+          personName: resolvedOwner || 'Personel',
+          groupIdx: curGroupIdx,
+          swapWithPerson: canonicalType === 'Nöbet Değişimi' ? cleanWith : '',
+          swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
+          swapShiftType,
+          desc: finalDesc,
+        });
+        onTriggerToast?.(
+          'Yönetici Onayına Gönderildi',
+          totalDays > 1
+            ? `${resolvedOwner || 'Personel'} için ${trDateFormatter(noteDate)} – ${trDateFormatter(
+                effectiveEnd
+              )} (${totalDays} Gün) ${canonicalType} talebi yönetici onayına iletildi.`
+            : `${resolvedOwner || 'Personel'} için ${canonicalType} talebi yönetici onayına iletildi.`
+        );
+        setNoteDesc('');
+        setNoteEndDate('');
+        setSwapWithPerson('');
+        setNotesTab('list');
+        showTemporaryFeedback('Onaya gönderildi');
+        return;
+      } catch {
+        // Fallback to local save below if offline
+      } finally {
+        setSubmittingNoteApproval(false);
+      }
+    }
+
+    const startD = createLocalDate(noteDate);
+    const baseId = Date.now();
+    const newNotesBatch: NoteItem[] = [];
+    for (let i = 0; i < totalDays; i++) {
+      const curISO = toISODate(addDays(startD, i));
+      newNotesBatch.push({
+        id: baseId + i,
+        date: curISO,
+        type: canonicalType,
+        desc: finalDesc,
+        isNewRef: i === 0 ? isNewRef : false,
+        swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
+        swapShiftType:
+          canonicalType === 'Nöbet Değişimi' ||
+          canonicalType === 'İcap Nöbeti' ||
+          canonicalType === 'Ek Nöbet'
+            ? swapShiftType
+            : 'GUNDUZ',
+        swapWithPerson: canonicalType === 'Nöbet Değişimi' ? cleanWith : undefined,
+        swapMyPerson: resolvedOwner || undefined,
+        targetGroupIdx: curGroupIdx,
+      });
+    }
+
+    const updatedNotes = [...notes, ...newNotesBatch];
     const updatedRefs = [...refHistory];
 
     if (isNewRef) {
@@ -1005,10 +1243,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
     onSaveNotes(updatedNotes, updatedRefs);
     setNoteDesc('');
+    setNoteEndDate('');
     setSwapWithPerson('');
     setIsNewRef(false);
     setNotesTab('list');
-    showTemporaryFeedback('Kayıt eklendi');
+    showTemporaryFeedback(totalDays > 1 ? `${totalDays} günlük kayıt eklendi` : 'Kayıt eklendi');
   };
 
   const activeGroupIdx = refHistory.length > 0 ? refHistory[refHistory.length - 1].myGroupIdx : 0;
@@ -1163,6 +1402,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const sectionLabelClass = 'text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2 mt-4';
   const listDivideClass = isLight ? 'divide-y divide-slate-200/50' : 'divide-y divide-slate-800/50';
+  const groupedNotes = groupConsecutiveRecords(notes);
 
   const settingsNavItems: Array<{
     id: SettingsSubPage;
@@ -1177,6 +1417,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       shortLabel: 'Genel',
       icon: <Bell className="w-4 h-4 shrink-0" />,
     },
+    ...(isAdminMode || !activeUnit
+      ? [
+          {
+            id: 'reference' as const,
+            label: 'Nöbet Referansı',
+            shortLabel: 'Referans',
+            icon: <Clock className="w-4 h-4 shrink-0" />,
+          },
+        ]
+      : []),
     ...(!isAdminMode && activeProfile
       ? [
           {
@@ -1193,14 +1443,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       shortLabel: 'Görünüm',
       icon: <Palette className="w-4 h-4 shrink-0" />,
     },
-    ...(!isAdminMode || notes.length > 0
+    ...(!isAdminMode || groupedNotes.length > 0
       ? [
           {
             id: 'notes' as const,
             label: 'Becayiş ve Notlar',
             shortLabel: 'Notlar',
             icon: <Calendar className="w-4 h-4 shrink-0" />,
-            badge: notes.length > 0 ? notes.length : undefined,
+            badge: groupedNotes.length > 0 ? groupedNotes.length : undefined,
           },
         ]
       : []),
@@ -1293,9 +1543,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       </div>
 
-      {/* MOBILE COMPACT CATEGORY STRIP */}
+      {/* MOBILE COMPACT CATEGORY GRID (FIXED, ZERO HORIZONTAL SCROLL) */}
       <div
-        className={`md:hidden flex items-center gap-1.5 px-3 py-2 border-b overflow-x-auto shrink-0 ${shellBorderClass} ${
+        className={`md:hidden grid grid-cols-3 gap-1.5 px-3 py-2 border-b shrink-0 ${shellBorderClass} ${
           isLight ? 'bg-slate-50/90' : 'bg-[#0b101c]'
         }`}
       >
@@ -1306,7 +1556,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               key={item.id}
               type="button"
               onClick={() => setActivePage(item.id)}
-              className={`h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`h-9 px-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer truncate ${
                 isActive
                   ? 'bg-orange-600 text-white shadow-xs'
                   : isLight
@@ -1315,10 +1565,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               }`}
             >
               {item.icon}
-              <span>{item.shortLabel}</span>
+              <span className="truncate">{item.shortLabel}</span>
               {item.badge !== undefined && (
                 <span
-                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                  className={`px-1 py-0.5 rounded-md text-[10px] font-mono tabular-nums shrink-0 ${
                     isActive ? 'bg-white/20 text-white' : 'bg-slate-500/20 text-slate-400'
                   }`}
                 >
@@ -1394,6 +1644,279 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
         {/* Right Scrollable Category Panel */}
         <div className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-5">
+      {/* =====================================================================
+          REFERENCE SETTING PAGE (NÖBET REFERANSI — GÜVENLİK & TÜM SİSTEMLER)
+         ===================================================================== */}
+      {activePage === 'reference' && (() => {
+        const isSec = isSecurityNwhMode(settings);
+        const safeNumG = Math.max(1, settings.numGroups || 4);
+        const effRefType: 'GUNDUZ' | 'AKSAM' =
+          isSec && refDateVal && !isWeekendOrOfficialHoliday(refDateVal)
+            ? 'AKSAM'
+            : refShiftType;
+        const getLabelForGroup = (gIdx: number) => {
+          const firstMember = (settings.groupMembers[gIdx] || '')
+            .split(/[,;\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)[0];
+          const gName = settings.groupNames[gIdx] || `${gIdx + 1}. Grup`;
+          return isSec && firstMember ? firstMember : gName;
+        };
+
+        const previewRef: RefRecord = {
+          validFrom: '1970-01-01',
+          myGroupIdx: Math.max(0, Math.min(safeNumG - 1, refGroupIdx)),
+          refDate: refDateVal || toISODate(new Date()),
+          refType: effRefType,
+        };
+        const [py, pm, pd] = previewRef.refDate.split('-').map(Number);
+        const startDt = new Date(py || 2026, (pm || 1) - 1, pd || 1);
+        const shortDays = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
+        const previewRows = Array.from({ length: isSec ? 8 : 6 }, (_, offset) => {
+          const dt = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate() + offset);
+          const iso = toISODate(dt);
+          const hol = getTurkishOfficialHolidayName(iso);
+          const isWknd = dt.getDay() === 0 || dt.getDay() === 6;
+          let dayLbl = '—';
+          let nightLbl = '—';
+          let standbyLbl = '—';
+          if (isSec) {
+            const plan = resolveSecurityDaySchedule(iso, previewRef, settings, notes);
+            if (plan.shift24GroupIdx !== null && plan.shift24GroupIdx !== undefined) {
+              dayLbl = `${getLabelForGroup(plan.shift24GroupIdx)} (24s)`;
+              nightLbl = dayLbl;
+            } else {
+              dayLbl =
+                plan.dayGroupIdx !== null
+                  ? getLabelForGroup(plan.dayGroupIdx)
+                  : !isWknd && !hol
+                  ? '— (Hafta İçi Yok)'
+                  : '—';
+              nightLbl = plan.nightGroupIdx !== null ? getLabelForGroup(plan.nightGroupIdx) : '—';
+            }
+            if (plan.standbyGroupIdx !== null) {
+              standbyLbl = getLabelForGroup(plan.standbyGroupIdx);
+            }
+          } else {
+            const dArr: string[] = [];
+            const nArr: string[] = [];
+            for (let g = 0; g < safeNumG; g++) {
+              const r = querySingleDayForGroup(iso, g, settings, [previewRef], []);
+              const lbl = settings.groupNames[g] || `${g + 1}. Grup`;
+              if (r.dayShift) dArr.push(lbl);
+              if (r.nightShift) nArr.push(lbl);
+            }
+            dayLbl = dArr.join(', ') || '—';
+            nightLbl = nArr.join(', ') || '—';
+          }
+          return {
+            iso,
+            weekdayShort: shortDays[dt.getDay()],
+            hol,
+            isWknd,
+            dayLbl,
+            nightLbl,
+            standbyLbl,
+          };
+        });
+
+        return (
+          <div className="flex flex-col gap-4 pb-5 animate-fade-in">
+            <div
+              className={`p-3.5 rounded-2xl border space-y-2 ${
+                isSec
+                  ? isLight
+                    ? 'bg-teal-50/80 border-teal-200 text-teal-950'
+                    : 'bg-teal-950/30 border-teal-500/35 text-teal-100'
+                  : isLight
+                  ? 'bg-slate-50 border-slate-200 text-slate-800'
+                  : 'bg-slate-900/60 border-slate-800 text-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="text-xs font-extrabold">
+                  {isSec ? 'Güvenlik Nöbet Referansı Ayarla' : 'Nöbet Başlangıç Referansı'}
+                </div>
+                {isAdminMode && onOpenBureauModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onClose) onClose();
+                      onOpenBureauModal('reference');
+                    }}
+                    className="text-[11px] font-bold text-orange-500 hover:underline cursor-pointer"
+                  >
+                    Kontrol Merkezinde Aç →
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] leading-relaxed opacity-85">
+                {isSec
+                  ? `Hafta içi yalnızca Akşam (${settings.nightStart}–${settings.nightEnd}) nöbeti bulunur. Hafta sonu veya resmi tatil seçildiğinde Sabah (S) referansı da verilebilir.`
+                  : 'Seçtiğiniz tarih ve vardiya başlangıç noktası kabul edilerek tüm aylık nöbet döngüsü otomatik hesaplanır.'}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold">
+                {isSec ? 'Referans Nöbetçi Güvenlik Personeli' : 'Referans Nöbetçi Grup'}
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {Array.from({ length: safeNumG }, (_, i) => {
+                  const firstMember = (settings.groupMembers[i] || '')
+                    .split(/[,;\n]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)[0];
+                  const gName = settings.groupNames[i] || `${i + 1}. Grup`;
+                  const isSel = refGroupIdx === i;
+                  return (
+                    <button
+                      key={`set-ref-g-${i}`}
+                      type="button"
+                      onClick={() => setRefGroupIdx(i)}
+                      className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                        isSel
+                          ? isSec
+                            ? 'bg-teal-600 border-teal-500 text-white'
+                            : 'bg-orange-600 border-orange-500 text-white'
+                          : isLight
+                          ? 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                          : 'bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold truncate">
+                        {isSec && firstMember ? firstMember : gName}
+                      </div>
+                      {isSec && firstMember && (
+                        <div className={`text-[10px] truncate ${isSel ? 'text-white/80' : 'text-slate-400'}`}>
+                          {i + 1}. Sıra · {gName}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold">Referans Tarihi</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const todayIso = toISODate(new Date());
+                      setRefDateVal(todayIso);
+                      if (isSec && !isWeekendOrOfficialHoliday(todayIso)) {
+                        setRefShiftType('AKSAM');
+                      }
+                    }}
+                    className="text-[11px] font-bold text-orange-500 hover:underline cursor-pointer"
+                  >
+                    Bugün
+                  </button>
+                </div>
+                <input
+                  type="date"
+                  value={refDateVal}
+                  onChange={(e) => {
+                    const nextIso = e.target.value;
+                    setRefDateVal(nextIso);
+                    if (isSec && nextIso && !isWeekendOrOfficialHoliday(nextIso)) {
+                      setRefShiftType('AKSAM');
+                    }
+                  }}
+                  className={`w-full h-10 px-3 rounded-xl text-xs font-bold font-mono border outline-none ${inputClass}`}
+                />
+              </div>
+
+              {!settings.is24HourSystem && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold">O Günkü Vardiya Türü</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isSec && Boolean(refDateVal) && !isWeekendOrOfficialHoliday(refDateVal)}
+                      onClick={() => setRefShiftType('GUNDUZ')}
+                      className={`h-10 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        effRefType === 'GUNDUZ'
+                          ? 'bg-amber-500 border-amber-400 text-slate-950'
+                          : secondaryBtnClass
+                      }`}
+                    >
+                      Sabah (S)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRefShiftType('AKSAM')}
+                      className={`h-10 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        effRefType === 'AKSAM'
+                          ? isSec
+                            ? 'bg-teal-600 border-teal-500 text-white'
+                            : 'bg-orange-600 border-orange-500 text-white'
+                          : secondaryBtnClass
+                      }`}
+                    >
+                      Akşam (A)
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`rounded-2xl border overflow-hidden text-xs ${
+                isLight
+                  ? 'bg-white border-slate-200 divide-y divide-slate-100'
+                  : 'bg-slate-950/60 border-slate-800 divide-y divide-slate-800'
+              }`}
+            >
+              <div
+                className={`grid ${
+                  isSec ? 'grid-cols-12' : 'grid-cols-10'
+                } px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-400`}
+              >
+                <span className="col-span-4">Tarih</span>
+                <span className="col-span-3">Sabah (S)</span>
+                <span className="col-span-3">Akşam (A)</span>
+                {isSec && <span className="col-span-2 text-right">İcapçı</span>}
+              </div>
+              {previewRows.map((row) => (
+                <div
+                  key={`set-prev-${row.iso}`}
+                  className={`grid ${isSec ? 'grid-cols-12' : 'grid-cols-10'} px-3 py-2 items-center gap-1`}
+                >
+                  <span className="col-span-4 font-mono text-[11px] font-bold truncate">
+                    {trDateFormatter(row.iso)} {row.weekdayShort}
+                  </span>
+                  <span className="col-span-3 text-[11px] font-semibold text-amber-500 truncate">
+                    {row.dayLbl}
+                  </span>
+                  <span className="col-span-3 text-[11px] font-bold text-teal-500 truncate">
+                    {row.nightLbl}
+                  </span>
+                  {isSec && (
+                    <span className="col-span-2 text-right text-[11px] font-semibold text-orange-400 truncate">
+                      {row.standbyLbl}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSavePrimaryRef}
+              className={`w-full h-11 rounded-xl text-xs font-extrabold text-white transition cursor-pointer ${
+                isSec ? 'bg-teal-600 hover:bg-teal-500' : 'bg-orange-600 hover:bg-orange-500'
+              }`}
+            >
+              Referansı Kaydet ve Uygula
+            </button>
+          </div>
+        );
+      })()}
+
       {/* =====================================================================
           MAIN SETTINGS DASHBOARD (GENEL & BİLDİRİMLER)
          ===================================================================== */}
@@ -1521,8 +2044,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 text-slate-400 group-hover:text-sky-500 transition shrink-0">
-                        {notes.length > 0 && (
-                          <span className="text-[11px] font-semibold">{notes.length}</span>
+                        {groupedNotes.length > 0 && (
+                          <span className="text-[11px] font-semibold">{groupedNotes.length}</span>
                         )}
                         <ChevronRight className="w-4 h-4" />
                       </div>
@@ -1773,92 +2296,271 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </section>
 
             {/* =================================================================
-                3. BİLDİRİMLER & NÖBET HATIRLATICISI
+                3. BİLDİRİMLER, NÖBET HATIRLATICISI & CİHAZ ALARMI (PERSONEL MODU)
                ================================================================= */}
-            <section>
-              <div className="flex items-center justify-between mb-1.5 px-1">
-                <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
-                  Bildirimler
-                </span>
-              </div>
+            {settings.appRoleMode !== 'admin' && (() => {
+              const nextUpcomingShift = findNextUpcomingShiftForUser(settings, refHistory, notes);
+              const currentLead = settings.reminderMinutesBefore ?? 30;
+              const currentSound: NotificationSoundId = settings.notificationSound || 'telsiz';
 
-              <div className={`rounded-2xl border p-3.5 flex flex-col gap-2.5 ${cardBoxClass}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className={iconBoxClass('emerald')}>
-                      <Bell className="w-4 h-4" />
+              return (
+                <section>
+                  <div className="flex items-center justify-between mb-1.5 px-1">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                      Nöbet Hatırlatıcı ve Cihaz Alarmı
+                    </span>
+                    <span className="text-[10px] font-semibold text-emerald-500">
+                      Yerel Sistem Eşlemeli
+                    </span>
+                  </div>
+
+                  <div className={`rounded-2xl border p-3.5 flex flex-col gap-3 ${cardBoxClass}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={iconBoxClass('emerald')}>
+                          <Bell className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">Nöbet Hatırlatıcı & Alarm Süresi</div>
+                          <div className="text-[10.5px] text-slate-400 truncate">
+                            Vardiya başlamadan kaç dakika önce alarm/bildirim çalsın?
+                          </div>
+                        </div>
+                      </div>
+
+                      {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await requestSystemNotificationPermission();
+                            setNotifPermission(res);
+                            showTemporaryFeedback(
+                              res === 'granted' ? 'Bildirim izni açıldı' : 'Tarayıcıdan izin verin'
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-sky-600 hover:bg-sky-500 text-white transition cursor-pointer shrink-0"
+                        >
+                          İzni Aç
+                        </button>
+                      )}
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold">Nöbet Hatırlatıcı</div>
-                      <div className="text-[10.5px] text-slate-400 truncate">
-                        Vardiya başlamadan önce bildirim gönderir
+
+                    <div className="grid grid-cols-5 gap-1">
+                      {[
+                        { label: 'Kapalı', val: 0 },
+                        { label: '15 dk', val: 15 },
+                        { label: '30 dk', val: 30 },
+                        { label: '1 saat', val: 60 },
+                        { label: '2 saat', val: 120 },
+                      ].map((opt) => {
+                        const isSelected = currentLead === opt.val;
+                        return (
+                          <button
+                            key={opt.val}
+                            type="button"
+                            onClick={async () => {
+                              if (opt.val > 0 && notifPermission === 'default') {
+                                const res = await requestSystemNotificationPermission();
+                                setNotifPermission(res);
+                              }
+                              const nextSettings: AppSettings = {
+                                ...settings,
+                                reminderMinutesBefore: opt.val,
+                              };
+                              onUpdateSettings(nextSettings);
+                              void syncNativeLocalNotificationsForShifts(nextSettings, refHistory, notes);
+                              showTemporaryFeedback(
+                                opt.val === 0
+                                  ? 'Hatırlatıcı kapatıldı'
+                                  : opt.val >= 60
+                                  ? `${opt.val / 60} saat önce alarm`
+                                  : `${opt.val} dk önce alarm`
+                              );
+                            }}
+                            className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                              isSelected
+                                ? opt.val === 0
+                                  ? 'bg-rose-600 text-white shadow-2xs'
+                                  : primaryBtnClass
+                                : secondaryBtnClass
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Alarm Sound & Live Test Row */}
+                    <div
+                      className={`pt-2.5 border-t flex flex-col gap-2 ${
+                        isLight ? 'border-slate-200/80' : 'border-slate-800/80'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold">Alarm ve Uyarı Sesi</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            playShiftAlarmTone(currentSound);
+                            if (notifPermission === 'default') {
+                              const res = await requestSystemNotificationPermission();
+                              setNotifPermission(res);
+                            }
+                            void triggerSystemNotification(
+                              '⏰ Nöbet Alarm Testi',
+                              nextUpcomingShift
+                                ? `Sıradaki nöbetiniz: ${nextUpcomingShift.displayDate} · ${nextUpcomingShift.shiftLabel} (${nextUpcomingShift.shiftStartHHMM})`
+                                : 'Cihaz alarm sesi ve sistem bildirimi başarıyla çalışıyor.'
+                            );
+                            showTemporaryFeedback('Alarm sesi ve bildirim test edildi');
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border transition cursor-pointer flex items-center gap-1 ${
+                            isLight
+                              ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
+                              : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-300'
+                          }`}
+                        >
+                          <Bell className="w-3 h-3" />
+                          <span>Sesi & Bildirimi Test Et</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-5 gap-1">
+                        {(
+                          [
+                            { id: 'telsiz', label: 'Telsiz' },
+                            { id: 'radar', label: 'Radar' },
+                            { id: 'chime', label: 'Klasik' },
+                            { id: 'soft', label: 'Yumuşak' },
+                            { id: 'silent', label: 'Titreşim' },
+                          ] as Array<{ id: NotificationSoundId; label: string }>
+                        ).map((snd) => {
+                          const selected = currentSound === snd.id;
+                          return (
+                            <button
+                              key={snd.id}
+                              type="button"
+                              onClick={() => {
+                                playShiftAlarmTone(snd.id);
+                                onUpdateSettings({
+                                  ...settings,
+                                  notificationSound: snd.id,
+                                });
+                                showTemporaryFeedback(`${snd.label} sesi seçildi`);
+                              }}
+                              className={`py-1.5 px-1 rounded-xl text-[10.5px] font-bold transition cursor-pointer ${
+                                selected ? primaryBtnClass : secondaryBtnClass
+                              }`}
+                            >
+                              {snd.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Device Native Clock Alarm & Calendar Alarm Sync Card */}
+                    <div
+                      className={`p-3 rounded-xl border space-y-2.5 ${
+                        isLight
+                          ? 'bg-slate-50/90 border-slate-200/90 text-slate-800'
+                          : 'bg-slate-900/75 border-slate-800 text-slate-100'
+                      }`}
+                    >
+                      {nextUpcomingShift ? (
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-500">
+                              Sıradaki Nöbet & Hesaplanan Alarm
+                            </div>
+                            <div className="text-xs font-extrabold truncate">
+                              {nextUpcomingShift.displayDate} · {nextUpcomingShift.shiftLabel}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Vardiya: <strong className="font-mono">{nextUpcomingShift.shiftStartHHMM} - {nextUpcomingShift.shiftEndHHMM}</strong>
+                              {' · '}
+                              Alarm: <strong className="font-mono text-amber-400">{nextUpcomingShift.alarmHHMM}</strong> ({nextUpcomingShift.leadMinutes} dk önce)
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-1 rounded-lg text-xs font-black font-mono shrink-0 ${
+                              isLight
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                            }`}
+                          >
+                            ⏰ {nextUpcomingShift.alarmHHMM}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-slate-400">
+                          Yaklaşan nöbet alarmını kurmak için nöbet referansınızın veya kurumunuzun seçili olduğundan emin olun.
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={!nextUpcomingShift}
+                          onClick={() => {
+                            if (!nextUpcomingShift) return;
+                            playShiftAlarmTone(currentSound);
+                            const res = openDeviceNativeAlarmClock(nextUpcomingShift);
+                            if (res.method === 'android_intent') {
+                              showTemporaryFeedback(
+                                `Telefon Saat / Alarm uygulaması ${res.alarmHHMM} için açıldı`
+                              );
+                            } else {
+                              showTemporaryFeedback(
+                                `${res.alarmHHMM} nöbet alarmı cihaz takvim/saat sistemine indirildi`
+                              );
+                            }
+                          }}
+                          className="h-10 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
+                        >
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {nextUpcomingShift
+                              ? `Telefon Alarmı Kur (${nextUpcomingShift.alarmHHMM})`
+                              : 'Telefon Alarmı Kur'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const now = new Date();
+                            const res = exportMonthlyShiftsWithNativeAlarmICS({
+                              year: now.getFullYear(),
+                              month: now.getMonth(),
+                              settings,
+                              refHistory,
+                              notes,
+                            });
+                            if (res.eventCount > 0) {
+                              showTemporaryFeedback(
+                                `${res.monthLabel} ayı (${res.eventCount} nöbet) cihaz takvim alarmına eşlendi`
+                              );
+                            } else {
+                              showTemporaryFeedback('Bu ay için nöbet kaydı bulunamadı');
+                            }
+                          }}
+                          className={`h-10 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                            isLight
+                              ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          <Calendar className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <span>Aylık Nöbetleri Cihaz Alarmına Eşle</span>
+                        </button>
                       </div>
                     </div>
                   </div>
-
-                  {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await requestSystemNotificationPermission();
-                        setNotifPermission(res);
-                        showTemporaryFeedback(
-                          res === 'granted' ? 'Bildirim izni açıldı' : 'Tarayıcıdan izin verin'
-                        );
-                      }}
-                      className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-sky-600 hover:bg-sky-500 text-white transition cursor-pointer shrink-0"
-                    >
-                      İzni Aç
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-5 gap-1">
-                  {[
-                    { label: 'Kapalı', val: 0 },
-                    { label: '15 dk', val: 15 },
-                    { label: '30 dk', val: 30 },
-                    { label: '1 saat', val: 60 },
-                    { label: '2 saat', val: 120 },
-                  ].map((opt) => {
-                    const currentLead = settings.reminderMinutesBefore ?? 30;
-                    const isSelected = currentLead === opt.val;
-                    return (
-                      <button
-                        key={opt.val}
-                        type="button"
-                        onClick={async () => {
-                          if (opt.val > 0 && notifPermission === 'default') {
-                            const res = await requestSystemNotificationPermission();
-                            setNotifPermission(res);
-                          }
-                          onUpdateSettings({
-                            ...settings,
-                            reminderMinutesBefore: opt.val,
-                          });
-                          showTemporaryFeedback(
-                            opt.val === 0
-                              ? 'Hatırlatıcı kapatıldı'
-                              : opt.val >= 60
-                              ? `${opt.val / 60} saat önce`
-                              : `${opt.val} dk önce`
-                          );
-                        }}
-                        className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                          isSelected
-                            ? opt.val === 0
-                              ? 'bg-rose-600 text-white shadow-2xs'
-                              : primaryBtnClass
-                            : secondaryBtnClass
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </section>
+                </section>
+              );
+            })()}
 
             {/* =================================================================
                 4. VERİ, SENKRONİZASYON VE HESAP İŞLEMLERİ
@@ -2157,7 +2859,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           SUB-PAGE 4: BECAYİŞ VE NOTLAR
          ===================================================================== */}
       {activePage === 'notes' && (() => {
-        const groupedNotes = groupConsecutiveRecords(notes);
         return (
         <div className="flex flex-col gap-4 pb-4 animate-fade-in">
           <div className="flex items-center gap-1">
@@ -2238,10 +2939,172 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
           {notesTab === 'add' && (
             <div className="flex flex-col gap-3.5">
-              <div className="grid grid-cols-2 gap-2.5">
+              {/* Hızlı Kayıt Türü Seçici (İzin, Rapor, Nöbet Değişimi, İcap, 24 Saat, Ek Nöbet, Not) */}
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-semibold text-slate-400">
+                  Hızlı Kayıt Türü Seçimi
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNoteType('İzin / Rapor');
+                      if (leaveSubType === 'İdari İzin' || leaveSubType === 'Ücretsiz İzin') {
+                        setLeaveSubType('Yıllık İzin');
+                      }
+                    }}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      isLeaveSelectionType(noteType) &&
+                      noteType !== 'İdari İzin' &&
+                      noteType !== 'Ücretsiz İzin' &&
+                      leaveSubType !== 'İdari İzin' &&
+                      leaveSubType !== 'Ücretsiz İzin'
+                        ? 'bg-purple-600 border-purple-400 text-white'
+                        : secondaryBtnClass
+                    }`}
+                  >
+                    🟪 İzin / Rapor
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNoteType('İdari İzin');
+                      setLeaveSubType('İdari İzin');
+                    }}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === 'İdari İzin' ||
+                      (noteType === 'İzin / Rapor' && leaveSubType === 'İdari İzin')
+                        ? 'bg-fuchsia-600 border-fuchsia-400 text-white'
+                        : secondaryBtnClass
+                    }`}
+                  >
+                    🏛️ İdari İzin
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNoteType('Ücretsiz İzin');
+                      setLeaveSubType('Ücretsiz İzin');
+                    }}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === 'Ücretsiz İzin' ||
+                      (noteType === 'İzin / Rapor' && leaveSubType === 'Ücretsiz İzin')
+                        ? 'bg-violet-600 border-violet-400 text-white'
+                        : secondaryBtnClass
+                    }`}
+                  >
+                    ⏸️ Ücretsiz İzin
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNoteType('Nöbet Değişimi')}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === 'Nöbet Değişimi' ? primaryBtnClass : secondaryBtnClass
+                    }`}
+                  >
+                    🔄 Nöbet Değişimi
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNoteType('İcap Nöbeti')}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === 'İcap Nöbeti'
+                        ? 'bg-[#fef08a] border-amber-500 text-slate-950'
+                        : secondaryBtnClass
+                    }`}
+                  >
+                    🟨 İcap (S/A)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNoteType('24 Saat Nöbet')}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === '24 Saat Nöbet'
+                        ? 'bg-orange-500 border-orange-300 text-white'
+                        : secondaryBtnClass
+                    }`}
+                  >
+                    ⏱️ 24 Saat Nöbet
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNoteType('Ek Nöbet')}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === 'Ek Nöbet'
+                        ? 'bg-sky-600 border-sky-400 text-white'
+                        : secondaryBtnClass
+                    }`}
+                  >
+                    ➕ Ek Nöbet
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNoteType('Görevlendirme')}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === 'Görevlendirme'
+                        ? 'bg-teal-600 border-teal-400 text-white'
+                        : secondaryBtnClass
+                    }`}
+                  >
+                    📋 Görevlendirme
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNoteType('Not')}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === 'Not' || noteType === 'Diğer'
+                        ? primaryBtnClass
+                        : secondaryBtnClass
+                    }`}
+                  >
+                    📝 Not / Diğer
+                  </button>
+                </div>
+
+                {/* İzin Alt Türü Seçici Çipleri */}
+                {isLeaveSelectionType(noteType) && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {LEAVE_SUB_TYPES.map((sub) => {
+                      const active =
+                        noteType === sub || (noteType === 'İzin / Rapor' && leaveSubType === sub);
+                      return (
+                        <button
+                          key={sub}
+                          type="button"
+                          onClick={() => {
+                            setLeaveSubType(sub);
+                            setNoteType(sub);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                            active
+                              ? 'bg-purple-600 text-white border-purple-400'
+                              : secondaryBtnClass
+                          }`}
+                        >
+                          {sub}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="text-[11px] text-slate-400 mb-1 block">
-                    {noteType === 'Nöbet Değişimi' ? 'Devredilen Nöbet Tarihi' : 'Tarih'}
+                    {noteType === 'Nöbet Değişimi'
+                      ? 'Devredilen Nöbet Tarihi'
+                      : isMultiDayNoteType(noteType)
+                      ? 'Başlangıç Tarihi'
+                      : 'Tarih'}
                   </label>
                   <input
                     type="date"
@@ -2251,10 +3114,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-slate-400 mb-1 block">Tür</label>
+                  <label className="text-[11px] text-slate-400 mb-1 block">Tür (Tüm Seçenekler)</label>
                   <select
                     value={noteType}
-                    onChange={(e) => setNoteType(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNoteType(val);
+                      if (
+                        val === 'Yıllık İzin' ||
+                        val === 'İdari İzin' ||
+                        val === 'Mazeret İzni' ||
+                        val === 'Ücretsiz İzin' ||
+                        val === 'Raporlu'
+                      ) {
+                        setLeaveSubType(val);
+                      }
+                    }}
                     className={`w-full p-2 rounded-lg text-xs font-semibold border outline-none ${inputClass}`}
                   >
                     {NOTE_TYPES.map((t) => (
@@ -2265,6 +3140,61 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   </select>
                 </div>
               </div>
+
+              {/* Çok Günlü Bitiş Tarihi & Vardiya Seçimi (İzin / İcap / 24 Saat / Ek Nöbet / Görevlendirme) */}
+              {isMultiDayNoteType(noteType) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] text-slate-400 flex items-center justify-between gap-1 mb-1">
+                      <span>Bitiş Tarihi (Çok Günlü İse)</span>
+                      {noteEndDate && noteEndDate >= noteDate && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-purple-500/20 text-purple-400 text-[10px] font-extrabold">
+                          {countInclusiveDays(noteDate, noteEndDate)} Gün
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="date"
+                      min={noteDate}
+                      value={noteEndDate}
+                      onChange={(e) => setNoteEndDate(e.target.value)}
+                      className={`w-full p-2 rounded-lg text-xs font-semibold border outline-none ${inputClass}`}
+                    />
+                  </div>
+
+                  {(noteType === 'İcap Nöbeti' || noteType === 'Ek Nöbet') && (
+                    <div>
+                      <label className="text-[11px] text-slate-400 mb-1 block">
+                        {noteType} Vardiyası
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSwapShiftType('GUNDUZ')}
+                          className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                            swapShiftType === 'GUNDUZ'
+                              ? 'bg-amber-500 text-white'
+                              : secondaryBtnClass
+                          }`}
+                        >
+                          ☀️ Gündüz
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSwapShiftType('AKSAM')}
+                          className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                            swapShiftType === 'AKSAM'
+                              ? 'bg-indigo-600 text-white'
+                              : secondaryBtnClass
+                          }`}
+                        >
+                          🌙 Gece
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {noteType === 'Nöbet Değişimi' && (() => {
                 // Tüm gruplardaki personelleri (settings + aktif kurum birimi + profil kilitleri) topla
@@ -2603,18 +3533,37 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         onChange={(e) => setNewRefGroup(parseInt(e.target.value, 10))}
                         className={`p-2 rounded-lg text-xs font-semibold border outline-none ${inputClass}`}
                       >
-                        {Array.from({ length: settings.numGroups }, (_, i) => (
-                          <option key={i} value={i}>
-                            {settings.groupNames[i] || `${i + 1}. Grup`}
-                          </option>
-                        ))}
+                        {Array.from({ length: settings.numGroups }, (_, i) => {
+                          const firstMember = (settings.groupMembers[i] || '')
+                            .split(/[,;\n]+/)
+                            .map((s) => s.trim())
+                            .filter(Boolean)[0];
+                          const gLabel = settings.groupNames[i] || `${i + 1}. Grup`;
+                          return (
+                            <option key={i} value={i}>
+                              {isSecurityNwhMode(settings) && firstMember
+                                ? `${firstMember} (${gLabel})`
+                                : gLabel}
+                            </option>
+                          );
+                        })}
                       </select>
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
+                          disabled={
+                            isSecurityNwhMode(settings) &&
+                            Boolean(noteDate) &&
+                            !isWeekendOrOfficialHoliday(noteDate)
+                          }
                           onClick={() => setNewRefShiftType('GUNDUZ')}
-                          className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                            newRefShiftType === 'GUNDUZ'
+                          className={`py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                            newRefShiftType === 'GUNDUZ' &&
+                            !(
+                              isSecurityNwhMode(settings) &&
+                              Boolean(noteDate) &&
+                              !isWeekendOrOfficialHoliday(noteDate)
+                            )
                               ? 'bg-amber-500 text-white'
                               : secondaryBtnClass
                           }`}
@@ -2625,7 +3574,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           type="button"
                           onClick={() => setNewRefShiftType('AKSAM')}
                           className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                            newRefShiftType === 'AKSAM'
+                            newRefShiftType === 'AKSAM' ||
+                            (isSecurityNwhMode(settings) &&
+                              Boolean(noteDate) &&
+                              !isWeekendOrOfficialHoliday(noteDate))
                               ? 'bg-indigo-600 text-white'
                               : secondaryBtnClass
                           }`}
@@ -2638,12 +3590,51 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </>
               )}
 
+              {!isAdminMode && activeUnit && (
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                    isLight
+                      ? 'bg-emerald-50/70 border-emerald-200/80'
+                      : 'bg-emerald-950/25 border-emerald-500/30'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-emerald-500">
+                      Yönetici Onayına Gönder ({activeUnit.name})
+                    </div>
+                    <div className="text-[10.5px] text-slate-400">
+                      Açık olduğunda izin/değişim talebiniz resmi kurum çizelgesi için yönetici onayına iletilir. Kapatırsanız yalnızca kişisel takviminize kaydedilir.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={sendForAdminApproval}
+                    onClick={() => setSendForAdminApproval(!sendForAdminApproval)}
+                    className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer flex items-center shrink-0 ${
+                      sendForAdminApproval
+                        ? 'bg-emerald-500 justify-end'
+                        : isLight
+                        ? 'bg-slate-300 justify-start'
+                        : 'bg-slate-700 justify-start'
+                    }`}
+                  >
+                    <span className="w-4.5 h-4.5 rounded-full bg-white shadow-xs" />
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={handleSaveNote}
-                className={`w-full py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${primaryBtnClass}`}
+                disabled={submittingNoteApproval}
+                onClick={() => void handleSaveNote()}
+                className={`w-full py-2.5 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50 ${primaryBtnClass}`}
               >
-                Kaydet
+                {submittingNoteApproval
+                  ? 'İşleniyor...'
+                  : !isAdminMode && activeUnit && sendForAdminApproval
+                  ? 'Yönetici Onayına Gönder'
+                  : 'Kaydet'}
               </button>
             </div>
           )}

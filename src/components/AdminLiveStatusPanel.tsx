@@ -50,8 +50,8 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
   }, [dutyQueryDate, h, m]);
 
   const currentShifts = useMemo(
-    () => whoIsOnDutyAt(queryDT, settings, refHistory),
-    [queryDT, settings, refHistory]
+    () => whoIsOnDutyAt(queryDT, settings, refHistory, allNotes),
+    [queryDT, settings, refHistory, allNotes]
   );
   const currentSh = currentShifts[0] || null;
   const [dayStartH] = parseHM(settings.dayStart);

@@ -8,6 +8,7 @@ import {
   toISODate,
   trDateFormatter,
   isSamePersonNameTR,
+  isSecurityNwhMode,
 } from '../shiftEngine';
 import {
   ChevronLeft,
@@ -244,6 +245,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
   const effectiveNotesForCalendar = useMemo<NoteItem[]>(() => {
     const sourceNotes = allNotes || notes;
+    // Güvenlik sisteminde diğer personelin uzun/kısa izinleri tüm nöbet & icapçı düzenini belirler;
+    // querySingleDayForGroup bireysel notları isNoteForThisView ile zaten filtreler.
+    if (isSecurityNwhMode(effectiveSettingsForCalendar)) {
+      return sourceNotes;
+    }
     if (!activeCalendarWorker) {
       return notes;
     }
@@ -271,6 +277,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   }, [
     isAdminBureauMode,
     activeCalendarWorker,
+    effectiveSettingsForCalendar,
     settings.activeWorkerName,
     notes,
     allNotes,
@@ -517,8 +524,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       let dayGroupLabel = '-';
       let nightGroupLabel = '-';
       if (isConfigured) {
+        const groupQueryNotes = isSecurityNwhMode(settings) ? allNotes || notes : [];
         for (let g = 0; g < settings.numGroups; g++) {
-          const gInfo = querySingleDayForGroup(iso, g, settings, refHistory, []);
+          const gInfo = querySingleDayForGroup(iso, g, settings, refHistory, groupQueryNotes);
           const lbl = formatCompactGroupLabel(g);
           if (gInfo.dayShift) dayGroupLabel = lbl;
           if (gInfo.nightShift) nightGroupLabel = lbl;
@@ -630,8 +638,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         const wd = WEEKDAYS[(dt.getDay() + 6) % 7];
         let dayG = '-';
         let nightG = '-';
+        const groupQueryNotes = isSecurityNwhMode(settings) ? allNotes || notes : [];
         for (let g = 0; g < settings.numGroups; g++) {
-          const gInfo = querySingleDayForGroup(iso, g, settings, refHistory, []);
+          const gInfo = querySingleDayForGroup(iso, g, settings, refHistory, groupQueryNotes);
           const gName = settings.groupNames[g] || `${g + 1}. Grup`;
           if (gInfo.dayShift) dayG = gName;
           if (gInfo.nightShift) nightG = gName;

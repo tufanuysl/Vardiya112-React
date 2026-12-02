@@ -37,80 +37,678 @@ export const normalizeSecuritySlotType = (
   return slotType;
 };
 
-/**
- * İki (tarih, vardiya) slotu arasındaki kesin aktif vardiya slot farkını (ileri veya geri) hesaplar.
- */
-export const getSecuritySlotDelta = (
-  fromISO: string,
-  fromType: 'GUNDUZ' | 'AKSAM',
-  toISO: string,
-  toType: 'GUNDUZ' | 'AKSAM'
-): number => {
-  const effFrom = normalizeSecuritySlotType(fromISO, fromType);
-  const effTo = normalizeSecuritySlotType(toISO, toType);
-  const fromDay = isoToUtcDayNum(fromISO);
-  const toDay = isoToUtcDayNum(toISO);
-
-  const fromSlots = getSecurityActiveSlotsForDate(fromISO);
-  const toSlots = getSecurityActiveSlotsForDate(toISO);
-  const fromPos = Math.max(0, fromSlots.indexOf(effFrom));
-  const toPos = Math.max(0, toSlots.indexOf(effTo));
-
-  if (fromDay === toDay) {
-    return toPos - fromPos;
+export const expandDateRangeISO = (startISO: string, endISO?: string): string[] => {
+  const cleanStart = (startISO || '').trim();
+  if (!cleanStart) return [];
+  const cleanEnd = (endISO || '').trim();
+  const startNum = isoToUtcDayNum(cleanStart);
+  const endNum = cleanEnd && cleanEnd >= cleanStart ? isoToUtcDayNum(cleanEnd) : startNum;
+  const maxSpan = 180;
+  const clampedEnd = Math.min(endNum, startNum + maxSpan);
+  const out: string[] = [];
+  for (let dn = startNum; dn <= clampedEnd; dn++) {
+    out.push(utcDayNumToIso(dn));
   }
+  return out;
+};
 
-  if (toDay > fromDay) {
-    let delta = fromSlots.length - 1 - fromPos;
-    for (let dn = fromDay + 1; dn < toDay; dn++) {
-      delta += getSecurityActiveSlotsForDate(utcDayNumToIso(dn)).length;
-    }
-    delta += 1 + toPos;
-    return delta;
-  }
+export interface SecurityDayResolution {
+  isoDate: string;
+  isHolidayOrWeekend: boolean;
+  mode: 'NORMAL_4' | 'LONG_LEAVE_3';
+  onLeaveGroupIdx: number | null;
+  onLeaveGroupIdxs?: number[];
+  onLeaveKind: 'NONE' | 'SHORT' | 'LONG';
+  dayGroupIdx: number | null;
+  nightGroupIdx: number | null;
+  shift24GroupIdx?: number | null;
+  standbyGroupIdx: number | null;
+  dayCoveredByStandby: boolean;
+  nightCoveredByStandby: boolean;
+}
 
-  // Strictly antisymmetric for dates before anchor
-  return -getSecuritySlotDelta(toISO, effTo, fromISO, effFrom);
+export interface SecurityLeaveConflict {
+  conflictPerson: string;
+  conflictDates: string[];
+}
+
+interface SecurityLeaveSpan {
+  groupIdx: number;
+  startDayNum: number;
+  endDayNum: number;
+  isLongLeave: boolean;
+}
+
+export const isSecurityLeaveNote = (note: {
+  type: string;
+  desc?: string;
+}): boolean => {
+  if (!note || note.type === 'Nöbet Değişimi') return false;
+  if (note.type === 'İzin / Rapor') return true;
+  const lower = `${note.type} ${note.desc || ''}`.toLocaleLowerCase('tr-TR');
+  return (
+    lower.includes('izin') ||
+    lower.includes('rapor') ||
+    lower.includes('yıllık') ||
+    lower.includes('ücretsiz') ||
+    lower.includes('ucretsiz') ||
+    lower.includes('idari') ||
+    lower.includes('i̇dari')
+  );
 };
 
 /**
- * Bir başlangıç slotundan tam olarak `slotOffset` aktif vardiya ileri (veya geri) gider.
+ * Güvenlik sisteminde aynı tarih aralığında başka bir personelin aktif izni olup olmadığını kontrol eder.
+ * Kural: "Bir kişi izinliyken ikinci bir kişi izin alamaz."
+ */
+export const findSecurityConcurrentLeaveConflict = (
+  targetDates: string[],
+  targetPersonName: string,
+  existingNotes: Array<{
+    date: string;
+    type: string;
+    desc?: string;
+    personName?: string;
+    swapMyPerson?: string;
+  }>,
+  settings: AppSettings
+): SecurityLeaveConflict | null => {
+  if (!isSecurityNwhMode(settings)) return null;
+  const dateSet = new Set(targetDates.filter(Boolean));
+  if (dateSet.size === 0) return null;
+
+  const cleanTarget = (targetPersonName || '').trim();
+  const byPerson = new Map<string, Set<string>>();
+
+  for (const n of existingNotes || []) {
+    if (!n.date || !dateSet.has(n.date)) continue;
+    if (!isSecurityLeaveNote(n)) continue;
+
+    const otherPerson = (n.personName || n.swapMyPerson || '').trim();
+    if (!otherPerson) continue;
+    if (cleanTarget && isSamePersonNameTR(otherPerson, cleanTarget)) continue;
+
+    const set = byPerson.get(otherPerson) || new Set<string>();
+    set.add(n.date);
+    byPerson.set(otherPerson, set);
+  }
+
+  for (const [conflictPerson, conflictDateSet] of byPerson.entries()) {
+    return {
+      conflictPerson,
+      conflictDates: Array.from(conflictDateSet).sort(),
+    };
+  }
+  return null;
+};
+
+/**
+ * Güvenlik Nöbet Sistemi (SECURITY_NWH) gece döngü sırası:
+ * 4 gruplu düzende: 1. Grup → 4. Grup → 3. Grup → 2. Grup
+ * (1-4-3-2 döngüsü).
+ */
+export const getSecurityCycleOrder = (numG: number): number[] => {
+  const safeNumG = Math.max(1, numG || 4);
+  if (safeNumG === 4) {
+    return [0, 3, 2, 1];
+  }
+  return Array.from({ length: safeNumG }, (_, i) => i);
+};
+
+const resolveSecurityRefNightAnchor = (
+  refRecord: RefRecord,
+  numG: number
+): { refDayNum: number; refNightGroupIdx: number } => {
+  const safeNumG = Math.max(1, numG || 4);
+  const cycleOrder = getSecurityCycleOrder(safeNumG);
+  const normalizedGroupIdx = ((refRecord.myGroupIdx % safeNumG) + safeNumG) % safeNumG;
+  const refPos = Math.max(0, cycleOrder.indexOf(normalizedGroupIdx));
+  const refDayNum = isoToUtcDayNum(refRecord.refDate);
+  const effType = normalizeSecuritySlotType(refRecord.refDate, refRecord.refType);
+  if (effType === 'GUNDUZ') {
+    // 4+ kişide S vardiyası geceden çıkıştan 48 saat sonra (= d-3 gece grubu);
+    // 3 kişide 24 saat sonra (= d-2 gece grubu).
+    const dayLag = safeNumG <= 3 ? Math.min(2, Math.max(1, safeNumG - 1)) : 3;
+    const nightPos = (((refPos + dayLag) % safeNumG) + safeNumG) % safeNumG;
+    return { refDayNum, refNightGroupIdx: cycleOrder[nightPos] };
+  }
+  return {
+    refDayNum,
+    refNightGroupIdx: normalizedGroupIdx,
+  };
+};
+
+const getSecurityBaseNightGroup = (
+  dayNum: number,
+  refDayNum: number,
+  refNightGroupIdx: number,
+  numG: number
+): number => {
+  const safeNumG = Math.max(1, numG || 4);
+  const cycleOrder = getSecurityCycleOrder(safeNumG);
+  const normalizedNightIdx = ((refNightGroupIdx % safeNumG) + safeNumG) % safeNumG;
+  const refPos = Math.max(0, cycleOrder.indexOf(normalizedNightIdx));
+  const targetPos = (((refPos + (dayNum - refDayNum)) % safeNumG) + safeNumG) % safeNumG;
+  return cycleOrder[targetPos];
+};
+
+const extractSecurityLeaveSpans = (
+  refRecord: RefRecord,
+  settings: AppSettings,
+  notes: NoteItem[]
+): SecurityLeaveSpan[] => {
+  const numG = Math.max(1, settings.numGroups);
+  if (!notes || notes.length === 0) return [];
+
+  const { refDayNum, refNightGroupIdx } = resolveSecurityRefNightAnchor(refRecord, numG);
+  const personalGroupIdx =
+    findWorkerGroupIdxInSettings(settings.activeWorkerName, settings) ?? refRecord.myGroupIdx;
+
+  const daysByGroup = new Map<number, Set<number>>();
+  for (const n of notes) {
+    if (!n.date || !isSecurityLeaveNote(n)) continue;
+    let gIdx: number | null = null;
+    const person = (n.swapMyPerson || '').trim();
+    if (person) {
+      gIdx = findWorkerGroupIdxInSettings(person, settings);
+    }
+    if (gIdx === null && typeof n.targetGroupIdx === 'number' && n.targetGroupIdx >= 0 && n.targetGroupIdx < numG) {
+      gIdx = n.targetGroupIdx;
+    }
+    if (gIdx === null && !person && !n.cloudNoteId) {
+      gIdx = personalGroupIdx;
+    }
+    if (gIdx === null || gIdx < 0 || gIdx >= numG) continue;
+
+    const set = daysByGroup.get(gIdx) || new Set<number>();
+    set.add(isoToUtcDayNum(n.date));
+    daysByGroup.set(gIdx, set);
+  }
+
+  const spans: SecurityLeaveSpan[] = [];
+  for (const [groupIdx, daySet] of daysByGroup.entries()) {
+    const sorted = Array.from(daySet).sort((a, b) => a - b);
+    let i = 0;
+    while (i < sorted.length) {
+      const startDayNum = sorted[i];
+      let endDayNum = sorted[i];
+      while (i + 1 < sorted.length && sorted[i + 1] <= endDayNum + 1) {
+        i++;
+        endDayNum = sorted[i];
+      }
+
+      let isLongLeave = false;
+      if (numG >= 4) {
+        let baseDayCount = 0;
+        let baseNightCount = 0;
+        for (let dn = startDayNum; dn <= endDayNum; dn++) {
+          const bNight = getSecurityBaseNightGroup(dn, refDayNum, refNightGroupIdx, numG);
+          if (bNight === groupIdx) baseNightCount++;
+          const iso = utcDayNumToIso(dn);
+          if (isWeekendOrOfficialHoliday(iso)) {
+            const bDay = getSecurityBaseNightGroup(dn - 3, refDayNum, refNightGroupIdx, numG);
+            if (bDay === groupIdx) baseDayCount++;
+          }
+        }
+        const spanDays = endDayNum - startDayNum + 1;
+        // "Bir gündüz bir geceden fazla" uzun süreli izin -> 3 kişilik sistem (24 saat sonra HS/Resmi Tatil gündüz)
+        isLongLeave = baseDayCount > 1 || baseNightCount > 1 || spanDays >= 6;
+      }
+
+      spans.push({ groupIdx, startDayNum, endDayNum, isLongLeave });
+      i++;
+    }
+  }
+
+  return spans.sort((a, b) => a.startDayNum - b.startDayNum);
+};
+
+/**
+ * Revize Güvenlik Vardiya Sistemi (SECURITY_NWH) günlük çözümleyici:
+ * 1. Normal 4 kişi: Gece (A) her gün sırayla döner. Hafta sonu ve resmi tatillerde gündüz (S),
+ *    geceden çıktıktan 48 saat sonra gelen kişi (d-3 gece grubu) tarafından tutulur. İcapçı d-2 gece grubudur.
+ * 2. Uzun süreli izin (bir gündüz + bir geceden fazla): Kalan 3 kişi gece (A) nöbetini 3 günde bir döner;
+ *    hafta sonu ve resmi tatillerde gündüz (S) 48 saat değil 24 saat sonra (d-2 gece grubu) tutulur.
+ * 3. Kısa izin (en fazla 1 gündüz + 1 gece): Normal 4'lü düzen bozulmaz; sabah vardiyasına o günün icapçısı,
+ *    akşam vardiyasına akşam gününün icapçısı gelir.
+ */
+export const resolveSecurityDaySchedule = (
+  isoDateStr: string,
+  refRecord: RefRecord,
+  settings: AppSettings,
+  notes: NoteItem[] = []
+): SecurityDayResolution => {
+  const numG = Math.max(1, settings.numGroups);
+  const dayNum = isoToUtcDayNum(isoDateStr);
+  const isHolidayOrWeekend = isWeekendOrOfficialHoliday(isoDateStr);
+  const { refDayNum, refNightGroupIdx } = resolveSecurityRefNightAnchor(refRecord, numG);
+
+  const baseNight = (dn: number): number =>
+    getSecurityBaseNightGroup(dn, refDayNum, refNightGroupIdx, numG);
+
+  const spans = extractSecurityLeaveSpans(refRecord, settings, notes);
+
+  // Doğrudan 3 (veya daha az) kişi tanımlı güvenlik birimi
+  if (numG <= 3) {
+    const nightGroupIdx = baseNight(dayNum);
+    const dayLag = numG === 3 ? 2 : numG === 2 ? 1 : 0;
+    const dayGroupIdx = isHolidayOrWeekend ? baseNight(dayNum - dayLag) : null;
+    const prevDayWasHolidayOrWeekend = isWeekendOrOfficialHoliday(utcDayNumToIso(dayNum - 1));
+    // 3 kişilik düzende HS/Tatil günlerinde ve hemen ertesi iş gününde (ör. Pazartesi) turuncu icapçı yazılmaz;
+    // normal hafta içi günlerinde (Salı-Cuma) d-2 gece grubu icapçı olarak işaretlenir.
+    const standbyGroupIdx =
+      !isHolidayOrWeekend && !prevDayWasHolidayOrWeekend && numG === 3
+        ? baseNight(dayNum - 2)
+        : null;
+    const activeLeaves = spans.filter((s) => dayNum >= s.startDayNum && dayNum <= s.endDayNum);
+    const activeLeave = activeLeaves[0] || null;
+    return {
+      isoDate: isoDateStr,
+      isHolidayOrWeekend,
+      mode: 'LONG_LEAVE_3',
+      onLeaveGroupIdx: activeLeave ? activeLeave.groupIdx : null,
+      onLeaveGroupIdxs: activeLeaves.map((s) => s.groupIdx),
+      onLeaveKind: activeLeave ? 'SHORT' : 'NONE',
+      dayGroupIdx,
+      nightGroupIdx,
+      shift24GroupIdx: null,
+      standbyGroupIdx,
+      dayCoveredByStandby: false,
+      nightCoveredByStandby: false,
+    };
+  }
+
+  const longLeaves = spans.filter((s) => s.isLongLeave);
+  const shortLeaves = spans.filter((s) => !s.isLongLeave);
+
+  const findLongLeave = (dn: number): SecurityLeaveSpan | null =>
+    longLeaves.find((s) => dn >= s.startDayNum && dn <= s.endDayNum) || null;
+
+  const findShortLeave = (dn: number): SecurityLeaveSpan | null =>
+    shortLeaves.find((s) => dn >= s.startDayNum && dn <= s.endDayNum) || null;
+
+  const getScheduledNight = (dn: number, depth = 0): number => {
+    const activeLL = findLongLeave(dn);
+    if (activeLL) {
+      const prevNight =
+        depth < 6 ? getScheduledNight(activeLL.startDayNum - 1, depth + 1) : baseNight(activeLL.startDayNum - 1);
+      const cycleOrder = getSecurityCycleOrder(numG);
+      const prevPos = Math.max(0, cycleOrder.indexOf(prevNight));
+      const activeGroups: number[] = [];
+      for (let step = 1; step <= numG; step++) {
+        const cand = cycleOrder[(prevPos + step) % numG];
+        if (cand !== activeLL.groupIdx) activeGroups.push(cand);
+      }
+      const offset = dn - activeLL.startDayNum;
+      return activeGroups[offset % activeGroups.length];
+    }
+
+    // Uzun izin bitişinden hemen sonraki geçiş penceresi (Kasım 25–27 referansı):
+    // İzinden dönen personel (L) ilk gün (endDayNum + 1) geceye girer; kendi taban sırası
+    // 2 veya 3 gün içinde geliyorsa yerini aldığı kişi (b1) o güne geçerek döngüyü dengeler.
+    const bNight = baseNight(dn);
+    const recentLL =
+      longLeaves.find((s) => dn >= s.endDayNum + 1 && dn <= s.endDayNum + 3) || null;
+    if (recentLL && depth < 6) {
+      const E = recentLL.endDayNum;
+      const L = recentLL.groupIdx;
+      const b1 = baseNight(E + 1);
+      const prevActualAtEnd = getScheduledNight(E, depth + 1);
+      const returnWithinWindow = baseNight(E + 2) === L || baseNight(E + 3) === L;
+      const shouldTakeFirstNight = b1 !== L && (b1 === prevActualAtEnd || returnWithinWindow);
+
+      if (dn === E + 1 && shouldTakeFirstNight) {
+        return L;
+      }
+      if ((dn === E + 2 || dn === E + 3) && b1 !== L && returnWithinWindow && bNight === L) {
+        return b1;
+      }
+    }
+    return bNight;
+  };
+
+  // İzinli bir personel varken hafta içi yedek icapçı seçimi (Aralık 2026 referans çizelgesi):
+  // Bugün çalışan veya yarın sabah (S) / yarın gece (A) nöbeti olan kişi yerine yarın boş olan aktif personel seçilir.
+  // Eğer kalan tüm aktif personeller yarın görevliyse (ör. 31 Aralık -> 1 Ocak Resmi Tatil), yarın 09:00 sabah (S) tutacak kişi hariç tutulur.
+  const pickWeekdayBackupStandby = (
+    leaveGrp: number,
+    todayNight: number,
+    todayDay: number | null,
+    tomorrowNight: number,
+    tomorrowDay: number | null,
+    preferredFallback: number | null
+  ): number | null => {
+    const candidates: number[] = [];
+    for (let g = 0; g < numG; g++) {
+      if (g !== leaveGrp && g !== todayNight && g !== todayDay) {
+        candidates.push(g);
+      }
+    }
+    if (candidates.length === 0) return null;
+
+    // 1. Öncelik: Yarın ne S ne de A nöbeti olmayan aktif personel (ör. 30 Aralık -> Fatma)
+    const freeTomorrow = candidates.find((g) => g !== tomorrowNight && g !== tomorrowDay);
+    if (freeTomorrow !== undefined) return freeTomorrow;
+
+    // 2. Öncelik: Yarın 09:00 gündüz (S) nöbeti olmayan aktif personel (ör. 31 Aralık -> Talha; Fatma 1 Ocak S tutuyor)
+    const notTomorrowDay = candidates.find((g) => g !== tomorrowDay);
+    if (notTomorrowDay !== undefined) return notTomorrowDay;
+
+    if (preferredFallback !== null && candidates.includes(preferredFallback)) {
+      return preferredFallback;
+    }
+    return candidates[0];
+  };
+
+  // Olağanüstü durum koruması: Mevcut/eski kayıtlarda aynı hafta sonu/resmi tatil bloğunda 2+ kişi izinliyse
+  // (ör. Kasım 28–29 referans çizelgesinde Talha 28–29 Kasım, Ahmet 29–30 Kasım izinli olduğunda:
+  // 28 Kasım Cumartesi Mustafa 24s, 29 Kasım Pazar Fatma 24s nöbet tutar).
+  const allActiveLeavesToday = spans.filter((s) => dayNum >= s.startDayNum && dayNum <= s.endDayNum);
+  const uniqueLeaveGroupsToday = Array.from(new Set(allActiveLeavesToday.map((s) => s.groupIdx)));
+
+  const getUniqueLeavesOnDay = (dn: number): number[] =>
+    Array.from(
+      new Set(
+        spans
+          .filter((s) => dn >= s.startDayNum && dn <= s.endDayNum)
+          .map((s) => s.groupIdx)
+      )
+    );
+
+  const isDayInDualLeaveWeekendBlock = (dn: number): { active: boolean; combinedLeaves: number[] } => {
+    const iso = utcDayNumToIso(dn);
+    if (!isWeekendOrOfficialHoliday(iso)) return { active: false, combinedLeaves: [] };
+    const leavesToday = getUniqueLeavesOnDay(dn);
+    if (leavesToday.length === 0) return { active: false, combinedLeaves: [] };
+    if (leavesToday.length >= 2 && numG - leavesToday.length <= 2) {
+      return { active: true, combinedLeaves: leavesToday };
+    }
+    // Eğer bugün 1 kişi izinliyse ve hemen yarınki (veya dünkü) bitişik hafta sonu/tatil gününde
+    // 2+ kişi izinliyse (ör. 28 Kasım Cmt Talha izinli, 29 Kasım Paz Talha + Ahmet izinli),
+    // hafta sonu bloğunun tamamı kalan 2 personel arasında 24'er saat paylaşılır.
+    const nextIso = utcDayNumToIso(dn + 1);
+    if (isWeekendOrOfficialHoliday(nextIso)) {
+      const nextLeaves = getUniqueLeavesOnDay(dn + 1);
+      const unionNext = Array.from(new Set([...leavesToday, ...nextLeaves]));
+      if (nextLeaves.length >= 2 && unionNext.length >= 2 && numG - unionNext.length <= 2) {
+        return { active: true, combinedLeaves: unionNext };
+      }
+    }
+    const prevIso = utcDayNumToIso(dn - 1);
+    if (isWeekendOrOfficialHoliday(prevIso)) {
+      const prevLeaves = getUniqueLeavesOnDay(dn - 1);
+      const unionPrev = Array.from(new Set([...leavesToday, ...prevLeaves]));
+      if (prevLeaves.length >= 2 && unionPrev.length >= 2 && numG - unionPrev.length <= 2) {
+        return { active: true, combinedLeaves: unionPrev };
+      }
+    }
+    return { active: false, combinedLeaves: [] };
+  };
+
+  const dualLeaveBlockToday = isDayInDualLeaveWeekendBlock(dayNum);
+  if (dualLeaveBlockToday.active) {
+    const leaveSet = new Set(dualLeaveBlockToday.combinedLeaves);
+    const activeAvailable: number[] = [];
+    for (let g = 0; g < numG; g++) {
+      if (!leaveSet.has(g)) activeAvailable.push(g);
+    }
+
+    const prevBlock = isDayInDualLeaveWeekendBlock(dayNum - 1);
+    let shift24GroupIdx: number | null = null;
+    if (prevBlock.active && activeAvailable.length >= 2) {
+      const twoDaysAgoNight = getScheduledNight(dayNum - 2);
+      const first24Group =
+        activeAvailable.find((g) => g !== twoDaysAgoNight) ?? activeAvailable[0];
+      shift24GroupIdx =
+        activeAvailable.find((g) => g !== first24Group) ?? activeAvailable[0];
+    } else {
+      const prevNight = getScheduledNight(dayNum - 1);
+      shift24GroupIdx =
+        activeAvailable.find((g) => g !== prevNight) ?? activeAvailable[0] ?? null;
+    }
+
+    return {
+      isoDate: isoDateStr,
+      isHolidayOrWeekend,
+      mode: 'LONG_LEAVE_3',
+      onLeaveGroupIdx: uniqueLeaveGroupsToday[0] ?? null,
+      onLeaveGroupIdxs: uniqueLeaveGroupsToday,
+      onLeaveKind: allActiveLeavesToday.some((s) => s.isLongLeave) ? 'LONG' : 'SHORT',
+      dayGroupIdx: null,
+      nightGroupIdx: null,
+      shift24GroupIdx,
+      standbyGroupIdx: null,
+      dayCoveredByStandby: false,
+      nightCoveredByStandby: false,
+    };
+  }
+
+  // Hafta sonu/resmi tatilde 2 kişi izinliyken (24 saat nöbet tutulduktan hemen sonraki iş günü, ör. 30 Kasım Pazartesi):
+  // İzin devam eden personel varsa, dünkü 24 saat nöbetinden çıkan personel dinlenir; diğer aktif/izinden dönen personel geceye girer, turuncu icapçı yazılmaz.
+  const prevDayDualBlock = isDayInDualLeaveWeekendBlock(dayNum - 1);
+  const prevDayWas24Weekend = !isHolidayOrWeekend && prevDayDualBlock.active;
+
+  if (prevDayWas24Weekend && uniqueLeaveGroupsToday.length >= 1) {
+    const prevLeaveSet = new Set(prevDayDualBlock.combinedLeaves);
+    const prevActive: number[] = [];
+    for (let g = 0; g < numG; g++) {
+      if (!prevLeaveSet.has(g)) prevActive.push(g);
+    }
+    const twoDaysAgoBlock = isDayInDualLeaveWeekendBlock(dayNum - 2);
+
+    let yesterday24Group: number | null = null;
+    if (twoDaysAgoBlock.active && prevActive.length >= 2) {
+      const threeDaysAgoNight = getScheduledNight(dayNum - 3);
+      const first24 = prevActive.find((g) => g !== threeDaysAgoNight) ?? prevActive[0];
+      yesterday24Group = prevActive.find((g) => g !== first24) ?? prevActive[0];
+    } else {
+      const twoDaysAgoNight = getScheduledNight(dayNum - 2);
+      yesterday24Group = prevActive.find((g) => g !== twoDaysAgoNight) ?? prevActive[0] ?? null;
+    }
+
+    const todayLeaveSet = new Set(uniqueLeaveGroupsToday);
+    // Öncelik: Dün izinde olup bugün izinden dönen personel (ör. 30 Kasım Talha)
+    let nightAfter24 =
+      prevDayDualBlock.combinedLeaves.find((g) => !todayLeaveSet.has(g) && g !== yesterday24Group) ?? null;
+    if (nightAfter24 === null) {
+      const bNight = getScheduledNight(dayNum);
+      if (!todayLeaveSet.has(bNight) && bNight !== yesterday24Group) {
+        nightAfter24 = bNight;
+      } else {
+        for (let g = 0; g < numG; g++) {
+          if (!todayLeaveSet.has(g) && g !== yesterday24Group) {
+            nightAfter24 = g;
+            break;
+          }
+        }
+      }
+    }
+
+    return {
+      isoDate: isoDateStr,
+      isHolidayOrWeekend: false,
+      mode: 'NORMAL_4',
+      onLeaveGroupIdx: uniqueLeaveGroupsToday[0] ?? null,
+      onLeaveGroupIdxs: uniqueLeaveGroupsToday,
+      onLeaveKind: allActiveLeavesToday.some((s) => s.isLongLeave) ? 'LONG' : 'SHORT',
+      dayGroupIdx: null,
+      nightGroupIdx: nightAfter24,
+      shift24GroupIdx: null,
+      standbyGroupIdx: null,
+      dayCoveredByStandby: false,
+      nightCoveredByStandby: false,
+    };
+  }
+
+  const activeLL = findLongLeave(dayNum);
+
+  // DURUM 1: Uzun süreli izin aktif -> 3 kişi çalışılır, HS/Resmi Tatil gündüz 24 saat sonra (d-2 gece)
+  // Kasım 2026 resmi çizelgesi doğrulaması:
+  // - HS/Resmi tatil günlerinde gündüz (S) = d-2 gece grubu, turuncu icapçı yok.
+  // - HS/Resmi tatilin hemen ertesi iş gününde (ör. Pazartesi) 3 kişilik ekip dinlenme geçişinde olduğu için turuncu icapçı yok.
+  // - Normal 3 kişilik hafta içi günlerinde (Salı–Cuma) turuncu icapçı = d-2 gece grubu (cand24).
+  if (activeLL) {
+    const L = activeLL.groupIdx;
+    const nightGroupIdx = getScheduledNight(dayNum);
+    const nightYesterday = getScheduledNight(dayNum - 1);
+
+    let cand24 = getScheduledNight(dayNum - 2);
+    if (cand24 === L || cand24 === nightGroupIdx || cand24 === nightYesterday) {
+      for (let g = 0; g < numG; g++) {
+        if (g !== L && g !== nightGroupIdx && g !== nightYesterday) {
+          cand24 = g;
+          break;
+        }
+      }
+    }
+
+    const prevDayWasHolidayOrWeekend = isWeekendOrOfficialHoliday(utcDayNumToIso(dayNum - 1));
+    const longStandby: number | null =
+      !isHolidayOrWeekend && !prevDayWasHolidayOrWeekend ? cand24 : null;
+
+    return {
+      isoDate: isoDateStr,
+      isHolidayOrWeekend,
+      mode: 'LONG_LEAVE_3',
+      onLeaveGroupIdx: L,
+      onLeaveGroupIdxs: [L],
+      onLeaveKind: 'LONG',
+      dayGroupIdx: isHolidayOrWeekend ? cand24 : null,
+      nightGroupIdx,
+      shift24GroupIdx: null,
+      standbyGroupIdx: longStandby,
+      dayCoveredByStandby: false,
+      nightCoveredByStandby: false,
+    };
+  }
+
+  // DURUM 2: Normal 4 kişilik düzen (veya kısa izinli gün)
+  let nightGroupIdx = getScheduledNight(dayNum);
+  const nightYesterdayScheduled = getScheduledNight(dayNum - 1);
+
+  // Dün kısa izinden dolayı icapçı gece nöbetini devraldıysa gerçek gece çıkan kişiyi bil
+  let prevDayActualNight = nightYesterdayScheduled;
+  const prevShortLeave = findShortLeave(dayNum - 1);
+  if (prevShortLeave && !findLongLeave(dayNum - 1) && prevShortLeave.groupIdx === nightYesterdayScheduled) {
+    const prevStandby = getScheduledNight(dayNum - 3);
+    if (prevStandby !== prevShortLeave.groupIdx) {
+      prevDayActualNight = prevStandby;
+    }
+  }
+
+  let standbyCandidate = getScheduledNight(dayNum - 2);
+  let dayGroupIdx: number | null = isHolidayOrWeekend ? getScheduledNight(dayNum - 3) : null;
+
+  // Uzun izin sonrası geçiş günlerinde çakışma koruyucusu
+  if (dayGroupIdx !== null && (dayGroupIdx === nightGroupIdx || dayGroupIdx === nightYesterdayScheduled)) {
+    for (let g = 0; g < numG; g++) {
+      if (g !== nightGroupIdx && g !== nightYesterdayScheduled && g !== standbyCandidate) {
+        dayGroupIdx = g;
+        break;
+      }
+    }
+  }
+
+  if (standbyCandidate === nightGroupIdx || standbyCandidate === nightYesterdayScheduled) {
+    for (let g = 0; g < numG; g++) {
+      if (g !== nightGroupIdx && g !== nightYesterdayScheduled && g !== dayGroupIdx) {
+        standbyCandidate = g;
+        break;
+      }
+    }
+  }
+
+  let dayCoveredByStandby = false;
+  let nightCoveredByStandby = false;
+  let finalStandby: number | null = standbyCandidate;
+  let onLeaveGroupIdx: number | null = null;
+  let onLeaveKind: 'NONE' | 'SHORT' | 'LONG' = 'NONE';
+
+  // Dün icapçı geceyi devralıp bu sabah 09:00'da çıktıysa ve bugün HS/Tatil gündüzü ona denk geliyorsa,
+  // kesintisiz 24 saat çalışmasını engellemek için bugünün gündüzünü bugünün icapçısı devralır.
+  if (
+    dayGroupIdx !== null &&
+    prevDayActualNight !== nightYesterdayScheduled &&
+    dayGroupIdx === prevDayActualNight
+  ) {
+    dayGroupIdx = standbyCandidate;
+    dayCoveredByStandby = true;
+    finalStandby = null;
+  }
+
+  const activeSL = findShortLeave(dayNum);
+  if (activeSL) {
+    const SL = activeSL.groupIdx;
+    onLeaveGroupIdx = SL;
+    onLeaveKind = 'SHORT';
+
+    if (dayGroupIdx === SL) {
+      // Sabah vardiyasına izinli -> o günün icapçısı sabah vardiyasına gelir
+      dayGroupIdx = standbyCandidate;
+      dayCoveredByStandby = true;
+      finalStandby = null;
+    } else if (nightGroupIdx === SL) {
+      // Akşam vardiyasına izinli -> o günün icapçısı akşam vardiyasına gelir
+      nightGroupIdx = standbyCandidate;
+      nightCoveredByStandby = true;
+      finalStandby = null;
+    } else if (finalStandby === SL) {
+      finalStandby = null;
+    }
+
+    // Kısa izinli hafta içi günlerinde yedek turuncu icapçıyı yarının S/A nöbetlerine göre belirle
+    // (Aralık 2026 referans çizelgesi: 30 Aralık -> Fatma, 31 Aralık -> Talha)
+    if (!isHolidayOrWeekend) {
+      const tomorrowIsHol = isWeekendOrOfficialHoliday(utcDayNumToIso(dayNum + 1));
+      const tomorrowNight = getScheduledNight(dayNum + 1);
+      const tomorrowDay = tomorrowIsHol ? getScheduledNight(dayNum - 2) : null;
+      finalStandby = pickWeekdayBackupStandby(
+        SL,
+        nightGroupIdx,
+        dayGroupIdx,
+        tomorrowNight,
+        tomorrowDay,
+        finalStandby
+      );
+    }
+  }
+
+  return {
+    isoDate: isoDateStr,
+    isHolidayOrWeekend,
+    mode: 'NORMAL_4',
+    onLeaveGroupIdx,
+    onLeaveGroupIdxs: onLeaveGroupIdx !== null ? [onLeaveGroupIdx] : [],
+    onLeaveKind,
+    dayGroupIdx,
+    nightGroupIdx,
+    shift24GroupIdx: null,
+    standbyGroupIdx: finalStandby,
+    dayCoveredByStandby,
+    nightCoveredByStandby,
+  };
+};
+
+/**
+ * Bir başlangıç slotundan güvenlik gece döngüsünde `slotOffset` gün ileri (veya geri) gider.
  */
 export const advanceSecuritySlot = (
   startISO: string,
   startType: 'GUNDUZ' | 'AKSAM',
-  slotOffset: number
+  slotOffset: number,
+  numGroups = 4
 ): { date: string; type: 'GUNDUZ' | 'AKSAM' } => {
-  let dayNum = isoToUtcDayNum(startISO);
-  let slots = getSecurityActiveSlotsForDate(startISO);
-  let pos = Math.max(0, slots.indexOf(normalizeSecuritySlotType(startISO, startType)));
-  let remaining = Math.round(slotOffset);
-
-  while (remaining > 0) {
-    if (pos + 1 < slots.length) {
-      pos += 1;
-    } else {
-      dayNum += 1;
-      slots = getSecurityActiveSlotsForDate(utcDayNumToIso(dayNum));
-      pos = 0;
-    }
-    remaining -= 1;
+  const safeNumG = Math.max(1, numGroups || 4);
+  const effType = normalizeSecuritySlotType(startISO, startType);
+  let delta = Math.round(slotOffset);
+  if (effType === 'GUNDUZ') {
+    const dayLag = safeNumG <= 3 ? Math.min(2, Math.max(1, safeNumG - 1)) : 3;
+    delta = (((delta - dayLag) % safeNumG) + safeNumG) % safeNumG;
   }
-
-  while (remaining < 0) {
-    if (pos - 1 >= 0) {
-      pos -= 1;
-    } else {
-      dayNum -= 1;
-      slots = getSecurityActiveSlotsForDate(utcDayNumToIso(dayNum));
-      pos = slots.length - 1;
-    }
-    remaining += 1;
-  }
-
+  const dayNum = isoToUtcDayNum(startISO) + delta;
   return {
     date: utcDayNumToIso(dayNum),
-    type: slots[pos] || 'AKSAM',
+    type: 'AKSAM',
   };
 };
 
@@ -221,10 +819,14 @@ export const getGroupAnchorDateTime = (
   const numG = settings.numGroups;
 
   if (isSecurityNwhMode(settings)) {
-    const slotOffset = (((groupIdx - myIdx) % numG) + numG) % numG;
-    const anchor = advanceSecuritySlot(refRecord.refDate, refRecord.refType, slotOffset);
-    const timeStr = anchor.type === 'GUNDUZ' ? settings.dayStart : settings.nightStart;
-    return [createLocalDate(anchor.date, timeStr), anchor.type];
+    const safeNumG = Math.max(1, numG);
+    const cycleOrder = getSecurityCycleOrder(safeNumG);
+    const { refDayNum, refNightGroupIdx } = resolveSecurityRefNightAnchor(refRecord, safeNumG);
+    const refPos = Math.max(0, cycleOrder.indexOf(refNightGroupIdx));
+    const targetPos = Math.max(0, cycleOrder.indexOf(groupIdx));
+    const dayOffset = (((targetPos - refPos) % safeNumG) + safeNumG) % safeNumG;
+    const anchorIso = utcDayNumToIso(refDayNum + dayOffset);
+    return [createLocalDate(anchorIso, settings.nightStart), 'AKSAM'];
   }
 
   const useClassic112Order =
@@ -264,15 +866,17 @@ export const generateGroupShiftsInWindow = (
   winStartDT: Date,
   winEndDT: Date,
   refRecord: RefRecord,
-  settings: AppSettings
+  settings: AppSettings,
+  notes: NoteItem[] = []
 ): ShiftInstance[] => {
   const [dayHours, nightHours] = getShiftDurations(settings);
   const groupName = settings.groupNames[groupIdx] || `Grup ${groupIdx + 1}`;
 
-  // Güvenlik Nöbet Sistemi: Hafta içi gündüz yok (sadece gece), hafta sonu & resmi tatillerde sabah + akşam sırayla döner
+  // Revize Güvenlik Nöbet Sistemi:
+  // - Gece (A): Normalde 4 günde bir, uzun izinde 3 günde bir döner.
+  // - HS & Resmi Tatil Gündüz (S): Normalde geceden çıkıştan 48 saat sonra (d-3), uzun izinde 24 saat sonra (d-2).
+  // - Kısa izinde (en fazla 1 gündüz + 1 gece): O günün icapçısı eksik vardiyayı devralır.
   if (isSecurityNwhMode(settings)) {
-    const numG = Math.max(1, settings.numGroups);
-    const effAnchorType = normalizeSecuritySlotType(refRecord.refDate, refRecord.refType);
     const startDayNum = isoToUtcDayNum(toISODate(addDays(winStartDT, -1)));
     const endDayNum = isoToUtcDayNum(toISODate(addDays(winEndDT, 1)));
     const dayDurMinutes = Math.round(dayHours * 60);
@@ -281,28 +885,51 @@ export const generateGroupShiftsInWindow = (
     const shifts: ShiftInstance[] = [];
     for (let dn = startDayNum; dn <= endDayNum; dn++) {
       const iso = utcDayNumToIso(dn);
-      const activeSlots = getSecurityActiveSlotsForDate(iso);
-      for (const slotType of activeSlots) {
-        const delta = getSecuritySlotDelta(refRecord.refDate, effAnchorType, iso, slotType);
-        const assignedGroupIdx = (((refRecord.myGroupIdx + delta) % numG) + numG) % numG;
-        if (assignedGroupIdx !== groupIdx) continue;
+      const plan = resolveSecurityDaySchedule(iso, refRecord, settings, notes);
 
-        const startDT = createLocalDate(
-          iso,
-          slotType === 'GUNDUZ' ? settings.dayStart : settings.nightStart
-        );
-        const durHours = slotType === 'GUNDUZ' ? dayHours : nightHours;
-        const durMinutes = slotType === 'GUNDUZ' ? dayDurMinutes : nightDurMinutes;
-        const endDT = addMinutes(startDT, durMinutes);
-
+      if (plan.shift24GroupIdx === groupIdx) {
+        const startDT = createLocalDate(iso, settings.dayStart);
+        const totalHours = Math.max(12, dayHours + nightHours);
+        const endDT = addMinutes(startDT, Math.round(totalHours * 60));
         if (endDT.getTime() >= winStartDT.getTime() && startDT.getTime() <= winEndDT.getTime()) {
           shifts.push({
             groupIdx,
             groupName,
-            shiftType: slotType,
+            shiftType: 'GUNDUZ',
             startDT,
             endDT,
-            durationHours: durHours,
+            durationHours: totalHours,
+          });
+        }
+        continue;
+      }
+
+      if (plan.dayGroupIdx === groupIdx) {
+        const startDT = createLocalDate(iso, settings.dayStart);
+        const endDT = addMinutes(startDT, dayDurMinutes);
+        if (endDT.getTime() >= winStartDT.getTime() && startDT.getTime() <= winEndDT.getTime()) {
+          shifts.push({
+            groupIdx,
+            groupName,
+            shiftType: 'GUNDUZ',
+            startDT,
+            endDT,
+            durationHours: dayHours,
+          });
+        }
+      }
+
+      if (plan.nightGroupIdx === groupIdx) {
+        const startDT = createLocalDate(iso, settings.nightStart);
+        const endDT = addMinutes(startDT, nightDurMinutes);
+        if (endDT.getTime() >= winStartDT.getTime() && startDT.getTime() <= winEndDT.getTime()) {
+          shifts.push({
+            groupIdx,
+            groupName,
+            shiftType: 'AKSAM',
+            startDT,
+            endDT,
+            durationHours: nightHours,
           });
         }
       }
@@ -431,7 +1058,18 @@ export const querySingleDayForGroup = (
   const winStart = addDays(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0), -1);
   const winEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
 
-  const shifts = generateGroupShiftsInWindow(actualGroupIdx, winStart, winEnd, ref, settings);
+  const securityDayPlan = isSecurityNwhMode(settings)
+    ? resolveSecurityDaySchedule(isoDateStr, ref, settings, notes)
+    : null;
+
+  const shifts = generateGroupShiftsInWindow(
+    actualGroupIdx,
+    winStart,
+    winEnd,
+    ref,
+    settings,
+    isSecurityNwhMode(settings) ? notes : []
+  );
 
   let morningCarryover: ShiftInstance | null = null;
   let dayShift: ShiftInstance | null = null;
@@ -458,14 +1096,30 @@ export const querySingleDayForGroup = (
       parts.push('Önceki nöbetin devamı');
     }
     if (dayShift) {
-      parts.push('Gündüz Nöbeti');
+      if (securityDayPlan?.shift24GroupIdx === actualGroupIdx) {
+        parts.push('24 Saat Kesintisiz Nöbet');
+      } else {
+        parts.push(
+          securityDayPlan?.dayCoveredByStandby && securityDayPlan.dayGroupIdx === actualGroupIdx
+            ? 'Gündüz Nöbeti (İcapçı Görevi)'
+            : 'Gündüz Nöbeti'
+        );
+      }
     }
     if (nightShift) {
-      parts.push('Akşam Nöbeti');
+      parts.push(
+        securityDayPlan?.nightCoveredByStandby && securityDayPlan.nightGroupIdx === actualGroupIdx
+          ? 'Akşam Nöbeti (İcapçı Görevi)'
+          : 'Akşam Nöbeti'
+      );
     }
   }
   if (parts.length === 0) {
-    parts.push('Dinlenme (Tam Gün İzinli)');
+    if (securityDayPlan && securityDayPlan.standbyGroupIdx === actualGroupIdx) {
+      parts.push('İcapçı (Yedek Personel)');
+    } else {
+      parts.push('Dinlenme (Tam Gün İzinli)');
+    }
   }
 
   let finalStatusText = parts.join(' + ');
@@ -518,6 +1172,10 @@ export const querySingleDayForGroup = (
     }
 
     if (notePerson) {
+      const notePersonGroup = findWorkerGroupIdxInSettings(notePerson, settings);
+      if (notePersonGroup !== null && notePersonGroup !== actualGroupIdx) {
+        return false;
+      }
       // If activeWorker is not yet set, allow personal untargeted swaps (legacy/tests) or 1-person groups,
       // but never leak a named colleague's leave onto other members of a multi-person group.
       if (it.type === 'Nöbet Değişimi' && typeof it.targetGroupIdx !== 'number') {
@@ -924,7 +1582,8 @@ export const querySingleDayForGroup = (
 export const whoIsOnDutyAt = (
   targetDT: Date,
   settings: AppSettings,
-  refHistory: RefRecord[]
+  refHistory: RefRecord[],
+  notes: NoteItem[] = []
 ): ShiftInstance[] => {
   const isoD = toISODate(targetDT);
   const ref = getActiveReferenceForDate(isoD, refHistory);
@@ -936,7 +1595,14 @@ export const whoIsOnDutyAt = (
 
   const active: ShiftInstance[] = [];
   for (let i = 0; i < settings.numGroups; i++) {
-    const shifts = generateGroupShiftsInWindow(i, winStart, winEnd, ref, settings);
+    const shifts = generateGroupShiftsInWindow(
+      i,
+      winStart,
+      winEnd,
+      ref,
+      settings,
+      isSecurityNwhMode(settings) ? notes : []
+    );
     for (const sh of shifts) {
       if (targetDT.getTime() >= sh.startDT.getTime() && targetDT.getTime() < sh.endDT.getTime()) {
         active.push(sh);
@@ -1254,7 +1920,7 @@ export const getEffectiveGroupMembersForShift = (
         effectiveNoteOriginGroupIdx,
         settings,
         refHistory,
-        []
+        isSecurityNwhMode(settings) ? notes : []
       );
       const originNormalShift: 'GUNDUZ' | 'AKSAM' | null = originNormalDay.nightShift
         ? 'AKSAM'
@@ -1318,7 +1984,13 @@ export const getEffectiveGroupMembersForShift = (
   }
 
   // Determine if this group is the active group on duty for `shiftType` on `isoDateStr`
-  const thisGroupBaseDay = querySingleDayForGroup(isoDateStr, groupIdx, settings, refHistory, []);
+  const thisGroupBaseDay = querySingleDayForGroup(
+    isoDateStr,
+    groupIdx,
+    settings,
+    refHistory,
+    isSecurityNwhMode(settings) ? notes : []
+  );
   const isThisGroupOnRequestedShift =
     shiftType === 'GUNDUZ'
       ? Boolean(thisGroupBaseDay.dayShift)
@@ -1792,7 +2464,11 @@ export const runBuiltInTests = (): string[] => {
     '24 saatlik blok sistemde (24/72) 1. gün nöbetten sonra 5. gün tekrar nöbet gelmeli.'
   );
 
-  // Test 7: Güvenlik Nöbet Sistemi (SECURITY_NWH - Hafta içi sadece 18:00-09:00 gece, HS & Resmi Tatil 09:00-18:00 + 18:00-09:00)
+  // Test 7: Revize Güvenlik Nöbet Sistemi (SECURITY_NWH)
+  // - 4 kişi: Gece her gün döner; HS/Resmi tatil gündüz geceden çıkıştan 48 saat sonra (d-3 gece grubu); İcapçı d-2 gece grubu
+  // - Uzun izin (> 1 gündüz + 1 gece): 3 kişi çalışılır, HS/Resmi tatil gündüz 24 saat sonra (d-2 gece grubu)
+  // - Kısa izin (<= 1 gündüz + 1 gece): Sabah ve akşam vardiyasına o günün icapçısı gelir
+  // - Aynı tarihlerde ikinci bir kişi izin alamaz
   const securitySettings: AppSettings = {
     ...testSettings,
     is24HourSystem: false,
@@ -1805,34 +2481,299 @@ export const runBuiltInTests = (): string[] => {
     groupNames: ['1. Grup', '2. Grup', '3. Grup', '4. Grup'],
     groupMembers: ['Güvenlik A', 'Güvenlik B', 'Güvenlik C', 'Güvenlik D'],
   };
+  // 4-Grup Güvenlik Döngüsü: 1. Grup (0) → 4. Grup (3) → 3. Grup (2) → 2. Grup (1) (1-4-3-2)
+  // 2026-10-28 (Çarş): Grup 0 Gece -> 29 Ekim (Resmi Tatil): Grup 3 Gece, Grup 2 Gündüz (d-3=26 Ekim), Grup 1 İcapçı (d-2=27 Ekim)
+  // 2026-10-30 (Cuma): Grup 2 Gece -> 2026-10-31 (Cumartesi, HS): Grup 1 Gece, Grup 0 Gündüz (48s sonra), Grup 3 İcapçı
   const secRefs: RefRecord[] = [
-    { validFrom: '1970-01-01', myGroupIdx: 0, refDate: '2026-10-28', refType: 'AKSAM' }, // Çarşamba (Hafta İçi)
+    { validFrom: '1970-01-01', myGroupIdx: 0, refDate: '2026-10-28', refType: 'AKSAM' },
   ];
-  let secWeekdayDayCount = 0;
-  let secWeekdayNightCount = 0;
-  let secHolidayDayCount = 0;
-  let secHolidayNightCount = 0;
-  let secWeekendDayCount = 0;
-  let secWeekendNightCount = 0;
-  for (let g = 0; g < 4; g++) {
-    const wed = querySingleDayForGroup('2026-10-28', g, securitySettings, secRefs, []);
-    if (wed.dayShift) secWeekdayDayCount++;
-    if (wed.nightShift) secWeekdayNightCount++;
-    const oct29 = querySingleDayForGroup('2026-10-29', g, securitySettings, secRefs, []); // 29 Ekim Resmi Tatil (Perşembe)
-    if (oct29.dayShift) secHolidayDayCount++;
-    if (oct29.nightShift) secHolidayNightCount++;
-    const sat = querySingleDayForGroup('2026-10-31', g, securitySettings, secRefs, []); // Cumartesi (Hafta Sonu)
-    if (sat.dayShift) secWeekendDayCount++;
-    if (sat.nightShift) secWeekendNightCount++;
-  }
+  const wedPlan = resolveSecurityDaySchedule('2026-10-28', secRefs[0], securitySettings, []);
+  const oct29Plan = resolveSecurityDaySchedule('2026-10-29', secRefs[0], securitySettings, []);
+  const friPlan = resolveSecurityDaySchedule('2026-10-30', secRefs[0], securitySettings, []);
+  const satPlan = resolveSecurityDaySchedule('2026-10-31', secRefs[0], securitySettings, []);
   assertCond(
-    secWeekdayDayCount === 0 &&
-      secWeekdayNightCount === 1 &&
-      secHolidayDayCount === 1 &&
-      secHolidayNightCount === 1 &&
-      secWeekendDayCount === 1 &&
-      secWeekendNightCount === 1,
-    'Güvenlik sisteminde hafta içi gündüz 0 / gece 1, resmi tatil ve hafta sonunda sabah 1 / akşam 1 nöbet olmalı.'
+    wedPlan.dayGroupIdx === null &&
+      wedPlan.nightGroupIdx === 0 &&
+      oct29Plan.dayGroupIdx === 2 &&
+      oct29Plan.nightGroupIdx === 3 &&
+      oct29Plan.standbyGroupIdx === 1 &&
+      friPlan.nightGroupIdx === 2 &&
+      satPlan.dayGroupIdx === 0 &&
+      satPlan.nightGroupIdx === 1 &&
+      satPlan.standbyGroupIdx === 3,
+    'Güvenlik 4 kişilik normal düzende döngü 1→4→3→2 olmalı, hafta içi gündüz olmamalı, HS/tatilde 48 saat sonra gündüz ve d-2 icapçı olmalı.'
+  );
+
+  // Test 7b: Kısa izin (1 gündüz + 1 gece): Grup 0, 31 Ekim (S) ve 1 Kasım (A) izinli
+  // -> 31 Ekim (S) vardiyasına 31 Ekim icapçısı (Grup 3) gelir, 1 Kasım (A) vardiyasına 1 Kasım icapçısı (Grup 2) gelir
+  const shortLeaveNotes: NoteItem[] = [
+    {
+      id: 901,
+      date: '2026-10-31',
+      type: 'İzin / Rapor',
+      desc: 'Yıllık İzin',
+      isNewRef: false,
+      swapMyPerson: 'Güvenlik A',
+      targetGroupIdx: 0,
+    },
+    {
+      id: 902,
+      date: '2026-11-01',
+      type: 'İzin / Rapor',
+      desc: 'Yıllık İzin',
+      isNewRef: false,
+      swapMyPerson: 'Güvenlik A',
+      targetGroupIdx: 0,
+    },
+  ];
+  const shortSat = resolveSecurityDaySchedule('2026-10-31', secRefs[0], securitySettings, shortLeaveNotes);
+  const shortSun = resolveSecurityDaySchedule('2026-11-01', secRefs[0], securitySettings, shortLeaveNotes);
+  assertCond(
+    shortSat.onLeaveKind === 'SHORT' &&
+      shortSat.dayGroupIdx === 3 &&
+      shortSat.dayCoveredByStandby === true &&
+      shortSat.nightGroupIdx === 1 &&
+      shortSun.onLeaveKind === 'SHORT' &&
+      shortSun.nightGroupIdx === 2 &&
+      shortSun.nightCoveredByStandby === true,
+    'Güvenlik kısa izinde (1 gündüz + 1 gece) sabah vardiyasına o günün icapçısı, akşam vardiyasına akşam gününün icapçısı gelmeli.'
+  );
+
+  // Test 7c: Uzun süreli izin (> 1 gündüz + 1 gece): Grup 3, 2026-11-02 .. 2026-11-11 (10 gün) izinli
+  // -> 3 kişi (Grup 0, 2, 1) geceyi 3 günde bir döner; HS (7-8 Kasım) gündüze 24 saat sonra (d-2 gece grubu) gelir
+  const longLeaveNotes: NoteItem[] = expandDateRangeISO('2026-11-02', '2026-11-11').map((iso, idx) => ({
+    id: 950 + idx,
+    date: iso,
+    type: 'İzin / Rapor',
+    desc: 'Yıllık İzin',
+    isNewRef: false,
+    swapMyPerson: 'Güvenlik D',
+    targetGroupIdx: 3,
+  }));
+  const llThu = resolveSecurityDaySchedule('2026-11-05', secRefs[0], securitySettings, longLeaveNotes);
+  const llFri = resolveSecurityDaySchedule('2026-11-06', secRefs[0], securitySettings, longLeaveNotes);
+  const llSat = resolveSecurityDaySchedule('2026-11-07', secRefs[0], securitySettings, longLeaveNotes);
+  const llSun = resolveSecurityDaySchedule('2026-11-08', secRefs[0], securitySettings, longLeaveNotes);
+  assertCond(
+    llSat.mode === 'LONG_LEAVE_3' &&
+      llSat.dayGroupIdx === llThu.nightGroupIdx &&
+      llSun.dayGroupIdx === llFri.nightGroupIdx &&
+      llSat.nightGroupIdx !== 3 &&
+      llSun.nightGroupIdx !== 3 &&
+      llSat.dayGroupIdx !== llSat.nightGroupIdx,
+    'Güvenlik uzun süreli izinde 3 kişi çalışılırken hafta sonu/resmi tatil gündüzüne 24 saat sonra (d-2 gece grubu) gelinmeli.'
+  );
+
+  // Test 7d: Eşzamanlı izin engeli (Bir kişi izinliyken ikinci kişi izin alamaz)
+  const conflictOther = findSecurityConcurrentLeaveConflict(
+    ['2026-11-05', '2026-11-06'],
+    'Güvenlik A',
+    longLeaveNotes,
+    securitySettings
+  );
+  const conflictSame = findSecurityConcurrentLeaveConflict(
+    ['2026-11-05', '2026-11-06'],
+    'Güvenlik D',
+    longLeaveNotes,
+    securitySettings
+  );
+  assertCond(
+    conflictOther !== null &&
+      conflictOther.conflictPerson === 'Güvenlik D' &&
+      conflictSame === null,
+    'Güvenlik sisteminde bir kişi izinliyken ikinci bir kişinin aynı tarihlerde izin alması engellenmeli.'
+  );
+
+  // Test 7e: Aralık 2026 Resmi Güvenlik Çizelgesi Referans Doğrulaması
+  // Resmi PDF satır sırası: G0=Ahmet, G1=Fatma, G2=Talha, G3=Mustafa; döngü 1-4-3-2 ([0, 3, 2, 1]); 30-31 Aralık Ahmet Y.İZİN
+  const dec2026Settings: AppSettings = {
+    ...securitySettings,
+    groupMembers: ['Ahmet Peynirci', 'Fatma Aktürk', 'Talha Gökdaş', 'Mustafa Kaynak'],
+  };
+  const dec2026Ref: RefRecord = {
+    validFrom: '1970-01-01',
+    myGroupIdx: 1, // 5 Aralık Fatma (2. Grup) Gece
+    refDate: '2026-12-05',
+    refType: 'AKSAM',
+  };
+  const dec2026Notes: NoteItem[] = [
+    {
+      id: 981,
+      date: '2026-12-30',
+      type: 'İzin / Rapor',
+      desc: 'Yıllık İzin',
+      isNewRef: false,
+      swapMyPerson: 'Ahmet Peynirci',
+      targetGroupIdx: 0,
+    },
+    {
+      id: 982,
+      date: '2026-12-31',
+      type: 'İzin / Rapor',
+      desc: 'Yıllık İzin',
+      isNewRef: false,
+      swapMyPerson: 'Ahmet Peynirci',
+      targetGroupIdx: 0,
+    },
+  ];
+  const d12 = resolveSecurityDaySchedule('2026-12-12', dec2026Ref, dec2026Settings, dec2026Notes);
+  const d13 = resolveSecurityDaySchedule('2026-12-13', dec2026Ref, dec2026Settings, dec2026Notes);
+  const d19 = resolveSecurityDaySchedule('2026-12-19', dec2026Ref, dec2026Settings, dec2026Notes);
+  const d20 = resolveSecurityDaySchedule('2026-12-20', dec2026Ref, dec2026Settings, dec2026Notes);
+  const d26 = resolveSecurityDaySchedule('2026-12-26', dec2026Ref, dec2026Settings, dec2026Notes);
+  const d27 = resolveSecurityDaySchedule('2026-12-27', dec2026Ref, dec2026Settings, dec2026Notes);
+  const d30 = resolveSecurityDaySchedule('2026-12-30', dec2026Ref, dec2026Settings, dec2026Notes);
+  const d31 = resolveSecurityDaySchedule('2026-12-31', dec2026Ref, dec2026Settings, dec2026Notes);
+  assertCond(
+    d12.dayGroupIdx === 1 && d12.nightGroupIdx === 2 && d12.standbyGroupIdx === 0 &&
+      d13.dayGroupIdx === 0 && d13.nightGroupIdx === 1 && d13.standbyGroupIdx === 3 &&
+      d19.dayGroupIdx === 2 && d19.nightGroupIdx === 3 && d19.standbyGroupIdx === 1 &&
+      d20.dayGroupIdx === 1 && d20.nightGroupIdx === 2 && d20.standbyGroupIdx === 0 &&
+      d26.dayGroupIdx === 3 && d26.nightGroupIdx === 0 && d26.standbyGroupIdx === 2 &&
+      d27.dayGroupIdx === 2 && d27.nightGroupIdx === 3 && d27.standbyGroupIdx === 1 &&
+      d30.nightGroupIdx === 2 && d30.nightCoveredByStandby === true && d30.standbyGroupIdx === 1 &&
+      d31.nightGroupIdx === 3 && d31.standbyGroupIdx === 2,
+    'Aralık 2026 referans çizelgesinde tüm hafta sonu S/A nöbetleri, turuncu icapçılar ve 30-31 Aralık izin sonrası icapçı görevlendirmesi birebir eşleşmeli.'
+  );
+
+  // Test 7f: Kasım 2026 Resmi Güvenlik Çizelgesi Referans Doğrulaması (1–30 Kasım Tam Ay)
+  // Resmi PDF satır sırası: G0=Ahmet, G1=Fatma, G2=Talha, G3=Mustafa;
+  // İzinler: 1-24 Kasım Mustafa Y.İZİN, 28-29 Kasım Talha Y.İZİN, 29-30 Kasım Ahmet Y.İZİN; 1 Kasım Fatma Gece
+  const nov2026Ref: RefRecord = {
+    validFrom: '1970-01-01',
+    myGroupIdx: 1,
+    refDate: '2026-11-01',
+    refType: 'AKSAM',
+  };
+  const nov2026Notes: NoteItem[] = [
+    ...expandDateRangeISO('2026-11-01', '2026-11-24').map((iso, idx) => ({
+      id: 990 + idx,
+      date: iso,
+      type: 'İzin / Rapor' as const,
+      desc: 'Yıllık İzin',
+      isNewRef: false,
+      swapMyPerson: 'Mustafa Kaynak',
+      targetGroupIdx: 3,
+    })),
+    ...expandDateRangeISO('2026-11-28', '2026-11-29').map((iso, idx) => ({
+      id: 1020 + idx,
+      date: iso,
+      type: 'İzin / Rapor' as const,
+      desc: 'Yıllık İzin',
+      isNewRef: false,
+      swapMyPerson: 'Talha Gökdaş',
+      targetGroupIdx: 2,
+    })),
+    ...expandDateRangeISO('2026-11-29', '2026-11-30').map((iso, idx) => ({
+      id: 1030 + idx,
+      date: iso,
+      type: 'İzin / Rapor' as const,
+      desc: 'Yıllık İzin',
+      isNewRef: false,
+      swapMyPerson: 'Ahmet Peynirci',
+      targetGroupIdx: 0,
+    })),
+  ];
+  const novPlans = Array.from({ length: 30 }, (_, idx) =>
+    resolveSecurityDaySchedule(
+      `2026-11-${String(idx + 1).padStart(2, '0')}`,
+      nov2026Ref,
+      dec2026Settings,
+      nov2026Notes
+    )
+  );
+  const novNightsOk = novPlans
+    .slice(0, 24)
+    .every((p, idx) => p.nightGroupIdx === [1, 0, 2][idx % 3] && p.mode === 'LONG_LEAVE_3');
+  const novWeekendsOk =
+    novPlans[0].dayGroupIdx === 0 &&
+    novPlans[0].standbyGroupIdx === null &&
+    novPlans[6].dayGroupIdx === 0 &&
+    novPlans[6].standbyGroupIdx === null &&
+    novPlans[7].dayGroupIdx === 2 &&
+    novPlans[7].standbyGroupIdx === null &&
+    novPlans[13].dayGroupIdx === 2 &&
+    novPlans[13].standbyGroupIdx === null &&
+    novPlans[14].dayGroupIdx === 1 &&
+    novPlans[14].standbyGroupIdx === null &&
+    novPlans[20].dayGroupIdx === 1 &&
+    novPlans[20].standbyGroupIdx === null &&
+    novPlans[21].dayGroupIdx === 0 &&
+    novPlans[21].standbyGroupIdx === null;
+  const novMondaysNoStandby = [1, 8, 15, 22].every((idx) => novPlans[idx].standbyGroupIdx === null);
+  const novMidweekStandbyOk = [
+    [2, 1], // 3 Kasım -> Fatma
+    [3, 0], // 4 Kasım -> Ahmet
+    [4, 2], // 5 Kasım -> Talha
+    [5, 1], // 6 Kasım -> Fatma
+    [10, 2], // 11 Kasım -> Talha
+    [11, 1], // 12 Kasım -> Fatma
+    [12, 0], // 13 Kasım -> Ahmet
+    [16, 2], // 17 Kasım -> Talha
+    [17, 1], // 18 Kasım -> Fatma
+    [18, 0], // 19 Kasım -> Ahmet
+    [19, 2], // 20 Kasım -> Talha
+  ].every(([idx, expectedStandby]) => novPlans[idx].standbyGroupIdx === expectedStandby);
+  const novReturnAndEndMonthOk =
+    novPlans[24].mode === 'NORMAL_4' &&
+    novPlans[24].nightGroupIdx === 3 &&
+    novPlans[24].standbyGroupIdx === 0 &&
+    novPlans[25].nightGroupIdx === 0 &&
+    novPlans[25].standbyGroupIdx === 2 &&
+    novPlans[26].nightGroupIdx === 1 &&
+    novPlans[26].standbyGroupIdx === 3 &&
+    novPlans[27].shift24GroupIdx === 3 && // 28 Kasım Cumartesi: Mustafa 24
+    novPlans[27].standbyGroupIdx === null &&
+    novPlans[28].shift24GroupIdx === 1 && // 29 Kasım Pazar: Fatma 24
+    novPlans[28].standbyGroupIdx === null &&
+    novPlans[29].nightGroupIdx === 2 && // 30 Kasım Pazartesi: Talha A
+    novPlans[29].standbyGroupIdx === null;
+  assertCond(
+    novNightsOk && novWeekendsOk && novMondaysNoStandby && novMidweekStandbyOk && novReturnAndEndMonthOk,
+    'Kasım 2026 referans çizelgesinde 3 kişilik uzun izin geceleri, 24 saat sonrası HS gündüzleri, Pazartesi dinlenme geçişi, Salı-Cuma d-2 icapçıları ve 25-30 Kasım izinden dönüş & 24s nöbet geçişi birebir eşleşmeli.'
+  );
+
+  // Test 17: Güvenlik 1-4-3-2 döngüsü + hafta sonu GUNDUZ referansı tüm personel grupları için aynı takvimi üretmeli
+  const secWeekendRef: RefRecord = {
+    validFrom: '2020-01-01',
+    myGroupIdx: 1, // 2. Grup (Fatma) 12 Aralık 2026 Cumartesi S (Gündüz)
+    refDate: '2026-12-12',
+    refType: 'GUNDUZ',
+  };
+  const baseSatPlan = resolveSecurityDaySchedule('2026-12-12', secWeekendRef, dec2026Settings, []);
+  const secOrder4 = getSecurityCycleOrder(4);
+  const refOrderPos = secOrder4.indexOf(secWeekendRef.myGroupIdx);
+  const allGroupsAligned = [0, 1, 2, 3].every((myG) => {
+    const myOrderPos = secOrder4.indexOf(myG);
+    const offset = (((myOrderPos - refOrderPos) % 4) + 4) % 4;
+    const shifted = advanceSecuritySlot(secWeekendRef.refDate, secWeekendRef.refType, offset, 4);
+    const shiftedRef: RefRecord = {
+      validFrom: '2020-01-01',
+      myGroupIdx: myG,
+      refDate: shifted.date,
+      refType: shifted.type,
+    };
+    const pSat = resolveSecurityDaySchedule('2026-12-12', shiftedRef, dec2026Settings, []);
+    const pSun = resolveSecurityDaySchedule('2026-12-13', shiftedRef, dec2026Settings, []);
+    const baseSun = resolveSecurityDaySchedule('2026-12-13', secWeekendRef, dec2026Settings, []);
+    return (
+      pSat.dayGroupIdx === baseSatPlan.dayGroupIdx &&
+      pSat.nightGroupIdx === baseSatPlan.nightGroupIdx &&
+      pSun.dayGroupIdx === baseSun.dayGroupIdx &&
+      pSun.nightGroupIdx === baseSun.nightGroupIdx
+    );
+  });
+  const dec13Plan = resolveSecurityDaySchedule('2026-12-13', secWeekendRef, dec2026Settings, []);
+  const dec14Plan = resolveSecurityDaySchedule('2026-12-14', secWeekendRef, dec2026Settings, []);
+  const dec15Plan = resolveSecurityDaySchedule('2026-12-15', secWeekendRef, dec2026Settings, []);
+  assertCond(
+    baseSatPlan.dayGroupIdx === 1 &&
+      baseSatPlan.nightGroupIdx === 2 &&
+      dec13Plan.nightGroupIdx === 1 &&
+      dec14Plan.nightGroupIdx === 0 &&
+      dec15Plan.nightGroupIdx === 3 &&
+      allGroupsAligned,
+    'Güvenlik modunda gece sırası 1-4-3-2 olmalı ve hafta sonu S referansı tüm gruplarda aynı nöbet sırasını korumalı.'
   );
 
   return logs;

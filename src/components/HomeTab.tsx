@@ -10,6 +10,7 @@ import {
   createLocalDate,
   addDays,
   trDateFormatter,
+  isSecurityNwhMode,
 } from '../shiftEngine';
 import { Real3DEarth } from './Real3DEarth';
 import { CalendarTab } from './CalendarTab';
@@ -161,8 +162,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
   // Active shift at queryDT
   const currentShifts = useMemo(
-    () => whoIsOnDutyAt(queryDT, settings, refHistory),
-    [queryDT, settings, refHistory]
+    () => whoIsOnDutyAt(queryDT, settings, refHistory, allNotes || notes),
+    [queryDT, settings, refHistory, allNotes, notes]
   );
   const currentSh = currentShifts[0] || null;
   const [dayStartH] = parseHM(settings.dayStart);
@@ -194,10 +195,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     [singleQueryDate, settings, refHistory, notes]
   );
 
+  const securityAwareNotes = useMemo(
+    () => (isSecurityNwhMode(settings) ? allNotes || notes : notes),
+    [settings, allNotes, notes]
+  );
+
   // User's own personal status for the bottom summary card (always shows only the user's own status)
   const myInfo = useMemo(
-    () => querySingleDayForGroup(singleQueryDate, null, settings, refHistory, notes),
-    [singleQueryDate, settings, refHistory, notes]
+    () => querySingleDayForGroup(singleQueryDate, null, settings, refHistory, securityAwareNotes),
+    [singleQueryDate, settings, refHistory, securityAwareNotes]
   );
 
   // Next upcoming shift for the bottom card
@@ -205,7 +211,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     if (!isConfigured) return 'Kurulum bekleniyor';
     for (let offset = 1; offset <= 14; offset++) {
       const nextISO = toISODate(addDays(queryD, offset));
-      const info = querySingleDayForGroup(nextISO, null, settings, refHistory, notes);
+      const info = querySingleDayForGroup(nextISO, null, settings, refHistory, securityAwareNotes);
       if (info.dayShift || info.nightShift) {
         const typeLbl = settings.is24HourSystem
           ? '24s'
@@ -217,7 +223,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       }
     }
     return 'Planlı nöbet yok';
-  }, [queryD, settings, refHistory, notes, isConfigured]);
+  }, [queryD, settings, refHistory, securityAwareNotes, isConfigured]);
 
   // User's primary status text for the bottom split card (only the user's status, no extra description line)
   const { bigStatus, accentBarColor } = useMemo(() => {
@@ -318,9 +324,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const groupStatusList = useMemo(
     () =>
       Array.from({ length: settings.numGroups }, (_, i) =>
-        querySingleDayForGroup(singleQueryDate, i, settings, refHistory, [])
+        querySingleDayForGroup(
+          singleQueryDate,
+          i,
+          settings,
+          refHistory,
+          isSecurityNwhMode(settings) ? allNotes || notes : []
+        )
       ),
-    [singleQueryDate, settings, refHistory]
+    [singleQueryDate, settings, refHistory, allNotes, notes]
   );
 
   // General institution summary for Admin (İdari Büro) mode on singleQueryDate

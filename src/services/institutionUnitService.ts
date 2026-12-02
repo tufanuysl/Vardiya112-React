@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   getDocsFromServer,
   onSnapshot,
   query,
@@ -35,6 +36,7 @@ import {
 } from '../types';
 import {
   advanceSecuritySlot,
+  getSecurityCycleOrder,
   isSamePersonNameTR,
   verifyGoogleAccountMatchesPerson,
 } from '../shiftEngine';
@@ -293,6 +295,93 @@ function ensureISODate(val: string | undefined, fallback: string): string {
 }
 
 /**
+ * Checks whether a group/slot label is a generic group/shift title (e.g. "1. Grup", "Grup 2", "3. Vardiya", "A Grubu")
+ * versus a real personnel name written directly into the slot when 1 shift = 1 person.
+ */
+export function isGenericGroupLabel(label?: string | null): boolean {
+  const raw = (label || '').trim();
+  if (!raw) return true;
+  const norm = raw
+    .toLocaleLowerCase('tr-TR')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    /^(\d+\s*\.?\s*(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|bölük|boluk|posta)|(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|posta)\s*\d+|[a-zçğıöşü]\s*(grubu|grup|vardiyası|vardiyasi|ekibi))$/i.test(
+      norm
+    )
+  ) {
+    return true;
+  }
+  if (/^\d+\s*\.?$/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves the personnel list for a group/shift slot across any institution.
+ * - If `groupMembersRaw` has explicit names, returns them.
+ * - If `groupMembersRaw` is empty and `groupName` is a direct personnel name (not a generic "1. Grup" label),
+ *   returns `[groupName.trim()]` so 1-person-per-shift institutions work seamlessly whether the user writes
+ *   the personnel name in the group title or in the member field.
+ */
+export function resolveSlotPersonnelList(
+  groupName?: string | null,
+  groupMembersRaw?: string | null
+): string[] {
+  const explicitMembers = (groupMembersRaw || '')
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (explicitMembers.length > 0) {
+    return explicitMembers;
+  }
+  const cleanGroupName = (groupName || '').trim();
+  if (cleanGroupName && !isGenericGroupLabel(cleanGroupName)) {
+    return [cleanGroupName];
+  }
+  return [];
+}
+
+export const KUTAHYA_SECURITY_DEFAULT_GUARDS = [
+  'Ahmet Peynirci',
+  'Fatma Aktürk',
+  'Talha Gökdaş',
+  'Mustafa Kaynak',
+] as const;
+
+export function isKutahyaSecurityGuardName(name?: string | null): boolean {
+  const clean = (name || '').trim();
+  if (!clean) return false;
+  return KUTAHYA_SECURITY_DEFAULT_GUARDS.some((g) => isSamePersonNameTR(g, clean));
+}
+
+/**
+ * Detects if a non-GUVENLIK institution unit (e.g. Teknik Personel) was accidentally
+ * overwritten with the 4 Kütahya Security guards or SECURITY_NWH cycle mode.
+ */
+export function isLeakedSecurityRosterOnNonSecurityUnit(
+  unit?: InstitutionUnitDoc | null
+): boolean {
+  if (!unit) return false;
+  const isSecurityInstitution =
+    unit.institutionType === 'GUVENLIK' ||
+    /güvenlik|guvenlik|koruma/i.test(`${unit.name || ''} ${unit.unitCode || ''}`);
+  if (isSecurityInstitution) return false;
+
+  const allSlotMembers: string[] = [];
+  for (let g = 0; g < unit.numGroups; g++) {
+    allSlotMembers.push(...resolveSlotPersonnelList(unit.groupNames[g], unit.groupMembers[g]));
+  }
+  const matchedGuardCount = KUTAHYA_SECURITY_DEFAULT_GUARDS.filter((guard) =>
+    allSlotMembers.some((m) => isSamePersonNameTR(m, guard))
+  ).length;
+
+  return matchedGuardCount >= 3;
+}
+
+
+/**
  * Subscribes to all published InstitutionUnits in Firestore so any worker
  * (police, call taker, paramedic, firefighter) can select their unit and view its live roster.
  */
@@ -459,13 +548,74 @@ export function subscribeToActiveUnit(
     unsubAnns = onSnapshot(
       annsQuery,
       (snap) => {
-        const list: UnitAnnouncementDoc[] = [];
+        const rawList: UnitAnnouncementDoc[] = [];
         snap.forEach((d) => {
           const data = d.data() as Omit<UnitAnnouncementDoc, 'id'>;
-          list.push({ ...data, id: d.id });
+          rawList.push({ ...data, id: d.id });
         });
-        list.sort((a, b) => b.id.localeCompare(a.id));
-        onAnnouncementsChange(list);
+        rawList.sort((a, b) => b.id.localeCompare(a.id));
+
+        const hydratedList = rawList.map((ann) => {
+          if (ann.attachmentDataUrl && ann.attachmentDataUrl.startsWith('__CHUNKED__:')) {
+            const cached = announcementChunkDataCache.get(ann.id);
+            return {
+              ...ann,
+              attachmentDataUrl: cached || '',
+            };
+          }
+          return ann;
+        });
+
+        onAnnouncementsChange(hydratedList);
+
+        // Asynchronously fetch and reassemble any chunked attachment not yet in memory cache
+        const pendingChunked = rawList.filter(
+          (ann) =>
+            ann.attachmentDataUrl &&
+            ann.attachmentDataUrl.startsWith('__CHUNKED__:') &&
+            !announcementChunkDataCache.has(ann.id)
+        );
+
+        if (pendingChunked.length > 0) {
+          void Promise.all(
+            pendingChunked.map(async (ann) => {
+              try {
+                const chunksQ = query(
+                  collection(db, 'units', unitId, 'announcements', ann.id, 'chunks'),
+                  where('unitId', '==', unitId),
+                  where('announcementId', '==', ann.id)
+                );
+                const chunkSnap = await getDocs(chunksQ);
+                const chunks: Array<{ chunkIndex: number; chunkData: string }> = [];
+                chunkSnap.forEach((cd) => {
+                  const cData = cd.data();
+                  chunks.push({
+                    chunkIndex: Number(cData.chunkIndex || 0),
+                    chunkData: String(cData.chunkData || ''),
+                  });
+                });
+                chunks.sort((a, b) => a.chunkIndex - b.chunkIndex);
+                const fullDataUrl = chunks.map((c) => c.chunkData).join('');
+                if (fullDataUrl) {
+                  announcementChunkDataCache.set(ann.id, fullDataUrl);
+                }
+              } catch {
+                // Non-fatal chunk hydration error
+              }
+            })
+          ).then(() => {
+            const updatedList = rawList.map((ann) => {
+              if (ann.attachmentDataUrl && ann.attachmentDataUrl.startsWith('__CHUNKED__:')) {
+                return {
+                  ...ann,
+                  attachmentDataUrl: announcementChunkDataCache.get(ann.id) || '',
+                };
+              }
+              return ann;
+            });
+            onAnnouncementsChange(updatedList);
+          });
+        }
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, annsPath);
@@ -507,6 +657,7 @@ export function convertCloudNotesToLocalNotes(
       swapTargetDate: cn.swapTargetDate || undefined,
       swapShiftType: cn.swapShiftType,
       targetGroupIdx: cn.groupIdx,
+      unitId: cn.unitId,
     };
   });
 }
@@ -1097,8 +1248,14 @@ export async function deleteUnitRosterNoteFromCloud(
   }
 }
 
+export const MAX_ANNOUNCEMENT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_ANNOUNCEMENT_DATA_URL_LENGTH = 7_500_000;
+const SINGLE_DOC_DATA_URL_THRESHOLD = 750_000;
+const ANNOUNCEMENT_CHUNK_SIZE = 700_000;
+const announcementChunkDataCache = new Map<string, string>();
+
 /**
- * Publishes an official general announcement (with optional attached official letter / PDF / image)
+ * Publishes an official general announcement (with optional attached official letter / PDF / image up to 5 MB)
  * to `/units/{unitId}/announcements/{annId}` and also updates the summary announcement text on `/units/{unitId}`.
  */
 export async function addUnitAnnouncementToCloud(params: {
@@ -1131,12 +1288,43 @@ export async function addUnitAnnouncementToCloud(params: {
   const safeAttachmentName = clampString(params.attachmentName, 160, '');
   const safeAttachmentType = clampString(params.attachmentType, 80, '');
   const rawDataUrl = (params.attachmentDataUrl || '').trim();
-  if (rawDataUrl.length > 900000) {
-    throw new Error('Eklenen resmi yazı / PDF dosyası çok büyük (en fazla ~650 KB olmalıdır).');
+  if (rawDataUrl.length > MAX_ANNOUNCEMENT_DATA_URL_LENGTH) {
+    throw new Error('Eklenen resmi yazı / PDF dosyası çok büyük (en fazla 5 MB olmalıdır).');
   }
 
   const annId = `ann_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const path = `units/${params.unitId}/announcements/${annId}`;
+
+  let storedAttachmentDataUrl = rawDataUrl;
+
+  if (rawDataUrl.length > SINGLE_DOC_DATA_URL_THRESHOLD) {
+    const chunks: string[] = [];
+    for (let offset = 0; offset < rawDataUrl.length; offset += ANNOUNCEMENT_CHUNK_SIZE) {
+      chunks.push(rawDataUrl.slice(offset, offset + ANNOUNCEMENT_CHUNK_SIZE));
+    }
+    if (chunks.length > 16) {
+      throw new Error('Eklenen resmi yazı / PDF dosyası en fazla 5 MB olabilir.');
+    }
+
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const chunkId = `chunk_${String(idx).padStart(2, '0')}`;
+      const chunkPath = `units/${params.unitId}/announcements/${annId}/chunks/${chunkId}`;
+      try {
+        await setDoc(doc(db, 'units', params.unitId, 'announcements', annId, 'chunks', chunkId), {
+          unitId: params.unitId,
+          announcementId: annId,
+          chunkIndex: idx,
+          chunkData: chunks[idx],
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, chunkPath);
+      }
+    }
+
+    announcementChunkDataCache.set(annId, rawDataUrl);
+    storedAttachmentDataUrl = `__CHUNKED__:${chunks.length}`;
+  }
 
   const payload = {
     unitId: params.unitId,
@@ -1146,7 +1334,7 @@ export async function addUnitAnnouncementToCloud(params: {
     authorUid: user.uid,
     attachmentName: rawDataUrl ? safeAttachmentName : '',
     attachmentType: rawDataUrl ? safeAttachmentType : '',
-    attachmentDataUrl: rawDataUrl,
+    attachmentDataUrl: storedAttachmentDataUrl,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1175,6 +1363,22 @@ export async function deleteUnitAnnouncementFromCloud(
   announcementId: string
 ): Promise<void> {
   const path = `units/${unitId}/announcements/${announcementId}`;
+  try {
+    const chunksQ = query(
+      collection(db, 'units', unitId, 'announcements', announcementId, 'chunks'),
+      where('unitId', '==', unitId),
+      where('announcementId', '==', announcementId)
+    );
+    const chunkSnap = await getDocs(chunksQ);
+    await Promise.all(
+      chunkSnap.docs.map((cd) =>
+        deleteDoc(doc(db, 'units', unitId, 'announcements', announcementId, 'chunks', cd.id))
+      )
+    );
+  } catch {
+    // Ignore chunk cleanup errors if announcement had no chunks
+  }
+  announcementChunkDataCache.delete(announcementId);
   try {
     await deleteDoc(doc(db, 'units', unitId, 'announcements', announcementId));
   } catch (error) {
@@ -1659,10 +1863,7 @@ export function applyUnitDocToLocalState(
   let matchedWorkerGroupIdx: number | undefined;
   if (resolvedWorkerName && resolvedWorkerName.trim()) {
     for (let g = 0; g < unit.numGroups; g++) {
-      const members = (unit.groupMembers[g] || '')
-        .split(/[,;\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const members = resolveSlotPersonnelList(unit.groupNames[g], unit.groupMembers[g]);
       if (members.some((m) => isSamePersonNameTR(m, resolvedWorkerName))) {
         matchedWorkerGroupIdx = g;
         break;
@@ -1687,8 +1888,11 @@ export function applyUnitDocToLocalState(
   let adjustedRefType: 'GUNDUZ' | 'AKSAM' = unit.refType;
 
   if (unit.groupCycleMode === 'SECURITY_NWH') {
-    const slotOffset = (((myGroup - unit.refGroupIdx) % unit.numGroups) + unit.numGroups) % unit.numGroups;
-    const shifted = advanceSecuritySlot(unit.refDate, unit.refType, slotOffset);
+    const secOrder = getSecurityCycleOrder(unit.numGroups);
+    const unitAnchorPos = Math.max(0, secOrder.indexOf(unit.refGroupIdx));
+    const myPos = Math.max(0, secOrder.indexOf(myGroup));
+    const slotOffset = (((myPos - unitAnchorPos) % unit.numGroups) + unit.numGroups) % unit.numGroups;
+    const shifted = advanceSecuritySlot(unit.refDate, unit.refType, slotOffset, unit.numGroups);
     adjustedRefDate = shifted.date;
     adjustedRefType = shifted.type;
   } else {
@@ -1745,13 +1949,10 @@ export function findMemberInUnit(
     .map((n) => (n || '').trim())
     .filter((n) => Boolean(n) && n !== 'Ana Profilim');
 
-  // 1. Exact Turkish-aware name match against explicit personnel candidate names
+  // 1. Exact Turkish-aware name match against explicit personnel candidate names (including 1-person-per-shift direct groupNames)
   if (cleanNames.length > 0) {
     for (let g = 0; g < unit.numGroups; g++) {
-      const members = (unit.groupMembers[g] || '')
-        .split(/[,;\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const members = resolveSlotPersonnelList(unit.groupNames[g], unit.groupMembers[g]);
       for (const m of members) {
         if (cleanNames.some((cand) => isSamePersonNameTR(m, cand))) {
           return { groupIdx: g, memberName: m, matchedBy: 'name' };
@@ -1763,10 +1964,7 @@ export function findMemberInUnit(
   // 2. Verified Google account identity match against unit's member list
   if (currentUser) {
     for (let g = 0; g < unit.numGroups; g++) {
-      const members = (unit.groupMembers[g] || '')
-        .split(/[,;\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const members = resolveSlotPersonnelList(unit.groupNames[g], unit.groupMembers[g]);
       for (const m of members) {
         if (verifyGoogleAccountMatchesPerson(m, currentUser).matched) {
           return { groupIdx: g, memberName: m, matchedBy: 'google' };
