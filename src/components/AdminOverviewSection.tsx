@@ -29,6 +29,7 @@ interface LiveDutySummary {
   shiftLabel: string;
   timeRange: string;
   isActive: boolean;
+  onDutyMembers?: string;
 }
 
 interface AdminOverviewSectionProps {
@@ -248,6 +249,16 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
             <div className={`text-xs mt-0.5 font-mono tabular-nums truncate ${mutedText}`}>
               {liveDuty.shiftLabel} · {liveDuty.timeRange}
             </div>
+            {liveDuty.onDutyMembers && (
+              <div
+                className={`text-[11px] font-semibold mt-1 line-clamp-2 leading-snug ${
+                  isLight ? 'text-slate-700' : 'text-slate-200'
+                }`}
+                title={liveDuty.onDutyMembers}
+              >
+                {liveDuty.onDutyMembers}
+              </div>
+            )}
           </div>
 
           {/* Kadro Summary */}

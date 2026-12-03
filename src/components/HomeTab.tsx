@@ -5,12 +5,16 @@ import {
   querySingleDayForGroup,
   getEffectiveGroupIdxForDate,
   getEffectiveGroupMembersForShift,
+  getShiftDurations,
   whoIsOnDutyAt,
   toISODate,
   createLocalDate,
   addDays,
+  addMinutes,
   trDateFormatter,
   isSecurityNwhMode,
+  isSamePersonNameTR,
+  getDayShifts,
 } from '../shiftEngine';
 import { Real3DEarth } from './Real3DEarth';
 import { CalendarTab } from './CalendarTab';
@@ -23,6 +27,14 @@ import {
   getProvinceByName,
   loadCachedWeather,
 } from '../utils/weather';
+import {
+  applyUnitDocToLocalState,
+  convertCloudNotesToLocalNotes,
+  isKutahyaSecurityGuardName,
+  isLeakedSecurityRosterOnNonSecurityUnit,
+  resolveSlotPersonnelList,
+  subscribeToUnitRosterNotes,
+} from '../services/institutionUnitService';
 
 interface HomeTabProps {
   settings: AppSettings;
@@ -160,17 +172,34 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     return d;
   }, [queryD, h, m]);
 
-  // Active shift at queryDT
+  // Active shift at queryDT (with fallback to singleQueryDate's scheduled shift when weekday daytime in SECURITY_NWH has only an evening shift)
   const currentShifts = useMemo(
     () => whoIsOnDutyAt(queryDT, settings, refHistory, allNotes || notes),
     [queryDT, settings, refHistory, allNotes, notes]
   );
-  const currentSh = currentShifts[0] || null;
+  const dayShiftsOnQueryDate = useMemo(
+    () => getDayShifts(queryD, settings, refHistory, allNotes || notes),
+    [queryD, settings, refHistory, allNotes, notes]
+  );
   const [dayStartH] = parseHM(settings.dayStart);
   const [nightStartH] = parseHM(settings.nightStart);
-  const curIsNight = currentSh
-    ? currentSh.shiftType === 'AKSAM'
-    : h >= nightStartH || h < dayStartH;
+  const isNightHour = h >= nightStartH || h < dayStartH;
+  const isSecurityActiveUnit =
+    isSecurityNwhMode(settings) || activeUnit?.institutionType === 'GUVENLIK';
+  const isTeknikActiveUnit =
+    activeUnit?.institutionType === 'TEKNIK' ||
+    /teknik|bilişim|bilisim|sistem|bakım|bakim/i.test(
+      `${activeUnit?.name || ''} ${activeUnit?.unitCode || ''} ${activeUnit?.institutionType || ''}`
+    );
+  const currentSh =
+    currentShifts[0] ||
+    (isSecurityActiveUnit || isTeknikActiveUnit
+      ? null
+      : isNightHour
+      ? dayShiftsOnQueryDate.nightShift || dayShiftsOnQueryDate.dayShift
+      : dayShiftsOnQueryDate.dayShift || dayShiftsOnQueryDate.nightShift) ||
+    null;
+  const curIsNight = currentSh ? currentSh.shiftType === 'AKSAM' : isNightHour;
 
   // Progress & remaining time of active shift
   const { progressFrac, remainText } = useMemo(() => {
@@ -310,6 +339,205 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
   const activeGroupMembers = activeGroupMemberDetails.membersText;
   const activeGroupMemberItems = activeGroupMemberDetails.memberItems;
+
+  // Locate Teknik and Güvenlik units in the selected province for the personnel home screen globe
+  const citySupportUnits = useMemo(() => {
+    const units = allUnits || [];
+    const sameCityUnits = units.filter((u) =>
+      isSamePersonNameTR(u.city || 'Kütahya', selectedCityName)
+    );
+
+    const matchTeknik = (u: InstitutionUnitDoc) =>
+      u.institutionType === 'TEKNIK' ||
+      /teknik|bilişim|bilisim|sistem|bakım|bakim/i.test(
+        `${u.name || ''} ${u.unitCode || ''} ${u.institutionType || ''}`
+      );
+
+    const matchGuvenlik = (u: InstitutionUnitDoc) =>
+      u.institutionType !== 'SAHIL_GUVENLIK' &&
+      (u.institutionType === 'GUVENLIK' ||
+        u.groupCycleMode === 'SECURITY_NWH' ||
+        /güvenlik|guvenlik|koruma/i.test(
+          `${u.name || ''} ${u.unitCode || ''} ${u.institutionType || ''}`
+        ));
+
+    const teknikUnit = sameCityUnits.find(matchTeknik) || units.find(matchTeknik) || null;
+    const guvenlikUnit = sameCityUnits.find(matchGuvenlik) || units.find(matchGuvenlik) || null;
+
+    return { teknikUnit, guvenlikUnit };
+  }, [allUnits, selectedCityName]);
+
+  const [teknikCloudNotes, setTeknikCloudNotes] = useState<NoteItem[]>([]);
+  const [guvenlikCloudNotes, setGuvenlikCloudNotes] = useState<NoteItem[]>([]);
+
+  useEffect(() => {
+    const tUnit = citySupportUnits.teknikUnit;
+    if (!tUnit || tUnit.id === activeUnit?.id) {
+      setTeknikCloudNotes([]);
+      return;
+    }
+    const unsub = subscribeToUnitRosterNotes(tUnit.id, (rawNotes) => {
+      const validMembers: string[] = [];
+      for (let g = 0; g < tUnit.numGroups; g++) {
+        validMembers.push(...resolveSlotPersonnelList(tUnit.groupNames[g], tUnit.groupMembers[g]));
+      }
+      const filtered = rawNotes.filter(
+        (cn) =>
+          !isKutahyaSecurityGuardName(cn.personName) ||
+          validMembers.some((m) => isSamePersonNameTR(m, cn.personName))
+      );
+      setTeknikCloudNotes(convertCloudNotesToLocalNotes(filtered));
+    });
+    return () => unsub();
+  }, [citySupportUnits.teknikUnit, activeUnit?.id]);
+
+  useEffect(() => {
+    const gUnit = citySupportUnits.guvenlikUnit;
+    if (!gUnit || gUnit.id === activeUnit?.id) {
+      setGuvenlikCloudNotes([]);
+      return;
+    }
+    const unsub = subscribeToUnitRosterNotes(gUnit.id, (rawNotes) => {
+      setGuvenlikCloudNotes(convertCloudNotesToLocalNotes(rawNotes));
+    });
+    return () => unsub();
+  }, [citySupportUnits.guvenlikUnit, activeUnit?.id]);
+
+  const resolveSupportUnitDutyNames = useCallback(
+    (rawUnit: InstitutionUnitDoc | null, externalNotes: NoteItem[]): string => {
+      if (!rawUnit) return '';
+      let unitDoc = rawUnit;
+      if (isLeakedSecurityRosterOnNonSecurityUnit(unitDoc)) {
+        const cleanedMembers = unitDoc.groupMembers.map((raw) =>
+          (raw || '')
+            .split(/[,;\n]+/)
+            .map((s) => s.trim())
+            .filter((s) => Boolean(s) && !isKutahyaSecurityGuardName(s))
+            .join(', ')
+        );
+        const cleanedGroupNames = unitDoc.groupNames.map((gName, idx) =>
+          isKutahyaSecurityGuardName(gName) ? `${idx + 1}. Grup` : gName
+        );
+        unitDoc = {
+          ...unitDoc,
+          groupCycleMode:
+            unitDoc.groupCycleMode === 'SECURITY_NWH' ? '112_CLASSIC' : unitDoc.groupCycleMode,
+          groupNames: cleanedGroupNames,
+          groupMembers: cleanedMembers,
+        };
+      }
+
+      const allMembers: string[] = [];
+      for (let g = 0; g < unitDoc.numGroups; g++) {
+        allMembers.push(...resolveSlotPersonnelList(unitDoc.groupNames[g], unitDoc.groupMembers[g]));
+      }
+      if (allMembers.length === 0) return '';
+
+      const { nextSettings: uSettings, nextRefs: uRefs } = applyUnitDocToLocalState(
+        unitDoc,
+        settings,
+        [],
+        unitDoc.refGroupIdx,
+        ''
+      );
+      const unitNotes =
+        unitDoc.id === activeUnit?.id ? allNotes || notes : externalNotes;
+      const secNotes = isSecurityNwhMode(uSettings) ? unitNotes : [];
+      const [uDayHours, uNightHours] = getShiftDurations(uSettings);
+
+      const liveNames: string[] = [];
+      const pushUniqueName = (rawName: string) => {
+        const clean = rawName.trim();
+        if (!clean) return;
+        if (liveNames.some((existing) => isSamePersonNameTR(existing, clean))) return;
+        liveNames.push(clean);
+      };
+
+      // 1. Strictly resolve currently active scheduled shifts at queryDT (including overnight carryover)
+      const liveUnitShifts = whoIsOnDutyAt(queryDT, uSettings, uRefs, secNotes);
+      for (const liveSh of liveUnitShifts) {
+        const liveRes = getEffectiveGroupMembersForShift(
+          toISODate(liveSh.startDT),
+          liveSh.groupIdx,
+          uSettings.is24HourSystem ? 'GUNDUZ' : liveSh.shiftType,
+          uSettings,
+          uRefs,
+          unitNotes
+        );
+        for (const item of liveRes.memberItems) {
+          pushUniqueName(item.name);
+        }
+      }
+
+      // 2. Also include explicit manual duty notes (24 Saat / Ek Nöbet / İcap) whose exact time window contains queryDT
+      const queryTodayISO = toISODate(queryDT);
+      const queryYesterdayISO = toISODate(addDays(queryDT, -1));
+      const queryMs = queryDT.getTime();
+
+      const isPersonOffOnDate = (personName: string, dateISO: string): boolean =>
+        unitNotes.some((n) => {
+          if (n.date !== dateISO || n.type === 'Nöbet Değişimi') return false;
+          const lower = `${n.type} ${n.desc}`.toLocaleLowerCase('tr-TR');
+          const isOff =
+            n.type === 'İzin / Rapor' ||
+            n.type === 'Nöbet Boşa Çıkarma' ||
+            lower.includes('izin') ||
+            lower.includes('rapor') ||
+            lower.includes('yıllık') ||
+            lower.includes('ücretsiz');
+          if (!isOff || !n.swapMyPerson) return false;
+          return isSamePersonNameTR(n.swapMyPerson, personName);
+        });
+
+      for (const n of unitNotes) {
+        if (!n.swapMyPerson) continue;
+        if (n.date !== queryTodayISO && n.date !== queryYesterdayISO) continue;
+        if (n.type !== '24 Saat Nöbet' && n.type !== 'Ek Nöbet' && n.type !== 'İcap Nöbeti') {
+          continue;
+        }
+
+        let startDT: Date;
+        let durHours: number;
+        if (n.type === '24 Saat Nöbet' || uSettings.is24HourSystem) {
+          startDT = createLocalDate(
+            n.date,
+            uSettings.is24HourSystem
+              ? uSettings.shift24Start || uSettings.dayStart || '09:00'
+              : uSettings.dayStart || '09:00'
+          );
+          durHours = 24;
+        } else {
+          const isNightNote = n.swapShiftType === 'AKSAM';
+          startDT = createLocalDate(
+            n.date,
+            isNightNote ? uSettings.nightStart || '19:00' : uSettings.dayStart || '09:00'
+          );
+          durHours = isNightNote ? uNightHours : uDayHours;
+        }
+
+        const endDT = addMinutes(startDT, Math.round(Math.max(1, durHours) * 60));
+        if (queryMs >= startDT.getTime() && queryMs < endDT.getTime()) {
+          const person = n.swapMyPerson.trim();
+          if (person && !isPersonOffOnDate(person, n.date)) {
+            pushUniqueName(person);
+          }
+        }
+      }
+
+      return liveNames.join(', ');
+    },
+    [settings, activeUnit?.id, allNotes, notes, queryDT]
+  );
+
+  const teknikOnDutyText = useMemo(
+    () => resolveSupportUnitDutyNames(citySupportUnits.teknikUnit, teknikCloudNotes),
+    [resolveSupportUnitDutyNames, citySupportUnits.teknikUnit, teknikCloudNotes]
+  );
+
+  const guvenlikOnDutyText = useMemo(
+    () => resolveSupportUnitDutyNames(citySupportUnits.guvenlikUnit, guvenlikCloudNotes),
+    [resolveSupportUnitDutyNames, citySupportUnits.guvenlikUnit, guvenlikCloudNotes]
+  );
 
   const shiftLabel = !isConfigured
     ? 'Hazır'
@@ -559,41 +787,84 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               </div>
 
               {/* Lower Section: Complete On-Duty Personnel List */}
-              <div className="relative z-10 flex flex-wrap items-center gap-1 min-w-0">
-                {isConfigured && activeGroupMemberItems.length > 0 ? (
-                  activeGroupMemberItems.map((item, idx) => (
+              <div className="relative z-10 flex flex-col gap-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-1 min-w-0">
+                  {isConfigured && activeGroupMemberItems.length > 0 ? (
+                    activeGroupMemberItems.map((item, idx) => {
+                      const isActiveUnitTeknik =
+                        activeUnit?.institutionType === 'TEKNIK' ||
+                        activeUnit?.id === citySupportUnits.teknikUnit?.id;
+                      return (
+                        <span
+                          key={`${item.name}-${idx}`}
+                          className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-bold leading-tight break-words inline-flex items-center gap-0.5 border ${
+                            item.isSwappedIn
+                              ? isLight
+                                ? 'bg-emerald-50/95 text-emerald-800 border-emerald-300'
+                                : 'bg-emerald-950/75 text-emerald-200 border-emerald-500/40'
+                              : item.isExtraShift || item.isIcap
+                              ? isLight
+                                ? 'bg-amber-50/95 text-amber-900 border-amber-300'
+                                : 'bg-amber-950/75 text-amber-200 border-amber-500/40'
+                              : isLight
+                              ? 'bg-slate-100/95 text-slate-800 border-slate-200/90'
+                              : 'bg-slate-900/80 text-slate-100 border-slate-700/70'
+                          }`}
+                        >
+                          {item.isSwappedIn && <span className="text-[8.5px]">🔄</span>}
+                          {item.isExtraShift && <span className="text-[8.5px]">➕</span>}
+                          {item.isIcap && <span className="text-[8.5px]">🟨</span>}
+                          <span>
+                            {isActiveUnitTeknik ? `Teknik: ${item.name}` : item.name}
+                          </span>
+                        </span>
+                      );
+                    })
+                  ) : (
                     <span
-                      key={`${item.name}-${idx}`}
-                      className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-bold leading-tight break-words inline-flex items-center gap-0.5 border ${
-                        item.isSwappedIn
-                          ? isLight
-                            ? 'bg-emerald-50/95 text-emerald-800 border-emerald-300'
-                            : 'bg-emerald-950/75 text-emerald-200 border-emerald-500/40'
-                          : item.isExtraShift || item.isIcap
-                          ? isLight
-                            ? 'bg-amber-50/95 text-amber-900 border-amber-300'
-                            : 'bg-amber-950/75 text-amber-200 border-amber-500/40'
-                          : isLight
-                          ? 'bg-slate-100/95 text-slate-800 border-slate-200/90'
-                          : 'bg-slate-900/80 text-slate-100 border-slate-700/70'
+                      className={`text-[10px] font-semibold leading-tight ${
+                        isLight ? 'text-slate-600' : 'text-slate-300'
                       }`}
                     >
-                      {item.isSwappedIn && <span className="text-[8.5px]">🔄</span>}
-                      {item.isExtraShift && <span className="text-[8.5px]">➕</span>}
-                      {item.isIcap && <span className="text-[8.5px]">🟨</span>}
-                      <span>{item.name}</span>
+                      {isConfigured
+                        ? 'Bu vardiyada aktif nöbetçi personel bulunmuyor'
+                        : 'Kurum vardiya kurulumu bekleniyor'}
                     </span>
-                  ))
-                ) : (
-                  <span
-                    className={`text-[10px] font-semibold leading-tight ${
-                      isLight ? 'text-slate-600' : 'text-slate-300'
+                  )}
+                </div>
+
+                {((teknikOnDutyText && activeUnit?.id !== citySupportUnits.teknikUnit?.id) ||
+                  (guvenlikOnDutyText && activeUnit?.id !== citySupportUnits.guvenlikUnit?.id)) && (
+                  <div
+                    className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5 border-t text-[9.5px] font-semibold leading-tight ${
+                      isLight
+                        ? 'border-slate-200/70 text-slate-600'
+                        : 'border-slate-800/80 text-slate-300'
                     }`}
                   >
-                    {isConfigured
-                      ? 'Bu vardiyada aktif nöbetçi personel bulunmuyor'
-                      : 'Kurum vardiya kurulumu bekleniyor'}
-                  </span>
+                    {teknikOnDutyText && activeUnit?.id !== citySupportUnits.teknikUnit?.id && (
+                      <span>
+                        <span className="opacity-80">Teknik:</span>{' '}
+                        <span className={isLight ? 'text-slate-900 font-bold' : 'text-white font-bold'}>
+                          {teknikOnDutyText}
+                        </span>
+                      </span>
+                    )}
+                    {teknikOnDutyText &&
+                      activeUnit?.id !== citySupportUnits.teknikUnit?.id &&
+                      guvenlikOnDutyText &&
+                      activeUnit?.id !== citySupportUnits.guvenlikUnit?.id && (
+                        <span className="opacity-40">•</span>
+                      )}
+                    {guvenlikOnDutyText && activeUnit?.id !== citySupportUnits.guvenlikUnit?.id && (
+                      <span>
+                        <span className="opacity-80">Güvenlik:</span>{' '}
+                        <span className={isLight ? 'text-slate-900 font-bold' : 'text-white font-bold'}>
+                          {guvenlikOnDutyText}
+                        </span>
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -642,17 +913,48 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     );
   }
 
+  const isCurrentUnitTeknik =
+    activeUnit?.institutionType === 'TEKNIK' ||
+    (Boolean(activeUnit?.id) && activeUnit?.id === citySupportUnits.teknikUnit?.id);
+  const isCurrentUnitGuvenlik =
+    activeUnit?.institutionType === 'GUVENLIK' ||
+    (Boolean(activeUnit?.id) && activeUnit?.id === citySupportUnits.guvenlikUnit?.id);
+
+  const globeGroupName = !isConfigured
+    ? '112'
+    : !currentSh
+    ? '--'
+    : isCurrentUnitTeknik && isSamePersonNameTR(currentSh.groupName, activeGroupMembers)
+    ? `${currentSh.groupIdx + 1}. Grup`
+    : currentSh.groupName;
+
+  const globePrimaryMembers = !isConfigured
+    ? ''
+    : isCurrentUnitTeknik || isCurrentUnitGuvenlik
+    ? ''
+    : activeGroupMembers;
+
+  const globeTeknikOnDuty = isCurrentUnitTeknik
+    ? activeGroupMembers || teknikOnDutyText
+    : teknikOnDutyText;
+
+  const globeGuvenlikOnDuty = isCurrentUnitGuvenlik
+    ? activeGroupMembers || guvenlikOnDutyText
+    : guvenlikOnDutyText;
+
   return (
     <div className="h-full max-h-full w-full flex flex-col items-center justify-center gap-3 py-0.5 px-3 select-none">
       {/* 1. 3D EARTH HERO WITH CENTERED OVERLAY & CURVED ARC */}
       <div className="w-full flex-shrink-0 flex items-center justify-center relative z-0">
         <Real3DEarth
-          groupName={isConfigured && currentSh ? currentSh.groupName : isConfigured ? '--' : '112'}
+          groupName={globeGroupName}
           shiftType={shiftLabel}
           isNight={curIsNight}
           isLight={isLight}
           themeId={settings.theme}
-          members={isConfigured ? activeGroupMembers : ''}
+          members={globePrimaryMembers}
+          teknikOnDuty={globeTeknikOnDuty}
+          guvenlikOnDuty={globeGuvenlikOnDuty}
           remainText={remainText}
           progressFrac={progressFrac}
           isPaused={!isActive}
@@ -797,6 +1099,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             activeProfileName
           );
 
+          let popoverMemberRows = [memberItems];
+          if (memberItems.length === 5) {
+            popoverMemberRows = [memberItems.slice(0, 3), memberItems.slice(3, 5)];
+          } else if (memberItems.length === 4) {
+            popoverMemberRows = [memberItems.slice(0, 2), memberItems.slice(2, 4)];
+          } else if (memberItems.length === 6) {
+            popoverMemberRows = [memberItems.slice(0, 3), memberItems.slice(3, 6)];
+          }
+
           return (
             <div
               className={`absolute left-0 right-0 top-full mt-2 z-40 p-3 rounded-2xl border shadow-2xl backdrop-blur-md animate-fade-in flex flex-col gap-2 ${themePreset.popoverBorderClass}`}
@@ -823,28 +1134,37 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               </div>
 
               {memberItems.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-0.5">
-                  {memberItems.map((item, idx) => (
-                    <span
-                      key={`${item.name}-${idx}`}
-                      className={`px-2.5 py-1 rounded-xl text-[11.5px] font-semibold leading-snug break-words flex items-center gap-1 ${
-                        item.isSwappedIn
-                          ? isLight
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
-                            : 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/40'
-                          : isLight
-                          ? 'bg-slate-100 text-slate-800 border border-slate-200/80'
-                          : 'bg-slate-800/90 text-slate-100 border border-slate-700/70'
-                      }`}
+                <div className="flex flex-col items-center gap-1.5 max-h-36 overflow-y-auto pr-0.5">
+                  {popoverMemberRows.map((rowItems, rIdx) => (
+                    <div
+                      key={`pop-row-${rIdx}`}
+                      className="flex flex-wrap items-center justify-center gap-1.5 w-full"
                     >
-                      {item.isSwappedIn && <span className="text-[10px]">🔄</span>}
-                      <span>{item.name}</span>
-                      {item.isSwappedIn && item.replacedName && (
-                        <span className="text-[10px] opacity-75 font-medium">
-                          ({item.replacedName} yerine)
+                      {rowItems.map((item, idx) => (
+                        <span
+                          key={`${item.name}-${rIdx}-${idx}`}
+                          className={`px-2 py-1 rounded-xl text-[11px] font-semibold leading-snug break-words flex items-center gap-1 ${
+                            item.isSwappedIn
+                              ? isLight
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                                : 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/40'
+                              : isLight
+                              ? 'bg-slate-100 text-slate-800 border border-slate-200/80'
+                              : 'bg-slate-800/90 text-slate-100 border border-slate-700/70'
+                          }`}
+                        >
+                          {item.isSwappedIn && <span className="text-[10px]">🔄</span>}
+                          <span>
+                            {isCurrentUnitTeknik ? `Teknik: ${item.name}` : item.name}
+                          </span>
+                          {item.isSwappedIn && item.replacedName && (
+                            <span className="text-[10px] opacity-75 font-medium">
+                              ({item.replacedName} yerine)
+                            </span>
+                          )}
                         </span>
-                      )}
-                    </span>
+                      ))}
+                    </div>
                   ))}
                 </div>
               ) : (

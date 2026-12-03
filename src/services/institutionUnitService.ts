@@ -444,6 +444,36 @@ export async function fetchAllUnitsFromServer(): Promise<InstitutionUnitDoc[]> {
 }
 
 /**
+ * Subscribes only to the `/rosterNotes` subcollection of an InstitutionUnit in real time
+ * (used for resolving on-duty Teknik & Güvenlik personnel on the personnel home screen).
+ */
+export function subscribeToUnitRosterNotes(
+  unitId: string,
+  onNotesChange: (notes: UnitRosterNoteDoc[]) => void
+): () => void {
+  const notesPath = `units/${unitId}/rosterNotes`;
+  const notesQuery = query(
+    collection(db, 'units', unitId, 'rosterNotes'),
+    where('unitId', '==', unitId)
+  );
+  return onSnapshot(
+    notesQuery,
+    (snap) => {
+      const list: UnitRosterNoteDoc[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as Omit<UnitRosterNoteDoc, 'id'>;
+        list.push({ ...data, id: d.id });
+      });
+      list.sort((a, b) => b.id.localeCompare(a.id));
+      onNotesChange(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, notesPath);
+    }
+  );
+}
+
+/**
  * Subscribes to a single InstitutionUnit document and its `/rosterNotes` subcollection in real time.
  */
 export function subscribeToActiveUnit(

@@ -63,7 +63,12 @@ import {
   isWeekendISO,
   isWeekendOrOfficialHoliday,
 } from '../utils/turkishHolidays';
-import { formatTimeHHMM, whoIsOnDutyAt } from '../shiftEngine';
+import {
+  formatTimeHHMM,
+  getDayShifts,
+  getEffectiveGroupMembersForShift,
+  whoIsOnDutyAt,
+} from '../shiftEngine';
 import { AdminConfirmDialog, ConfirmDialogState } from './AdminConfirmDialog';
 import { AdminOverviewSection, OverviewTargetSection } from './AdminOverviewSection';
 import { AdminAppSettingsSection } from './AdminAppSettingsSection';
@@ -1543,33 +1548,55 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   // Live current duty status for Control Center home screen
   const liveDutySummary = useMemo(() => {
     const now = new Date();
+    const todayISO = toISODate(now);
     const tempRef: RefRecord[] = [
       {
         validFrom: '1970-01-01',
         myGroupIdx: Math.max(0, Math.min(numGroups - 1, refGroupIdx)),
-        refDate: refDate || toISODate(now),
+        refDate: refDate || todayISO,
         refType,
       },
     ];
-    const activeShifts = whoIsOnDutyAt(now, draftPreviewSettings, tempRef);
-    if (activeShifts.length === 0) {
+    const activeShifts = whoIsOnDutyAt(now, draftPreviewSettings, tempRef, notes);
+    const dayShifts = getDayShifts(now, draftPreviewSettings, tempRef, notes);
+    const primaryShift =
+      (activeShifts[0] && toISODate(activeShifts[0].startDT) === todayISO
+        ? activeShifts[0]
+        : null) ||
+      dayShifts.dayShift ||
+      dayShifts.nightShift ||
+      activeShifts[0] ||
+      null;
+
+    if (!primaryShift) {
       return {
         groupName: 'Nöbet Dışı / Boş',
         shiftLabel: groupCycleMode === 'SECURITY_NWH' ? 'Hafta İçi Gündüz' : 'Tanımsız',
         timeRange: is24Hour ? `${shift24Start}` : `${nightStart}–${nightEnd}`,
         isActive: false,
+        onDutyMembers: '',
       };
     }
-    const first = activeShifts[0];
+
+    const effMembers = getEffectiveGroupMembersForShift(
+      todayISO,
+      primaryShift.groupIdx,
+      primaryShift.shiftType,
+      draftPreviewSettings,
+      tempRef,
+      notes
+    ).membersText;
+
     return {
-      groupName: activeShifts.map((s) => s.groupName).join(', '),
+      groupName: primaryShift.groupName,
       shiftLabel: is24Hour
         ? '24 Saat Nöbet'
-        : first.shiftType === 'GUNDUZ'
+        : primaryShift.shiftType === 'GUNDUZ'
         ? 'Gündüz Vardiyası'
         : 'Gece Vardiyası',
-      timeRange: `${formatTimeHHMM(first.startDT)}–${formatTimeHHMM(first.endDT)}`,
+      timeRange: `${formatTimeHHMM(primaryShift.startDT)}–${formatTimeHHMM(primaryShift.endDT)}`,
       isActive: true,
+      onDutyMembers: effMembers,
     };
   }, [
     numGroups,
@@ -1582,6 +1609,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     shift24Start,
     nightStart,
     nightEnd,
+    notes,
   ]);
 
   const handleDiscardChanges = () => {

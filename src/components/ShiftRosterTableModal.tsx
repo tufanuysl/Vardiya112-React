@@ -6659,6 +6659,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     activeProfileName={activeProfileName}
                     dutyQueryDate={resolvedDutyDate}
                     dutyQueryTime={resolvedDutyTime}
+                    allUnits={allUnits}
+                    activeUnit={activeUnit}
                     onOpenShiftRefSettings={
                       onOpenBureauModal ? () => onOpenBureauModal('reference') : undefined
                     }

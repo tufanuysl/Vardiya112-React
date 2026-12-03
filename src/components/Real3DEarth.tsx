@@ -12,6 +12,8 @@ interface Real3DEarthProps {
   isLight: boolean;
   themeId?: AppThemeId;
   members: string;
+  teknikOnDuty?: string;
+  guvenlikOnDuty?: string;
   remainText: string;
   progressFrac: number;
   isPaused?: boolean;
@@ -285,6 +287,8 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   isLight,
   themeId,
   members,
+  teknikOnDuty,
+  guvenlikOnDuty,
   remainText,
   progressFrac,
   isPaused = false,
@@ -1931,27 +1935,31 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       </svg>
 
       {/* Centered Overlay on the Globe */}
-      <div className="absolute inset-0 z-30 flex flex-col items-center justify-center text-center px-5 pointer-events-none">
+      <div className="absolute inset-0 z-30 flex flex-col items-center justify-center text-center px-2.5 pointer-events-none">
         {/* 1. Eyebrow Status Capsule */}
-        <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/20 shadow-md">
+        <div className="inline-flex items-center gap-2 px-3.5 py-0.5 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/20 shadow-md">
           <span
             className="w-2 h-2 rounded-full shrink-0"
             style={{ backgroundColor: themePreset.accentHex }}
           />
-          <span className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-white leading-normal">
+          <span className="text-[9.5px] sm:text-[10px] font-extrabold uppercase tracking-[0.16em] text-white leading-normal">
             ŞU AN NÖBETTE
           </span>
         </div>
 
         {/* 2. Hero Group Title (solid white + textShadow, no bg-clip-text or overflow clipping) */}
         <h2
-          className="font-display mt-2 py-0.5 text-[44px] sm:text-[48px] font-black tracking-tight text-white leading-none"
+          className={`font-display mt-1 py-0.5 ${
+            teknikOnDuty || guvenlikOnDuty
+              ? 'text-[38px] sm:text-[42px]'
+              : 'text-[44px] sm:text-[48px]'
+          } font-black tracking-tight text-white leading-none`}
           style={{ textShadow: '0 4px 18px rgba(0,0,0,0.92), 0 2px 5px rgba(0,0,0,0.98)' }}
         >
           {groupName}
         </h2>
 
-        {/* 3. Personnel Names (each full name kept intact without splitting across lines) */}
+        {/* 3. Personnel Names (5 people -> 3 top / 2 bottom; 4 people -> 2 top / 2 bottom) */}
         {(() => {
           const memberList = members
             ? members
@@ -1960,27 +1968,77 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
                 .filter(Boolean)
             : [];
           if (memberList.length === 0) return null;
+
+          let memberRows: string[][] = [];
+          if (memberList.length === 5) {
+            memberRows = [memberList.slice(0, 3), memberList.slice(3, 5)];
+          } else if (memberList.length === 4) {
+            memberRows = [memberList.slice(0, 2), memberList.slice(2, 4)];
+          } else if (memberList.length === 6) {
+            memberRows = [memberList.slice(0, 3), memberList.slice(3, 6)];
+          } else if (memberList.length <= 3) {
+            memberRows = [memberList];
+          } else {
+            for (let i = 0; i < memberList.length; i += 3) {
+              memberRows.push(memberList.slice(i, i + 3));
+            }
+          }
+
           return (
             <div
-              className="mt-1 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-[10.5px] sm:text-[11px] font-medium tracking-tight text-slate-100/95 max-w-[236px] sm:max-w-[252px] mx-auto text-center leading-tight"
+              className="mt-1 flex flex-col items-center justify-center gap-y-0.5 text-[9.5px] sm:text-[10.5px] font-medium tracking-tight text-slate-100/95 w-full max-w-[296px] sm:max-w-[308px] mx-auto text-center leading-tight"
               style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)' }}
             >
-              {memberList.map((name, idx) => (
-                <span
-                  key={`${name}-${idx}`}
-                  className="inline-block whitespace-nowrap max-w-full truncate"
+              {memberRows.map((rowNames, rIdx) => (
+                <div
+                  key={`member-row-${rIdx}`}
+                  className="flex items-center justify-center gap-x-1 whitespace-nowrap max-w-full"
                 >
-                  {name}
-                  {idx < memberList.length - 1 ? ',' : ''}
-                </span>
+                  {rowNames.map((name, nIdx) => {
+                    const isLastOverall =
+                      rIdx === memberRows.length - 1 && nIdx === rowNames.length - 1;
+                    return (
+                      <span
+                        key={`${name}-${rIdx}-${nIdx}`}
+                        className="inline-block whitespace-nowrap"
+                      >
+                        {name}
+                        {!isLastOverall ? ',' : ''}
+                      </span>
+                    );
+                  })}
+                </div>
               ))}
             </div>
           );
         })()}
 
+        {/* 3b. Subtle On-Duty Teknik & Güvenlik Personnel (stacked vertically / alt alta) */}
+        {(teknikOnDuty || guvenlikOnDuty) && (
+          <div
+            className="mt-1 flex flex-col items-center justify-center gap-y-0.5 text-[9.5px] sm:text-[10px] font-medium tracking-tight text-slate-200/90 max-w-[268px] sm:max-w-[284px] mx-auto text-center leading-tight"
+            style={{ textShadow: '0 2px 10px rgba(0,0,0,0.98), 0 1px 3px rgba(0,0,0,0.98)' }}
+          >
+            {teknikOnDuty && (
+              <div className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                <span className="text-slate-300/85 font-semibold">Teknik:</span>
+                <span className="text-slate-100 font-semibold">{teknikOnDuty}</span>
+              </div>
+            )}
+            {guvenlikOnDuty && (
+              <div className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                <span className="text-slate-300/85 font-semibold">Güvenlik:</span>
+                <span className="text-slate-100 font-semibold">{guvenlikOnDuty}</span>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 4. Shift Type Pill */}
         <div
-          className={`mt-2.5 inline-flex items-center gap-1.5 px-4 py-1 rounded-full backdrop-blur-md border shadow-md ${
+          className={`${
+            teknikOnDuty || guvenlikOnDuty ? 'mt-1.5' : 'mt-2.5'
+          } inline-flex items-center gap-1.5 px-3.5 py-0.5 rounded-full backdrop-blur-md border shadow-md ${
             shiftType.includes('Gündüz')
               ? 'bg-amber-950/65 border-amber-300/40 text-amber-50'
               : 'bg-indigo-950/65 border-indigo-300/40 text-indigo-50'
@@ -1989,7 +2047,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
           <span className="text-xs leading-normal">
             {shiftType.includes('Gündüz') ? '☀️' : '🌙'}
           </span>
-          <span className="text-xs font-bold tracking-wide text-white leading-normal">
+          <span className="text-[11px] sm:text-xs font-bold tracking-wide text-white leading-normal">
             {shiftType}
           </span>
         </div>
@@ -1997,7 +2055,9 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         {/* 5. Progress % & Remaining Time */}
         {remainText && (
           <div
-            className="mt-2 inline-flex items-center gap-1.5 text-xs tracking-wide tabular-nums leading-normal"
+            className={`${
+              teknikOnDuty || guvenlikOnDuty ? 'mt-1' : 'mt-2'
+            } inline-flex items-center gap-1.5 text-[11px] sm:text-xs tracking-wide tabular-nums leading-normal`}
             style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)' }}
           >
             <span className="font-extrabold" style={{ color: themePreset.accentHex }}>

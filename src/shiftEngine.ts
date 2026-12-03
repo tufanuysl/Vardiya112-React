@@ -1017,8 +1017,37 @@ export const findWorkerGroupIdxInSettings = (
     if (members.some((m) => isSamePersonNameTR(m, clean))) {
       return g;
     }
+    if (members.length === 0) {
+      const gName = (settings.groupNames[g] || '').trim();
+      if (gName && isSamePersonNameTR(gName, clean)) {
+        return g;
+      }
+    }
   }
   return null;
+};
+
+export const getDayShifts = (
+  dateOrIso: Date | string,
+  settings: AppSettings,
+  refHistory: RefRecord[],
+  notes: NoteItem[] = []
+): { dayShift: ShiftInstance | null; nightShift: ShiftInstance | null } => {
+  const isoDateStr = typeof dateOrIso === 'string' ? dateOrIso : toISODate(dateOrIso);
+  let dayShift: ShiftInstance | null = null;
+  let nightShift: ShiftInstance | null = null;
+  const secNotes = isSecurityNwhMode(settings) ? notes : [];
+  for (let g = 0; g < settings.numGroups; g++) {
+    const info = querySingleDayForGroup(isoDateStr, g, settings, refHistory, secNotes);
+    if (!dayShift && info.dayShift) {
+      dayShift = info.dayShift;
+    }
+    if (!nightShift && info.nightShift) {
+      nightShift = info.nightShift;
+    }
+    if (dayShift && nightShift) break;
+  }
+  return { dayShift, nightShift };
 };
 
 export const querySingleDayForGroup = (
@@ -1832,10 +1861,22 @@ export const getEffectiveGroupMembersForShift = (
   activeProfileName?: string
 ): EffectiveGroupMembersResult => {
   const rawStr = settings.groupMembers[groupIdx] || '';
-  const baseNames = rawStr
+  let baseNames = rawStr
     .split(/[,;\n]+/)
     .map((p) => formatTitleCaseTRLocal(p))
     .filter(Boolean);
+
+  if (baseNames.length === 0) {
+    const fallbackGroupName = (settings.groupNames[groupIdx] || '').trim();
+    const isGenericSlotLabel =
+      !fallbackGroupName ||
+      /^(\d+\s*\.?\s*(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|bölük|boluk|posta)|(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|posta)\s*\d+|[a-zçğıöşü]\s*(grubu|grup|vardiyası|vardiyasi|ekibi)|\d+\s*\.?)$/i.test(
+        fallbackGroupName.toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim()
+      );
+    if (!isGenericSlotLabel) {
+      baseNames = [formatTitleCaseTRLocal(fallbackGroupName)];
+    }
+  }
 
   let memberItems: EffectiveGroupMemberItem[] = baseNames.map((name) => ({ name }));
 

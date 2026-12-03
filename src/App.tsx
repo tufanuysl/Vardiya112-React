@@ -2416,6 +2416,7 @@ export const App: React.FC = () => {
           isLight={isLight}
           initialWorkerRole={activeProfile?.role}
           initialAvatarColor={activeProfile?.avatarColor}
+          onUpdateSettings={handleUpdateSettings}
           onCompleteLogin={handleCompleteFirstLaunchLogin}
         />
       ) : (
