@@ -15,6 +15,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import {
+  AdminAuthorityRole,
   AppSettings,
   AuthorizedAdminDoc,
   InstitutionType,
@@ -30,6 +31,7 @@ import {
   isUserSuperAdmin,
   sanitizeUnitCode,
 } from '../services/institutionUnitService';
+import { ADMIN_ROLE_OPTIONS, getAdminRoleMeta } from '../utils/approvalWorkflow';
 import { ConfirmDialogState } from './AdminConfirmDialog';
 
 interface CategoryMetaItem {
@@ -50,6 +52,8 @@ interface AdminSecurityDataSectionProps {
   newAdminName: string;
   newAdminInstType: InstitutionType | 'ALL';
   newAdminUnitCode: string;
+  newAdminRole: AdminAuthorityRole;
+  newAdminGroupIdx: number;
   savingNewAdmin: boolean;
   showInfraHelper: boolean;
   settings: AppSettings;
@@ -60,6 +64,8 @@ interface AdminSecurityDataSectionProps {
   onChangeNewAdminName: (v: string) => void;
   onChangeNewAdminInstType: (v: InstitutionType | 'ALL') => void;
   onChangeNewAdminUnitCode: (v: string) => void;
+  onChangeNewAdminRole: (v: AdminAuthorityRole) => void;
+  onChangeNewAdminGroupIdx: (v: number) => void;
   onAddAuthorizedAdmin: () => Promise<void>;
   onRemoveAuthorizedAdmin: (email: string) => Promise<void>;
   onToggleInfraHelper: () => void;
@@ -87,6 +93,8 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   newAdminName,
   newAdminInstType,
   newAdminUnitCode,
+  newAdminRole,
+  newAdminGroupIdx,
   savingNewAdmin,
   showInfraHelper,
   settings,
@@ -97,6 +105,8 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   onChangeNewAdminName,
   onChangeNewAdminInstType,
   onChangeNewAdminUnitCode,
+  onChangeNewAdminRole,
+  onChangeNewAdminGroupIdx,
   onAddAuthorizedAdmin,
   onRemoveAuthorizedAdmin,
   onToggleInfraHelper,
@@ -258,9 +268,9 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
 
       {/* SUB-TAB 1: SECURITY & ADMIN PERMISSIONS */}
       {subTab === 'security' && (
-        <div className="space-y-5">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* Active Session Summary */}
-          <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
+          <section className={`xl:col-span-5 p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
             <div className="flex items-start justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 <div
@@ -369,7 +379,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
 
           {/* Super Admin Authorized Admins Management */}
           {isSuperAdmin && (
-            <div className="space-y-4">
+            <div className="xl:col-span-7 space-y-4">
               <div>
                 <h4 className="text-sm font-bold">Yetkili Kurum Adminleri</h4>
                 <p className={`text-xs mt-0.5 ${mutedText}`}>
@@ -418,28 +428,89 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                     </select>
                   </div>
                   <div>
-                    <label className={labelClass}>Kurum Kodu (Opsiyonel)</label>
-                    <input
-                      type="text"
-                      list="admin-unit-codes-list"
-                      value={newAdminUnitCode}
-                      onChange={(e) =>
-                        onChangeNewAdminUnitCode(
-                          e.target.value ? sanitizeUnitCode(e.target.value) : ''
-                        )
-                      }
-                      placeholder="Listeden seçin veya kurum kodu yazın..."
-                      className={`${inputClass} font-mono uppercase`}
-                    />
-                    <datalist id="admin-unit-codes-list">
-                      {allUnits.map((u) => (
-                        <option key={u.id} value={u.unitCode}>
-                          {u.city} · {u.name}
+                    <label className={labelClass}>Yetki Rolü (Müdür / İdari Büro / GS)</label>
+                    <select
+                      value={newAdminRole}
+                      onChange={(e) => onChangeNewAdminRole(e.target.value as AdminAuthorityRole)}
+                      className={inputClass}
+                    >
+                      {ADMIN_ROLE_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
                         </option>
                       ))}
-                    </datalist>
+                    </select>
                   </div>
+                  {newAdminRole === 'GROUP_SUPERVISOR' ? (
+                    <div>
+                      <label className={labelClass}>Sorumlu Olduğu Nöbet Grubu (GS)</label>
+                      <select
+                        value={newAdminGroupIdx}
+                        onChange={(e) => onChangeNewAdminGroupIdx(parseInt(e.target.value, 10))}
+                        className={inputClass}
+                      >
+                        <option value={-1}>Tüm Gruplar</option>
+                        {Array.from({ length: Math.max(5, settings.numGroups) }, (_, gIdx) => (
+                          <option key={`gs-grp-${gIdx}`} value={gIdx}>
+                            {settings.groupNames[gIdx] || `${gIdx + 1}. Grup`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className={labelClass}>Kurum Kodu (Opsiyonel)</label>
+                      <input
+                        type="text"
+                        list="admin-unit-codes-list"
+                        value={newAdminUnitCode}
+                        onChange={(e) =>
+                          onChangeNewAdminUnitCode(
+                            e.target.value ? sanitizeUnitCode(e.target.value) : ''
+                          )
+                        }
+                        placeholder="Listeden seçin veya kurum kodu yazın..."
+                        className={`${inputClass} font-mono uppercase`}
+                      />
+                      <datalist id="admin-unit-codes-list">
+                        {allUnits.map((u) => (
+                          <option key={u.id} value={u.unitCode}>
+                            {u.city} · {u.name}
+                          </option>
+                        ))}
+                      </datalist>
+                    </div>
+                  )}
+                  {newAdminRole === 'GROUP_SUPERVISOR' && (
+                    <div className="sm:col-span-2">
+                      <label className={labelClass}>Kurum Kodu (Opsiyonel)</label>
+                      <input
+                        type="text"
+                        list="admin-unit-codes-list"
+                        value={newAdminUnitCode}
+                        onChange={(e) =>
+                          onChangeNewAdminUnitCode(
+                            e.target.value ? sanitizeUnitCode(e.target.value) : ''
+                          )
+                        }
+                        placeholder="Listeden seçin veya kurum kodu yazın..."
+                        className={`${inputClass} font-mono uppercase`}
+                      />
+                      <datalist id="admin-unit-codes-list">
+                        {allUnits.map((u) => (
+                          <option key={u.id} value={u.unitCode}>
+                            {u.city} · {u.name}
+                          </option>
+                        ))}
+                      </datalist>
+                    </div>
+                  )}
                 </div>
+
+                <p className={`text-[11px] leading-snug ${mutedText}`}>
+                  <strong>{getAdminRoleMeta(newAdminRole).shortLabel}:</strong>{' '}
+                  {getAdminRoleMeta(newAdminRole).description}
+                </p>
 
                 <div className="flex justify-end pt-1">
                   <button
@@ -449,7 +520,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                     className="w-full sm:w-auto h-10 px-5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                   >
                     <UserPlus className="w-4 h-4" />
-                    <span>{savingNewAdmin ? 'Yetkilendiriliyor...' : 'Admin Olarak Ekle'}</span>
+                    <span>{savingNewAdmin ? 'Yetkilendiriliyor...' : 'Yetkili Olarak Kaydet'}</span>
                   </button>
                 </div>
               </div>
@@ -466,23 +537,37 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                       <span>Ana Yönetici</span>
                     </div>
                     <div className={`text-xs mt-0.5 ${mutedText}`}>
-                      Kurucu Yetkili · Tüm Kurumlar
+                      Kurucu Yetkili · Tüm Kurumlar ve Tüm Onay Aşamaları
                     </div>
                   </div>
                 </div>
 
                 {allAuthorizedAdmins.length === 0 ? (
                   <div className={`p-6 text-center text-xs ${mutedText}`}>
-                    Henüz eklenmiş alt kurum admini bulunmuyor.
+                    Henüz eklenmiş alt kurum yetkilisi bulunmuyor.
                   </div>
                 ) : (
-                  allAuthorizedAdmins.map((adm) => (
+                  allAuthorizedAdmins.map((adm) => {
+                    const roleMeta = getAdminRoleMeta(adm.adminRole);
+                    return (
                     <div
                       key={adm.email}
                       className="p-3.5 flex items-center justify-between gap-3"
                     >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="text-sm font-semibold truncate">{adm.name}</div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold truncate">{adm.name}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${roleMeta.badgeClass}`}
+                          >
+                            {roleMeta.shortLabel}
+                            {adm.adminRole === 'GROUP_SUPERVISOR' &&
+                            typeof adm.assignedGroupIdx === 'number' &&
+                            adm.assignedGroupIdx >= 0
+                              ? ` · ${settings.groupNames[adm.assignedGroupIdx] || `${adm.assignedGroupIdx + 1}. Grup`}`
+                              : ''}
+                          </span>
+                        </div>
                         <div className={`text-xs flex items-center gap-1.5 flex-wrap ${mutedText}`}>
                           <span className="font-mono">{adm.email}</span>
                           <span aria-hidden="true">·</span>
@@ -504,8 +589,8 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                           type="button"
                           onClick={() =>
                             onOpenConfirmDialog({
-                              title: 'Admin Yetkisini Kaldır',
-                              description: `${adm.name} (${adm.email}) hesabının yönetici yetkisi iptal edilecek.`,
+                              title: 'Yetkiyi Kaldır',
+                              description: `${adm.name} (${adm.email}) hesabının ${roleMeta.shortLabel} yetkisi iptal edilecek.`,
                               confirmLabel: 'Yetkiyi Kaldır',
                               variant: 'danger',
                               onConfirm: async () => {
@@ -531,7 +616,8 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                         </button>
                       )}
                     </div>
-                  ))
+                  );
+                  })
                 )}
               </div>
             </div>
@@ -568,6 +654,8 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
             </section>
           )}
 
+          {/* Export & Restore Side-by-Side on Desktop/Tablet */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           {/* Export JSON Backup */}
           <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
             <div>
@@ -679,6 +767,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
               </div>
             )}
           </section>
+          </div>
 
           {/* Guarded Local Cache Reset */}
           {onResetAll && (

@@ -314,138 +314,143 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         </div>
       </section>
 
-      {/* 2. ACTIONABLE ALERTS & NOTIFICATIONS (Only rendered when real alerts exist) */}
-      {alerts.length > 0 && (
-        <section className="space-y-2.5">
-          <h4 className={`text-xs font-semibold px-0.5 ${mutedText}`}>Önemli Bildirimler</h4>
-          <div className="space-y-2">
-            {alerts.map((al) => (
-              <div
-                key={al.id}
-                className={`p-3.5 sm:p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                  al.tone === 'orange'
-                    ? isLight
-                      ? 'bg-orange-50/80 border-orange-200'
-                      : 'bg-orange-500/[0.08] border-orange-500/30'
-                    : isLight
-                    ? 'bg-amber-50/80 border-amber-200'
-                    : 'bg-amber-500/[0.07] border-amber-500/25'
-                }`}
-              >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <AlertTriangle
-                    className={`w-4 h-4 mt-0.5 shrink-0 ${
-                      al.tone === 'orange' ? 'text-orange-500' : 'text-amber-500'
+      {/* DESKTOP 12-COLUMN SPLIT BELOW KPI STRIP */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div className="xl:col-span-8 space-y-5">
+          {/* 2. ACTIONABLE ALERTS & NOTIFICATIONS (Only rendered when real alerts exist) */}
+          {alerts.length > 0 && (
+            <section className="space-y-2.5">
+              <h4 className={`text-xs font-semibold px-0.5 ${mutedText}`}>Önemli Bildirimler</h4>
+              <div className="space-y-2">
+                {alerts.map((al) => (
+                  <div
+                    key={al.id}
+                    className={`p-3.5 sm:p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      al.tone === 'orange'
+                        ? isLight
+                          ? 'bg-orange-50/80 border-orange-200'
+                          : 'bg-orange-500/[0.08] border-orange-500/30'
+                        : isLight
+                        ? 'bg-amber-50/80 border-amber-200'
+                        : 'bg-amber-500/[0.07] border-amber-500/25'
                     }`}
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-sm font-bold">{al.title}</div>
-                    <div className={`text-xs mt-0.5 ${mutedText}`}>{al.detail}</div>
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <AlertTriangle
+                        className={`w-4 h-4 mt-0.5 shrink-0 ${
+                          al.tone === 'orange' ? 'text-orange-500' : 'text-amber-500'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-bold">{al.title}</div>
+                        <div className={`text-xs mt-0.5 ${mutedText}`}>{al.detail}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={al.onClick}
+                      className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {al.actionLabel}
+                    </button>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={al.onClick}
-                  className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {al.actionLabel}
-                </button>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* 3. FOCUSED PRIMARY ACCESS (3 Core Modules Only — Zero Clutter) */}
-      <section className="space-y-2.5">
-        <h4 className={`text-xs font-semibold px-0.5 ${mutedText}`}>Hızlı Erişim</h4>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {coreWorkspaces.map((ws) => (
-            <button
-              key={ws.id}
-              type="button"
-              onClick={() => onNavigate(ws.id)}
-              className={`p-4 rounded-2xl border text-left flex flex-col justify-between gap-3 transition cursor-pointer group ${cardSurface} ${
-                isLight
-                  ? 'hover:border-orange-300 hover:bg-orange-50/25'
-                  : 'hover:border-orange-500/45 hover:bg-[#121b30]'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div
-                  className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
-                    isLight
-                      ? 'bg-orange-50 border-orange-200/80'
-                      : 'bg-orange-500/10 border-orange-500/25'
-                  }`}
-                >
-                  {ws.icon}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {ws.badge && (
-                    <span className="px-2 py-0.5 rounded-md bg-orange-500 text-white text-[11px] font-mono font-bold tabular-nums">
-                      {ws.badge}
-                    </span>
-                  )}
-                  <ChevronRight
-                    className={`w-4 h-4 transition-transform group-hover:translate-x-0.5 ${mutedText} group-hover:text-orange-400`}
-                  />
-                </div>
-              </div>
-              <div className="space-y-1">
-                <div className="text-sm font-bold">{ws.title}</div>
-                <div className="text-xs font-semibold text-orange-500 tabular-nums truncate">
-                  {ws.summary}
-                </div>
-                <p className={`text-xs leading-relaxed ${mutedText}`}>{ws.detail}</p>
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* 4. RECENT ADMIN ACTIVITY */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between px-0.5">
-          <h4 className={`text-xs font-semibold ${mutedText}`}>Son Yönetim İşlemleri</h4>
-          {recentActivityItems.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onNavigate('operations', 'history')}
-              className="text-xs font-semibold text-orange-500 hover:text-orange-400 transition cursor-pointer whitespace-nowrap"
-            >
-              Tümünü Gör
-            </button>
+            </section>
           )}
-        </div>
 
-        <div className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
-          {recentActivityItems.length === 0 ? (
-            <div className={`p-6 text-center text-xs ${mutedText}`}>
-              Henüz kayıtlı işlem, talep veya duyuru bulunmuyor.
-            </div>
-          ) : (
-            <div className={`divide-y ${isLight ? 'divide-slate-200/80' : 'divide-slate-800/80'}`}>
-              {recentActivityItems.map((act) => (
+          {/* 3. FOCUSED PRIMARY ACCESS (3 Core Modules Only — Zero Clutter) */}
+          <section className="space-y-2.5">
+            <h4 className={`text-xs font-semibold px-0.5 ${mutedText}`}>Hızlı Erişim</h4>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {coreWorkspaces.map((ws) => (
                 <button
-                  key={act.id}
+                  key={ws.id}
                   type="button"
-                  onClick={act.onClick}
-                  className={`w-full px-4 py-3 text-left flex items-center justify-between gap-3 transition cursor-pointer ${
-                    isLight ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
+                  onClick={() => onNavigate(ws.id)}
+                  className={`p-4 rounded-2xl border text-left flex flex-col justify-between gap-3 transition cursor-pointer group ${cardSurface} ${
+                    isLight
+                      ? 'hover:border-orange-300 hover:bg-orange-50/25'
+                      : 'hover:border-orange-500/45 hover:bg-[#121b30]'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-sm font-semibold truncate">{act.title}</div>
-                    <div className={`text-xs truncate mt-0.5 ${mutedText}`}>{act.meta}</div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                        isLight
+                          ? 'bg-orange-50 border-orange-200/80'
+                          : 'bg-orange-500/10 border-orange-500/25'
+                      }`}
+                    >
+                      {ws.icon}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {ws.badge && (
+                        <span className="px-2 py-0.5 rounded-md bg-orange-500 text-white text-[11px] font-mono font-bold tabular-nums">
+                          {ws.badge}
+                        </span>
+                      )}
+                      <ChevronRight
+                        className={`w-4 h-4 transition-transform group-hover:translate-x-0.5 ${mutedText} group-hover:text-orange-400`}
+                      />
+                    </div>
                   </div>
-                  <ChevronRight className={`w-4 h-4 shrink-0 ${mutedText}`} />
+                  <div className="space-y-1">
+                    <div className="text-sm font-bold">{ws.title}</div>
+                    <div className="text-xs font-semibold text-orange-500 tabular-nums truncate">
+                      {ws.summary}
+                    </div>
+                    <p className={`text-xs leading-relaxed ${mutedText}`}>{ws.detail}</p>
+                  </div>
                 </button>
               ))}
             </div>
-          )}
+          </section>
         </div>
-      </section>
+
+        {/* 4. RECENT ADMIN ACTIVITY (Right 4 cols on desktop) */}
+        <section className="xl:col-span-4 space-y-2.5">
+          <div className="flex items-center justify-between px-0.5">
+            <h4 className={`text-xs font-semibold ${mutedText}`}>Son Yönetim İşlemleri</h4>
+            {recentActivityItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigate('operations', 'history')}
+                className="text-xs font-semibold text-orange-500 hover:text-orange-400 transition cursor-pointer whitespace-nowrap"
+              >
+                Tümünü Gör
+              </button>
+            )}
+          </div>
+
+          <div className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
+            {recentActivityItems.length === 0 ? (
+              <div className={`p-6 text-center text-xs ${mutedText}`}>
+                Henüz kayıtlı işlem, talep veya duyuru bulunmuyor.
+              </div>
+            ) : (
+              <div className={`divide-y ${isLight ? 'divide-slate-200/80' : 'divide-slate-800/80'}`}>
+                {recentActivityItems.map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    onClick={act.onClick}
+                    className={`w-full px-4 py-3 text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+                      isLight ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-semibold truncate">{act.title}</div>
+                      <div className={`text-xs truncate mt-0.5 ${mutedText}`}>{act.meta}</div>
+                    </div>
+                    <ChevronRight className={`w-4 h-4 shrink-0 ${mutedText}`} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
     </div>
   );
 };

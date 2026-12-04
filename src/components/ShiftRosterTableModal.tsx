@@ -79,7 +79,11 @@ import {
   ChevronDown,
   MoreVertical,
   Printer,
+  Eye,
 } from 'lucide-react';
+import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
+import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
+import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { useShare } from '../hooks/useShare';
 import { getThemePreset } from '../themes';
 import { AdminLiveStatusPanel } from './AdminLiveStatusPanel';
@@ -108,6 +112,7 @@ import {
   updateUnitRosterStructureInCloud,
 } from '../services/institutionUnitService';
 import { triggerHaptic } from '../utils/nativeBridge';
+import { isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
 
 interface ShiftRosterTableModalProps {
   settings: AppSettings;
@@ -129,6 +134,8 @@ interface ShiftRosterTableModalProps {
   activeUnit?: InstitutionUnitDoc | null;
   isAdminBureauMode?: boolean;
   embeddedAsAdminHome?: boolean;
+  desktopWorkspaceMode?: boolean;
+  externalShowLivePanel?: boolean;
   embeddedInViewport?: boolean;
   isVisible?: boolean;
   dutyQueryDate?: string;
@@ -523,6 +530,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   activeUnit = null,
   isAdminBureauMode = false,
   embeddedAsAdminHome = false,
+  desktopWorkspaceMode = false,
+  externalShowLivePanel = false,
   embeddedInViewport = false,
   isVisible = true,
   dutyQueryDate,
@@ -916,6 +925,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [entryDesc, setEntryDesc] = useState<string>('');
   const [entryError, setEntryError] = useState<string>('');
   const [entrySaving, setEntrySaving] = useState<boolean>(false);
+  const [entryReportPhoto, setEntryReportPhoto] = useState<ReportPhotoAttachment | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
 
   const { shareCanvas, sharePdfBlob } = useShare();
 
@@ -2004,22 +2015,26 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   }, [zoom, showGroupColumn, tablePrefs.rowDensity, tablePrefs.fontScale]);
 
   const minTableWidthPx = useMemo(() => {
-    const effectiveNamePx = isTableEditMode ? Math.max(sizeConfig.namePx, 196) : sizeConfig.namePx;
-    const totalsPx = tablePrefs.showTotalsColumn ? 50 : 0;
+    const effectiveNamePx = isTableEditMode ? Math.max(sizeConfig.namePx, 236) : sizeConfig.namePx;
+    const totalsPx = tablePrefs.showTotalsColumn ? 56 : 0;
     return sizeConfig.grupPx + sizeConfig.siraPx + effectiveNamePx + days.length * sizeConfig.dayMinPx + totalsPx;
   }, [sizeConfig, isTableEditMode, tablePrefs.showTotalsColumn, days.length]);
 
-  // Measure viewport and untransformed table sheet dimensions so 'overview' fills 100% width with ZERO right gap & fits full height
+  // Measure viewport and untransformed table sheet dimensions so 'overview' fills width cleanly & adapts on rotation
   useLayoutEffect(() => {
     const vp = tableViewportRef.current;
     const sheet = sheetContentRef.current;
     if (!vp) return;
 
+    let orientTimer: number | null = null;
     const measure = () => {
       // Never recalculate viewport/scale while finger is actively drag-selecting cells
       if (isDragSelectingRef.current) return;
-      const vpW = vp.clientWidth;
-      const vpH = vp.clientHeight;
+      const cs = window.getComputedStyle(vp);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const vpW = Math.max(0, Math.floor(vp.clientWidth - padX));
+      const vpH = Math.max(0, Math.floor(vp.clientHeight - padY));
       if (vpW > 0 && vpH > 0) {
         setViewportBox((prev) =>
           prev.width === vpW && prev.height === vpH ? prev : { width: vpW, height: vpH }
@@ -2036,11 +2051,26 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       }
     };
 
+    const handleOrientationOrResize = () => {
+      measure();
+      if (orientTimer !== null) window.clearTimeout(orientTimer);
+      orientTimer = window.setTimeout(() => {
+        measure();
+      }, 160);
+    };
+
     measure();
     const ro = new ResizeObserver(() => measure());
     ro.observe(vp);
     if (sheet) ro.observe(sheet);
-    return () => ro.disconnect();
+    window.addEventListener('orientationchange', handleOrientationOrResize);
+    window.addEventListener('resize', handleOrientationOrResize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('orientationchange', handleOrientationOrResize);
+      window.removeEventListener('resize', handleOrientationOrResize);
+      if (orientTimer !== null) window.clearTimeout(orientTimer);
+    };
   }, [
     zoom,
     rows.length,
@@ -2053,6 +2083,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     isTableEditMode,
     showCustomizePanel,
     showAdminLivePanel,
+    externalShowLivePanel,
+    desktopWorkspaceMode,
+    isVisible,
     renderedBottomMode,
     isDragSelecting,
     embeddedAsAdminHome,
@@ -2062,17 +2095,27 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (zoom !== 'overview' || viewportBox.width <= 0 || viewportBox.height <= 0) {
       return { scale: 1, sheetWidthPx: null as number | null };
     }
-    const availW = Math.max(120, viewportBox.width - 14);
-    const availH = Math.max(120, viewportBox.height - 14);
-    const sheetChromeX = 20;
+    const availW = Math.max(120, viewportBox.width - 6);
+    const availH = Math.max(120, viewportBox.height - 6);
+    const sheetChromeX = 24;
     const minNaturalW = minTableWidthPx + sheetChromeX;
     const natH = sheetNaturalBox.height > 0 ? sheetNaturalBox.height : 0;
 
-    // Keep natural aspect ratio clean: fill wide viewports naturally, never stretch when height-limited
+    // On wide landscape viewports (tablet landscape & desktop), prioritize crisp full-width readability
+    // with vertical scrolling when rows exceed a short landscape height, rather than crushing the entire
+    // table horizontally into a tiny centered strip.
+    const isLandscapeWide = availW >= 640 && availW > availH;
     const sheetWidthPx = availW >= minNaturalW ? Math.floor(availW) : minNaturalW;
-    const scaleX = availW / sheetWidthPx;
-    const scaleY = natH > 0 ? availH / natH : 1;
-    const scale = Math.max(0.24, Math.min(1, Number(Math.min(scaleX, scaleY).toFixed(4))));
+    const scaleX = Math.min(1, availW / sheetWidthPx);
+    const scaleY = natH > 0 ? Math.min(1, availH / natH) : 1;
+
+    const rawScale = isLandscapeWide
+      ? scaleY >= scaleX * 0.88
+        ? Math.min(scaleX, scaleY)
+        : scaleX
+      : Math.min(scaleX, scaleY);
+
+    const scale = Math.max(0.24, Math.min(1, Number(rawScale.toFixed(4))));
 
     return { scale, sheetWidthPx };
   }, [zoom, viewportBox.width, viewportBox.height, sheetNaturalBox.height, minTableWidthPx]);
@@ -2240,6 +2283,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       vp.scrollLeft = Math.max(0, Math.min(liveMaxX, pending.scrollLeft));
       vp.scrollTop = Math.max(0, Math.min(liveMaxY, pending.scrollTop));
       pendingScrollAdjustRef.current = null;
+    } else if (vp && zoom === 'overview' && pinchMultiplier <= 1.01) {
+      const liveMaxX = Math.max(0, vp.scrollWidth - vp.clientWidth);
+      if (liveMaxX <= 2 && vp.scrollLeft !== 0) {
+        vp.scrollLeft = 0;
+      }
     }
     syncPinnedTableAxes();
   }, [
@@ -3064,6 +3112,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               : entryLeaveSubType
             : entryDesc.trim();
 
+        const activeEntryAttachment =
+          entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu'
+            ? entryReportPhoto
+            : null;
+
         const addedCount = await addUnitRosterNoteRangeToCloud({
           unitId: activeUnit.id,
           startDate: entryStartDate,
@@ -3075,9 +3128,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           swapTargetDate: entryType === 'Nöbet Değişimi' ? entrySwapTargetDate.trim() : '',
           swapShiftType: entryShiftType,
           desc: effectiveEntryDesc,
+          attachmentName: activeEntryAttachment?.attachmentName,
+          attachmentType: activeEntryAttachment?.attachmentType,
+          attachmentDataUrl: activeEntryAttachment?.attachmentDataUrl,
         });
         setEntryDesc('');
         setEntryEndDate('');
+        setEntryReportPhoto(null);
         onInspectPersonCalendar?.(targetPerson, entryGroupIdx);
         onTriggerToast?.(
           'Yönetici Kaydı Tabloya İşlendi',
@@ -3129,6 +3186,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 : `${entryLeaveSubType} · ${entryDesc.trim()}`
               : entryLeaveSubType
             : entryDesc.trim();
+        const activeEntryAttachment =
+          entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu'
+            ? entryReportPhoto
+            : null;
         await submitUnitLeaveRequestToCloud({
           unitId: activeUnit.id,
           startDate: entryStartDate,
@@ -3146,9 +3207,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           swapTargetDate: entryType === 'Nöbet Değişimi' ? entrySwapTargetDate.trim() : '',
           swapShiftType: entryShiftType,
           desc: effectiveEntryDesc,
+          attachmentName: activeEntryAttachment?.attachmentName,
+          attachmentType: activeEntryAttachment?.attachmentType,
+          attachmentDataUrl: activeEntryAttachment?.attachmentDataUrl,
         });
         setEntryDesc('');
         setEntryEndDate('');
+        setEntryReportPhoto(null);
         onTriggerToast?.(
           'Yönetici Onayına Gönderildi',
           `${targetPerson} için ${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType} talebi yönetici onayına iletildi. Onaylandığında ana takvime ve tabloya otomatik işlenecektir.`
@@ -3204,6 +3269,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             : `${entryLeaveSubType} · ${entryDesc.trim()}`
           : entryLeaveSubType
         : entryDesc.trim();
+    const activeLocalAttachment =
+      entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu' ? entryReportPhoto : null;
     const createdNotes: NoteItem[] = datesToAdd.map((iso, idx) => ({
       id: baseId + idx,
       date: iso,
@@ -3230,7 +3297,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       swapTargetDate: entryType === 'Nöbet Değişimi' ? entrySwapTargetDate.trim() : undefined,
       swapShiftType: entryShiftType,
       unitId: settings.activeUnitId,
+      attachmentName: idx === 0 ? activeLocalAttachment?.attachmentName : undefined,
+      attachmentType: idx === 0 ? activeLocalAttachment?.attachmentType : undefined,
+      attachmentDataUrl: idx === 0 ? activeLocalAttachment?.attachmentDataUrl : undefined,
     }));
+    setEntryReportPhoto(null);
 
     const targetDateSet = new Set(datesToAdd);
     if (entryType === 'Nöbet Değişimi' && entrySwapTargetDate.trim()) {
@@ -3922,7 +3993,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   };
 
   const pendingLeaveRequests = useMemo(
-    () => activeUnitLeaveRequests.filter((r) => r.status === 'PENDING'),
+    () => activeUnitLeaveRequests.filter((r) => isLeaveRequestPendingStatus(r.status)),
     [activeUnitLeaveRequests]
   );
 
@@ -4328,11 +4399,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           : 'fixed inset-0 z-40 flex flex-col select-none transition-colors duration-200'
       }
     >
-      {/* TOP BAR: FULL-WIDTH COMPACT MONTH SWITCHER (CLEAN, ZERO TITLE CLUTTER) */}
+      {/* TOP BAR: FULL-WIDTH COMPACT MONTH SWITCHER (Hidden on md+ in Desktop Workspace since merged into single-row toolbar) */}
       <header
         className={`flex items-center gap-1.5 px-2 sm:px-4 py-1.5 border-b flex-shrink-0 ${
-          !embeddedAsAdminHome && !embeddedInViewport ? 'safe-pt' : ''
-        } ${chromeBarBgClass}`}
+          desktopWorkspaceMode && embeddedAsAdminHome ? 'md:hidden' : ''
+        } ${!embeddedAsAdminHome && !embeddedInViewport ? 'safe-pt' : ''} ${chromeBarBgClass}`}
       >
         {!embeddedAsAdminHome && !embeddedInViewport && (
           <button
@@ -4383,7 +4454,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       <div
         className={`px-2 sm:px-4 py-1.5 border-b flex-shrink-0 space-y-1.5 ${chromeToolbarBgClass}`}
       >
-        {/* Dedicated Full-Width Institution Selector Row for Admin View (wide, single clickable bar, zero overlapping controls) */}
+        {/* Dedicated Full-Width Institution Selector Row for Mobile Admin View (Sidebar already provides this on md+) */}
         {isAdminBureauMode && (
           <button
             type="button"
@@ -4393,6 +4464,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               setShowQuickUnitPickerSheet(true);
             }}
             className={`w-full rounded-xl border px-2.5 py-2 flex items-center justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer ${
+              desktopWorkspaceMode && embeddedAsAdminHome ? 'md:hidden' : ''
+            } ${
               isLight
                 ? 'bg-slate-100/90 hover:bg-slate-200/75 border-slate-200/90 text-slate-900'
                 : 'bg-slate-900/85 hover:bg-slate-900 border-slate-800 text-slate-100'
@@ -4456,15 +4529,47 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           </button>
         )}
 
-        <div className="w-full flex items-center justify-between gap-1 sm:gap-2">
-          {/* Left: Quick View Toggle (Admin, only for multi-person group-based units) OR Personnel Identity (User) */}
+        <div className="w-full flex items-center justify-between gap-x-2 gap-y-1.5 flex-wrap">
+          {/* Left: Desktop Merged Month Switcher + Quick View Toggle (Admin) OR Personnel Identity (User) */}
           {isAdminBureauMode ? (
-            isMultiPersonGroupBasedUnit ? (
-              <div className="flex items-center shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+              {desktopWorkspaceMode && embeddedAsAdminHome && (
+                <div
+                  className={`hidden md:inline-flex items-center gap-0.5 border rounded-xl p-0.5 shrink-0 ${chromeSegmentedBgClass}`}
+                >
+                  <button
+                    type="button"
+                    onClick={handlePrevMonth}
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                      isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+                    }`}
+                    title={`Önceki Ay (${prevMonthLabel})`}
+                    aria-label="Önceki Ay"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="min-w-[96px] xl:min-w-[112px] text-center font-display text-xs xl:text-[13px] font-bold tracking-tight px-1.5 whitespace-nowrap tabular-nums select-none">
+                    {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleNextMonth}
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                      isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+                    }`}
+                    title={`Sonraki Ay (${nextMonthLabel})`}
+                    aria-label="Sonraki Ay"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {isMultiPersonGroupBasedUnit && (
                 <button
                   type="button"
                   onClick={() => setRosterMode((m) => (m === 'personnel' ? 'groups' : 'personnel'))}
-                  className={`h-8 sm:min-h-[38px] px-2 sm:px-3 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`h-8 px-2.5 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     rosterMode === 'personnel'
                       ? chromeSubtleBtnClass
                       : 'bg-sky-600 border-sky-500 text-white'
@@ -4483,8 +4588,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     </>
                   )}
                 </button>
-              </div>
-            ) : null
+              )}
+            </div>
           ) : (
             <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
               <div
@@ -4529,10 +4634,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             </div>
           )}
 
-          {/* Right: Stepped Zoom + Multi-Select + Reference + Print + Tools (Fixed static layout, zero horizontal scroll) */}
+          {/* Right: Stepped Zoom + Multi-Select + Reference + Print + Tools (Wrap-safe across tablet & desktop) */}
           <div
-            className={`flex items-center gap-1 sm:gap-1.5 shrink-0 ${
-              isAdminBureauMode && !isMultiPersonGroupBasedUnit ? 'w-full justify-between sm:w-auto sm:justify-end sm:ml-auto' : 'ml-auto'
+            className={`flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end ${
+              isAdminBureauMode && !isMultiPersonGroupBasedUnit && !desktopWorkspaceMode
+                ? 'w-full justify-between sm:w-auto sm:justify-end sm:ml-auto'
+                : 'ml-auto'
             }`}
           >
             {/* Stepped Viewport-Centered Zoom Control (- | 1.0x..3.5x | +) */}
@@ -4543,7 +4650,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 type="button"
                 onClick={() => cycleZoom(-1)}
                 disabled={isOverviewFitted}
-                className={`w-6 sm:w-8 h-7 sm:h-[32px] rounded-[9px] disabled:opacity-30 flex items-center justify-center transition active:scale-95 cursor-pointer ${
+                className={`w-6 sm:w-7 h-7 rounded-[9px] disabled:opacity-30 flex items-center justify-center transition active:scale-95 cursor-pointer ${
                   isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
                 }`}
                 title="Kademeli Uzaklaştır"
@@ -4555,7 +4662,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               <button
                 type="button"
                 onClick={() => applyProportionalZoom(isOverviewFitted ? 1.12 : 1)}
-                className={`h-7 sm:min-h-[32px] min-w-[36px] sm:min-w-[44px] px-1 sm:px-1.5 rounded-[9px] text-[10.5px] sm:text-[11px] font-bold font-mono tabular-nums flex items-center justify-center transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                className={`h-7 min-w-[36px] sm:min-w-[40px] px-1 sm:px-1.5 rounded-[9px] text-[10.5px] sm:text-[11px] font-bold font-mono tabular-nums flex items-center justify-center transition-all duration-150 cursor-pointer whitespace-nowrap ${
                   !isOverviewFitted
                     ? 'bg-emerald-600 text-white shadow-2xs'
                     : isLight
@@ -4575,7 +4682,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 type="button"
                 onClick={() => cycleZoom(1)}
                 disabled={pinchMultiplier >= MAX_ZOOM_MULT - 0.01}
-                className={`w-6 sm:w-8 h-7 sm:h-[32px] rounded-[9px] disabled:opacity-30 flex items-center justify-center transition active:scale-95 cursor-pointer ${
+                className={`w-6 sm:w-7 h-7 rounded-[9px] disabled:opacity-30 flex items-center justify-center transition active:scale-95 cursor-pointer ${
                   isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
                 }`}
                 title="Kademeli Yakınlaştır"
@@ -4589,7 +4696,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               <button
                 type="button"
                 onClick={() => setRosterMode((m) => (m === 'personnel' ? 'groups' : 'personnel'))}
-                className={`hidden lg:inline-flex min-h-[38px] px-3 rounded-xl border text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`hidden lg:inline-flex h-8 px-2.5 rounded-xl border text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                   rosterMode === 'personnel'
                     ? chromeSubtleBtnClass
                     : 'bg-sky-600 border-sky-500 text-white'
@@ -4619,7 +4726,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   setShowCustomizePanel(false);
                 }
               }}
-              className={`w-8 h-8 sm:w-auto sm:min-h-[38px] sm:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`h-8 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
+                selectedCellsList.length > 0 ? 'px-2.5' : 'w-8 2xl:w-auto 2xl:px-2.5'
+              } ${
                 multiSelectMode || selectedCellsList.length > 1
                   ? 'bg-indigo-600 border-indigo-500 text-white shadow-xs'
                   : chromeSubtleBtnClass
@@ -4627,17 +4736,19 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               title="Bölmeleri basılı tutup sürükleyerek veya dokunarak toplu seç"
               aria-label="Toplu Seç"
             >
-              <CheckSquare className="w-4 h-4 shrink-0" />
-              <span className="hidden md:inline">
-                {selectedCellsList.length > 0 ? `Seçili (${selectedCellsList.length})` : 'Toplu Seç'}
-              </span>
+              <CheckSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              {selectedCellsList.length > 0 ? (
+                <span>Seçili ({selectedCellsList.length})</span>
+              ) : (
+                <span className="hidden 2xl:inline">Toplu Seç</span>
+              )}
             </button>
 
             {canEditReference && (
               <button
                 type="button"
                 onClick={() => openReferenceModal()}
-                className={`h-8 sm:min-h-[38px] px-2 sm:px-3 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`h-8 px-2.5 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
                   isSecurityMode
                     ? 'bg-teal-600 hover:bg-teal-500 border-teal-500 text-white shadow-xs'
                     : 'bg-orange-600 hover:bg-orange-500 border-orange-500 text-white shadow-xs'
@@ -4645,18 +4756,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 title="Nöbet başlangıç tarihini, kişiyi ve döngü sırasını belirle (Referans Ver)"
                 aria-label="Referans Ver"
               >
-                <CalendarClock className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <CalendarClock className="w-3.5 h-3.5 shrink-0" />
                 <span>Referans</span>
               </button>
             )}
 
             {isAdminBureauMode && (
               <>
-                <span className={`hidden xl:block w-px h-5 shrink-0 ${chromeDividerClass}`} aria-hidden="true" />
+                <span className={`hidden 2xl:block w-px h-5 shrink-0 ${chromeDividerClass}`} aria-hidden="true" />
                 <button
                   type="button"
                   onClick={handleToggleInlineEditMode}
-                  className={`hidden xl:inline-flex min-h-[38px] px-3 rounded-xl border text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`hidden 2xl:inline-flex h-8 px-2.5 rounded-xl border text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     isTableEditMode
                       ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-xs'
                       : chromeSubtleBtnClass
@@ -4670,7 +4781,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 <button
                   type="button"
                   onClick={handleOpenStructureStudio}
-                  className="hidden xl:inline-flex min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0"
+                  className="hidden 2xl:inline-flex h-8 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0"
                   title="Grup adlarını, personel isimlerini ve sıralamayı düzenle"
                 >
                   <Wrench className="w-3.5 h-3.5 shrink-0" />
@@ -4687,7 +4798,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     onContextMenu={(e) => e.preventDefault()}
                     onClick={() => handleAdminButtonClick('units')}
                     title="Dokun: Yönetim Merkezi · Basılı Tut: Hızlı Kurum Seç"
-                    className="h-8 sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap select-none"
+                    className="h-8 px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap select-none"
                   >
                     <ShieldCheck className="w-4 h-4 shrink-0" />
                     <span className="hidden sm:inline">
@@ -4706,30 +4817,30 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             <button
               type="button"
               onClick={() => void handleOpenPngPreview()}
-              className={`w-8 h-8 sm:w-auto sm:min-h-[38px] sm:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${chromeSubtleBtnClass}`}
+              className={`w-8 h-8 xl:w-auto xl:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${chromeSubtleBtnClass}`}
               title="Resmi Çıktı Alma Ekranı (Yazdır / PDF / PNG)"
               aria-label="Resmi Çıktı Alma Ekranı"
             >
-              <Printer className="w-4 h-4 shrink-0" />
-              <span className="hidden lg:inline">Çıktı / PDF</span>
+              <Printer className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="hidden xl:inline">Çıktı / PDF</span>
             </button>
 
             <button
               type="button"
               onClick={() => void handleExportTablePng('share')}
               style={shareDone ? undefined : { backgroundColor: themePreset.accentHex }}
-              className={`hidden md:inline-flex min-h-[38px] px-3 rounded-xl text-xs font-semibold items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 text-white hover:opacity-90 ${
+              className={`hidden md:inline-flex w-8 h-8 xl:w-auto xl:px-2.5 rounded-xl text-xs font-semibold items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 text-white hover:opacity-90 ${
                 shareDone ? 'bg-emerald-600' : ''
               }`}
               title="Tabloyu Görsel Olarak Paylaş"
               aria-label="Paylaş"
             >
               {shareDone ? (
-                <Check className="w-4 h-4 shrink-0" />
+                <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               ) : (
-                <Share2 className="w-4 h-4 shrink-0" />
+                <Share2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               )}
-              <span>{shareDone ? 'Hazır' : 'Paylaş'}</span>
+              <span className="hidden xl:inline">{shareDone ? 'Hazır' : 'Paylaş'}</span>
             </button>
 
             <button
@@ -4738,7 +4849,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 setShowCustomizePanel(false);
                 setShowToolsSheet(true);
               }}
-              className={`w-8 h-8 sm:w-auto sm:min-h-[38px] sm:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 ${
+              className={`w-8 h-8 lg:w-auto lg:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 ${
                 showToolsSheet
                   ? 'bg-sky-600 border-sky-500 text-white'
                   : chromeSubtleBtnClass
@@ -4746,12 +4857,32 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               title="Tablo Araçları ve Diğer İşlemler"
               aria-label="Tablo Araçları ve Diğer İşlemler"
             >
-              <MoreVertical className="w-4 h-4 shrink-0" />
-              <span className="hidden xl:inline">Araçlar</span>
+              <MoreVertical className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="hidden lg:inline">Araçlar</span>
             </button>
           </div>
         </div>
       </div>
+
+      {/* DESKTOP & TABLET COLLAPSIBLE WIDESCREEN LIVE DUTY STRIP (Controlled by Top Bar "Canlı Nöbet" button) */}
+      {desktopWorkspaceMode && embeddedAsAdminHome && isAdminBureauMode && externalShowLivePanel && (
+        <div className={`hidden md:block px-4 py-2.5 border-b flex-shrink-0 ${chromeToolbarBgClass}`}>
+          <AdminLiveStatusPanel
+            settings={settings}
+            refHistory={refHistory}
+            allNotes={notes}
+            activeProfileName={activeProfileName}
+            dutyQueryDate={resolvedDutyDate}
+            dutyQueryTime={resolvedDutyTime}
+            allUnits={allUnits}
+            activeUnit={activeUnit}
+            widescreen={true}
+            onOpenShiftRefSettings={
+              onOpenBureauModal ? () => onOpenBureauModal('reference') : undefined
+            }
+          />
+        </div>
+      )}
 
       {/* M3 OVERFLOW BOTTOM SHEET: SECONDARY TABLE TOOLS & EXPORT ACTIONS */}
       {showToolsSheet && (
@@ -5499,18 +5630,25 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             <div
               ref={sheetWrapperRef}
               style={{
-                ...(zoom === 'overview' && overviewMetrics.sheetWidthPx && sheetNaturalBox.height > 0
+                ...(zoom === 'overview' &&
+                isTransformedSheet &&
+                overviewMetrics.sheetWidthPx &&
+                sheetNaturalBox.height > 0
                   ? {
-                      width: `${Math.ceil(overviewMetrics.sheetWidthPx * effectiveScale)}px`,
-                      height: `${Math.ceil(sheetNaturalBox.height * effectiveScale)}px`,
+                      width: `${Math.ceil(overviewMetrics.sheetWidthPx * effectiveScale) + 1}px`,
+                      height: `${Math.ceil(sheetNaturalBox.height * effectiveScale) + 1}px`,
+                    }
+                  : zoom === 'overview' && !isTransformedSheet && overviewMetrics.sheetWidthPx
+                  ? {
+                      width: `${overviewMetrics.sheetWidthPx}px`,
                     }
                   : zoom !== 'overview' &&
                     isTransformedSheet &&
                     sheetNaturalBox.width > 0 &&
                     sheetNaturalBox.height > 0
                   ? {
-                      width: `${Math.ceil(sheetNaturalBox.width * effectiveScale)}px`,
-                      height: `${Math.ceil(sheetNaturalBox.height * effectiveScale)}px`,
+                      width: `${Math.ceil(sheetNaturalBox.width * effectiveScale) + 1}px`,
+                      height: `${Math.ceil(sheetNaturalBox.height * effectiveScale) + 1}px`,
                     }
                   : {}),
                 ...(monthSwipeOffset !== 0
@@ -5524,7 +5662,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               }}
               className={
                 zoom === 'overview' || isTransformedSheet
-                  ? 'relative shrink-0 m-auto'
+                  ? `relative shrink-0 m-auto ${isTransformedSheet ? 'overflow-hidden' : ''}`
                   : 'relative block w-full min-w-full my-auto'
               }
             >
@@ -6616,11 +6754,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         )
       )}
 
-      {/* ADMIN HOME LOWER ZONE: COLLAPSIBLE M3 LIVE STATUS CARD + ANDROID-NATIVE BOTTOM NAVIGATION BAR */}
+      {/* ADMIN HOME LOWER ZONE: MOBILE-ONLY COLLAPSIBLE LIVE STATUS CARD + BOTTOM NAV BAR (Hidden on md+ where Left Sidebar & Top Bar handle navigation) */}
       {embeddedAsAdminHome && isAdminBureauMode && (
         <section
           aria-label="Yönetici Canlı Durum ve Alt Gezinme Paneli"
-          className={`border-t flex flex-col flex-shrink-0 safe-pb ${chromeToolbarBgClass}`}
+          className={`border-t flex flex-col flex-shrink-0 safe-pb ${
+            desktopWorkspaceMode ? 'md:hidden' : ''
+          } ${chromeToolbarBgClass}`}
         >
           {/* Collapsible Live Status Card Area (Auto-yields space while inspecting/editing cells) */}
           {renderedBottomMode === 'idle' && (
@@ -6892,6 +7032,24 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
                         {isAuthorizedAdmin && activeUnit ? (
                           <div className="flex items-center gap-1 shrink-0">
+                            {req.attachmentDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewDoc({
+                                    title: `${req.personName} · Rapor Fotoğrafı`,
+                                    fileName: req.attachmentName || 'rapor_fotografi.jpg',
+                                    mimeType: req.attachmentType || 'image/jpeg',
+                                    dataUrl: req.attachmentDataUrl!,
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                title="Rapor Fotoğrafını Görüntüle"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>Rapor</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={async () => {
@@ -6938,14 +7096,19 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                               type="button"
                               onClick={async () => {
                                 try {
-                                  await rejectOrDeleteUnitLeaveRequestInCloud(req.unitId, req.id);
+                                  await rejectOrDeleteUnitLeaveRequestInCloud(
+                                    req.unitId,
+                                    req.id,
+                                    undefined,
+                                    req.desc
+                                  );
                                   onTriggerToast?.(
                                     'Talep Reddedildi',
-                                    `${req.personName} talebi listeden kaldırıldı.`
+                                    `${req.personName} personeline ret bildirimi gönderildi.`
                                   );
                                 } catch (e) {
                                   setEntryError(
-                                    e instanceof Error ? e.message : 'Silme başarısız.'
+                                    e instanceof Error ? e.message : 'Reddetme başarısız.'
                                   );
                                 }
                               }}
@@ -6955,9 +7118,28 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                             </button>
                           </div>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-extrabold shrink-0">
-                            ⏳ Onay Bekliyor
-                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {req.attachmentDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewDoc({
+                                    title: `${req.personName} · Rapor Fotoğrafı`,
+                                    fileName: req.attachmentName || 'rapor_fotografi.jpg',
+                                    mimeType: req.attachmentType || 'image/jpeg',
+                                    dataUrl: req.attachmentDataUrl!,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>Rapor</span>
+                              </button>
+                            )}
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-extrabold shrink-0">
+                              ⏳ Onay Bekliyor
+                            </span>
+                          </div>
                         )}
                       </div>
                     ))}
@@ -7392,6 +7574,16 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     </div>
                   )}
 
+                  {/* Report Photo Upload when Raporlu is selected */}
+                  {entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu' && (
+                    <ReportPhotoUploadBox
+                      value={entryReportPhoto}
+                      onChange={setEntryReportPhoto}
+                      isLight={false}
+                      compact
+                    />
+                  )}
+
                   {/* Note / Description Input */}
                   <div>
                     <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
@@ -7450,7 +7642,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     {trDateFormatter(entryStartDate)} Tarihini Kapsayan Kayıtlar
                   </div>
 
-                  {matchingCloudNotesForDate.map((grp) => (
+                  {matchingCloudNotesForDate.map((grp) => {
+                    const attachedNote = grp.items.find((cn) => Boolean(cn.attachmentDataUrl));
+                    return (
                     <div
                       key={grp.key}
                       className="p-2.5 rounded-xl bg-slate-950 border border-rose-500/30 flex items-center justify-between gap-2 text-xs"
@@ -7475,28 +7669,49 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                           · {grp.desc || grp.type}
                         </div>
                       </div>
-                      {isAuthorizedAdmin && activeUnit && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await Promise.all(
-                              grp.items.map((cn) =>
-                                deleteUnitRosterNoteFromCloud(activeUnit.id, cn.id)
-                              )
-                            );
-                          }}
-                          className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 transition cursor-pointer shrink-0"
-                          title={
-                            grp.dayCount > 1
-                              ? `${grp.dayCount} günlük resmi kayıt aralığını sil`
-                              : 'Resmi Kaydı Sil'
-                          }
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {attachedNote?.attachmentDataUrl && isAuthorizedAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewDoc({
+                                title: `${grp.personName} · Rapor Fotoğrafı`,
+                                fileName: attachedNote.attachmentName || 'rapor_fotografi.jpg',
+                                mimeType: attachedNote.attachmentType || 'image/jpeg',
+                                dataUrl: attachedNote.attachmentDataUrl!,
+                              })
+                            }
+                            className="px-2 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                            title="Rapor Fotoğrafını Görüntüle"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Rapor</span>
+                          </button>
+                        )}
+                        {isAuthorizedAdmin && activeUnit && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await Promise.all(
+                                grp.items.map((cn) =>
+                                  deleteUnitRosterNoteFromCloud(activeUnit.id, cn.id)
+                                )
+                              );
+                            }}
+                            className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 transition cursor-pointer shrink-0"
+                            title={
+                              grp.dayCount > 1
+                                ? `${grp.dayCount} günlük resmi kayıt aralığını sil`
+                                : 'Resmi Kaydı Sil'
+                            }
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  ))}
+                  );
+                  })}
 
                   {matchingLocalNotesForDate.map((grp) => {
                     const idSet = new Set(grp.items.map((it) => it.id));
@@ -9408,6 +9623,14 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {previewDoc && (
+        <DocumentViewerModal
+          documentItem={previewDoc}
+          isLight={isLight}
+          onClose={() => setPreviewDoc(null)}
+        />
       )}
     </div>
   );

@@ -157,20 +157,50 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const isLight = themePreset.isLight;
   const isConfigured = refHistory && refHistory.length > 0;
 
+  const liveTodayISO = toISODate(new Date());
+  const effectiveQueryDate = isAdminBureauMode ? singleQueryDate : liveTodayISO;
+
   const [h, m] = parseHM(dutyQueryTime);
   const queryD = useMemo(() => {
     try {
-      return createLocalDate(singleQueryDate);
+      return createLocalDate(effectiveQueryDate);
     } catch {
       return new Date();
     }
-  }, [singleQueryDate]);
+  }, [effectiveQueryDate]);
 
   const queryDT = useMemo(() => {
     const d = new Date(queryD);
     d.setHours(h, m, 0, 0);
     return d;
   }, [queryD, h, m]);
+
+  const todayDisplayText = useMemo(() => {
+    const trMonths = [
+      'Ocak',
+      'Şubat',
+      'Mart',
+      'Nisan',
+      'Mayıs',
+      'Haziran',
+      'Temmuz',
+      'Ağustos',
+      'Eylül',
+      'Ekim',
+      'Kasım',
+      'Aralık',
+    ];
+    const trDays = [
+      'Pazar',
+      'Pazartesi',
+      'Salı',
+      'Çarşamba',
+      'Perşembe',
+      'Cuma',
+      'Cumartesi',
+    ];
+    return `${queryD.getDate()} ${trMonths[queryD.getMonth()]} ${queryD.getFullYear()} · ${trDays[queryD.getDay()]}`;
+  }, [queryD]);
 
   // Active shift at queryDT (with fallback to singleQueryDate's scheduled shift when weekday daytime in SECURITY_NWH has only an evening shift)
   const currentShifts = useMemo(
@@ -218,10 +248,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     };
   }, [currentSh, queryDT]);
 
-  // Effective group index on singleQueryDate (moves to the swapped partner's group on swap days)
+  // Effective group index on effectiveQueryDate (moves to the swapped partner's group on swap days)
   const effectiveMyGroupIdx = useMemo(
-    () => getEffectiveGroupIdxForDate(singleQueryDate, settings, refHistory, notes),
-    [singleQueryDate, settings, refHistory, notes]
+    () => getEffectiveGroupIdxForDate(effectiveQueryDate, settings, refHistory, notes),
+    [effectiveQueryDate, settings, refHistory, notes]
   );
 
   const securityAwareNotes = useMemo(
@@ -231,8 +261,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
   // User's own personal status for the bottom summary card (always shows only the user's own status)
   const myInfo = useMemo(
-    () => querySingleDayForGroup(singleQueryDate, null, settings, refHistory, securityAwareNotes),
-    [singleQueryDate, settings, refHistory, securityAwareNotes]
+    () => querySingleDayForGroup(effectiveQueryDate, null, settings, refHistory, securityAwareNotes),
+    [effectiveQueryDate, settings, refHistory, securityAwareNotes]
   );
 
   // Next upcoming shift for the bottom card
@@ -547,20 +577,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       : 'Gündüz Nöbeti'
     : 'Nöbetçi Yok';
 
-  const isTodaySelected = singleQueryDate === toISODate(new Date());
+  const isTodaySelected = isAdminBureauMode ? singleQueryDate === liveTodayISO : true;
 
   const groupStatusList = useMemo(
     () =>
       Array.from({ length: settings.numGroups }, (_, i) =>
         querySingleDayForGroup(
-          singleQueryDate,
+          effectiveQueryDate,
           i,
           settings,
           refHistory,
           isSecurityNwhMode(settings) ? allNotes || notes : []
         )
       ),
-    [singleQueryDate, settings, refHistory, allNotes, notes]
+    [effectiveQueryDate, settings, refHistory, allNotes, notes]
   );
 
   // General institution summary for Admin (İdari Büro) mode on singleQueryDate
@@ -943,7 +973,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     : guvenlikOnDutyText;
 
   return (
-    <div className="h-full max-h-full w-full flex flex-col items-center justify-center gap-3 py-0.5 px-3 select-none">
+    <div className="h-full max-h-full w-full flex flex-col items-center justify-center gap-3 pt-2 pb-0.5 px-3 select-none">
       {/* 1. 3D EARTH HERO WITH CENTERED OVERLAY & CURVED ARC */}
       <div className="w-full flex-shrink-0 flex items-center justify-center relative z-0">
         <Real3DEarth
@@ -959,10 +989,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           progressFrac={progressFrac}
           isPaused={!isActive}
           cityName={selectedCityName}
+          topDateText={todayDisplayText}
         />
 
-        {/* If user selected a custom date/time from Calendar tab, show a compact badge to return to Live */}
-        {(!isLiveDutyMode || !isTodaySelected) && (
+        {/* Only allow non-live date return badge outside personnel live-locked mode */}
+        {isAdminBureauMode && (!isLiveDutyMode || !isTodaySelected) && (
           <button
             type="button"
             onClick={() => {
@@ -974,7 +1005,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           >
             <span className="w-2 h-2 rounded-full bg-emerald-200 animate-pulse" />
             <span>
-              {trDateFormatter(singleQueryDate)} {dutyQueryTime} • Canlıya Dön
+              {trDateFormatter(effectiveQueryDate)} {dutyQueryTime} • Canlıya Dön
             </span>
           </button>
         )}
@@ -1039,7 +1070,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 key={i}
                 type="button"
                 onClick={() => setSelectedGroupIdx(selectedGroupIdx === i ? null : i)}
-                className={`py-2 px-1 rounded-2xl flex flex-col items-center justify-between min-h-[88px] transition cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
+                className={`py-2 px-1 rounded-2xl flex flex-col items-center justify-between min-h-[88px] transition-all duration-150 active:scale-95 cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
               >
                 <span
                   className={`font-display text-[15px] font-extrabold tracking-tight leading-none truncate max-w-full ${
@@ -1068,19 +1099,19 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         {/* Floating Group Members Popover when any group box is tapped (multi-line wrapped, no truncation, with Becayiş replacement) */}
         {selectedGroupIdx !== null && selectedGroupIdx < settings.numGroups && (() => {
           const selGroupInfo = querySingleDayForGroup(
-            singleQueryDate,
+            effectiveQueryDate,
             selectedGroupIdx,
             settings,
             refHistory,
             []
           );
           const effDateISO = selGroupInfo.dayShift
-            ? singleQueryDate
+            ? effectiveQueryDate
             : selGroupInfo.nightShift
-            ? singleQueryDate
+            ? effectiveQueryDate
             : selGroupInfo.morningCarryover
             ? toISODate(selGroupInfo.morningCarryover.startDT)
-            : singleQueryDate;
+            : effectiveQueryDate;
           const effShiftType: 'GUNDUZ' | 'AKSAM' | null = selGroupInfo.dayShift
             ? 'GUNDUZ'
             : selGroupInfo.nightShift
@@ -1199,10 +1230,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               {isAdminBureauMode
                 ? isTodaySelected
                   ? 'Bugünün Durumu · İdari Büro'
-                  : `${trDateFormatter(singleQueryDate)} · İdari Büro`
-                : isTodaySelected
-                ? 'Bugünün Durumu'
-                : trDateFormatter(singleQueryDate)}
+                  : `${trDateFormatter(effectiveQueryDate)} · İdari Büro`
+                : `Bugün · ${trDateFormatter(effectiveQueryDate)}`}
             </div>
 
             <div

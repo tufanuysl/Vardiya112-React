@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ShieldAlert, X } from 'lucide-react';
 
 export interface ConfirmDialogState {
@@ -8,7 +8,10 @@ export interface ConfirmDialogState {
   confirmLabel: string;
   cancelLabel?: string;
   variant?: 'danger' | 'warning' | 'primary';
-  onConfirm: () => void | Promise<void>;
+  inputLabel?: string;
+  inputPlaceholder?: string;
+  inputMaxLength?: number;
+  onConfirm: (inputValue?: string) => void | Promise<void>;
 }
 
 interface AdminConfirmDialogProps {
@@ -24,6 +27,12 @@ export const AdminConfirmDialog: React.FC<AdminConfirmDialogProps> = ({
   busy = false,
   onClose,
 }) => {
+  const [inputValue, setInputValue] = useState<string>('');
+
+  useEffect(() => {
+    setInputValue('');
+  }, [dialog]);
+
   if (!dialog) return null;
 
   const variant = dialog.variant || 'warning';
@@ -124,6 +133,31 @@ export const AdminConfirmDialog: React.FC<AdminConfirmDialogProps> = ({
             </div>
           )}
 
+          {dialog.inputLabel && (
+            <div>
+              <label
+                className={`block text-[11px] font-bold mb-1 ${
+                  isLight ? 'text-slate-600' : 'text-slate-300'
+                }`}
+              >
+                {dialog.inputLabel}
+              </label>
+              <input
+                type="text"
+                value={inputValue}
+                maxLength={dialog.inputMaxLength || 140}
+                disabled={busy}
+                onChange={(e) => setInputValue(e.target.value)}
+                placeholder={dialog.inputPlaceholder || ''}
+                className={`w-full px-3 py-2 rounded-xl border text-xs font-medium outline-none transition ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-400'
+                    : 'bg-slate-900 border-slate-700 text-slate-100 focus:border-rose-400'
+                }`}
+              />
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <button
               type="button"
@@ -140,7 +174,7 @@ export const AdminConfirmDialog: React.FC<AdminConfirmDialogProps> = ({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void dialog.onConfirm()}
+              onClick={() => void dialog.onConfirm(inputValue.trim() || undefined)}
               className={`h-11 px-4 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-45 ${confirmBtnClass}`}
             >
               {busy ? 'İşleniyor...' : dialog.confirmLabel}

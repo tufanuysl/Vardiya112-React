@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  AdminAuthorityRole,
   AppRoleMode,
   AppSettings,
   AppThemeId,
@@ -21,9 +22,12 @@ import {
   DeveloperFeedbackCategory,
   DeveloperFeedbackDoc,
   DeveloperFeedbackStatus,
+  FormApprovalStamp,
   GroupCycleMode,
   InstitutionType,
   InstitutionUnitDoc,
+  LeaveRequestApprovalsMap,
+  LeaveRequestStatus,
   NoteItem,
   RefRecord,
   RosterRecordType,
@@ -34,6 +38,10 @@ import {
   UnitTableMetaDoc,
   UserCloudProfileDoc,
 } from '../types';
+import {
+  generateVerificationCode,
+  getRequestStageMeta,
+} from '../utils/approvalWorkflow';
 import {
   advanceSecuritySlot,
   getSecurityCycleOrder,
@@ -688,6 +696,9 @@ export function convertCloudNotesToLocalNotes(
       swapShiftType: cn.swapShiftType,
       targetGroupIdx: cn.groupIdx,
       unitId: cn.unitId,
+      attachmentName: cn.attachmentName || undefined,
+      attachmentType: cn.attachmentType || undefined,
+      attachmentDataUrl: cn.attachmentDataUrl || undefined,
     };
   });
 }
@@ -1177,6 +1188,9 @@ export async function addUnitRosterNoteToCloud(params: {
   swapTargetDate?: string;
   swapShiftType?: 'GUNDUZ' | 'AKSAM';
   desc?: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentDataUrl?: string;
 }): Promise<string> {
   const user = auth.currentUser;
   if (!user) {
@@ -1191,8 +1205,12 @@ export async function addUnitRosterNoteToCloud(params: {
   const cleanTargetDate = params.swapTargetDate?.trim()
     ? ensureISODate(params.swapTargetDate, '')
     : '';
+  const rawAttachmentDataUrl = (params.attachmentDataUrl || '').trim();
+  if (rawAttachmentDataUrl.length > 750_000) {
+    throw new Error('Rapor fotoğrafı boyutu sunucu sınırını aşıyor.');
+  }
 
-  const payload = {
+  const payload: Record<string, unknown> = {
     unitId: params.unitId,
     date: ensureISODate(params.date, '2026-11-01'),
     type: params.type,
@@ -1206,6 +1224,12 @@ export async function addUnitRosterNoteToCloud(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (rawAttachmentDataUrl) {
+    payload.attachmentName = clampString(params.attachmentName, 160, 'rapor_fotografi.jpg');
+    payload.attachmentType = clampString(params.attachmentType, 80, 'image/jpeg');
+    payload.attachmentDataUrl = rawAttachmentDataUrl;
+  }
 
   try {
     await setDoc(doc(db, 'units', params.unitId, 'rosterNotes', noteId), payload);
@@ -1230,6 +1254,9 @@ export async function addUnitRosterNoteRangeToCloud(params: {
   swapTargetDate?: string;
   swapShiftType?: 'GUNDUZ' | 'AKSAM';
   desc?: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentDataUrl?: string;
 }): Promise<number> {
   const startISO = ensureISODate(params.startDate, '2026-11-01');
   const endISO =
@@ -1256,9 +1283,13 @@ export async function addUnitRosterNoteRangeToCloud(params: {
     const iso = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(
       cursor.getDate()
     ).padStart(2, '0')}`;
+    // Store the attachment once on the first day of the range so multi-day reports stay lightweight
     await addUnitRosterNoteToCloud({
       ...params,
       date: iso,
+      attachmentName: count === 0 ? params.attachmentName : undefined,
+      attachmentType: count === 0 ? params.attachmentType : undefined,
+      attachmentDataUrl: count === 0 ? params.attachmentDataUrl : undefined,
     });
     count++;
     cursor.setDate(cursor.getDate() + 1);
@@ -1416,9 +1447,26 @@ export async function deleteUnitAnnouncementFromCloud(
   }
 }
 
+function sanitizeApprovalStamp(stamp: FormApprovalStamp): FormApprovalStamp {
+  const cleaned: FormApprovalStamp = {
+    signedBy: clampString(stamp.signedBy, 100, 'Personel'),
+    signerUid: clampString(stamp.signerUid, 128, ''),
+    roleLabel: clampString(stamp.roleLabel, 80, 'Yetkili'),
+    signedAtIso: clampString(stamp.signedAtIso, 40, new Date().toISOString()),
+    verificationCode: clampString(stamp.verificationCode, 32, generateVerificationCode()),
+    approved: Boolean(stamp.approved),
+  };
+  const sig = (stamp.signatureDataUrl || '').trim();
+  if (sig && sig.length <= 50000) {
+    cleaned.signatureDataUrl = sig;
+  }
+  return cleaned;
+}
+
 /**
- * Any individual worker (even without Google sign-in) can submit a PENDING leave, on-call (icap),
- * shift swap, or note request to their connected institution unit for admin approval.
+ * Any individual worker can submit a leave, on-call (icap), shift swap, or note request
+ * to their connected institution unit. Shift swaps start at PENDING_PARTNER (when partner is chosen),
+ * Leave petitions start at PENDING_GS, and other notes start at PENDING.
  */
 export async function submitUnitLeaveRequestToCloud(params: {
   unitId: string;
@@ -1431,6 +1479,12 @@ export async function submitUnitLeaveRequestToCloud(params: {
   swapTargetDate?: string;
   swapShiftType?: 'GUNDUZ' | 'AKSAM';
   desc?: string;
+  applicantTitle?: string;
+  partnerGroupIdx?: number;
+  applicantSignatureDataUrl?: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentDataUrl?: string;
 }): Promise<string> {
   const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const path = `units/${params.unitId}/leaveRequests/${reqId}`;
@@ -1442,25 +1496,70 @@ export async function submitUnitLeaveRequestToCloud(params: {
       : startISO;
   const cleanPerson = clampString(params.personName, 100, 'Personel');
   const safePerson = cleanPerson.length >= 2 ? cleanPerson : 'Personel';
+  const cleanSwapWith = clampString(params.swapWithPerson, 100, '');
   const cleanTargetDate = params.swapTargetDate?.trim()
     ? ensureISODate(params.swapTargetDate, '')
     : '';
+  const rawAttachmentDataUrl = (params.attachmentDataUrl || '').trim();
+  if (rawAttachmentDataUrl.length > 750_000) {
+    throw new Error('Rapor fotoğrafı boyutu sunucu sınırını aşıyor.');
+  }
 
-  const payload = {
+  let initialStatus: LeaveRequestStatus = 'PENDING';
+  if (params.type === 'Nöbet Değişimi' && cleanSwapWith) {
+    initialStatus = 'PENDING_PARTNER';
+  } else if (params.type === 'İzin / Rapor' || params.type === 'Nöbet Değişimi') {
+    initialStatus = 'PENDING_GS';
+  }
+
+  const verificationCode = generateVerificationCode(`${params.unitId}:${safePerson}:${startISO}`);
+  const currentUid = auth.currentUser?.uid || '';
+
+  const applicantStamp = sanitizeApprovalStamp({
+    signedBy: safePerson,
+    signerUid: currentUid,
+    roleLabel: 'Talep Eden Personel',
+    signedAtIso: new Date().toISOString(),
+    signatureDataUrl: params.applicantSignatureDataUrl,
+    verificationCode,
+    approved: true,
+  });
+
+  const payload: Record<string, unknown> = {
     unitId: params.unitId,
     startDate: startISO,
     endDate: endISO < startISO ? startISO : endISO,
     type: params.type,
     personName: safePerson,
     groupIdx: Math.min(9, Math.max(0, Math.round(params.groupIdx || 0))),
-    swapWithPerson: clampString(params.swapWithPerson, 100, ''),
+    swapWithPerson: cleanSwapWith,
     swapTargetDate: cleanTargetDate,
     swapShiftType: params.swapShiftType === 'AKSAM' ? ('AKSAM' as const) : ('GUNDUZ' as const),
     desc: clampString(params.desc, 240, ''),
-    status: 'PENDING' as const,
+    status: initialStatus,
+    verificationCode,
+    approvals: {
+      applicant: applicantStamp,
+    },
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (params.applicantTitle?.trim()) {
+    payload.applicantTitle = clampString(params.applicantTitle, 80, '');
+  }
+  if (typeof params.partnerGroupIdx === 'number' && params.partnerGroupIdx >= -1 && params.partnerGroupIdx <= 9) {
+    payload.partnerGroupIdx = Math.round(params.partnerGroupIdx);
+  }
+  if (currentUid) {
+    payload.requesterUid = clampString(currentUid, 128, '');
+  }
+
+  if (rawAttachmentDataUrl) {
+    payload.attachmentName = clampString(params.attachmentName, 160, 'rapor_fotografi.jpg');
+    payload.attachmentType = clampString(params.attachmentType, 80, 'image/jpeg');
+    payload.attachmentDataUrl = rawAttachmentDataUrl;
+  }
 
   try {
     await setDoc(doc(db, 'units', params.unitId, 'leaveRequests', reqId), payload);
@@ -1471,56 +1570,148 @@ export async function submitUnitLeaveRequestToCloud(params: {
 }
 
 /**
- * Authorized Admin approves a worker's leave/icap/swap/note request:
- * 1. Writes the official record(s) into `/units/{unitId}/rosterNotes` across `startDate..endDate`
- *    so the record immediately transitions into the main institution calendar & roster table.
- * 2. Marks the request as `'APPROVED'`.
+ * Advances a multi-stage leave/swap request by one approval stage, recording the signer's
+ * digital stamp (drawn signature + verified account + timestamp + verification code).
+ * If the target stage reaches 'APPROVED', automatically writes the official record(s)
+ * into `/units/{unitId}/rosterNotes`.
+ */
+export async function advanceUnitLeaveRequestStageInCloud(params: {
+  reqDoc: UnitLeaveRequestDoc;
+  signerName: string;
+  signerRoleLabel?: string;
+  signatureDataUrl?: string;
+  forceFinalApprove?: boolean;
+}): Promise<{ nextStatus: LeaveRequestStatus; addedDays: number }> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Onay ve imza işlemi için Google oturumu gereklidir.');
+  }
+
+  const { reqDoc, signerName, signerRoleLabel, signatureDataUrl, forceFinalApprove } = params;
+  const stageMeta = getRequestStageMeta(reqDoc);
+  const targetStatus: LeaveRequestStatus = forceFinalApprove ? 'APPROVED' : stageMeta.nextStatus;
+  const targetKey: keyof LeaveRequestApprovalsMap = forceFinalApprove
+    ? 'director'
+    : stageMeta.approvalKey;
+
+  const stampCode = generateVerificationCode(`${reqDoc.id}:${targetKey}:${user.uid}`);
+  const stamp = sanitizeApprovalStamp({
+    signedBy: signerName.trim() || user.displayName || user.email || 'Yetkili',
+    signerUid: user.uid,
+    roleLabel: signerRoleLabel?.trim() || (forceFinalApprove ? 'Onaylayan · Kurum Müdürü' : stageMeta.signerRoleLabel),
+    signedAtIso: new Date().toISOString(),
+    signatureDataUrl,
+    verificationCode: stampCode,
+    approved: true,
+  });
+
+  const existingApprovals: LeaveRequestApprovalsMap = { ...(reqDoc.approvals || {}) };
+  existingApprovals[targetKey] = stamp;
+
+  let addedDays = 0;
+  if (targetStatus === 'APPROVED') {
+    addedDays = await addUnitRosterNoteRangeToCloud({
+      unitId: reqDoc.unitId,
+      startDate: reqDoc.startDate,
+      endDate: reqDoc.endDate,
+      type: reqDoc.type,
+      personName: reqDoc.personName,
+      groupIdx: reqDoc.groupIdx,
+      swapWithPerson: reqDoc.swapWithPerson,
+      swapTargetDate: reqDoc.swapTargetDate,
+      swapShiftType: reqDoc.swapShiftType,
+      desc: reqDoc.desc,
+      attachmentName: reqDoc.attachmentName,
+      attachmentType: reqDoc.attachmentType,
+      attachmentDataUrl: reqDoc.attachmentDataUrl,
+    });
+  }
+
+  const path = `units/${reqDoc.unitId}/leaveRequests/${reqDoc.id}`;
+  const updatePayload: Record<string, unknown> = {
+    status: targetStatus,
+    approvals: existingApprovals,
+    updatedAt: serverTimestamp(),
+  };
+  if (!reqDoc.verificationCode) {
+    updatePayload.verificationCode = generateVerificationCode(reqDoc.id);
+  }
+
+  try {
+    await updateDoc(doc(db, 'units', reqDoc.unitId, 'leaveRequests', reqDoc.id), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  return { nextStatus: targetStatus, addedDays };
+}
+
+/**
+ * Authorized Admin directly approves a worker's leave/icap/swap/note request:
+ * 1. Writes the official record(s) into `/units/{unitId}/rosterNotes` across `startDate..endDate`.
+ * 2. Marks the request as `'APPROVED'` and stamps the director/admin approval.
  */
 export async function approveUnitLeaveRequestInCloud(
-  reqDoc: UnitLeaveRequestDoc
+  reqDoc: UnitLeaveRequestDoc,
+  signerName?: string,
+  signatureDataUrl?: string
 ): Promise<number> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Talebi onaylamak için yönetici girişi yapmalısınız.');
   }
 
-  const addedDays = await addUnitRosterNoteRangeToCloud({
-    unitId: reqDoc.unitId,
-    startDate: reqDoc.startDate,
-    endDate: reqDoc.endDate,
-    type: reqDoc.type,
-    personName: reqDoc.personName,
-    groupIdx: reqDoc.groupIdx,
-    swapWithPerson: reqDoc.swapWithPerson,
-    swapTargetDate: reqDoc.swapTargetDate,
-    swapShiftType: reqDoc.swapShiftType,
-    desc: reqDoc.desc,
+  const res = await advanceUnitLeaveRequestStageInCloud({
+    reqDoc,
+    signerName: signerName || user.displayName || user.email || 'Yetkili Yönetici',
+    signerRoleLabel: 'Onaylayan · Kurum Müdürü / Yönetici',
+    signatureDataUrl,
+    forceFinalApprove: true,
   });
-
-  const path = `units/${reqDoc.unitId}/leaveRequests/${reqDoc.id}`;
-  try {
-    await updateDoc(doc(db, 'units', reqDoc.unitId, 'leaveRequests', reqDoc.id), {
-      status: 'APPROVED',
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-  return addedDays;
+  return res.addedDays;
 }
 
 /**
- * Authorized Admin rejects or deletes a leave request.
+ * Authorized Admin or eligible stage signer rejects a leave/swap request by marking status `'REJECTED'`
+ * so the requesting worker receives a real-time and persistent rejection notification.
  */
 export async function rejectOrDeleteUnitLeaveRequestInCloud(
   unitId: string,
-  reqId: string
+  reqId: string,
+  rejectionReason?: string,
+  existingDesc?: string,
+  rejectedByName?: string
 ): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Talebi reddetmek için Google oturumu gereklidir.');
+  }
+
   const path = `units/${unitId}/leaveRequests/${reqId}`;
+  const cleanReason = (rejectionReason || '').trim();
+  const payload: Record<string, unknown> = {
+    status: 'REJECTED',
+    rejectedBy: clampString(
+      rejectedByName || user.displayName || user.email || 'Yetkili',
+      100,
+      'Yetkili'
+    ),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (cleanReason) {
+    payload.rejectionReason = clampString(cleanReason, 200, '');
+    const baseDesc = (existingDesc || '').trim();
+    const combined = baseDesc
+      ? `${baseDesc} · Red Nedeni: ${cleanReason}`
+      : `Red Nedeni: ${cleanReason}`;
+    payload.desc = clampString(combined, 240, '');
+  }
+
   try {
-    await deleteDoc(doc(db, 'units', unitId, 'leaveRequests', reqId));
+    await updateDoc(doc(db, 'units', unitId, 'leaveRequests', reqId), payload);
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1583,6 +1774,8 @@ export async function addAuthorizedAdminToCloud(params: {
   name: string;
   institutionType: 'ALL' | InstitutionType;
   unitCode?: string;
+  adminRole?: AdminAuthorityRole;
+  assignedGroupIdx?: number;
 }): Promise<void> {
   const user = auth.currentUser;
   if (!user || !isUserSuperAdmin(user.email)) {
@@ -1599,6 +1792,14 @@ export async function addAuthorizedAdminToCloud(params: {
   const cleanName = clampString(params.name, 100, cleanEmail.split('@')[0]);
   const safeName = cleanName.length >= 2 ? cleanName : 'Kurum Admini';
   const safeUnitCode = clampString(params.unitCode, 40, '');
+  const safeRole: AdminAuthorityRole = params.adminRole || 'ADMIN';
+  const safeGroupIdx =
+    safeRole === 'GROUP_SUPERVISOR' &&
+    typeof params.assignedGroupIdx === 'number' &&
+    params.assignedGroupIdx >= -1 &&
+    params.assignedGroupIdx <= 9
+      ? Math.round(params.assignedGroupIdx)
+      : -1;
   const addedByEmail = (user.email || SUPER_ADMIN_EMAIL).trim().toLowerCase();
   const path = `authorizedAdmins/${cleanEmail}`;
   const adminRef = doc(db, 'authorizedAdmins', cleanEmail);
@@ -1617,6 +1818,8 @@ export async function addAuthorizedAdminToCloud(params: {
         name: safeName,
         institutionType: safeInstType,
         unitCode: safeUnitCode,
+        adminRole: safeRole,
+        assignedGroupIdx: safeGroupIdx,
         addedByEmail,
         updatedAt: serverTimestamp(),
       });
@@ -1631,6 +1834,8 @@ export async function addAuthorizedAdminToCloud(params: {
     name: safeName,
     institutionType: safeInstType,
     unitCode: safeUnitCode,
+    adminRole: safeRole,
+    assignedGroupIdx: safeGroupIdx,
     addedByEmail,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),

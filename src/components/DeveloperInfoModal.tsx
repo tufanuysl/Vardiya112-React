@@ -2,7 +2,7 @@ import React from 'react';
 import { X } from 'lucide-react';
 import { AppSettings } from '../types';
 
-export const APP_VERSION_LABEL = 'v3.1';
+export const APP_VERSION_LABEL = 'v3.2';
 
 export interface AppReleaseBullet {
   lead?: string;
@@ -18,9 +18,31 @@ export interface AppReleaseNote {
 
 export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
   {
+    version: 'v3.2',
+    title: 'Canlı Ana Ekran, Güvenli Giriş & Takvim İyileştirmeleri',
+    isLatest: true,
+    items: [
+      {
+        lead: 'Sabit Canlı Ana Ekran ve Kavisli Tarih:',
+        text: 'Personel ana sayfası artık her zaman yalnızca bugünün canlı nöbet durumunu gösterir; takvimde başka günlere bakarken ana ekran değişmez. Bugünün tarihi 3B Dünya küresinin eğimine uyumlu şekilde üstte yer alır ve altındaki vardiya ilerleme çubuğu daha ince ve şık bir görünüme kavuştu.',
+      },
+      {
+        lead: 'Anlık Teknik ve Güvenlik Nöbetçi Bilgisi:',
+        text: 'Ana ekranda ve yönetici durum kartında yalnızca o saatte fiilen görevde olan Teknik ve Güvenlik personeli gösterilir; gündüz nöbeti olmayan saatlerde gereksiz bilgi görünmez. Yönetici durum kartı kurum değiştirildiğinde de tutarlı ve eksiksiz özet sunar.',
+      },
+      {
+        lead: 'Daha Okunaklı Takvim ve Kişi/Grup Seçimi:',
+        text: 'Takvim ekranındaki Bireysel / Genel geçişi küçültülüp kişi ve grup seçme alanı genişletildi; böylece personel adları ve gruplar dar ekranlarda bile kesilmeden rahatça okunur.',
+      },
+      {
+        lead: 'Güvenli Oturum, KVKK Onayı ve Hızlı Giriş:',
+        text: 'Giriş tamamlanmadan uygulamanın açılmasını engelleyen oturum koruması eklendi ve KVKK metni okunarak onaylanacak şekilde düzenlendi. Giriş ekranı sadeleştirildi, birim isimleri netleştirildi ve yönetici ayarlarına güvenli oturum çıkışı eklendi.',
+      },
+    ],
+  },
+  {
     version: 'v3.1',
     title: 'Resmi Çizelge, Belge Okuyucu & Yeni Tasarım',
-    isLatest: true,
     items: [
       {
         lead: 'Resmi Formatta Çizelge İndirme ve Paylaşma:',
@@ -90,11 +112,11 @@ export const DeveloperInfoModal: React.FC<DeveloperInfoModalProps> = ({ settings
   return (
     <div
       onClick={onDismiss}
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-md rounded-3xl border shadow-2xl overflow-hidden animate-fade-in transition-all ${
+        className={`w-full max-w-md rounded-3xl border shadow-2xl overflow-hidden transition-all ${
           isLight
             ? 'bg-white border-slate-200 text-slate-800'
             : 'bg-[#0F172A] border-slate-700 text-white'

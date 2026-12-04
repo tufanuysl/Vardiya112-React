@@ -12,8 +12,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       devOptions: {
-        enabled: true,
-        type: 'module',
+        enabled: false,
       },
       includeAssets: [
         'vardiya112logo.png',
@@ -57,22 +56,17 @@ export default defineConfig({
         ],
       },
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff2}'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {
-            // Never cache dynamic backend API endpoints or temporary exports
-            urlPattern: /^https?:\/\/[^/]+\/api\/.*/i,
-            handler: 'NetworkOnly',
-          },
-          {
-            // Never cache live Firestore or Firebase Auth endpoints in Service Worker
-            urlPattern: /^https:\/\/(firestore|identitytoolkit|securetoken)\.googleapis\.com\/.*/i,
-            handler: 'NetworkOnly',
-          },
-          {
             // Cache Google Fonts stylesheets & font files for fast mobile startup
+            // Note: Do NOT add firestore/identitytoolkit/securetoken here — leaving them
+            // unmatched ensures Workbox never intercepts live Firestore WebChannel streams.
             urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
             handler: 'CacheFirst',
             options: {

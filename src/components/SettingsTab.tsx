@@ -109,7 +109,11 @@ import {
   RefreshCw,
   Building2,
   MessageSquarePlus,
+  Eye,
 } from 'lucide-react';
+import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
+import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
+import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
 
 const PROFILE_AVATAR_BG: Record<ProfileAvatarColor, string> = {
   emerald: 'bg-emerald-600 text-white',
@@ -159,6 +163,7 @@ interface SettingsTabProps {
   currentUser?: User | null;
   isAuthorizedAdmin?: boolean;
   onOpenFirstLaunchScreen?: () => void;
+  onSignOut?: () => Promise<void>;
   onOpenBureauModal?: (section?: AdminSection) => void;
   onTriggerToast?: (title: string, message: string) => void;
   onTriggerTestReminder?: (title: string, message: string) => void;
@@ -241,6 +246,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   activeUnitProfileLocks = [],
   currentUser = null,
   onOpenFirstLaunchScreen,
+  onSignOut,
   onOpenBureauModal,
   onTriggerToast,
   onClose,
@@ -254,6 +260,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [activePage, setActivePage] = useState<SettingsSubPage>(initialPage);
   const [showDiagnosticsTests, setShowDiagnosticsTests] = useState(false);
   const [showJsonPasteRestore, setShowJsonPasteRestore] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [reportPhoto, setReportPhoto] = useState<ReportPhotoAttachment | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
 
   useEffect(() => {
     setActivePage(initialPage);
@@ -1126,6 +1136,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       | 'Not'
       | 'Diğer';
 
+    const activeAttachment =
+      isLeave && effectiveLeaveSub === 'Raporlu' ? reportPhoto : null;
+
     if (isAdminMode && activeUnit && !isNewRef) {
       setSubmittingNoteApproval(true);
       try {
@@ -1140,6 +1153,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
           swapShiftType,
           desc: finalDesc,
+          attachmentName: activeAttachment?.attachmentName,
+          attachmentType: activeAttachment?.attachmentType,
+          attachmentDataUrl: activeAttachment?.attachmentDataUrl,
         });
         onTriggerToast?.(
           'Kurum Sunucusuna Kaydedildi',
@@ -1152,6 +1168,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         setNoteDesc('');
         setNoteEndDate('');
         setSwapWithPerson('');
+        setReportPhoto(null);
         setNotesTab('list');
         showTemporaryFeedback('Sunucuya kaydedildi');
         return;
@@ -1176,6 +1193,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
           swapShiftType,
           desc: finalDesc,
+          attachmentName: activeAttachment?.attachmentName,
+          attachmentType: activeAttachment?.attachmentType,
+          attachmentDataUrl: activeAttachment?.attachmentDataUrl,
         });
         onTriggerToast?.(
           'Yönetici Onayına Gönderildi',
@@ -1188,6 +1208,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         setNoteDesc('');
         setNoteEndDate('');
         setSwapWithPerson('');
+        setReportPhoto(null);
         setNotesTab('list');
         showTemporaryFeedback('Onaya gönderildi');
         return;
@@ -1219,8 +1240,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         swapWithPerson: canonicalType === 'Nöbet Değişimi' ? cleanWith : undefined,
         swapMyPerson: resolvedOwner || undefined,
         targetGroupIdx: curGroupIdx,
+        attachmentName: i === 0 ? activeAttachment?.attachmentName : undefined,
+        attachmentType: i === 0 ? activeAttachment?.attachmentType : undefined,
+        attachmentDataUrl: i === 0 ? activeAttachment?.attachmentDataUrl : undefined,
       });
     }
+    setReportPhoto(null);
 
     const updatedNotes = [...notes, ...newNotesBatch];
     const updatedRefs = [...refHistory];
@@ -2666,7 +2691,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   </div>
                 </button>
 
-                {onOpenFirstLaunchScreen && (
+                {!isAdminMode && onOpenFirstLaunchScreen && (
                   <button
                     type="button"
                     onClick={onOpenFirstLaunchScreen}
@@ -2688,6 +2713,111 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 )}
               </div>
             </section>
+
+            {/* =================================================================
+                5. YÖNETİCİ OTURUM ÇIKIŞI
+               ================================================================= */}
+            {isAdminMode && onSignOut && (
+              <section>
+                <div className="flex items-center justify-between mb-1.5 px-1">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-rose-400">
+                    Oturum Çıkışı
+                  </span>
+                </div>
+
+                <div
+                  className={`rounded-2xl border p-3.5 transition ${
+                    isLight
+                      ? 'bg-rose-50/70 border-rose-200/90'
+                      : 'bg-rose-950/25 border-rose-500/25'
+                  }`}
+                >
+                  {!confirmSignOut ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={iconBoxClass('rose')}>
+                          <LogOut className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div
+                            className={`text-xs font-extrabold ${
+                              isLight ? 'text-rose-900' : 'text-rose-200'
+                            }`}
+                          >
+                            Yönetici Oturumunu Kapat
+                          </div>
+                          <div className="text-[10.5px] text-slate-400 truncate">
+                            {currentUser?.email
+                              ? `${currentUser.email} hesabından çıkış yap`
+                              : 'Google yönetici oturumundan güvenli çıkış yap'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setConfirmSignOut(true)}
+                        className="h-9 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 shadow-2xs whitespace-nowrap"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Çıkış Yap</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div
+                          className={`text-xs font-extrabold ${
+                            isLight ? 'text-rose-900' : 'text-rose-200'
+                          }`}
+                        >
+                          Oturumdan çıkmak istediğinize emin misiniz?
+                        </div>
+                        <div className="text-[10.5px] text-slate-400 mt-0.5">
+                          Google yönetici oturumunuz kapatılacak ve giriş ekranına yönlendirileceksiniz.
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isSigningOut}
+                          onClick={() => setConfirmSignOut(false)}
+                          className={`h-9 px-3 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                            isLight
+                              ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          Vazgeç
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSigningOut}
+                          onClick={async () => {
+                            setIsSigningOut(true);
+                            try {
+                              await onSignOut();
+                            } finally {
+                              setIsSigningOut(false);
+                              setConfirmSignOut(false);
+                            }
+                          }}
+                          className="h-9 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                        >
+                          {isSigningOut ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <LogOut className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isSigningOut ? 'Çıkış Yapılıyor...' : 'Evet, Çıkış Yap'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
           </div>
         );
       })()}
@@ -2891,6 +3021,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               ) : (
                 groupedNotes.map((grp) => {
                   const hasCloudNote = grp.items.some((it) => Boolean(it.cloudNoteId));
+                  const attachedItem = grp.items.find((it) => Boolean(it.attachmentDataUrl));
                   return (
                     <div key={grp.key} className="py-3 flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
@@ -2915,21 +3046,41 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         </div>
                         <div className="text-xs text-slate-400 mt-0.5 truncate">{grp.desc}</div>
                       </div>
-                      {!hasCloudNote && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const removeIds = new Set(grp.items.map((it) => it.id));
-                            const updated = notes.filter((it) => !removeIds.has(it.id));
-                            onSaveNotes(updated, refHistory);
-                            showTemporaryFeedback('Silindi');
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-rose-500 transition cursor-pointer"
-                          title={grp.dayCount > 1 ? `${grp.dayCount} Günlük Kaydı Sil` : 'Kaydı Sil'}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {attachedItem?.attachmentDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewDoc({
+                                title: `${grp.personName || 'Personel'} · Rapor Fotoğrafı`,
+                                fileName: attachedItem.attachmentName || 'rapor_fotografi.jpg',
+                                mimeType: attachedItem.attachmentType || 'image/jpeg',
+                                dataUrl: attachedItem.attachmentDataUrl!,
+                              })
+                            }
+                            className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-400 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer"
+                            title="Rapor Fotoğrafını Görüntüle"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Rapor</span>
+                          </button>
+                        )}
+                        {!hasCloudNote && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const removeIds = new Set(grp.items.map((it) => it.id));
+                              const updated = notes.filter((it) => !removeIds.has(it.id));
+                              onSaveNotes(updated, refHistory);
+                              showTemporaryFeedback('Silindi');
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                            title={grp.dayCount > 1 ? `${grp.dayCount} Günlük Kaydı Sil` : 'Kaydı Sil'}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })
@@ -3493,6 +3644,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   </div>
                 );
               })()}
+
+              {(noteType === 'Raporlu' ||
+                (noteType === 'İzin / Rapor' && leaveSubType === 'Raporlu')) && (
+                <ReportPhotoUploadBox
+                  value={reportPhoto}
+                  onChange={setReportPhoto}
+                  isLight={isLight}
+                  compact
+                />
+              )}
 
               <div>
                 <label className="text-[11px] text-slate-400 mb-1 block">Açıklama</label>
@@ -4536,6 +4697,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {previewDoc && (
+        <DocumentViewerModal
+          documentItem={previewDoc}
+          isLight={isLight}
+          onClose={() => setPreviewDoc(null)}
+        />
       )}
     </div>
   );

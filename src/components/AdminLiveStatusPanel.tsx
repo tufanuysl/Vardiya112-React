@@ -62,6 +62,7 @@ interface AdminLiveStatusPanelProps {
   dutyQueryTime: string;
   allUnits?: InstitutionUnitDoc[];
   activeUnit?: InstitutionUnitDoc | null;
+  widescreen?: boolean;
   onOpenShiftRefSettings?: () => void;
 }
 
@@ -74,6 +75,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
   dutyQueryTime,
   allUnits = [],
   activeUnit = null,
+  widescreen = false,
   onOpenShiftRefSettings,
 }) => {
   const themePreset = getThemePreset(settings.theme);
@@ -651,7 +653,9 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
 
   return (
     <div
-      className={`relative w-full max-w-5xl mx-auto rounded-2xl border overflow-hidden transition-colors duration-200 ${cardSurfaceClass}`}
+      className={`relative w-full ${
+        widescreen ? 'max-w-none rounded-xl' : 'max-w-5xl mx-auto rounded-2xl'
+      } border overflow-hidden transition-colors duration-200 ${cardSurfaceClass}`}
     >
       <div className="flex items-stretch">
         {/* Left: Authentic 112 Acil Çağrı Merkezi & Province Emblem Zone */}
@@ -739,8 +743,16 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
           </div>
 
           {/* Bottom Row: Clean Scannable On-Duty Personnel List + Support Units (Teknik & Güvenlik) */}
-          <div className="flex flex-col gap-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 max-h-[52px] overflow-y-auto no-scrollbar">
+          <div
+            className={`flex flex-col ${
+              widescreen ? 'lg:flex-row lg:items-center lg:justify-between gap-2.5' : 'gap-1'
+            } min-w-0`}
+          >
+            <div
+              className={`flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 ${
+                widescreen ? 'flex-1' : 'max-h-[52px] overflow-y-auto no-scrollbar'
+              }`}
+            >
               {isConfigured && activeGroupMemberItems.length > 0 ? (
                 activeGroupMemberItems.map((item, idx) => {
                   const isSpecial = item.isSwappedIn || item.isExtraShift || item.isIcap;
@@ -792,7 +804,11 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
 
             {(teknikOnDutyText || guvenlikOnDutyText) && (
               <div
-                className={`text-[10.5px] sm:text-[11px] font-medium leading-tight flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5 border-t ${dividerClass} ${mutedTextClass}`}
+                className={`text-[10.5px] sm:text-[11px] font-medium leading-tight flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
+                  widescreen
+                    ? `pt-1 lg:pt-0 lg:pl-3 border-t lg:border-t-0 lg:border-l shrink-0 ${dividerClass}`
+                    : `pt-0.5 border-t ${dividerClass}`
+                } ${mutedTextClass}`}
               >
                 {teknikOnDutyText && (
                   <span className="truncate max-w-full">

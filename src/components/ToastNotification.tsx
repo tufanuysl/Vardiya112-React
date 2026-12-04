@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, X, CheckCircle2, Sun, Moon, Sunrise } from 'lucide-react';
+import { Bell, X, CheckCircle2, Sun, Moon, Sunrise, AlertCircle } from 'lucide-react';
 
 export interface ToastMessage {
   id: string;
   title: string;
   message: string;
-  type: 'day-start' | 'night-start' | 'shift-end' | 'custom' | 'test';
+  type: 'day-start' | 'night-start' | 'shift-end' | 'custom' | 'test' | 'rejected';
   timestamp: string;
 }
 
@@ -71,8 +71,9 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
   const [progress, setProgress] = useState(100);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Shorter, non-intrusive duration for routine changes (2.8s), slightly longer for shift alerts (4.5s)
-  const durationMs = toast?.type === 'custom' ? 2800 : 4500;
+  // Shorter duration for routine changes (2.8s), longer for shift alerts (4.5s) and rejections (6.5s)
+  const durationMs =
+    toast?.type === 'rejected' ? 6500 : toast?.type === 'custom' ? 2800 : 4500;
 
   useEffect(() => {
     if (!toast) return;
@@ -139,6 +140,13 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
           borderClass: 'border-emerald-500/45',
           badgeBgClass: 'bg-emerald-500/15 border-emerald-500/30',
           barClass: 'bg-emerald-400',
+        };
+      case 'rejected':
+        return {
+          icon: <AlertCircle className="w-4 h-4 text-rose-400" />,
+          borderClass: 'border-rose-500/55',
+          badgeBgClass: 'bg-rose-500/15 border-rose-500/35',
+          barClass: 'bg-rose-500',
         };
       default:
         return {

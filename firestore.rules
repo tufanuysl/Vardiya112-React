@@ -82,6 +82,8 @@ service cloud.firestore {
         'name',
         'institutionType',
         'unitCode',
+        'adminRole',
+        'assignedGroupIdx',
         'addedByEmail',
         'createdAt',
         'updatedAt'
@@ -90,6 +92,17 @@ service cloud.firestore {
       data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
       data.institutionType is string && data.institutionType.size() >= 2 && data.institutionType.size() <= 40 &&
       data.unitCode is string && data.unitCode.size() <= 40 &&
+      (!('adminRole' in data) || (
+        data.adminRole is string &&
+        data.adminRole.size() >= 5 &&
+        data.adminRole.size() <= 20 &&
+        data.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'GROUP_SUPERVISOR', 'ADMIN']
+      )) &&
+      (!('assignedGroupIdx' in data) || (
+        data.assignedGroupIdx is int &&
+        data.assignedGroupIdx >= -1 &&
+        data.assignedGroupIdx <= 9
+      )) &&
       data.addedByEmail is string && data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 120 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -217,6 +230,9 @@ service cloud.firestore {
         'swapShiftType',
         'desc',
         'authorUid',
+        'attachmentName',
+        'attachmentType',
+        'attachmentDataUrl',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -233,8 +249,53 @@ service cloud.firestore {
       data.swapShiftType in ['GUNDUZ', 'AKSAM'] &&
       data.desc is string && data.desc.size() <= 240 &&
       data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+      (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+      (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80)) &&
+      (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 750000)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    // 5a. Helper Validators for Multi-Stage Digital Approval Stamps (Native Map)
+    function isValidApprovalStamp(stamp) {
+      return stamp is map &&
+        stamp.keys().hasAll([
+          'signedBy',
+          'signerUid',
+          'roleLabel',
+          'signedAtIso',
+          'verificationCode',
+          'approved'
+        ]) &&
+        stamp.keys().hasOnly([
+          'signedBy',
+          'signerUid',
+          'roleLabel',
+          'signedAtIso',
+          'signatureDataUrl',
+          'verificationCode',
+          'approved'
+        ]) &&
+        stamp.signedBy is string && stamp.signedBy.size() >= 1 && stamp.signedBy.size() <= 100 &&
+        stamp.signerUid is string && stamp.signerUid.size() <= 128 &&
+        stamp.roleLabel is string && stamp.roleLabel.size() >= 1 && stamp.roleLabel.size() <= 80 &&
+        stamp.signedAtIso is string && stamp.signedAtIso.size() >= 10 && stamp.signedAtIso.size() <= 40 &&
+        stamp.verificationCode is string && stamp.verificationCode.size() >= 4 && stamp.verificationCode.size() <= 32 &&
+        stamp.approved is bool &&
+        (!('signatureDataUrl' in stamp) || (stamp.signatureDataUrl is string && stamp.signatureDataUrl.size() <= 50000));
+    }
+
+    function isValidApprovalsMap(m) {
+      return m is map &&
+        m.size() <= 7 &&
+        m.keys().hasOnly(['applicant', 'partner', 'gs', 'partnerGs', 'bureau', 'quality', 'director']) &&
+        (!('applicant' in m) || isValidApprovalStamp(m.applicant)) &&
+        (!('partner' in m) || isValidApprovalStamp(m.partner)) &&
+        (!('gs' in m) || isValidApprovalStamp(m.gs)) &&
+        (!('partnerGs' in m) || isValidApprovalStamp(m.partnerGs)) &&
+        (!('bureau' in m) || isValidApprovalStamp(m.bureau)) &&
+        (!('quality' in m) || isValidApprovalStamp(m.quality)) &&
+        (!('director' in m) || isValidApprovalStamp(m.director));
     }
 
     // 5. Entity Validation Blueprint: UnitLeaveRequest
@@ -266,6 +327,16 @@ service cloud.firestore {
         'swapShiftType',
         'desc',
         'status',
+        'applicantTitle',
+        'partnerGroupIdx',
+        'requesterUid',
+        'verificationCode',
+        'approvals',
+        'rejectionReason',
+        'rejectedBy',
+        'attachmentName',
+        'attachmentType',
+        'attachmentDataUrl',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -282,8 +353,18 @@ service cloud.firestore {
       data.swapShiftType is string && data.swapShiftType.size() >= 5 && data.swapShiftType.size() <= 6 &&
       data.swapShiftType in ['GUNDUZ', 'AKSAM'] &&
       data.desc is string && data.desc.size() <= 240 &&
-      data.status is string && data.status.size() >= 7 && data.status.size() <= 8 &&
-      data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+      data.status is string && data.status.size() >= 7 && data.status.size() <= 16 &&
+      data.status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
+      (!('applicantTitle' in data) || (data.applicantTitle is string && data.applicantTitle.size() <= 80)) &&
+      (!('partnerGroupIdx' in data) || (data.partnerGroupIdx is int && data.partnerGroupIdx >= -1 && data.partnerGroupIdx <= 9)) &&
+      (!('requesterUid' in data) || (data.requesterUid is string && data.requesterUid.size() <= 128)) &&
+      (!('verificationCode' in data) || (data.verificationCode is string && data.verificationCode.size() <= 32)) &&
+      (!('approvals' in data) || isValidApprovalsMap(data.approvals)) &&
+      (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 200)) &&
+      (!('rejectedBy' in data) || (data.rejectedBy is string && data.rejectedBy.size() <= 100)) &&
+      (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+      (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80)) &&
+      (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 750000)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -572,6 +653,8 @@ service cloud.firestore {
           'name',
           'institutionType',
           'unitCode',
+          'adminRole',
+          'assignedGroupIdx',
           'addedByEmail',
           'updatedAt'
         ]);
@@ -710,6 +793,9 @@ service cloud.firestore {
               'swapTargetDate',
               'swapShiftType',
               'desc',
+              'attachmentName',
+              'attachmentType',
+              'attachmentDataUrl',
               'updatedAt'
             ])
           );
@@ -725,30 +811,53 @@ service cloud.firestore {
         allow get: if isValidId(unitId) && isValidId(reqId);
         allow list: if isValidId(unitId) && existing().unitId == unitId;
 
-        // Any individual user can submit a PENDING leave/icap/swap request for their connected unit
+        // Any individual user can submit a new pending leave/icap/swap request for their connected unit
         allow create: if isValidId(unitId) &&
           isValidId(reqId) &&
           isValidUnitLeaveRequest(incoming(), unitId) &&
-          incoming().status == 'PENDING' &&
+          incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/units/$(unitId));
 
-        // Only Authorized Admins can update (approve/reject) a leave request
-        allow update: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
+        // Tiered Multi-Stage Update Rules:
+        // 1) Authorized Unit Admins / Bureau / Quality / Director / Super Admin can advance, approve, or reject.
+        // 2) Verified Personnel (Swap Partner or Group Supervisor) can act only on PENDING_PARTNER or PENDING_GS
+        //    to advance to PENDING_GS / PENDING_BUREAU or REJECTED (never directly to APPROVED).
+        allow update: if isValidId(unitId) &&
           isValidId(reqId) &&
           isValidUnitLeaveRequest(incoming(), unitId) &&
           incoming().unitId == existing().unitId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          isParentUnitBureauAdmin(unitId) && (
-            isSuperAdmin() ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status',
-              'desc',
-              'updatedAt'
-            ])
+          incoming().updatedAt == request.time && (
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) && (
+                isSuperAdmin() ||
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status',
+                  'desc',
+                  'approvals',
+                  'rejectionReason',
+                  'rejectedBy',
+                  'verificationCode',
+                  'updatedAt'
+                ])
+              )
+            ) ||
+            (
+              isVerifiedUser() &&
+              existing().status in ['PENDING_PARTNER', 'PENDING_GS'] &&
+              incoming().status in ['PENDING_GS', 'PENDING_BUREAU', 'REJECTED'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'desc',
+                'approvals',
+                'rejectionReason',
+                'rejectedBy',
+                'updatedAt'
+              ])
+            )
           );
 
         allow delete: if isAuthorizedAdmin() &&

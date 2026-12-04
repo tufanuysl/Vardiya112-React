@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, signOutBureau } from '../firebase';
 import {
+  AdminAuthorityRole,
   AppSettings,
   AuthorizedAdminDoc,
   GroupCycleMode,
@@ -15,6 +16,14 @@ import {
   UnitRosterNoteDoc,
 } from '../types';
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
+import { RequestApprovalDrawerModal } from './RequestApprovalDrawerModal';
+import {
+  getRequestStageMeta,
+  getWorkflowStepsForRequest,
+  isLeaveRequestPendingStatus,
+} from '../utils/approvalWorkflow';
+import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
+import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { VardiyaGoogleAuthCard } from './VardiyaGoogleAuthCard';
 import {
@@ -98,6 +107,7 @@ import {
   Paperclip,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
   Repeat,
   RotateCcw,
@@ -122,6 +132,10 @@ interface BureauAdminModalProps {
   activeUnitAnnouncements?: UnitAnnouncementDoc[];
   isLight: boolean;
   initialSection?: AdminSection;
+  embeddedInWorkspace?: boolean;
+  requestNewUnitNonce?: number;
+  onConsumeNewUnitRequest?: () => void;
+  onSectionChange?: (section: AdminSection) => void;
   onSelectActiveUnit: (
     unit: InstitutionUnitDoc | null,
     preferredGroupIdx?: number,
@@ -253,6 +267,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   activeUnitAnnouncements = [],
   isLight,
   initialSection,
+  embeddedInWorkspace = false,
+  requestNewUnitNonce = 0,
+  onConsumeNewUnitRequest,
+  onSectionChange,
   onSelectActiveUnit,
   onUpdateSettings,
   onSaveNotes,
@@ -285,7 +303,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [newAdminName, setNewAdminName] = useState<string>('');
   const [newAdminInstType, setNewAdminInstType] = useState<InstitutionType | 'ALL'>('ALL');
   const [newAdminUnitCode, setNewAdminUnitCode] = useState<string>('');
+  const [newAdminRole, setNewAdminRole] = useState<AdminAuthorityRole>('BUREAU_ADMIN');
+  const [newAdminGroupIdx, setNewAdminGroupIdx] = useState<number>(-1);
   const [savingNewAdmin, setSavingNewAdmin] = useState<boolean>(false);
+  const [pendingStageFilter, setPendingStageFilter] = useState<
+    'ALL' | 'PENDING_PARTNER' | 'PENDING_GS' | 'PENDING_BUREAU' | 'PENDING_DIRECTOR' | 'APPROVED'
+  >('ALL');
+  const [reviewingLeaveRequest, setReviewingLeaveRequest] = useState<UnitLeaveRequestDoc | null>(
+    null
+  );
 
   // Unified 7-category navigation & internal segmented tab state
   const initialRoute = resolveAdminRoute(initialSection);
@@ -313,7 +339,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [refSetupMode, setRefSetupMode] = useState<'manual' | 'ai'>('manual');
   const [showAdvancedShiftOptions, setShowAdvancedShiftOptions] = useState<boolean>(false);
   const [recordsSubView, setRecordsSubView] = useState<RecordsSubView>(() =>
-    activeUnitLeaveRequests.some((r) => r.status === 'PENDING') ? 'pending' : 'create'
+    activeUnitLeaveRequests.some((r) => isLeaveRequestPendingStatus(r.status)) ? 'pending' : 'create'
   );
   const [recordTypeFilter, setRecordTypeFilter] = useState<string>('ALL');
   const [showInfraHelper, setShowInfraHelper] = useState<boolean>(false);
@@ -332,11 +358,18 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     if (route.instView) setInstitutionSubView(route.instView);
     if (route.securityTab) setSecuritySubTab(route.securityTab);
     if (route.recordsTab) setRecordsSubView(route.recordsTab);
+    onSectionChange?.(route.section);
   };
 
   useEffect(() => {
     if (initialSection) {
-      navigateToSection(initialSection);
+      const route = resolveAdminRoute(initialSection);
+      setAdminSection(route.section);
+      if (route.staffTab) setStaffSubTab(route.staffTab);
+      if (route.shiftsTab) setShiftsSubTab(route.shiftsTab);
+      if (route.instView) setInstitutionSubView(route.instView);
+      if (route.securityTab) setSecuritySubTab(route.securityTab);
+      if (route.recordsTab) setRecordsSubView(route.recordsTab);
     }
   }, [initialSection]);
 
@@ -362,6 +395,23 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
       setEditingUnitId(activeUnit?.id || allUnits[0].id);
     }
   }, [isCreatingNewDraft, editingUnitId, allUnits, activeUnit?.id]);
+
+  // Keep embedded desktop workspace editor synced when admin switches active unit from the outer sidebar
+  useEffect(() => {
+    if (embeddedInWorkspace && activeUnit?.id && activeUnit.id !== editingUnitId) {
+      setIsCreatingNewDraft(false);
+      setEditingUnitId(activeUnit.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embeddedInWorkspace, activeUnit?.id]);
+
+  useEffect(() => {
+    if (requestNewUnitNonce > 0) {
+      handlePrepareNewUnit();
+      onConsumeNewUnitRequest?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestNewUnitNonce]);
 
   const [unitName, setUnitName] = useState<string>(
     activeUnit?.name || 'Manisa 112 Çağrı Alıcı Birimi'
@@ -447,6 +497,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [noteSwapTargetDate, setNoteSwapTargetDate] = useState<string>('');
   const [noteSwapShiftType, setNoteSwapShiftType] = useState<'GUNDUZ' | 'AKSAM'>('GUNDUZ');
   const [noteDesc, setNoteDesc] = useState<string>('');
+  const [adminReportPhoto, setAdminReportPhoto] = useState<ReportPhotoAttachment | null>(null);
 
   const [savingUnit, setSavingUnit] = useState<boolean>(false);
   const [savingNote, setSavingNote] = useState<boolean>(false);
@@ -477,9 +528,28 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const isAuthorizedAdmin = isSuperAdmin || Boolean(myAdminDoc);
 
   const pendingLeaveRequests = useMemo(
-    () => activeUnitLeaveRequests.filter((r) => r.status === 'PENDING'),
+    () => activeUnitLeaveRequests.filter((r) => isLeaveRequestPendingStatus(r.status)),
     [activeUnitLeaveRequests]
   );
+
+  const approvedFormRequests = useMemo(
+    () =>
+      activeUnitLeaveRequests.filter(
+        (r) => r.status === 'APPROVED' && (r.type === 'İzin / Rapor' || r.type === 'Nöbet Değişimi')
+      ),
+    [activeUnitLeaveRequests]
+  );
+
+  const filteredWorkflowRequests = useMemo(() => {
+    if (pendingStageFilter === 'APPROVED') return approvedFormRequests;
+    if (pendingStageFilter === 'ALL') return pendingLeaveRequests;
+    if (pendingStageFilter === 'PENDING_DIRECTOR') {
+      return pendingLeaveRequests.filter(
+        (r) => r.status === 'PENDING_DIRECTOR' || r.status === 'PENDING'
+      );
+    }
+    return pendingLeaveRequests.filter((r) => r.status === pendingStageFilter);
+  }, [pendingStageFilter, pendingLeaveRequests, approvedFormRequests]);
 
   useEffect(() => {
     if (!isSuperAdmin) {
@@ -1287,6 +1357,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
             : adminLeaveSubType
           : noteDesc.trim();
 
+      const activeAttachment =
+        noteType === 'İzin / Rapor' && adminLeaveSubType === 'Raporlu' ? adminReportPhoto : null;
+
       const addedDays = await addUnitRosterNoteRangeToCloud({
         unitId: targetUnitId,
         startDate: noteDate,
@@ -1298,9 +1371,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         swapTargetDate: noteType === 'Nöbet Değişimi' ? noteSwapTargetDate.trim() : '',
         swapShiftType: noteSwapShiftType,
         desc: effectiveNoteDesc,
+        attachmentName: activeAttachment?.attachmentName,
+        attachmentType: activeAttachment?.attachmentType,
+        attachmentDataUrl: activeAttachment?.attachmentDataUrl,
       });
       setNoteDesc('');
       setNoteEndDate('');
+      setAdminReportPhoto(null);
       onTriggerToast(
         'Resmi Çizelge Kaydı Eklendi',
         addedDays > 1
@@ -1329,14 +1406,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         name: newAdminName.trim() || cleanEmail.split('@')[0],
         institutionType: newAdminInstType,
         unitCode: newAdminUnitCode,
+        adminRole: newAdminRole,
+        assignedGroupIdx: newAdminRole === 'GROUP_SUPERVISOR' ? newAdminGroupIdx : -1,
       });
       onTriggerToast(
-        'Kurum Admini Yetkilendirildi',
-        `${cleanEmail} artık kurum verisi yönetebilir.`
+        'Yetkili Hesap Kaydedildi',
+        `${cleanEmail} hesabı seçilen yetki rolüyle tanımlandı.`
       );
       setNewAdminEmail('');
       setNewAdminName('');
       setNewAdminUnitCode('');
+      setNewAdminGroupIdx(-1);
     } catch (err) {
       setAuthError(formatFriendlyError(err, 'Admin eklenirken hata oluştu.'));
     } finally {
@@ -1842,6 +1922,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const handleSelectSection = (sec: CanonicalAdminSection) => {
     setAdminSection(sec);
+    onSectionChange?.(sec);
   };
 
   const renderSidebarNavigation = () => (
@@ -1982,12 +2063,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   return (
     <div
       data-no-swipe="true"
-      onClick={handleRequestClose}
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-1.5 sm:p-4 animate-fade-in"
+      onClick={embeddedInWorkspace ? undefined : handleRequestClose}
+      className={
+        embeddedInWorkspace
+          ? `flex-1 w-full min-h-0 flex flex-col overflow-hidden relative ${surfaceBg}`
+          : 'fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-1.5 sm:p-4 animate-fade-in'
+      }
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-6xl h-[94vh] sm:h-[90vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden relative ${surfaceBg} ${borderHairline}`}
+        className={
+          embeddedInWorkspace
+            ? `flex-1 w-full min-h-0 flex flex-col overflow-hidden relative ${surfaceBg}`
+            : `w-full max-w-6xl h-[94vh] sm:h-[90vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden relative ${surfaceBg} ${borderHairline}`
+        }
       >
         {/* AUTH GATE: NOT SIGNED IN OR UNAUTHORIZED */}
         {!currentUser ? (
@@ -2115,14 +2204,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         ) : (
           /* AUTHORIZED CONTROL CENTER WORKSPACE: DESKTOP SIDEBAR + MAIN PANEL */
           <div className="flex-1 min-h-0 flex overflow-hidden relative">
-            {/* DESKTOP LEFT SIDEBAR */}
-            <aside className={`hidden lg:flex lg:flex-col w-64 shrink-0 border-r ${sidebarBg}`}>
-              {renderSidebarNavigation()}
-            </aside>
+            {/* STANDALONE MODAL LEFT SIDEBAR (Tablet md+ & Desktop; hidden when already inside AdminWorkspaceShell) */}
+            {!embeddedInWorkspace && (
+              <aside className={`hidden md:flex md:flex-col w-56 xl:w-64 shrink-0 border-r ${sidebarBg}`}>
+                {renderSidebarNavigation()}
+              </aside>
+            )}
 
             {/* RIGHT MAIN WORKSPACE */}
             <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-              {/* COMPACT CONTEXTUAL TOP HEADER */}
+              {/* COMPACT CONTEXTUAL TOP HEADER (Standalone modal mode only; AdminWorkspaceShell renders its own unified top bar) */}
+              {!embeddedInWorkspace && (
               <header
                 className={`px-3.5 sm:px-5 py-2.5 border-b flex items-center justify-between gap-2.5 shrink-0 ${
                   isLight
@@ -2135,7 +2227,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <div className="flex items-center gap-1.5 text-sm sm:text-base font-extrabold tracking-tight min-w-0">
                       <button
                         type="button"
-                        onClick={() => setAdminSection('overview')}
+                        onClick={() => handleSelectSection('overview')}
                         className={`shrink-0 transition cursor-pointer ${
                           adminSection === 'overview'
                             ? ''
@@ -2205,10 +2297,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   </button>
                 </div>
               </header>
+              )}
 
-              {/* MOBILE / TABLET FULL-WIDTH INSTITUTION SELECTOR BAR */}
+              {/* MOBILE-ONLY INSTITUTION SELECTOR BAR (< 768px) */}
+              {!embeddedInWorkspace && (
               <div
-                className={`lg:hidden px-3 py-2 border-b flex items-center gap-2 shrink-0 ${
+                className={`md:hidden px-3 py-2 border-b flex items-center gap-2 shrink-0 ${
                   isLight ? 'bg-slate-100/90 border-slate-200/90' : 'bg-[#0a101d] border-slate-800/85'
                 }`}
               >
@@ -2247,10 +2341,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <span>Yeni</span>
                 </button>
               </div>
+              )}
 
-              {/* MOBILE COMPACT 7-CATEGORY GRID (FIXED, ZERO HORIZONTAL SCROLL) */}
+              {/* MOBILE-ONLY COMPACT 7-CATEGORY GRID (< 768px) */}
+              {!embeddedInWorkspace && (
               <div
-                className={`lg:hidden px-2.5 py-2 border-b grid grid-cols-4 sm:grid-cols-7 gap-1 shrink-0 ${
+                className={`md:hidden px-2.5 py-2 border-b grid grid-cols-4 sm:grid-cols-7 gap-1 shrink-0 ${
                   isLight ? 'bg-slate-50/90 border-slate-200/90' : 'bg-[#090e1a] border-slate-800/85'
                 }`}
               >
@@ -2260,7 +2356,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <button
                       key={`mob-${item.id}`}
                       type="button"
-                      onClick={() => setAdminSection(item.id)}
+                      onClick={() => handleSelectSection(item.id)}
                       className={`h-8 px-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 border transition cursor-pointer truncate ${
                         isActive
                           ? 'bg-gradient-to-r from-orange-500 to-amber-500 border-orange-400/70 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.65)]'
@@ -2283,9 +2379,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   );
                 })}
               </div>
+              )}
 
               {/* MAIN SCROLLABLE CONTENT PANEL */}
-              <div role="tabpanel" className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5">
+              <div role="tabpanel" className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 xl:px-8 xl:py-6">
+                <div className="w-full max-w-[1320px] mx-auto space-y-5">
                 {/* Inline Validation / Error Banner */}
                 {authError && (
                   <div className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-400 text-xs font-semibold flex items-center justify-between gap-2">
@@ -2397,7 +2495,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* CATEGORY B INTERNAL SEGMENTED BAR: PERSONEL VE GRUPLAR */}
                 {adminSection === 'staff' && (
                   <div
-                    className={`p-1 rounded-xl border grid grid-cols-2 gap-1 ${
+                    className={`p-1 rounded-xl border grid grid-cols-2 gap-1 max-w-xl ${
                       isLight
                         ? 'bg-slate-100 border-slate-200'
                         : 'bg-[#0b1120] border-slate-800/90'
@@ -2444,7 +2542,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {adminSection === 'shifts' && (
                   <div className="space-y-2.5">
                     <div
-                      className={`p-1 rounded-xl border grid grid-cols-3 gap-1 ${
+                      className={`p-1 rounded-xl border grid grid-cols-3 gap-1 max-w-2xl ${
                         isLight
                           ? 'bg-slate-100 border-slate-200'
                           : 'bg-[#0b1120] border-slate-800/90'
@@ -2680,11 +2778,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <div
-                        className={`rounded-xl border divide-y overflow-hidden ${borderHairline} ${
-                          isLight ? 'divide-slate-200 bg-white' : 'divide-slate-800 bg-slate-900/40'
-                        }`}
-                      >
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                         {filteredUnits.map((u) => {
                           const meta = getInstitutionMeta(u.institutionType);
                           const isConnected = activeUnit?.id === u.id && !isDraftMode;
@@ -2699,12 +2793,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           return (
                             <div
                               key={u.id}
-                              className={`p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+                              className={`p-4 rounded-xl border flex flex-col justify-between gap-3 transition ${
                                 isConnected
                                   ? isLight
-                                    ? 'bg-indigo-50/70'
-                                    : 'bg-indigo-950/30'
-                                  : ''
+                                    ? 'bg-orange-50/70 border-orange-300'
+                                    : 'bg-orange-500/10 border-orange-500/40'
+                                  : isLight
+                                  ? 'bg-white border-slate-200 hover:border-slate-300'
+                                  : 'bg-slate-900/50 border-slate-800 hover:border-slate-700'
                               }`}
                             >
                               <div className="min-w-0 space-y-1">
@@ -3123,9 +3219,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </div>
                       </div>
                     ) : (
-                      <>
-                        {/* Compose New Announcement */}
-                        <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
+                      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                        {/* Compose New Announcement (Left 5 cols on desktop) */}
+                        <section className={`xl:col-span-5 p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <h4 className="text-sm font-bold flex items-center gap-2">
                               <Megaphone className="w-4 h-4 text-orange-500 shrink-0" />
@@ -3247,8 +3343,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           </div>
                         </section>
 
-                        {/* Published Announcements History */}
-                        <section className="space-y-2.5">
+                        {/* Published Announcements History (Right 7 cols on desktop) */}
+                        <section className="xl:col-span-7 space-y-2.5">
                           <div className="flex items-center justify-between">
                             <h4 className="text-sm font-bold">
                               Yayınlanan Duyurular ({activeUnitAnnouncements.length})
@@ -3359,7 +3455,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             </div>
                           )}
                         </section>
-                      </>
+                      </div>
                     )}
                   </div>
                 )}
@@ -4663,8 +4759,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Grup Personel Kartları */}
-                    <div className="space-y-4">
+                    {/* Grup Personel Kartları (2-column grid on desktop when viewing all groups) */}
+                    <div
+                      className={
+                        personnelGroupFilter === 'ALL'
+                          ? 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'
+                          : 'space-y-4 max-w-3xl'
+                      }
+                    >
                       {Array.from({ length: numGroups }, (_, gIdx) => {
                         if (personnelGroupFilter !== 'ALL' && personnelGroupFilter !== gIdx) {
                           return null;
@@ -5000,21 +5102,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                    ========================================================= */}
                 {adminSection === 'operations' && (
                   <div className="space-y-5 animate-fade-in">
-                    <div>
-                      <h3 className="text-base font-bold">Nöbet İşlemleri</h3>
-                      <p className={`text-xs mt-0.5 ${mutedText}`}>
-                        İcap, nöbet değişimi, becayiş, izin ve ek nöbet taleplerini onaylayın veya yeni kayıt ekleyin.
-                      </p>
-                    </div>
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-bold">Nöbet İşlemleri</h3>
+                        <p className={`text-xs mt-0.5 ${mutedText}`}>
+                          İcap, nöbet değişimi, becayiş, izin ve ek nöbet taleplerini onaylayın veya yeni kayıt ekleyin.
+                        </p>
+                      </div>
 
-                    {/* Clean Segmented Sub-View Switcher */}
-                    <div
-                      className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${
-                        isLight
-                          ? 'bg-slate-100 border-slate-200'
-                          : 'bg-slate-900 border-slate-800'
-                      }`}
-                    >
+                      {/* Clean Segmented Sub-View Switcher */}
+                      <div
+                        className={`grid grid-cols-3 gap-1 p-1 rounded-xl border lg:min-w-[420px] shrink-0 ${
+                          isLight
+                            ? 'bg-slate-100 border-slate-200'
+                            : 'bg-slate-900 border-slate-800'
+                        }`}
+                      >
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('pending')}
@@ -5055,19 +5158,73 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         Kayıtlar ({groupedCloudNotes.length})
                       </button>
                     </div>
+                    </div>
 
-                    {/* SUB-VIEW A: PENDING REQUESTS */}
+                    {/* SUB-VIEW A: PENDING & MULTI-STAGE WORKFLOW REQUESTS */}
                     {recordsSubView === 'pending' && (
                       <div className="space-y-3">
-                        {pendingLeaveRequests.length === 0 ? (
+                        {/* Stage Filter Tabs */}
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                          {(
+                            [
+                              { id: 'ALL', label: `Tümü (${pendingLeaveRequests.length})` },
+                              {
+                                id: 'PENDING_PARTNER',
+                                label: `Karşı Personel (${pendingLeaveRequests.filter((r) => r.status === 'PENDING_PARTNER').length})`,
+                              },
+                              {
+                                id: 'PENDING_GS',
+                                label: `GS Onayı (${pendingLeaveRequests.filter((r) => r.status === 'PENDING_GS').length})`,
+                              },
+                              {
+                                id: 'PENDING_BUREAU',
+                                label: `İdari Büro / Kalite (${pendingLeaveRequests.filter((r) => r.status === 'PENDING_BUREAU').length})`,
+                              },
+                              {
+                                id: 'PENDING_DIRECTOR',
+                                label: `Müdür Onayı (${pendingLeaveRequests.filter((r) => r.status === 'PENDING_DIRECTOR' || r.status === 'PENDING').length})`,
+                              },
+                              {
+                                id: 'APPROVED',
+                                label: `Onaylı Formlar (${approvedFormRequests.length})`,
+                              },
+                            ] as const
+                          ).map((tab) => {
+                            const active = pendingStageFilter === tab.id;
+                            return (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => setPendingStageFilter(tab.id)}
+                                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold shrink-0 transition cursor-pointer ${
+                                  active
+                                    ? tab.id === 'APPROVED'
+                                      ? 'bg-emerald-600 border-emerald-500 text-white'
+                                      : 'bg-orange-600 border-orange-500 text-white'
+                                    : isLight
+                                    ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {filteredWorkflowRequests.length === 0 ? (
                           <div
                             className={`p-8 rounded-xl border text-center space-y-2 ${subtleCardBg}`}
                           >
                             <Clock className={`w-6 h-6 mx-auto ${mutedText}`} />
-                            <p className="text-sm font-semibold">Onay bekleyen talep yok</p>
+                            <p className="text-sm font-semibold">
+                              {pendingStageFilter === 'APPROVED'
+                                ? 'Henüz onaylanmış resmi form yok'
+                                : 'Bu aşamada bekleyen talep yok'}
+                            </p>
                             <p className={`text-xs ${mutedText}`}>
-                              Personeller kendi takvimlerinden izin, icap veya nöbet değişimi talebi
-                              gönderdiğinde burada listelenir.
+                              Personeller izin dilekçesi veya nöbet değişim formu gönderdiğinde
+                              aşama sırasına göre burada listelenir.
                             </p>
                           </div>
                         ) : (
@@ -5078,15 +5235,30 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 : 'divide-slate-800 bg-slate-900/40'
                             }`}
                           >
-                            {pendingLeaveRequests.map((req) => {
+                            {filteredWorkflowRequests.map((req) => {
                               const reqDayCount = countInclusiveDays(req.startDate, req.endDate);
+                              const stageMeta = getRequestStageMeta(req);
+                              const wfSteps = getWorkflowStepsForRequest(req);
+                              const isFormReq =
+                                req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi';
+                              const isAlreadyApproved = req.status === 'APPROVED';
+
                               return (
                               <div
                                 key={req.id}
-                                className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                                className="p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
                               >
-                                <div className="min-w-0 space-y-1">
-                                  <div className="text-sm font-bold truncate">{req.personName}</div>
+                                <div className="min-w-0 space-y-1.5 flex-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-sm font-bold truncate">
+                                      {req.personName}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${stageMeta.colorClass}`}
+                                    >
+                                      {stageMeta.label}
+                                    </span>
+                                  </div>
                                   <div
                                     className={`text-xs flex items-center gap-1.5 flex-wrap tabular-nums ${mutedText}`}
                                   >
@@ -5116,106 +5288,214 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             req.swapTargetDate
                                               ? ` (${trDateFormatter(req.swapTargetDate)})`
                                               : ''
-                                          }`
+                                          }${req.desc ? ` · ${req.desc}` : ''}`
                                         : req.desc}
+                                    </div>
+                                  )}
+
+                                  {/* Compact Approval Chain Indicator */}
+                                  {isFormReq && (
+                                    <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                                      {wfSteps.map((st, idx) => (
+                                        <span
+                                          key={`${req.id}-${st.key}`}
+                                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                            st.status === 'done'
+                                              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
+                                              : st.status === 'current'
+                                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-500'
+                                              : isLight
+                                              ? 'bg-slate-100 border-slate-200 text-slate-400'
+                                              : 'bg-slate-900 border-slate-800 text-slate-500'
+                                          }`}
+                                        >
+                                          {st.status === 'done' ? '✓ ' : `${idx + 1}. `}
+                                          {st.shortLabel}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {req.attachmentDataUrl && (
+                                    <div className="pt-1 flex items-center gap-2">
+                                      {!req.attachmentType?.includes('pdf') && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setLocalPreviewDoc({
+                                              title: `${req.personName} · Rapor Fotoğrafı`,
+                                              fileName:
+                                                req.attachmentName || 'rapor_fotografi.jpg',
+                                              mimeType: req.attachmentType || 'image/jpeg',
+                                              dataUrl: req.attachmentDataUrl!,
+                                            })
+                                          }
+                                          className="w-9 h-9 rounded-lg overflow-hidden border border-purple-500/40 shrink-0 bg-slate-900 cursor-pointer"
+                                          title="Rapor Fotoğrafını Büyüt"
+                                        >
+                                          <img
+                                            src={req.attachmentDataUrl}
+                                            alt={req.attachmentName || 'Rapor Fotoğrafı'}
+                                            className="w-full h-full object-cover"
+                                          />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setLocalPreviewDoc({
+                                            title: `${req.personName} · Rapor Fotoğrafı`,
+                                            fileName:
+                                              req.attachmentName || 'rapor_fotografi.jpg',
+                                            mimeType: req.attachmentType || 'image/jpeg',
+                                            dataUrl: req.attachmentDataUrl!,
+                                          })
+                                        }
+                                        className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                          isLight
+                                            ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-800'
+                                            : 'bg-purple-500/15 hover:bg-purple-500/25 border-purple-500/40 text-purple-200'
+                                        }`}
+                                      >
+                                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Rapor Fotoğrafı</span>
+                                      </button>
                                     </div>
                                   )}
                                 </div>
 
-                                <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
-                                  <button
-                                    type="button"
-                                      onClick={async () => {
-                                        try {
-                                          if (req.type === 'İzin / Rapor') {
-                                            const reqDates = expandDateRangeISO(
-                                              req.startDate,
-                                              req.endDate || req.startDate
-                                            );
-                                            const effSecSettings: AppSettings = {
-                                              ...settings,
-                                              groupCycleMode,
-                                            };
-                                            const conflict = findSecurityConcurrentLeaveConflict(
-                                              reqDates,
-                                              req.personName,
-                                              activeUnitCloudNotes.length > 0
-                                                ? activeUnitCloudNotes
-                                                : notes || [],
-                                              effSecSettings
-                                            );
-                                            if (conflict) {
-                                              setAuthError(
-                                                `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
-                                                  .slice(0, 3)
-                                                  .map(trDateFormatter)
-                                                  .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
-                                              );
-                                              return;
-                                            }
-                                          }
-                                          const addedDays = await approveUnitLeaveRequestInCloud(req);
-                                          onTriggerToast(
-                                            'Talep Onaylandı',
-                                            `${req.personName} için ${addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
-                                          );
-                                        } catch (err) {
-                                          setAuthError(
-                                            formatFriendlyError(err, 'Talep onaylanamadı.')
-                                          );
-                                        }
-                                      }}
-                                    className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>Onayla</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setConfirmDialog({
-                                        title: 'Personel Talebini Reddet',
-                                        description: `${req.personName} personelinin ${req.type} talebi reddedilerek silinecek.`,
-                                        confirmLabel: 'Talebi Reddet',
-                                        variant: 'danger',
-                                        details: [
-                                          `Tarih: ${trDateFormatter(req.startDate)}${
-                                            req.endDate && req.endDate !== req.startDate
-                                              ? ` – ${trDateFormatter(req.endDate)}`
-                                              : ''
-                                          } (${reqDayCount} Gün)`,
-                                        ],
-                                        onConfirm: async () => {
-                                          setConfirmBusy(true);
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  {isFormReq && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setReviewingLeaveRequest(req)}
+                                      className={`h-9 px-3.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                                        isAlreadyApproved
+                                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                          : 'bg-sky-600 hover:bg-sky-500 text-white'
+                                      }`}
+                                    >
+                                      {isAlreadyApproved ? (
+                                        <>
+                                          <Printer className="w-3.5 h-3.5" />
+                                          <span>Formu Yazdır / İndir</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <FileText className="w-3.5 h-3.5" />
+                                          <span>Formu İncele & İmzala</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+
+                                  {!isAlreadyApproved && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
                                           try {
-                                            await rejectOrDeleteUnitLeaveRequestInCloud(
-                                              req.unitId,
-                                              req.id
+                                            if (req.type === 'İzin / Rapor') {
+                                              const reqDates = expandDateRangeISO(
+                                                req.startDate,
+                                                req.endDate || req.startDate
+                                              );
+                                              const effSecSettings: AppSettings = {
+                                                ...settings,
+                                                groupCycleMode,
+                                              };
+                                              const conflict = findSecurityConcurrentLeaveConflict(
+                                                reqDates,
+                                                req.personName,
+                                                activeUnitCloudNotes.length > 0
+                                                  ? activeUnitCloudNotes
+                                                  : notes || [],
+                                                effSecSettings
+                                              );
+                                              if (conflict) {
+                                                setAuthError(
+                                                  `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+                                                    .slice(0, 3)
+                                                    .map(trDateFormatter)
+                                                    .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                                                );
+                                                return;
+                                              }
+                                            }
+                                            const addedDays = await approveUnitLeaveRequestInCloud(
+                                              req,
+                                              myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici'
                                             );
                                             onTriggerToast(
-                                              'Talep Reddedildi',
-                                              `${req.personName} talebi silindi.`
+                                              'Talep Onaylandı',
+                                              `${req.personName} için ${addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
                                             );
-                                            setConfirmDialog(null);
                                           } catch (err) {
                                             setAuthError(
-                                              formatFriendlyError(err, 'Talep silinemedi.')
+                                              formatFriendlyError(err, 'Talep onaylanamadı.')
                                             );
-                                            setConfirmDialog(null);
-                                          } finally {
-                                            setConfirmBusy(false);
                                           }
-                                        },
-                                      })
-                                    }
-                                    className={`h-9 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                                      isLight
-                                        ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
-                                        : 'bg-rose-950/40 hover:bg-rose-900/60 border-rose-500/30 text-rose-300'
-                                    }`}
-                                  >
-                                    Reddet
-                                  </button>
+                                        }}
+                                        className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                                        title="Doğrudan son onayı ver ve çizelgeye işle"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>Onayla</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmDialog({
+                                            title: 'Personel Talebini Reddet',
+                                            description: `${req.personName} personelinin ${req.type} talebi reddedilecek ve personele bildirim gönderilecektir.`,
+                                            confirmLabel: 'Talebi Reddet',
+                                            variant: 'danger',
+                                            inputLabel: 'Reddetme Gerekçesi (İsteğe Bağlı)',
+                                            inputPlaceholder: 'Örn: Nöbetçi personel sayısı yetersiz...',
+                                            inputMaxLength: 140,
+                                            details: [
+                                              `Tarih: ${trDateFormatter(req.startDate)}${
+                                                req.endDate && req.endDate !== req.startDate
+                                                  ? ` – ${trDateFormatter(req.endDate)}`
+                                                  : ''
+                                              } (${reqDayCount} Gün)`,
+                                            ],
+                                            onConfirm: async (reason?: string) => {
+                                              setConfirmBusy(true);
+                                              try {
+                                                await rejectOrDeleteUnitLeaveRequestInCloud(
+                                                  req.unitId,
+                                                  req.id,
+                                                  reason,
+                                                  req.desc,
+                                                  myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici'
+                                                );
+                                                onTriggerToast(
+                                                  'Talep Reddedildi',
+                                                  `${req.personName} personeline ret bildirimi gönderildi.`
+                                                );
+                                                setConfirmDialog(null);
+                                              } catch (err) {
+                                                setAuthError(
+                                                  formatFriendlyError(err, 'Talep reddedilemedi.')
+                                                );
+                                                setConfirmDialog(null);
+                                              } finally {
+                                                setConfirmBusy(false);
+                                              }
+                                            },
+                                          })
+                                        }
+                                        className={`h-9 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                                          isLight
+                                            ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
+                                            : 'bg-rose-950/40 hover:bg-rose-900/60 border-rose-500/30 text-rose-300'
+                                        }`}
+                                      >
+                                        Reddet
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -5355,6 +5635,16 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 </button>
                               ))}
                             </div>
+                            {adminLeaveSubType === 'Raporlu' && (
+                              <div className="mt-3">
+                                <ReportPhotoUploadBox
+                                  value={adminReportPhoto}
+                                  onChange={setAdminReportPhoto}
+                                  isLight={isLight}
+                                  compact
+                                />
+                              </div>
+                            )}
                           </div>
                         )}
 
@@ -5540,7 +5830,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 : 'divide-slate-800 bg-slate-900/40'
                             }`}
                           >
-                            {filteredCloudNotes.map((grp) => (
+                            {filteredCloudNotes.map((grp) => {
+                              const attachedNote = grp.items.find((it) =>
+                                Boolean(it.attachmentDataUrl)
+                              );
+                              return (
                               <div
                                 key={grp.key}
                                 className="p-3.5 flex items-center justify-between gap-3"
@@ -5591,12 +5885,37 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     )}
                                   </div>
                                 </div>
-                                {canEditSelectedUnit && activeUnit && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setConfirmDialog({
-                                        title: 'Çizelge Kaydını Sil',
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {attachedNote?.attachmentDataUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLocalPreviewDoc({
+                                          title: `${grp.personName} · Rapor Fotoğrafı`,
+                                          fileName:
+                                            attachedNote.attachmentName || 'rapor_fotografi.jpg',
+                                          mimeType: attachedNote.attachmentType || 'image/jpeg',
+                                          dataUrl: attachedNote.attachmentDataUrl!,
+                                        })
+                                      }
+                                      className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                                        isLight
+                                          ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-800'
+                                          : 'bg-purple-500/15 hover:bg-purple-500/25 border-purple-500/40 text-purple-200'
+                                      }`}
+                                      title="Rapor Fotoğrafını Görüntüle"
+                                    >
+                                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                                      <span className="hidden sm:inline">Rapor Fotoğrafı</span>
+                                      <span className="sm:hidden">Rapor</span>
+                                    </button>
+                                  )}
+                                  {canEditSelectedUnit && activeUnit && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setConfirmDialog({
+                                          title: 'Çizelge Kaydını Sil',
                                         description: `${grp.personName} için kayıtlı ${grp.type} kaydı çizelgeden kalıcı olarak kaldırılacak.`,
                                         confirmLabel: 'Evet, Kaydı Sil',
                                         variant: 'danger',
@@ -5644,8 +5963,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     <Trash2 className="w-4 h-4" />
                                   </button>
                                 )}
+                                </div>
                               </div>
-                            ))}
+                            );
+                            })}
                           </div>
                         )}
                       </div>
@@ -5669,6 +5990,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     newAdminName={newAdminName}
                     newAdminInstType={newAdminInstType}
                     newAdminUnitCode={newAdminUnitCode}
+                    newAdminRole={newAdminRole}
+                    newAdminGroupIdx={newAdminGroupIdx}
                     savingNewAdmin={savingNewAdmin}
                     showInfraHelper={showInfraHelper}
                     settings={settings}
@@ -5679,6 +6002,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     onChangeNewAdminName={setNewAdminName}
                     onChangeNewAdminInstType={setNewAdminInstType}
                     onChangeNewAdminUnitCode={setNewAdminUnitCode}
+                    onChangeNewAdminRole={setNewAdminRole}
+                    onChangeNewAdminGroupIdx={setNewAdminGroupIdx}
                     onAddAuthorizedAdmin={handleAddAuthorizedAdmin}
                     onRemoveAuthorizedAdmin={handleRemoveAuthorizedAdmin}
                     onToggleInfraHelper={() => setShowInfraHelper((v) => !v)}
@@ -5729,17 +6054,19 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     onTriggerToast={onTriggerToast}
                   />
                 )}
+                </div>
               </div>
 
               {/* CONTEXTUAL STICKY SAVE / DISCARD FOOTER */}
               {showSaveFooter && (
                 <footer
-                  className={`px-4 sm:px-6 py-3 border-t flex items-center justify-between gap-2.5 flex-wrap shrink-0 ${
+                  className={`px-4 sm:px-6 xl:px-8 py-3 border-t shrink-0 ${
                     isLight
                       ? 'bg-white border-slate-200'
                       : 'bg-[#0c1220]/95 backdrop-blur-md border-slate-800/85'
                   }`}
                 >
+                  <div className="w-full max-w-[1320px] mx-auto flex items-center justify-between gap-2.5 flex-wrap">
                   <div className={`text-xs truncate min-w-0 flex items-center gap-2 ${mutedText}`}>
                     {hasUnsavedUnitChanges && (
                       <span className="w-2 h-2 rounded-full bg-orange-500 shrink-0" />
@@ -5838,6 +6165,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       </span>
                     </button>
                   </div>
+                  </div>
                 </footer>
               )}
             </div>
@@ -5850,6 +6178,21 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
           documentItem={localPreviewDoc}
           isLight={isLight}
           onClose={() => setLocalPreviewDoc(null)}
+        />
+      )}
+
+      {reviewingLeaveRequest && (
+        <RequestApprovalDrawerModal
+          requestDoc={reviewingLeaveRequest}
+          unit={activeUnit}
+          authorizedAdmins={allAuthorizedAdmins}
+          isLight={isLight}
+          currentSignerName={myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici'}
+          myAdminDoc={myAdminDoc}
+          isSuperAdmin={isSuperAdmin}
+          isAuthorizedAdmin={isAuthorizedAdmin}
+          onTriggerToast={onTriggerToast}
+          onClose={() => setReviewingLeaveRequest(null)}
         />
       )}
 

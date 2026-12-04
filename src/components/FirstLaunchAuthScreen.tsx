@@ -26,7 +26,6 @@ import { THEME_PRESETS, getThemePreset } from '../themes';
 import { TURKISH_PROVINCES } from '../utils/weather';
 import {
   AlertTriangle,
-  Briefcase,
   Building2,
   Check,
   CheckCircle2,
@@ -49,19 +48,44 @@ import {
 
 const LOGIN_COMPATIBLE_THEME_IDS: AppThemeId[] = ['dark', 'light'];
 
-const WORKER_ROLE_SUGGESTIONS = [
-  '112 Personeli',
-  'Çağrı Karşılayıcı',
-  'Çağrı Yönlendirici',
-  'Paramedik',
-  'ATT',
-  'Komuta Kontrol',
-  'Grup Sorumlusu',
-  'Teknik Personel',
-  'Güvenlik Personeli',
-  'Hemşire',
-  'Doktor',
-];
+const stripLeadingCityTR = (text: string, city: string): string => {
+  const cleanCity = city.trim();
+  if (!cleanCity) return text;
+  const lowerText = text.toLocaleLowerCase('tr-TR');
+  const lowerCity = cleanCity.toLocaleLowerCase('tr-TR');
+  if (lowerText.startsWith(lowerCity)) {
+    const nextChar = text.slice(cleanCity.length, cleanCity.length + 1);
+    if (!nextChar || /[\s\-–—·•:/,()]/.test(nextChar)) {
+      return text
+        .slice(cleanCity.length)
+        .replace(/^[\s\-–—·•:/,]+/, '')
+        .trim();
+    }
+  }
+  return text;
+};
+
+const formatLoginUnitLabel = (unit: InstitutionUnitDoc, selectedCityName?: string): string => {
+  let label = (unit.name || '').trim();
+  const cityCandidates = [selectedCityName, unit.city]
+    .map((c) => (c || '').trim())
+    .filter(Boolean);
+
+  for (const city of cityCandidates) {
+    label = stripLeadingCityTR(label, city);
+  }
+
+  label = label
+    .replace(/^112\b[\s\-–—·•:/]*/iu, '')
+    .replace(/^(?:acil\s+çağrı\s+merkezi|açm|acm)\b[\s\-–—·•:/]+/iu, '')
+    .replace(/[\s\-–—·•:/]+112$/iu, '')
+    .trim();
+
+  if (!label) {
+    return getInstitutionMeta(unit.institutionType).shortLabel || unit.name;
+  }
+  return label;
+};
 
 const GoogleGLogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -292,8 +316,32 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     setShowThemeMenu(false);
   };
 
-  // Touch swipe support between tabs without forcing shared height
-  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  // Interactive horizontal touch swipe + smooth sliding height between Personel & Yönetici panels
+  const swipeStartRef = useRef<{ x: number; y: number; locked: 'x' | 'y' | null } | null>(null);
+  const [swipeOffset, setSwipeOffset] = useState<number>(0);
+  const [isSwiping, setIsSwiping] = useState<boolean>(false);
+  const personnelPanelRef = useRef<HTMLDivElement | null>(null);
+  const adminPanelRef = useRef<HTMLDivElement | null>(null);
+  const [activePanelHeight, setActivePanelHeight] = useState<number | undefined>(undefined);
+
+  useEffect(() => {
+    const targetEl =
+      selectedRole === 'personnel' ? personnelPanelRef.current : adminPanelRef.current;
+    if (!targetEl) return;
+
+    const measure = () => {
+      const h = Math.ceil(targetEl.getBoundingClientRect().height);
+      if (h > 0) setActivePanelHeight(h);
+    };
+
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(targetEl);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [selectedRole]);
 
   // Build list of provinces that have active registered institutions on the server
   const serverProvinces = useMemo(() => {
@@ -401,13 +449,6 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     return settings.activeWorkerName || '';
   });
 
-  // Optional profile details captured on login
-  const [workerRole, setWorkerRole] = useState<string>(() =>
-    hasSavedLocalLogin && initialWorkerRole && initialWorkerRole !== '112 Personeli'
-      ? initialWorkerRole
-      : ''
-  );
-
   const [localRefDate] = useState<string>(() =>
     hasSavedLocalLogin && refHistory[0]?.refDate ? refHistory[0].refDate : toISODate(new Date())
   );
@@ -415,11 +456,51 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     hasSavedLocalLogin && refHistory[0]?.refType ? refHistory[0].refType : 'GUNDUZ'
   );
 
-  // Mandatory KVKK & Legal Consent State
+  // Mandatory KVKK & Legal Consent State (must read the text before approving)
   const [kvkkAccepted, setKvkkAccepted] = useState<boolean>(() =>
     hasSavedLocalLogin ? Boolean(settings.kvkkAccepted) : false
   );
+  const [kvkkReadCompleted, setKvkkReadCompleted] = useState<boolean>(() =>
+    hasSavedLocalLogin ? Boolean(settings.kvkkAccepted) : false
+  );
   const [showKvkkModal, setShowKvkkModal] = useState<boolean>(false);
+  const [kvkkModalScrolledToEnd, setKvkkModalScrolledToEnd] = useState<boolean>(false);
+  const kvkkScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showKvkkModal) {
+      setKvkkModalScrolledToEnd(false);
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      const el = kvkkScrollRef.current;
+      if (!el) return;
+      if (el.scrollHeight <= el.clientHeight + 16) {
+        setKvkkModalScrolledToEnd(true);
+      } else {
+        setKvkkModalScrolledToEnd(false);
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [showKvkkModal]);
+
+  const handleKvkkScroll = () => {
+    const el = kvkkScrollRef.current;
+    if (!el || kvkkModalScrolledToEnd) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 20) {
+      setKvkkModalScrolledToEnd(true);
+    }
+  };
+
+  const handleKvkkCheckboxInteraction = () => {
+    setErrorMsg('');
+    if (!kvkkReadCompleted) {
+      setShowKvkkModal(true);
+      return;
+    }
+    setHasManuallyEditedForm(true);
+    setKvkkAccepted((prev) => !prev);
+  };
 
   const [hasManuallyEditedForm, setHasManuallyEditedForm] = useState<boolean>(false);
   const [hasManuallyEditedAdminForm, setHasManuallyEditedAdminForm] = useState<boolean>(false);
@@ -489,10 +570,11 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       if (personnelOwnMatch.memberName && workerName !== personnelOwnMatch.memberName) {
         setWorkerName(personnelOwnMatch.memberName);
       }
-      if (cloudUserProfile?.kvkkAccepted && !kvkkAccepted) {
-        setKvkkAccepted(true);
-      }
       if (cloudUserProfile && !hasRestoredCloudProfile) {
+        if (cloudUserProfile.kvkkAccepted) {
+          setKvkkReadCompleted(true);
+          setKvkkAccepted(true);
+        }
         setHasRestoredCloudProfile(true);
       }
       return;
@@ -540,6 +622,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           setWorkerName(cloudUserProfile.workerName);
         }
         if (cloudUserProfile.kvkkAccepted) {
+          setKvkkReadCompleted(true);
           setKvkkAccepted(true);
         }
         if (!allUnits.length && cloudUserProfile.activeUnitId) {
@@ -746,7 +829,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       selectedCity: selectedCity !== '__LOCAL__' ? selectedCity : undefined,
       groupIdx: selectedGroupIdx,
       workerName: cleanName,
-      workerRole: workerRole.trim() || '112 Personeli',
+      workerRole: (initialWorkerRole || '').trim() || '112 Personeli',
       avatarColor: initialAvatarColor || 'emerald',
       localRefDate,
       localRefType,
@@ -854,7 +937,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         isLight ? 'text-zinc-900' : 'text-zinc-100'
       }`}
     >
-      <div className="relative min-h-full w-full flex flex-col">
+      <div className="relative min-h-full w-full flex flex-col justify-center">
       {/* Subtle Ambient Red Light Effects (No harsh/unnecessary top lines) */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden z-0">
         <div
@@ -876,6 +959,38 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
             background: 'radial-gradient(circle, rgba(220, 38, 38, 0.35) 0%, transparent 75%)',
           }}
         />
+      </div>
+
+      {/* 5. ALT BÖLÜM: Sinematik 112 Acil Çağrı Merkezi Arka Plan Fotoğrafı */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[5] w-full max-w-[960px] mx-auto h-[42dvh] min-h-[220px] max-h-[400px] select-none overflow-hidden flex items-stretch">
+        {!callCenterImgError ? (
+          <div
+            className="relative w-full flex-1"
+            style={{
+              WebkitMaskImage:
+                'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.35) 22%, rgba(0,0,0,0.86) 52%, black 78%)',
+              maskImage:
+                'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.35) 22%, rgba(0,0,0,0.86) 52%, black 78%)',
+            }}
+          >
+            <img
+              src="/assets/login-112-callcenter.png"
+              alt="112 Acil Çağrı Merkezi"
+              referrerPolicy="no-referrer"
+              onError={() => setCallCenterImgError(true)}
+              className={`absolute inset-0 w-full h-full object-cover object-[50%_38%] filter blur-[0.45px] brightness-90 contrast-105 ${
+                isLight ? 'opacity-80' : 'opacity-85'
+              }`}
+            />
+          </div>
+        ) : (
+          <div className="w-full flex-1 bg-gradient-to-t from-black via-red-950/25 to-transparent flex items-center justify-center">
+            <div className="px-4 py-1.5 rounded-xl border border-red-500/40 bg-black/60 text-red-500 font-black text-sm tracking-widest uppercase">
+              112 ACİL ÇAĞRI
+            </div>
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/75 to-transparent z-10" />
       </div>
 
       {/* Top-Right Compact Theme Selector Button (2 Compatible Themes Only) */}
@@ -946,28 +1061,32 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         )}
       </div>
 
-      {/* Main Content Column (Logo + Tabs + Form Card) */}
-      <div
-        className={`relative z-20 w-full max-w-[430px] mx-auto px-3.5 pb-1 flex flex-col gap-3 shrink-0 transition-[padding] duration-200 ${
-          selectedRole === 'admin' ? 'pt-6 sm:pt-9' : 'pt-4 sm:pt-6'
-        }`}
-      >
+      {/* Main Content Column — Vertically Centered on Page */}
+      <div className="relative z-20 w-full max-w-[430px] mx-auto my-auto px-3.5 py-6 sm:py-8 flex flex-col gap-3 shrink-0">
         {/* 1. ÜST BÖLÜM: Vardiya 112 Logo & DAİMA GÖREVDE Slogan */}
         <Vardiya112HeroLogo isLight={isLight} />
 
-        {/* 2. GİRİŞ TÜRLERİ: Personel Girişi & Yönetici Girişi Pill Switcher */}
+        {/* 2. GİRİŞ TÜRLERİ: Kaydırmalı Kırmızı Neon Pill Switcher */}
         <div
-          className={`grid grid-cols-2 gap-1.5 p-1 rounded-full border backdrop-blur-xl ${
+          className={`relative grid grid-cols-2 p-1 rounded-full border backdrop-blur-xl ${
             isLight
               ? 'bg-zinc-200/90 border-zinc-300/90 shadow-inner'
               : 'bg-[#13141a]/90 border-white/[0.09] shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]'
           }`}
         >
+          {/* Sliding Active Red Glow Pill */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeRedTabClass} ${
+              selectedRole === 'admin' ? 'translate-x-full' : 'translate-x-0'
+            }`}
+          />
+
           <button
             type="button"
             onClick={() => switchRoleTab('personnel')}
-            className={`h-10 sm:h-11 px-3 rounded-full text-xs sm:text-[13.5px] font-bold flex items-center justify-center gap-2 transition-all duration-200 cursor-pointer whitespace-nowrap ${
-              selectedRole === 'personnel' ? activeRedTabClass : inactiveTabClass
+            className={`relative z-10 h-10 sm:h-11 px-3 rounded-full text-xs sm:text-[13.5px] font-bold flex items-center justify-center gap-2 transition-colors duration-200 cursor-pointer whitespace-nowrap ${
+              selectedRole === 'personnel' ? 'text-white' : inactiveTabClass
             }`}
           >
             <UserPlus className="w-4 h-4 shrink-0" />
@@ -977,8 +1096,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           <button
             type="button"
             onClick={() => switchRoleTab('admin')}
-            className={`h-10 sm:h-11 px-3 rounded-full text-xs sm:text-[13.5px] font-bold flex items-center justify-center gap-2 transition-all duration-200 cursor-pointer whitespace-nowrap ${
-              selectedRole === 'admin' ? activeRedTabClass : inactiveTabClass
+            className={`relative z-10 h-10 sm:h-11 px-3 rounded-full text-xs sm:text-[13.5px] font-bold flex items-center justify-center gap-2 transition-colors duration-200 cursor-pointer whitespace-nowrap ${
+              selectedRole === 'admin' ? 'text-white' : inactiveTabClass
             }`}
           >
             <Crown className="w-4 h-4 shrink-0" />
@@ -986,29 +1105,55 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           </button>
         </div>
 
-        {/* 3 & 4. GİRİŞ PANELİ: Antrasit Cam Efektli Kart */}
+        {/* 3 & 4. GİRİŞ PANELİ: Antrasit Cam Efektli Kart + Sağa-Sola Kaydırma Animasyonu */}
         <div
-          className={`rounded-[26px] border backdrop-blur-xl p-3.5 sm:p-4 transition-all duration-200 ${glassCardClass}`}
+          className={`rounded-[26px] border backdrop-blur-xl p-3.5 sm:p-4 transition-all duration-200 overflow-hidden ${glassCardClass}`}
           onTouchStart={(e) => {
             if (e.touches.length !== 1) return;
             swipeStartRef.current = {
               x: e.touches[0].clientX,
               y: e.touches[0].clientY,
+              locked: null,
             };
+          }}
+          onTouchMove={(e) => {
+            const start = swipeStartRef.current;
+            if (!start || e.touches.length !== 1) return;
+            const dx = e.touches[0].clientX - start.x;
+            const dy = e.touches[0].clientY - start.y;
+            if (!start.locked) {
+              if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                start.locked = 'x';
+                setIsSwiping(true);
+              } else if (Math.abs(dy) > 10) {
+                start.locked = 'y';
+              }
+            }
+            if (start.locked === 'x') {
+              const resistance =
+                (selectedRole === 'personnel' && dx > 0) || (selectedRole === 'admin' && dx < 0)
+                  ? 0.25
+                  : 0.85;
+              setSwipeOffset(Math.max(-160, Math.min(160, dx * resistance)));
+            }
           }}
           onTouchEnd={(e) => {
             const start = swipeStartRef.current;
             swipeStartRef.current = null;
-            if (!start || e.changedTouches.length !== 1) return;
+            setIsSwiping(false);
+            setSwipeOffset(0);
+            if (!start || start.locked !== 'x' || e.changedTouches.length !== 1) return;
             const dx = e.changedTouches[0].clientX - start.x;
-            const dy = e.changedTouches[0].clientY - start.y;
-            if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-              if (dx < 0 && selectedRole === 'personnel') {
-                switchRoleTab('admin');
-              } else if (dx > 0 && selectedRole === 'admin') {
-                switchRoleTab('personnel');
-              }
+            if (dx < -50 && selectedRole === 'personnel') {
+              switchRoleTab('admin');
+            } else if (dx > 50 && selectedRole === 'admin') {
+              switchRoleTab('personnel');
             }
+          }}
+          onTouchCancel={() => {
+            swipeStartRef.current = null;
+            setIsSwiping(false);
+            setSwipeOffset(0);
           }}
         >
           {errorMsg && (
@@ -1018,9 +1163,31 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
             </div>
           )}
 
-          {selectedRole === 'personnel' ? (
-            /* 3. PERSONEL GİRİŞ ALANLARI */
-            <div className="space-y-2.5 sm:space-y-3">
+          {/* Horizontal Sliding Track */}
+          <div
+            className="overflow-hidden transition-[height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            style={{ height: activePanelHeight ? `${activePanelHeight}px` : 'auto' }}
+          >
+            <div
+              className={`flex items-start w-[200%] ${
+                isSwiping
+                  ? 'transition-none'
+                  : 'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+              }`}
+              style={{
+                transform: `translate3d(calc(${
+                  selectedRole === 'personnel' ? '0%' : '-50%'
+                } + ${swipeOffset}px), 0, 0)`,
+              }}
+            >
+              {/* PANEL 1: PERSONEL GİRİŞ ALANLARI */}
+              <div
+                ref={personnelPanelRef}
+                aria-hidden={selectedRole !== 'personnel'}
+                className={`w-1/2 shrink-0 pr-1 space-y-2.5 sm:space-y-3 transition-opacity duration-200 ${
+                  selectedRole === 'personnel' ? 'opacity-100' : 'opacity-40 pointer-events-none'
+                }`}
+              >
               {/* Row 1: İl & Kurum */}
               <div className="grid grid-cols-12 gap-2.5">
                 <div className="col-span-5">
@@ -1110,7 +1277,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                         </option>
                         {cityUnits.map((u) => (
                           <option key={u.id} value={u.id} className={optionBgClass}>
-                            {u.name}
+                            {formatLoginUnitLabel(u, selectedCity)}
                           </option>
                         ))}
                       </select>
@@ -1241,36 +1408,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </div>
               </div>
 
-              {/* Row 3: Unvan / Görev */}
-              <div>
-                <label className={labelTextClass}>
-                  <Briefcase className="w-3.5 h-3.5 opacity-75 shrink-0" />
-                  <span>Unvan / Görev</span>
-                </label>
-                <div
-                  className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center transition-colors ${fieldBoxClass}`}
-                >
-                  <input
-                    type="text"
-                    list="first-launch-worker-roles"
-                    value={workerRole}
-                    onChange={(e) => {
-                      setHasManuallyEditedForm(true);
-                      setWorkerRole(e.target.value);
-                    }}
-                    placeholder="Örn: Çağrı Karşılayıcı, Paramedik, Teknik..."
-                    className="w-full h-full bg-transparent pr-4 text-xs sm:text-[13px] font-semibold outline-none placeholder:opacity-55"
-                  />
-                  <ChevronDown className="w-3.5 h-3.5 opacity-55 pointer-events-none absolute right-2.5" />
-                  <datalist id="first-launch-worker-roles">
-                    {WORKER_ROLE_SUGGESTIONS.map((item) => (
-                      <option key={item} value={item} />
-                    ))}
-                  </datalist>
-                </div>
-              </div>
-
-              {/* Row 4: Google Hesabı Doğrulama */}
+              {/* Row 3: Google Hesabı Doğrulama */}
               <div>
                 <label className={labelTextClass}>
                   <GoogleGLogo className="w-3.5 h-3.5 shrink-0" />
@@ -1377,42 +1515,39 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 )}
               </div>
 
-              {/* Row 5: KVKK Aydınlatma Metni, Açık Rıza ve Kullanım Koşulları */}
+              {/* Row 4: KVKK Aydınlatma Metni, Açık Rıza ve Kullanım Koşulları */}
               <div className="pt-0.5 flex items-start gap-2.5">
                 <button
                   type="button"
                   role="checkbox"
                   aria-checked={kvkkAccepted}
-                  id="kvkk-consent-checkbox"
-                  onClick={() => {
-                    setKvkkAccepted((prev) => !prev);
-                    setErrorMsg('');
-                  }}
-                  className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                  aria-label="KVKK Aydınlatma Metni ve Kullanım Koşulları onayı"
+                  onClick={handleKvkkCheckboxInteraction}
+                  className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/70 ${
                     kvkkAccepted
                       ? 'bg-gradient-to-b from-red-500 to-red-700 border-red-400 text-white shadow-[0_0_10px_rgba(220,38,38,0.45)]'
+                      : !kvkkReadCompleted
+                      ? isLight
+                        ? 'bg-zinc-200/80 border-zinc-400/80 text-transparent hover:border-red-500'
+                        : 'bg-[#0b0c10] border-white/20 text-transparent hover:border-red-400/70'
                       : isLight
-                      ? 'bg-zinc-100 border-zinc-400 text-transparent'
-                      : 'bg-[#0b0c10] border-white/25 text-transparent hover:border-red-400/70'
+                      ? 'bg-zinc-100 border-zinc-400 text-transparent hover:border-red-500'
+                      : 'bg-[#0b0c10] border-white/30 text-transparent hover:border-red-400/80'
                   }`}
                 >
                   <Check className="w-3.5 h-3.5 stroke-[3]" />
                 </button>
 
                 <div className="text-[11.5px] leading-relaxed min-w-0 flex-1">
-                  <label
-                    htmlFor="kvkk-consent-checkbox"
-                    onClick={() => {
-                      setKvkkAccepted((prev) => !prev);
-                      setErrorMsg('');
-                    }}
+                  <span
+                    onClick={handleKvkkCheckboxInteraction}
                     className={`font-medium cursor-pointer ${
                       isLight ? 'text-zinc-700' : 'text-zinc-200/90'
                     }`}
                   >
                     6698 sayılı KVKK Aydınlatma Metni, Açık Rıza ve Kullanım Koşullarını okudum,
                     onaylıyorum.
-                  </label>{' '}
+                  </span>{' '}
                   <button
                     type="button"
                     onClick={() => setShowKvkkModal(true)}
@@ -1421,10 +1556,19 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                     <FileText className="w-3.5 h-3.5 shrink-0" />
                     <span>Metni Oku</span>
                   </button>
+                  {!kvkkReadCompleted && !kvkkAccepted && (
+                    <div
+                      className={`mt-0.5 text-[10.5px] font-medium ${
+                        isLight ? 'text-red-600/85' : 'text-red-400/85'
+                      }`}
+                    >
+                      Onaylamak için önce metni okuyun.
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Row 6: Personel Girişi Yap Primary Red Pill CTA */}
+              {/* Row 5: Personel Girişi Yap Primary Red Pill CTA */}
               <div className="pt-1">
                 <button
                   type="button"
@@ -1436,10 +1580,16 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   <ChevronRight className="w-5 h-5 absolute right-4 opacity-90 group-hover:translate-x-0.5 transition-transform" />
                 </button>
               </div>
-            </div>
-          ) : (
-            /* 4. YÖNETİCİ GİRİŞ ALANLARI (Sadece İl, Kurum, Google Doğrulama ve Yönetici Girişi Yap) */
-            <div className="space-y-3">
+              </div>
+
+              {/* PANEL 2: YÖNETİCİ GİRİŞ ALANLARI (Sadece İl, Kurum, Google Doğrulama ve Yönetici Girişi Yap) */}
+              <div
+                ref={adminPanelRef}
+                aria-hidden={selectedRole !== 'admin'}
+                className={`w-1/2 shrink-0 pl-1 space-y-3 transition-opacity duration-200 ${
+                  selectedRole === 'admin' ? 'opacity-100' : 'opacity-40 pointer-events-none'
+                }`}
+              >
               {/* Row 1: İl & Kurum — Separate Admin State */}
               <div className="grid grid-cols-12 gap-2.5">
                 <div className="col-span-5">
@@ -1526,14 +1676,11 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                         <option value="" className={optionBgClass}>
                           Kurum seçin...
                         </option>
-                        {adminCityUnits.map((u) => {
-                          const meta = getInstitutionMeta(u.institutionType);
-                          return (
-                            <option key={u.id} value={u.id} className={optionBgClass}>
-                              {meta.emoji} {u.name}
-                            </option>
-                          );
-                        })}
+                        {adminCityUnits.map((u) => (
+                          <option key={u.id} value={u.id} className={optionBgClass}>
+                            {formatLoginUnitLabel(u, adminSelectedCity)}
+                          </option>
+                        ))}
                       </select>
                       <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
                     </div>
@@ -1636,42 +1783,9 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 )}
               </div>
             </div>
-          )}
+          </div>
         </div>
       </div>
-
-      {/* 5. ALT BÖLÜM: Sinematik 112 Acil Çağrı Merkezi Fotoğrafı */}
-      <div className="relative z-10 w-full max-w-[960px] mx-auto flex-1 min-h-[165px] sm:min-h-[210px] -mt-5 pointer-events-none select-none overflow-hidden flex items-stretch">
-        {!callCenterImgError ? (
-          <div
-            className="relative w-full flex-1"
-            style={{
-              WebkitMaskImage:
-                'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 14%, rgba(0,0,0,0.92) 32%, black 52%)',
-              maskImage:
-                'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 14%, rgba(0,0,0,0.92) 32%, black 52%)',
-            }}
-          >
-            <img
-              src="/assets/login-112-callcenter.png"
-              alt="112 Acil Çağrı Merkezi"
-              referrerPolicy="no-referrer"
-              onError={() => setCallCenterImgError(true)}
-              className={`absolute inset-0 w-full h-full object-cover object-[50%_38%] filter blur-[0.35px] brightness-95 contrast-105 ${
-                isLight ? 'opacity-95' : 'opacity-92'
-              }`}
-            />
-          </div>
-        ) : (
-          <div className="w-full flex-1 bg-gradient-to-t from-black via-red-950/25 to-transparent flex items-center justify-center">
-            <div className="px-4 py-1.5 rounded-xl border border-red-500/40 bg-black/60 text-red-500 font-black text-sm tracking-widest uppercase">
-              112 ACİL ÇAĞRI
-            </div>
-          </div>
-        )}
-
-        {/* Subtle Bottom Vignette */}
-        <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/75 to-transparent z-10" />
       </div>
       </div>
 
@@ -1710,7 +1824,11 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs leading-relaxed">
+            <div
+              ref={kvkkScrollRef}
+              onScroll={handleKvkkScroll}
+              className="flex-1 overflow-y-auto p-4 space-y-3 text-xs leading-relaxed"
+            >
               <div className="space-y-1">
                 <h3 className="font-extrabold text-red-500">
                   1. 6698 Sayılı KVKK Aydınlatma Metni
@@ -1751,32 +1869,51 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
             </div>
 
             <div
-              className={`px-4 py-3 border-t flex items-center justify-end gap-2 ${
+              className={`px-4 py-3 border-t flex items-center justify-between gap-2 ${
                 isLight ? 'bg-zinc-50 border-zinc-200' : 'bg-[#181922] border-white/10'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => setShowKvkkModal(false)}
-                className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                  isLight
-                    ? 'bg-zinc-200 text-zinc-700 hover:bg-zinc-300'
-                    : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                }`}
-              >
-                Kapat
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setKvkkAccepted(true);
-                  setErrorMsg('');
-                  setShowKvkkModal(false);
-                }}
-                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white text-xs font-extrabold cursor-pointer shadow-md shadow-red-600/25"
-              >
-                Okudum, Onaylıyorum
-              </button>
+              {!kvkkModalScrolledToEnd ? (
+                <span className="text-[11px] font-semibold text-red-400">
+                  Onaylamak için metnin sonuna kaydırın
+                </span>
+              ) : (
+                <span className="text-[11px] font-semibold text-emerald-500">
+                  Metin okundu
+                </span>
+              )}
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (kvkkModalScrolledToEnd) {
+                      setKvkkReadCompleted(true);
+                    }
+                    setShowKvkkModal(false);
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                    isLight
+                      ? 'bg-zinc-200 text-zinc-700 hover:bg-zinc-300'
+                      : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                  }`}
+                >
+                  Kapat
+                </button>
+                <button
+                  type="button"
+                  disabled={!kvkkModalScrolledToEnd}
+                  onClick={() => {
+                    setHasManuallyEditedForm(true);
+                    setKvkkReadCompleted(true);
+                    setKvkkAccepted(true);
+                    setErrorMsg('');
+                    setShowKvkkModal(false);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-extrabold cursor-pointer shadow-md shadow-red-600/25"
+                >
+                  Okudum, Onaylıyorum
+                </button>
+              </div>
             </div>
           </div>
         </div>

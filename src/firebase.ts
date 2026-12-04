@@ -18,6 +18,7 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
 } from 'firebase/firestore';
@@ -26,15 +27,16 @@ import { getCapacitorPlugins, isCapacitorNative } from './utils/nativeBridge';
 
 const app = initializeApp(firebaseConfig);
 
-// Initialize Firestore with automatic long-polling detection and persistent IndexedDB cache.
-// This ensures 100% reliability inside Capacitor Android WebViews (where WebChannel streams
-// can stall) and keeps institution shift tables available even offline.
+// Initialize Firestore with forced HTTP long-polling so connections succeed on attempt #1
+// across preview iframes, corporate proxies, mobile carriers, and Capacitor Android WebViews
+// (avoiding WebChannel stream stalls / code=unavailable). Falls back cleanly to memory cache
+// if IndexedDB is unavailable in sandboxed or private browsing contexts.
 export const db = (() => {
   try {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -42,7 +44,18 @@ export const db = (() => {
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          localCache: memoryLocalCache(),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 })();
 
@@ -157,11 +170,27 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return;
+    } catch (error) {
+      const isOfflineErr =
+        error instanceof Error && error.message.includes('the client is offline');
+      if (!isOfflineErr) {
+        // Reached Firestore backend (e.g. PERMISSION_DENIED on /test/connection confirms connectivity)
+        return;
+      }
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        continue;
+      }
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        console.error('Please check your Firebase configuration.');
+      }
     }
   }
 }

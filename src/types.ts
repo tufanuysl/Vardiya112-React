@@ -133,11 +133,20 @@ export interface InstitutionUnitDoc {
   updatedAt?: unknown;
 }
 
+export type AdminAuthorityRole =
+  | 'DIRECTOR'
+  | 'BUREAU_ADMIN'
+  | 'QUALITY_COORD'
+  | 'GROUP_SUPERVISOR'
+  | 'ADMIN';
+
 export interface AuthorizedAdminDoc {
   email: string;
   name: string;
   institutionType: 'ALL' | InstitutionType;
   unitCode: string;
+  adminRole?: AdminAuthorityRole;
+  assignedGroupIdx?: number;
   addedByEmail: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -166,8 +175,40 @@ export interface UnitRosterNoteDoc {
   swapShiftType: 'GUNDUZ' | 'AKSAM';
   desc: string;
   authorUid: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentDataUrl?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export type LeaveRequestStatus =
+  | 'PENDING'
+  | 'PENDING_PARTNER'
+  | 'PENDING_GS'
+  | 'PENDING_BUREAU'
+  | 'PENDING_DIRECTOR'
+  | 'APPROVED'
+  | 'REJECTED';
+
+export interface FormApprovalStamp {
+  signedBy: string;
+  signerUid: string;
+  roleLabel: string;
+  signedAtIso: string;
+  signatureDataUrl?: string;
+  verificationCode: string;
+  approved: boolean;
+}
+
+export interface LeaveRequestApprovalsMap {
+  applicant?: FormApprovalStamp;
+  partner?: FormApprovalStamp;
+  gs?: FormApprovalStamp;
+  partnerGs?: FormApprovalStamp;
+  bureau?: FormApprovalStamp;
+  quality?: FormApprovalStamp;
+  director?: FormApprovalStamp;
 }
 
 export interface UnitLeaveRequestDoc {
@@ -182,7 +223,17 @@ export interface UnitLeaveRequestDoc {
   swapTargetDate: string;
   swapShiftType: 'GUNDUZ' | 'AKSAM';
   desc: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: LeaveRequestStatus;
+  applicantTitle?: string;
+  partnerGroupIdx?: number;
+  requesterUid?: string;
+  verificationCode?: string;
+  approvals?: LeaveRequestApprovalsMap;
+  rejectionReason?: string;
+  rejectedBy?: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentDataUrl?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -221,6 +272,9 @@ export interface NoteItem {
   targetGroupIdx?: number; // İlgili personelin grup indeksi (0-based)
   cloudNoteId?: string;
   unitId?: string; // Kurum bazlı izolasyon için kurum ID'si
+  attachmentName?: string; // Eklenen rapor fotoğrafı / belge dosya adı
+  attachmentType?: string; // Eklenen belgenin MIME türü
+  attachmentDataUrl?: string; // Eklenen rapor fotoğrafı / belge Data URL
 }
 
 export interface ShiftInstance {

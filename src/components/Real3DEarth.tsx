@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AppThemeId } from '../types';
@@ -19,6 +19,7 @@ interface Real3DEarthProps {
   isPaused?: boolean;
   compact?: boolean;
   cityName?: string;
+  topDateText?: string;
 }
 
 interface Star {
@@ -294,7 +295,9 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   isPaused = false,
   compact = false,
   cityName,
+  topDateText,
 }) => {
+  const topDateArcId = useId();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const earthStageRef = useRef<HTMLDivElement | null>(null);
   const skyCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1811,11 +1814,15 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     }
   }, [cityName]);
 
-  const progressPct = Math.min(100, Math.max(0, Math.round(progressFrac * 100)));
+  const clampedProgress = Math.min(1, Math.max(0, progressFrac));
+  const progressPct = Math.round(clampedProgress * 100);
 
   const arcRadius = 153;
   const arcLength = 267.04;
-  const arcOffset = arcLength * (1 - Math.min(1, Math.max(0, progressFrac)));
+  const arcOffset = arcLength * (1 - clampedProgress);
+  const progressTipRad = ((140 - clampedProgress * 100) * Math.PI) / 180;
+  const progressTipX = 166 + arcRadius * Math.cos(progressTipRad);
+  const progressTipY = 166 + arcRadius * Math.sin(progressTipRad);
 
   if (compact) {
     const cleanCityUpper = (cityName || '').trim().toLocaleUpperCase('tr-TR');
@@ -1898,11 +1905,21 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         className="relative w-[324px] h-[324px] sm:w-[332px] sm:h-[332px] shrink-0 flex items-center justify-center z-5"
       />
 
-      {/* Matching 332x332 Outer Rim & Bottom Curved Progress Arc hugging the outside of the globe */}
+      {/* Matching 332x332 Outer Rim, Top Curved Date Arc & Bottom Curved Progress Arc hugging the outside of the globe */}
       <svg
-        className="absolute w-[324px] h-[324px] sm:w-[332px] sm:h-[332px] pointer-events-none z-10"
+        className="absolute w-[324px] h-[324px] sm:w-[332px] sm:h-[332px] pointer-events-none z-20 overflow-visible"
         viewBox="0 0 332 332"
+        overflow="visible"
       >
+        {topDateText && (
+          <defs>
+            <path
+              id={topDateArcId}
+              d="M 10.49 124.33 A 161 161 0 0 1 321.51 124.33"
+              fill="none"
+            />
+          </defs>
+        )}
         {/* Faint full circle rim right outside the globe surface */}
         <circle
           cx="166"
@@ -1910,27 +1927,54 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
           r={arcRadius}
           fill="none"
           stroke={themePreset.earthCircleStroke}
-          strokeWidth="1.5"
+          strokeWidth="1"
         />
-        {/* Bottom Progress Track (from bottom-left 140° to bottom-right 40° along r=153) */}
+        {/* Top Curved Date hugging the upper curvature of the Earth */}
+        {topDateText && (
+          <text
+            className="font-display"
+            fontSize="12"
+            fontWeight="700"
+            letterSpacing="0.06em"
+            fill={isDarkTheme ? 'rgba(241, 245, 249, 0.94)' : 'rgba(15, 23, 42, 0.88)'}
+            style={{
+              filter: isDarkTheme
+                ? 'drop-shadow(0 1px 4px rgba(0, 0, 0, 0.85))'
+                : 'drop-shadow(0 1px 3px rgba(255, 255, 255, 0.85))',
+            }}
+          >
+            <textPath href={`#${topDateArcId}`} startOffset="50%" textAnchor="middle">
+              {topDateText}
+            </textPath>
+          </text>
+        )}
+        {/* Bottom Progress Track (sleek hairline from bottom-left 140° to bottom-right 40° along r=153) */}
         <path
           d="M 48.8 264.4 A 153 153 0 0 0 283.2 264.4"
           fill="none"
-          stroke={isDarkTheme ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.14)'}
-          strokeWidth="4"
+          stroke={isDarkTheme ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.12)'}
+          strokeWidth="1.6"
           strokeLinecap="round"
         />
-        {/* Active Progress Arc */}
-        {progressFrac > 0 && (
-          <path
-            d="M 48.8 264.4 A 153 153 0 0 0 283.2 264.4"
-            fill="none"
-            stroke={themePreset.accentHex}
-            strokeWidth="4.5"
-            strokeLinecap="round"
-            strokeDasharray={arcLength}
-            strokeDashoffset={arcOffset}
-          />
+        {/* Active Progress Arc (slim luminous stroke with precision leading tip) */}
+        {clampedProgress > 0 && (
+          <g
+            style={{
+              filter: `drop-shadow(0 0 3px ${themePreset.accentHex}88)`,
+            }}
+          >
+            <path
+              d="M 48.8 264.4 A 153 153 0 0 0 283.2 264.4"
+              fill="none"
+              stroke={themePreset.accentHex}
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeDasharray={arcLength}
+              strokeDashoffset={arcOffset}
+            />
+            <circle cx={progressTipX} cy={progressTipY} r="2.5" fill={themePreset.accentHex} />
+            <circle cx={progressTipX} cy={progressTipY} r="1.1" fill="#ffffff" opacity="0.92" />
+          </g>
         )}
       </svg>
 

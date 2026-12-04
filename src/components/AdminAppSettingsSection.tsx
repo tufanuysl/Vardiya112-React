@@ -69,8 +69,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </p>
       </div>
 
+      {/* DESKTOP 12-COLUMN BALANCED SETTINGS GRID */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
       {/* 1. THEME & APPEARANCE */}
-      <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
+      <section className={`xl:col-span-7 p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Palette className="w-4 h-4 text-orange-500 shrink-0" />
@@ -340,6 +342,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         )}
       </section>
 
+      {/* RIGHT COLUMN: LOCATION, SYSTEM VERIFICATION & FEEDBACK */}
+      <div className="xl:col-span-5 space-y-5">
       {/* 2. LOCATION & SHIFT REMINDER */}
       <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
         <div className="space-y-1.5">
@@ -483,6 +487,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         showAdminInbox={isSuperAdmin}
         onTriggerToast={onTriggerToast}
       />
+      </div>
+      </div>
     </div>
   );
 };

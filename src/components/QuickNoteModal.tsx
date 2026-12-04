@@ -1,11 +1,13 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   AppSettings,
+  AuthorizedAdminDoc,
   InstitutionUnitDoc,
   NoteItem,
   RefRecord,
   UnitLeaveRequestDoc,
   UnitProfileLockDoc,
+  UnitTableMetaDoc,
 } from '../types';
 import {
   querySingleDayForGroup,
@@ -27,7 +29,37 @@ import {
   addUnitRosterNoteRangeToCloud,
   submitUnitLeaveRequestToCloud,
 } from '../services/institutionUnitService';
-import { Trash2, ArrowRight, Users, Send, CheckCircle2, Clock, ShieldCheck, X } from 'lucide-react';
+import {
+  Trash2,
+  ArrowRight,
+  Users,
+  Send,
+  CheckCircle2,
+  Clock,
+  ShieldCheck,
+  X,
+  Eye,
+  Image as ImageIcon,
+  AlertCircle,
+  FileText,
+  Printer,
+} from 'lucide-react';
+import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
+import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
+import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
+import {
+  OfficialLeavePetitionPaper,
+  OfficialShiftSwapPaper,
+  printOfficialPaperElement,
+} from './OfficialLeaveSwapForms';
+import { SignaturePadBox, getSavedSignatureFromStorage } from './SignaturePadBox';
+import { RequestApprovalDrawerModal } from './RequestApprovalDrawerModal';
+import {
+  getRequestStageMeta,
+  isLeaveRequestPendingStatus,
+} from '../utils/approvalWorkflow';
+
+const APPLICANT_TITLE_STORAGE_KEY = 'vardiya112_applicant_title_v1';
 
 interface QuickNoteModalProps {
   dateISO: string;
@@ -38,6 +70,11 @@ interface QuickNoteModalProps {
   activeUnit?: InstitutionUnitDoc | null;
   activeUnitLeaveRequests?: UnitLeaveRequestDoc[];
   activeUnitProfileLocks?: UnitProfileLockDoc[];
+  activeUnitTableMeta?: UnitTableMetaDoc | null;
+  authorizedAdmins?: AuthorizedAdminDoc[];
+  myAdminDoc?: AuthorizedAdminDoc | null;
+  isSuperAdmin?: boolean;
+  isAuthorizedAdmin?: boolean;
   currentUserUid?: string | null;
   isAdminBureauMode?: boolean;
   activeProfileName?: string;
@@ -47,7 +84,7 @@ interface QuickNoteModalProps {
   onDeleteNotesBatch?: (idsToRemove: number[]) => void;
   onRememberWorkerName?: (workerName: string) => void;
   onTriggerToast?: (title: string, message: string) => void;
-  onGoToDetail: () => void;
+  onGoToDetail?: () => void;
   onDismiss: () => void;
 }
 
@@ -69,6 +106,11 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   activeUnit = null,
   activeUnitLeaveRequests = [],
   activeUnitProfileLocks = [],
+  activeUnitTableMeta = null,
+  authorizedAdmins = [],
+  myAdminDoc = null,
+  isSuperAdmin = false,
+  isAuthorizedAdmin = false,
   currentUserUid = null,
   isAdminBureauMode = false,
   activeProfileName,
@@ -93,6 +135,22 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     Boolean(activeUnit)
   );
   const [submittingApproval, setSubmittingApproval] = useState<boolean>(false);
+  const [reportPhoto, setReportPhoto] = useState<ReportPhotoAttachment | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
+  const [applicantTitle, setApplicantTitle] = useState<string>(() => {
+    try {
+      return localStorage.getItem(APPLICANT_TITLE_STORAGE_KEY) || 'Çağrı Karşılama Personeli';
+    } catch {
+      return 'Çağrı Karşılama Personeli';
+    }
+  });
+  const [applicantSignature, setApplicantSignature] = useState<string>(() =>
+    getSavedSignatureFromStorage()
+  );
+  const [showLiveOfficialForm, setShowLiveOfficialForm] = useState<boolean>(true);
+  const [selectedRequestForModal, setSelectedRequestForModal] =
+    useState<UnitLeaveRequestDoc | null>(null);
+  const livePaperRef = React.useRef<HTMLDivElement | null>(null);
 
   const ref = getActiveReferenceForDate(dateISO, refHistory);
   const baseGroupIdx = ref ? ref.myGroupIdx : 0;
@@ -307,14 +365,65 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
 
   const activeWorkerIdentity = (settings.activeWorkerName || '').trim();
   const dayPendingRequests = useMemo(() => {
+    if (isAdminBureauMode) {
+      return activeUnitLeaveRequests.filter(
+        (req) =>
+          isLeaveRequestPendingStatus(req.status) &&
+          ((req.startDate <= dateISO && req.endDate >= dateISO) || req.swapTargetDate === dateISO)
+      );
+    }
     if (!activeWorkerIdentity) return [];
     return activeUnitLeaveRequests.filter(
       (req) =>
-        req.status === 'PENDING' &&
+        isLeaveRequestPendingStatus(req.status) &&
+        (isSamePersonNameTR(req.personName, activeWorkerIdentity) ||
+          (req.swapWithPerson && isSamePersonNameTR(req.swapWithPerson, activeWorkerIdentity))) &&
+        ((req.startDate <= dateISO && req.endDate >= dateISO) || req.swapTargetDate === dateISO)
+    );
+  }, [
+    isAdminBureauMode,
+    activeUnitLeaveRequests,
+    activeWorkerIdentity,
+    dateISO,
+  ]);
+
+  const dayApprovedRequests = useMemo(() => {
+    if (isAdminBureauMode) {
+      return activeUnitLeaveRequests.filter(
+        (req) =>
+          req.status === 'APPROVED' &&
+          (req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi') &&
+          ((req.startDate <= dateISO && req.endDate >= dateISO) || req.swapTargetDate === dateISO)
+      );
+    }
+    if (!activeWorkerIdentity) return [];
+    return activeUnitLeaveRequests.filter(
+      (req) =>
+        req.status === 'APPROVED' &&
+        (req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi') &&
+        (isSamePersonNameTR(req.personName, activeWorkerIdentity) ||
+          (req.swapWithPerson && isSamePersonNameTR(req.swapWithPerson, activeWorkerIdentity))) &&
+        ((req.startDate <= dateISO && req.endDate >= dateISO) || req.swapTargetDate === dateISO)
+    );
+  }, [isAdminBureauMode, activeUnitLeaveRequests, activeWorkerIdentity, dateISO]);
+
+  const dayRejectedRequests = useMemo(() => {
+    if (isAdminBureauMode) {
+      return activeUnitLeaveRequests.filter(
+        (req) =>
+          req.status === 'REJECTED' &&
+          ((req.startDate <= dateISO && req.endDate >= dateISO) || req.swapTargetDate === dateISO)
+      );
+    }
+    if (!activeWorkerIdentity) return [];
+    return activeUnitLeaveRequests.filter(
+      (req) =>
+        req.status === 'REJECTED' &&
         isSamePersonNameTR(req.personName, activeWorkerIdentity) &&
         ((req.startDate <= dateISO && req.endDate >= dateISO) || req.swapTargetDate === dateISO)
     );
   }, [
+    isAdminBureauMode,
     activeUnitLeaveRequests,
     activeWorkerIdentity,
     dateISO,
@@ -350,6 +459,8 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     const startD = createLocalDate(startISO);
     const baseId = Date.now();
     const list: NoteItem[] = [];
+    const activeAttachment =
+      noteType === 'İzin / Rapor' && leaveSubType === 'Raporlu' ? reportPhoto : null;
     for (let i = 0; i < totalDays; i++) {
       const curISO = toISODate(addDays(startD, i));
       list.push({
@@ -363,6 +474,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         swapWithPerson: noteType === 'Nöbet Değişimi' ? cleanWith : undefined,
         swapMyPerson: cleanMy,
         targetGroupIdx: myGroupIdx,
+        attachmentName: i === 0 ? activeAttachment?.attachmentName : undefined,
+        attachmentType: i === 0 ? activeAttachment?.attachmentType : undefined,
+        attachmentDataUrl: i === 0 ? activeAttachment?.attachmentDataUrl : undefined,
       });
     }
     return list;
@@ -432,6 +546,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
       }
     }
 
+    const activeAttachment =
+      noteType === 'İzin / Rapor' && leaveSubType === 'Raporlu' ? reportPhoto : null;
+
     // 0. Admin Bureau Mode + Active Unit -> Write directly to official Firestore `/units/{unitId}/rosterNotes`
     if (isAdminBureauMode && activeUnit) {
       setSubmittingApproval(true);
@@ -453,6 +570,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           swapTargetDate: noteType === 'Nöbet Değişimi' ? swapTargetDate : '',
           swapShiftType,
           desc: finalDesc,
+          attachmentName: activeAttachment?.attachmentName,
+          attachmentType: activeAttachment?.attachmentType,
+          attachmentDataUrl: activeAttachment?.attachmentDataUrl,
         });
         onTriggerToast?.(
           'Kurum Sunucusuna Kaydedildi',
@@ -478,6 +598,13 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     if (activeUnit && sendForAdminApproval) {
       setSubmittingApproval(true);
       try {
+        try {
+          if (applicantTitle.trim()) {
+            localStorage.setItem(APPLICANT_TITLE_STORAGE_KEY, applicantTitle.trim());
+          }
+        } catch {
+          // ignore storage errors
+        }
         await submitUnitLeaveRequestToCloud({
           unitId: activeUnit.id,
           startDate: effectiveSourceDate,
@@ -489,14 +616,27 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           swapTargetDate: noteType === 'Nöbet Değişimi' ? swapTargetDate : '',
           swapShiftType,
           desc: finalDesc,
+          applicantTitle: noteType === 'İzin / Rapor' ? applicantTitle.trim() : undefined,
+          partnerGroupIdx:
+            noteType === 'Nöbet Değişimi' && selectedSwapPartnerMeta
+              ? selectedSwapPartnerMeta.groupIdx
+              : -1,
+          applicantSignatureDataUrl: applicantSignature || undefined,
+          attachmentName: activeAttachment?.attachmentName,
+          attachmentType: activeAttachment?.attachmentType,
+          attachmentDataUrl: activeAttachment?.attachmentDataUrl,
         });
+        const nextFlowMessage =
+          noteType === 'Nöbet Değişimi' && cleanWith
+            ? `${cleanWith} personeline karşı onay için gönderildi (Sıra: Karşı Personel → GS → İdari Büro → Müdür).`
+            : noteType === 'İzin / Rapor'
+            ? `Grup Sorumlusu (GS) onayına iletildi (Sıra: GS → Kalite / Büro → Müdür).`
+            : `${cleanMy} için ${noteType} talebi yönetici onayına iletildi.`;
         onTriggerToast?.(
-          'Yönetici Onayına Gönderildi',
+          'Onay Süreci Başlatıldı',
           requestedDayCount > 1
-            ? `${cleanMy} için ${trDateFormatter(effectiveSourceDate)} – ${trDateFormatter(
-                effectiveEndForRange
-              )} (${requestedDayCount} Gün) ${noteType} talebi yönetici onayına iletildi.`
-            : `${cleanMy} için ${noteType} talebi yönetici onayına iletildi. Yönetici onayladığında ana takvime ve tabloya otomatik geçecektir.`
+            ? `${cleanMy} (${requestedDayCount} Gün) · ${nextFlowMessage}`
+            : `${cleanMy} · ${nextFlowMessage}`
         );
         onDismiss();
       } catch {
@@ -542,14 +682,18 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     onDismiss();
   };
 
+  const isOfficialFormType = noteType === 'İzin / Rapor' || noteType === 'Nöbet Değişimi';
+
   return (
     <div
       onClick={onDismiss}
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-md rounded-2xl border overflow-hidden shadow-2xl animate-fade-in transition-all ${
+        className={`w-full rounded-2xl border overflow-hidden shadow-2xl transition-all ${
+          isOfficialFormType && showLiveOfficialForm ? 'max-w-2xl' : 'max-w-md'
+        } ${
           isLight
             ? 'bg-white border-slate-200 text-slate-800'
             : 'bg-[#111622] border-slate-800 text-white'
@@ -572,18 +716,20 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onGoToDetail}
-            className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
-              isLight
-                ? 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80'
-                : 'text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800'
-            }`}
-          >
-            <span>Güne Git</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          {onGoToDetail && (
+            <button
+              type="button"
+              onClick={onGoToDetail}
+              className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+                isLight
+                  ? 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80'
+                  : 'text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800'
+              }`}
+            >
+              <span>Güne Git</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Body */}
@@ -593,22 +739,26 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
             <div className="flex flex-col gap-1.5">
               <span className="text-[11px] font-bold text-amber-400 flex items-center gap-1">
                 <Clock className="w-3.5 h-3.5" />
-                <span>Bu Gün İçin Yönetici Onayı Bekleyen Talepler</span>
+                <span>Bu Gün İçin Onay Sürecindeki Talepler</span>
               </span>
               {dayPendingRequests.map((req) => {
                 const reqDays = countInclusiveDays(req.startDate, req.endDate || req.startDate);
+                const stageInfo = getRequestStageMeta(req);
                 return (
                   <div
                     key={req.id}
-                    className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-xs flex items-center justify-between gap-2"
+                    className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-xs flex items-center justify-between gap-2 flex-wrap"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="font-extrabold text-amber-300 truncate flex items-center gap-1.5 flex-wrap">
                         <span>
                           ⏳ {req.personName} · {req.type}
                         </span>
                         <span className="px-1.5 py-0.5 rounded-md bg-amber-500/25 text-amber-200 text-[10px] font-black">
                           {reqDays} Gün
+                        </span>
+                        <span className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-bold ${stageInfo.colorClass}`}>
+                          {stageInfo.shortLabel}
                         </span>
                       </div>
                       <div className="text-[11px] text-amber-200/85 truncate mt-0.5">
@@ -617,6 +767,110 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                           ? ` – ${trDateFormatter(req.endDate)}`
                           : ''}{' '}
                         · {req.desc}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi') && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRequestForModal(req)}
+                          className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Formu İncele</span>
+                        </button>
+                      )}
+                      {req.attachmentDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewDoc({
+                              title: `${req.personName} · Rapor Fotoğrafı`,
+                              fileName: req.attachmentName || 'rapor_fotografi.jpg',
+                              mimeType: req.attachmentType || 'image/jpeg',
+                              dataUrl: req.attachmentDataUrl!,
+                            })
+                          }
+                          className="px-2 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[10.5px] font-bold flex items-center gap-1 shrink-0 transition cursor-pointer"
+                          title="Rapor Fotoğrafını Görüntüle"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          <span>Rapor</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Approved Official Forms on this date (Ready to Print / Download) */}
+          {dayApprovedRequests.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Onaylanmış Resmi Formlar (Çıktıya Hazır)</span>
+              </span>
+              {dayApprovedRequests.map((req) => (
+                <div
+                  key={`appr_${req.id}`}
+                  className="p-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs flex items-center justify-between gap-2 flex-wrap"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-extrabold text-emerald-400 truncate">
+                      ✓ {req.personName} · {req.type}
+                    </div>
+                    <div className="text-[11px] opacity-80 truncate">
+                      {trDateFormatter(req.startDate)}
+                      {req.endDate && req.endDate !== req.startDate
+                        ? ` – ${trDateFormatter(req.endDate)}`
+                        : ''}
+                      {req.swapWithPerson ? ` ⇄ ${req.swapWithPerson}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRequestForModal(req)}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-bold flex items-center gap-1 shrink-0 transition cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Yazdır / İndir</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Rejected Requests on this date */}
+          {dayRejectedRequests.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[11px] font-bold text-rose-400 flex items-center gap-1">
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>Bu Gün İçin Yönetici Tarafından Reddedilen Talepler</span>
+              </span>
+              {dayRejectedRequests.map((req) => {
+                const reqDays = countInclusiveDays(req.startDate, req.endDate || req.startDate);
+                return (
+                  <div
+                    key={req.id}
+                    className="p-2.5 rounded-xl bg-rose-500/12 border border-rose-500/40 text-xs flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-extrabold text-rose-400 truncate flex items-center gap-1.5 flex-wrap">
+                        <span>
+                          {req.personName} · {req.type}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-md bg-rose-500/20 text-rose-300 text-[10px] font-black">
+                          Reddedildi · {reqDays} Gün
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-rose-300/85 mt-0.5 break-words">
+                        {trDateFormatter(req.startDate)}
+                        {req.endDate && req.endDate !== req.startDate
+                          ? ` – ${trDateFormatter(req.endDate)}`
+                          : ''}
+                        {req.desc ? ` · ${req.desc}` : ''}
                       </div>
                     </div>
                   </div>
@@ -635,6 +889,13 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                 {groupedDayNotes.map((grp) => {
                   const firstItem = grp.items[0];
                   const isCloudBacked = grp.items.some((it) => Boolean(it.cloudNoteId));
+                  const attachedItem = grp.items.find((it) => Boolean(it.attachmentDataUrl));
+                  const canViewAttachment =
+                    Boolean(attachedItem?.attachmentDataUrl) &&
+                    (isAdminBureauMode ||
+                      !activeWorkerIdentity ||
+                      !grp.personName ||
+                      isSamePersonNameTR(grp.personName, activeWorkerIdentity));
                   return (
                     <div
                       key={grp.key}
@@ -671,27 +932,47 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                         </div>
                         <div className="text-xs truncate mt-0.5">{grp.desc}</div>
                       </div>
-                      {!isCloudBacked && firstItem && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const ids = grp.items.map((it) => it.id);
-                            if (onDeleteNotesBatch && ids.length > 1) {
-                              onDeleteNotesBatch(ids);
-                            } else {
-                              onDeleteNote(firstItem.id);
+                      <div className="flex items-center gap-1 shrink-0">
+                        {canViewAttachment && attachedItem?.attachmentDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewDoc({
+                                title: `${grp.personName || 'Personel'} · Rapor Fotoğrafı`,
+                                fileName: attachedItem.attachmentName || 'rapor_fotografi.jpg',
+                                mimeType: attachedItem.attachmentType || 'image/jpeg',
+                                dataUrl: attachedItem.attachmentDataUrl!,
+                              })
                             }
-                          }}
-                          className="p-1 text-slate-400 hover:text-rose-500 transition cursor-pointer"
-                          title={
-                            grp.dayCount > 1
-                              ? `${grp.dayCount} günlük kayıt aralığını sil`
-                              : 'Kaydı sil'
-                          }
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                            className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-300 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer"
+                            title="Rapor Fotoğrafını Görüntüle"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Rapor</span>
+                          </button>
+                        )}
+                        {!isCloudBacked && firstItem && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const ids = grp.items.map((it) => it.id);
+                              if (onDeleteNotesBatch && ids.length > 1) {
+                                onDeleteNotesBatch(ids);
+                              } else {
+                                onDeleteNote(firstItem.id);
+                              }
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                            title={
+                              grp.dayCount > 1
+                                ? `${grp.dayCount} günlük kayıt aralığını sil`
+                                : 'Kaydı sil'
+                            }
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -952,6 +1233,27 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                     min={dateISO}
                     onChange={(e) => setEndDateISO(e.target.value)}
                     className={`w-full p-2 rounded-xl text-xs font-bold border outline-none ${
+                      isLight
+                        ? 'bg-slate-50 border-slate-200 text-slate-900'
+                        : 'bg-slate-900 border-slate-700 text-white'
+                    }`}
+                  />
+                </div>
+              )}
+
+              {/* Görev / Ünvan alanı (Resmi İzin Dilekçesi boşluğunu canlı doldurur) */}
+              {noteType === 'İzin / Rapor' && (
+                <div className="sm:col-span-2">
+                  <label className="text-[10.5px] font-bold text-slate-400 block mb-1">
+                    Görev / Ünvan (İzin Dilekçesine Otomatik Yazılır)
+                  </label>
+                  <input
+                    type="text"
+                    value={applicantTitle}
+                    onChange={(e) => setApplicantTitle(e.target.value)}
+                    maxLength={80}
+                    placeholder="Örn: Çağrı Karşılama Personeli, Büro Personeli, Sağlık Memuru..."
+                    className={`w-full p-2 rounded-xl text-xs font-semibold border outline-none ${
                       isLight
                         ? 'bg-slate-50 border-slate-200 text-slate-900'
                         : 'bg-slate-900 border-slate-700 text-white'
@@ -1303,11 +1605,25 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
             </div>
           )}
 
+          {/* Report Photo Upload when Raporlu is selected */}
+          {noteType === 'İzin / Rapor' && leaveSubType === 'Raporlu' && (
+            <ReportPhotoUploadBox
+              value={reportPhoto}
+              onChange={setReportPhoto}
+              isLight={isLight}
+              compact
+            />
+          )}
+
           {/* Description Textarea */}
           <div>
             <textarea
               rows={2}
-              placeholder="Açıklama (Örn: Yıllık İzin, Raporlu, İcap Nöbeti, Görevlendirme)..."
+              placeholder={
+                noteType === 'Nöbet Değişimi'
+                  ? 'Değişim Talebi Gerekçesi (Örn: Ailevi mazeret, sağlık randevusu)...'
+                  : 'Açıklama (Örn: Yıllık İzin, Raporlu, İcap Nöbeti, Görevlendirme)...'
+              }
               value={noteDesc}
               onChange={(e) => setNoteDesc(e.target.value)}
               className={`w-full p-3 rounded-xl text-xs border outline-none resize-none ${
@@ -1317,6 +1633,157 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
               }`}
             />
           </div>
+
+          {/* LIVE OFFICIAL FORM PREVIEW + APPLICANT SIGNATURE FOR İZİN & NÖBET DEĞİŞİMİ */}
+          {isOfficialFormType && (
+            <div
+              className={`rounded-2xl border p-3 space-y-2.5 ${
+                isLight
+                  ? 'bg-slate-50/90 border-slate-200'
+                  : 'bg-slate-900/60 border-slate-700/80'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span className="text-xs font-extrabold">
+                    {noteType === 'Nöbet Değişimi'
+                      ? 'Canlı Resmi Nöbet Değişikliği Talep Formu'
+                      : 'Canlı Resmi İzin Dilekçesi'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      printOfficialPaperElement(
+                        livePaperRef.current,
+                        noteType === 'Nöbet Değişimi'
+                          ? 'Nöbet Değişikliği Talep Formu'
+                          : 'Yıllık İzin Dilekçesi',
+                        noteType === 'Nöbet Değişimi' ? 'landscape' : 'portrait'
+                      )
+                    }
+                    className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                      isLight
+                        ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
+                    title="Taslak Formu Yazdır"
+                  >
+                    <Printer className="w-3 h-3" />
+                    <span>Yazdır</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowLiveOfficialForm((v) => !v)}
+                    className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold transition cursor-pointer ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-600'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {showLiveOfficialForm ? 'Formu Gizle ▲' : 'Formu Göster ▼'}
+                  </button>
+                </div>
+              </div>
+
+              {showLiveOfficialForm && (
+                <div className="overflow-x-auto pb-1">
+                  <div className="min-w-[460px]">
+                    {noteType === 'Nöbet Değişimi' ? (
+                      <OfficialShiftSwapPaper
+                        ref={livePaperRef}
+                        unit={activeUnit}
+                        authorizedAdmins={authorizedAdmins}
+                        tableMeta={activeUnitTableMeta}
+                        compactPreview
+                        showDigitalSignatures
+                        data={{
+                          personName: formatTitleCaseTR(
+                            swapMyPerson || defaultMyPerson || activeWorkerIdentity || ''
+                          ),
+                          groupIdx: myGroupIdx,
+                          startDate: swapSourceDate || dateISO,
+                          swapTargetDate: swapTargetDate || '',
+                          swapWithPerson: formatTitleCaseTR(swapWithPerson || ''),
+                          partnerGroupIdx: selectedSwapPartnerMeta
+                            ? selectedSwapPartnerMeta.groupIdx
+                            : -1,
+                          swapShiftType,
+                          desc: noteDesc.trim(),
+                          approvals: applicantSignature
+                            ? {
+                                applicant: {
+                                  signedBy: formatTitleCaseTR(
+                                    swapMyPerson || defaultMyPerson || activeWorkerIdentity || 'Personel'
+                                  ),
+                                  signerUid: currentUserUid || '',
+                                  roleLabel: 'Talep Eden Personel',
+                                  signedAtIso: new Date().toISOString(),
+                                  signatureDataUrl: applicantSignature,
+                                  verificationCode: 'ONIZLEME',
+                                  approved: true,
+                                },
+                              }
+                            : undefined,
+                        }}
+                      />
+                    ) : (
+                      <OfficialLeavePetitionPaper
+                        ref={livePaperRef}
+                        unit={activeUnit}
+                        authorizedAdmins={authorizedAdmins}
+                        tableMeta={activeUnitTableMeta}
+                        compactPreview
+                        showDigitalSignatures
+                        data={{
+                          personName: formatTitleCaseTR(
+                            swapMyPerson || defaultMyPerson || activeWorkerIdentity || ''
+                          ),
+                          applicantTitle,
+                          startDate: dateISO,
+                          endDate: endDateISO || dateISO,
+                          leaveKindLabel: leaveSubType,
+                          groupIdx: myGroupIdx,
+                          desc: noteDesc.trim(),
+                          approvals: applicantSignature
+                            ? {
+                                applicant: {
+                                  signedBy: formatTitleCaseTR(
+                                    swapMyPerson || defaultMyPerson || activeWorkerIdentity || 'Personel'
+                                  ),
+                                  signerUid: currentUserUid || '',
+                                  roleLabel: 'Talep Eden Personel',
+                                  signedAtIso: new Date().toISOString(),
+                                  signatureDataUrl: applicantSignature,
+                                  verificationCode: 'ONIZLEME',
+                                  approved: true,
+                                },
+                              }
+                            : undefined,
+                        }}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Applicant Signature Capture when submitting to approval workflow */}
+              {activeUnit && !isAdminBureauMode && sendForAdminApproval && (
+                <SignaturePadBox
+                  value={applicantSignature}
+                  onChange={setApplicantSignature}
+                  signerName={formatTitleCaseTR(
+                    swapMyPerson || defaultMyPerson || activeWorkerIdentity || ''
+                  )}
+                  isLight={isLight}
+                  compact
+                  label="Personel İmzası (Formdaki İmza Alanına Otomatik İşlenir)"
+                />
+              )}
+            </div>
+          )}
 
           {/* Admin Direct Server Notice OR Personnel Approval Switcher */}
           {activeUnit && isAdminBureauMode ? (
@@ -1356,7 +1823,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                       : 'bg-slate-900/80 border-slate-700 text-slate-300'
                   }`}
                 >
-                  🛡️ Yönetici Onayına Gönder
+                  🛡️ Onay Sürecini Başlat
                 </button>
                 <button
                   type="button"
@@ -1372,8 +1839,12 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
               </div>
               <p className="text-[10.5px] opacity-90 leading-snug">
                 {sendForAdminApproval
-                  ? `Talebiniz ${activeUnit.name} yöneticisine iletilir. Yönetici onayladığında veri otomatik olarak ana kurum takvimine ve tabloya geçiş yapar.`
-                  : 'Veri yönetici onayına gitmeden yalnızca kendi telefonunuzdaki kişisel takviminize kaydedilir.'}
+                  ? noteType === 'Nöbet Değişimi'
+                    ? 'Süreç: 1) Karşı Personel Onayı → 2) Grup Sorumlusu (GS) Onayı → 3) İdari Büro Onayı → 4) Kurum Müdürü Son Onayı. Onaylandığında çıktıya hazır form sunulur.'
+                    : noteType === 'İzin / Rapor'
+                    ? 'Süreç: 1) Grup Sorumlusu (GS) Onayı → 2) Kalite Koordinasyon / Büro → 3) Kurum Müdürü Onayı. Onaylandığında çıktıya hazır dilekçe sunulur.'
+                    : `Talebiniz ${activeUnit.name} yöneticisine iletilir. Onaylandığında ana kurum çizelgesine işlenir.`
+                  : 'Veri onay sürecine gitmeden yalnızca kendi cihazınızdaki kişisel takviminize kaydedilir.'}
               </p>
             </div>
           ) : null}
@@ -1412,7 +1883,13 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                 <>
                   <Send className="w-3.5 h-3.5" />
                   <span>
-                    {submittingApproval ? 'Gönderiliyor...' : 'Yönetici Onayına Gönder'}
+                    {submittingApproval
+                      ? 'Gönderiliyor...'
+                      : noteType === 'Nöbet Değişimi'
+                      ? 'İmzala ve Karşı Personele Gönder'
+                      : noteType === 'İzin / Rapor'
+                      ? 'İmzala ve GS Onayına Gönder'
+                      : 'Yönetici Onayına Gönder'}
                   </span>
                 </>
               ) : (
@@ -1422,6 +1899,32 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           </div>
         </div>
       </div>
+
+      {previewDoc && (
+        <DocumentViewerModal
+          documentItem={previewDoc}
+          isLight={isLight}
+          onClose={() => setPreviewDoc(null)}
+        />
+      )}
+
+      {selectedRequestForModal && (
+        <RequestApprovalDrawerModal
+          requestDoc={selectedRequestForModal}
+          unit={activeUnit}
+          authorizedAdmins={authorizedAdmins}
+          tableMeta={activeUnitTableMeta}
+          isLight={isLight}
+          currentSignerName={formatTitleCaseTR(
+            activeWorkerIdentity || myAdminDoc?.name || activeProfileName || 'Personel'
+          )}
+          myAdminDoc={myAdminDoc}
+          isSuperAdmin={isSuperAdmin}
+          isAuthorizedAdmin={isAuthorizedAdmin}
+          onTriggerToast={onTriggerToast}
+          onClose={() => setSelectedRequestForModal(null)}
+        />
+      )}
     </div>
   );
 };

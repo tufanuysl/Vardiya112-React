@@ -29,6 +29,17 @@
           "minLength": 0,
           "maxLength": 40
         },
+        "adminRole": {
+          "type": "string",
+          "description": "Yetkili görev rolü (DIRECTOR: Kurum Müdürü, BUREAU_ADMIN: İdari Büro Sorumlusu, QUALITY_COORD: Kalite Koordinasyon Personeli, GROUP_SUPERVISOR: Grup Sorumlusu, ADMIN: Genel Kurum Admini)",
+          "enum": ["DIRECTOR", "BUREAU_ADMIN", "QUALITY_COORD", "GROUP_SUPERVISOR", "ADMIN"],
+          "minLength": 5,
+          "maxLength": 20
+        },
+        "assignedGroupIdx": {
+          "type": "integer",
+          "description": "Grup Sorumlusu (GS) yetkisi için atanmış grup indeksi (-1: tüm gruplar / geçersiz, 0-9: belirli grup)"
+        },
         "addedByEmail": {
           "type": "string",
           "description": "Yetkiyi veren Ana Yöneticinin e-posta adresi",
@@ -308,6 +319,24 @@
           "format": "date-time",
           "description": "Oluşturulma zamanı"
         },
+        "attachmentName": {
+          "type": "string",
+          "description": "Varsa eklenen rapor fotoğrafı veya belge dosya adı",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "attachmentType": {
+          "type": "string",
+          "description": "Varsa eklenen rapor fotoğrafı veya belge MIME türü",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "attachmentDataUrl": {
+          "type": "string",
+          "description": "Varsa sıkıştırılmış rapor fotoğrafı veya belge base64 Data URL içeriği",
+          "minLength": 0,
+          "maxLength": 750000
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -396,15 +425,71 @@
         },
         "status": {
           "type": "string",
-          "description": "Onay durumu (PENDING, APPROVED, REJECTED)",
-          "enum": ["PENDING", "APPROVED", "REJECTED"],
+          "description": "Çok aşamalı onay durumu (PENDING, PENDING_PARTNER, PENDING_GS, PENDING_BUREAU, PENDING_DIRECTOR, APPROVED, REJECTED)",
+          "enum": ["PENDING", "PENDING_PARTNER", "PENDING_GS", "PENDING_BUREAU", "PENDING_DIRECTOR", "APPROVED", "REJECTED"],
           "minLength": 7,
-          "maxLength": 8
+          "maxLength": 16
+        },
+        "applicantTitle": {
+          "type": "string",
+          "description": "İzin dilekçesi için personelin görev/ünvanı (örn: Çağrı Karşılama Personeli)",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "partnerGroupIdx": {
+          "type": "integer",
+          "description": "Nöbet değişimi yapılan karşı personelin grup indeksi (-1..9)"
+        },
+        "requesterUid": {
+          "type": "string",
+          "description": "Talebi oluşturan doğrulanmış kullanıcının Firebase Auth UID değeri",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "verificationCode": {
+          "type": "string",
+          "description": "Resmi form altbilgisinde gösterilen benzersiz dijital doğrulama kodu (örn: V112-XXXX-XXXX)",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "approvals": {
+          "type": "object",
+          "description": "Her aşamanın dijital imza/e-paraf mühürlerini tutan yerel harita (applicant, partner, gs, partnerGs, bureau, quality, director)"
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Talep reddedildiyse ret gerekçesi",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "rejectedBy": {
+          "type": "string",
+          "description": "Talebi reddeden yetkili/personel adı",
+          "minLength": 0,
+          "maxLength": 100
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
           "description": "Oluşturulma zamanı"
+        },
+        "attachmentName": {
+          "type": "string",
+          "description": "Varsa personelin yüklediği rapor fotoğrafı veya belge dosya adı",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "attachmentType": {
+          "type": "string",
+          "description": "Varsa personelin yüklediği rapor fotoğrafı veya belge MIME türü",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "attachmentDataUrl": {
+          "type": "string",
+          "description": "Varsa personelin yüklediği sıkıştırılmış rapor fotoğrafı veya belge base64 Data URL içeriği",
+          "minLength": 0,
+          "maxLength": 750000
         },
         "updatedAt": {
           "type": "string",

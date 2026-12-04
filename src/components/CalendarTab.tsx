@@ -726,7 +726,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         // ignore
       }
       onSingleDateChange(isoDate);
-      onDutyDateChange(isoDate);
+      if (isAdminBureauMode) {
+        onDutyDateChange(isoDate);
+      }
       onDayClick(isoDate);
     }, 420);
   };
@@ -745,7 +747,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       return;
     }
     onSingleDateChange(isoDate);
-    onDutyDateChange(isoDate);
+    if (isAdminBureauMode) {
+      onDutyDateChange(isoDate);
+    }
   };
 
   // Horizontal swipe handlers for month switching inside the calendar card
@@ -1300,11 +1304,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             </div>
           ) : (
             /* STANDARD PERSONNEL ROW 2: "Bireysel | Genel" Segmented Toggle + Live Dot + Export/Share Actions */
-            <div className="flex items-center justify-between gap-2 no-share">
+            <div className="flex items-center justify-between gap-1.5 no-share">
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                {/* Segmented Bireysel / Genel Switcher */}
+                {/* Compact Segmented Bireysel / Genel Switcher */}
                 <div
-                  className={`flex items-center p-0.5 rounded-xl border shrink-0 ${
+                  className={`flex items-center p-0.5 rounded-lg border shrink-0 ${
                     isLight
                       ? 'bg-slate-100 border-slate-200/90'
                       : 'bg-slate-900/90 border-slate-800'
@@ -1313,25 +1317,22 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onGroupChange(-1)}
-                    className={`h-6.5 px-2.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                    className={`h-6 px-1.5 rounded-md text-[10px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
                       !isGuestAllGroups
-                        ? isLight
-                          ? 'bg-rose-600 text-white shadow-2xs'
-                          : 'bg-rose-600 text-white shadow-2xs'
+                        ? 'bg-rose-600 text-white shadow-2xs'
                         : isLight
                         ? 'text-slate-600 hover:text-slate-900'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                     title="Bireysel Nöbet Takvimim"
                   >
-                    <span>👤</span>
                     <span>Bireysel</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => onGroupChange(-2)}
-                    className={`h-6.5 px-2.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                    className={`h-6 px-1.5 rounded-md text-[10px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
                       isGuestAllGroups
                         ? 'bg-indigo-600 text-white shadow-2xs'
                         : isLight
@@ -1340,12 +1341,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     }`}
                     title="Genel (Tüm Gruplar) Nöbet Takvimi"
                   >
-                    <span>👥</span>
                     <span>Genel</span>
                   </button>
                 </div>
 
-                {/* Group / Personnel Selector Dropdown when in Bireysel mode */}
+                {/* Wide Group / Personnel Selector Dropdown when in Bireysel mode */}
                 {!isGuestAllGroups && (
                   <select
                     value={dropdownSelectValue}
@@ -1359,7 +1359,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       }
                       onGroupChange(parseInt(val, 10));
                     }}
-                    className={`h-7 px-2 rounded-xl text-[11px] font-bold border outline-none cursor-pointer transition min-w-0 flex-1 max-w-[140px] truncate ${
+                    className={`h-7 px-2 rounded-xl text-[11px] font-bold border outline-none cursor-pointer transition min-w-[115px] flex-1 truncate ${
                       isLight
                         ? 'bg-rose-50 border-rose-200 text-rose-600'
                         : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
@@ -1382,7 +1382,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               </div>
 
               {/* Live Green Dot + Export / Copy / Share Compact Icons */}
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -1391,7 +1391,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     onSingleDateChange(toISODate(now));
                     onResetLive();
                   }}
-                  className={`w-7 h-7 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center transition cursor-pointer ${
                     isCurrentMonth && isLiveDutyMode && isTodaySelected
                       ? isLight
                         ? 'bg-emerald-100 ring-1 ring-emerald-400/70'
@@ -1403,18 +1403,18 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   title="Canlı · Bugüne Dön"
                   aria-label="Canlı"
                 >
-                  <span className="relative flex h-2.5 w-2.5">
+                  <span className="relative flex h-2 w-2">
                     {isCurrentMonth && isLiveDutyMode && isTodaySelected && (
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                     )}
-                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
                   </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleCopyMonthText}
-                  className={`w-7 h-7 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center transition cursor-pointer ${
                     copiedSchedule
                       ? 'text-emerald-500'
                       : isLight
@@ -1430,7 +1430,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <button
                   type="button"
                   onClick={handleExportICS}
-                  className={`w-7 h-7 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center transition cursor-pointer ${
                     icsExported
                       ? 'text-emerald-500'
                       : isLight
@@ -1457,7 +1457,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       }
                     }
                   }}
-                  className={`w-7 h-7 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center transition cursor-pointer ${
                     shareDone
                       ? 'text-emerald-500'
                       : isLight
