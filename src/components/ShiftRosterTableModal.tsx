@@ -98,8 +98,10 @@ import {
 import { VardiyaGoogleAuthCard } from './VardiyaGoogleAuthCard';
 import {
   addUnitRosterNoteRangeToCloud,
+  advanceUnitLeaveRequestStageInCloud,
   approveUnitLeaveRequestInCloud,
   deleteUnitRosterNoteFromCloud,
+  detectPersonnelGroupChanges,
   getInstitutionMeta,
   isGenericGroupLabel,
   isUserSuperAdmin,
@@ -112,7 +114,11 @@ import {
   updateUnitRosterStructureInCloud,
 } from '../services/institutionUnitService';
 import { triggerHaptic } from '../utils/nativeBridge';
-import { isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
+import {
+  canUserSignCurrentStage,
+  getRequestStageMeta,
+  isLeaveRequestPendingStatus,
+} from '../utils/approvalWorkflow';
 
 interface ShiftRosterTableModalProps {
   settings: AppSettings;
@@ -1653,8 +1659,16 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
         let resolved: CellState | null = null;
         for (const note of dayNotes) {
+          const explicitNotePerson = (note.swapMyPerson || '').trim();
+          const currentNotePersonGroup = explicitNotePerson
+            ? allTablePersonnel.find((p) => isSamePersonTR(p.name, explicitNotePerson))?.groupIdx
+            : undefined;
           const sourceGroupIdx =
-            typeof note.targetGroupIdx === 'number' ? note.targetGroupIdx : myGroupIdx;
+            typeof currentNotePersonGroup === 'number'
+              ? currentNotePersonGroup
+              : typeof note.targetGroupIdx === 'number'
+              ? note.targetGroupIdx
+              : myGroupIdx;
 
           if (note.type === 'Nöbet Değişimi') {
             const explicitSwapPerson = (note.swapMyPerson || '').trim();
@@ -3380,6 +3394,36 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       return rawName;
     });
 
+    const explicitGroupChanges = detectPersonnelGroupChanges({
+      oldGroupNames:
+        settings.groupNames && settings.groupNames.length > 0
+          ? settings.groupNames
+          : activeUnit?.groupNames,
+      oldGroupMembers:
+        settings.groupMembers && settings.groupMembers.some((m) => Boolean(m?.trim()))
+          ? settings.groupMembers
+          : activeUnit?.groupMembers,
+      newGroupNames: cleanedNames,
+      newGroupMembers: serializedMembers,
+    });
+
+    if (explicitGroupChanges.length > 0 && localNotes && localNotes.length > 0) {
+      let localChanged = false;
+      const migratedLocalNotes = localNotes.map((ln) => {
+        const person = (ln.swapMyPerson || '').trim();
+        if (!person) return ln;
+        const matched = explicitGroupChanges.find((c) => isSamePersonTR(c.personName, person));
+        if (matched && ln.targetGroupIdx !== matched.toGroupIdx) {
+          localChanged = true;
+          return { ...ln, targetGroupIdx: matched.toGroupIdx };
+        }
+        return ln;
+      });
+      if (localChanged) {
+        onSaveLocalNotes?.(migratedLocalNotes);
+      }
+    }
+
     setStructureSaving(true);
     try {
       if (activeUnit) {
@@ -3394,6 +3438,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           unit: activeUnit,
           groupNames: cleanedNames,
           groupMembers: serializedMembers,
+          explicitGroupChanges,
         });
       } else if (onUpdateSettings) {
         onUpdateSettings({
@@ -3402,7 +3447,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           groupMembers: serializedMembers,
         });
       }
-      onTriggerToast?.(toastTitle, toastMessage);
+      onTriggerToast?.(
+        toastTitle,
+        explicitGroupChanges.length > 0
+          ? `${toastMessage} (${explicitGroupChanges.map((c) => `${c.personName}: ${c.fromGroupName} → ${c.toGroupName}`).join(', ')} bildirim kutusuna iletildi.)`
+          : toastMessage
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || 'Güncellenemedi.');
       onTriggerToast?.('Düzenleme Hatası', msg);
@@ -6999,7 +7049,26 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     </span>
                   </div>
                   <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                    {pendingLeaveRequests.map((req) => (
+                    {pendingLeaveRequests.map((req) => {
+                      const isFormReq =
+                        req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi';
+                      const stageMeta = getRequestStageMeta(req);
+                      const stagePerm = canUserSignCurrentStage({
+                        req,
+                        workerName:
+                          myAdminDoc?.name ||
+                          activeProfileName ||
+                          currentUser?.displayName ||
+                          '',
+                        myAdminDoc,
+                        isSuperAdmin,
+                        isAuthorizedAdmin,
+                        unit: activeUnit,
+                        fallbackGroupMembers: settings.groupMembers,
+                        fallbackGroupNames: settings.groupNames,
+                      });
+
+                      return (
                       <div
                         key={req.id}
                         className="p-2 rounded-xl bg-slate-950/90 border border-amber-500/30 flex items-center justify-between gap-2 text-xs"
@@ -7016,6 +7085,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                             </span>
                             <span className="px-1.5 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px] font-black">
                               {countInclusiveDays(req.startDate, req.endDate || req.startDate)} Gün
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-bold ${stageMeta.colorClass}`}
+                            >
+                              {stageMeta.shortLabel}
                             </span>
                           </div>
                           <div className="text-[10.5px] text-slate-400 truncate">
@@ -7050,48 +7124,93 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 <span>Rapor</span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  if (req.type === 'İzin / Rapor') {
-                                    const reqDates = expandDateRangeISO(
-                                      req.startDate,
-                                      req.endDate || req.startDate
-                                    );
-                                    const conflict = findSecurityConcurrentLeaveConflict(
-                                      reqDates,
-                                      req.personName,
-                                      activeUnitCloudNotes.length > 0
-                                        ? activeUnitCloudNotes
-                                        : notes,
-                                      settings
-                                    );
-                                    if (conflict) {
-                                      setEntryError(
-                                        `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
-                                          .slice(0, 3)
-                                          .map(trDateFormatter)
-                                          .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                            {stagePerm.canSign ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    if (req.type === 'İzin / Rapor') {
+                                      const reqDates = expandDateRangeISO(
+                                        req.startDate,
+                                        req.endDate || req.startDate
                                       );
-                                      return;
+                                      const conflict = findSecurityConcurrentLeaveConflict(
+                                        reqDates,
+                                        req.personName,
+                                        activeUnitCloudNotes.length > 0
+                                          ? activeUnitCloudNotes
+                                          : notes,
+                                        settings
+                                      );
+                                      if (conflict) {
+                                        setEntryError(
+                                          `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+                                            .slice(0, 3)
+                                            .map(trDateFormatter)
+                                            .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                                        );
+                                        return;
+                                      }
                                     }
+                                    const signerLabel =
+                                      myAdminDoc?.name ||
+                                      currentUser?.displayName ||
+                                      'Yetkili Yönetici';
+                                    if (isFormReq) {
+                                      const res = await advanceUnitLeaveRequestStageInCloud({
+                                        reqDoc: req,
+                                        signerName: signerLabel,
+                                        overrideNextStatus: stagePerm.personalNextStatus,
+                                        overrideApprovalKey: stagePerm.personalApprovalKey,
+                                      });
+                                      if (res.nextStatus === 'APPROVED') {
+                                        onTriggerToast?.(
+                                          'Talep Onaylandı & Ana Takvime İşlendi',
+                                          `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                        );
+                                      } else {
+                                        const nextMeta = getRequestStageMeta({
+                                          ...req,
+                                          status: res.nextStatus,
+                                        });
+                                        onTriggerToast?.(
+                                          'Aşama Onaylandı',
+                                          `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
+                                        );
+                                      }
+                                    } else {
+                                      const daysCount = await approveUnitLeaveRequestInCloud(
+                                        req,
+                                        signerLabel
+                                      );
+                                      onTriggerToast?.(
+                                        'Talep Onaylandı & Ana Takvime İşlendi',
+                                        `${req.personName} için ${daysCount} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                      );
+                                    }
+                                  } catch (e) {
+                                    setEntryError(
+                                      e instanceof Error ? e.message : 'Onaylama başarısız.'
+                                    );
                                   }
-                                  const daysCount = await approveUnitLeaveRequestInCloud(req);
-                                  onTriggerToast?.(
-                                    'Talep Onaylandı & Ana Takvime İşlendi',
-                                    `${req.personName} için ${daysCount} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
-                                  );
-                                } catch (e) {
-                                  setEntryError(
-                                    e instanceof Error ? e.message : 'Onaylama başarısız.'
-                                  );
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-extrabold cursor-pointer"
-                            >
-                              Onayla
-                            </button>
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-extrabold cursor-pointer"
+                                title={stagePerm.reasonLabel || 'Aşamayı onayla'}
+                              >
+                                {stagePerm.personalButtonLabel || stageMeta.actionButtonLabel}
+                              </button>
+                            ) : (
+                              <span
+                                className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
+                                  stagePerm.isSelfBlocked
+                                    ? 'bg-rose-950/60 border-rose-500/40 text-rose-300'
+                                    : 'bg-amber-950/50 border-amber-500/35 text-amber-300'
+                                }`}
+                                title={stagePerm.reasonLabel}
+                              >
+                                {stagePerm.waitingForLabel || stageMeta.shortLabel}
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={async () => {
@@ -7142,7 +7261,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                           </div>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

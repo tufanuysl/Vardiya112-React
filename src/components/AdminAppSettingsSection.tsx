@@ -1,12 +1,20 @@
 import React, { useState } from 'react';
 import {
-  Activity,
-  CheckCircle2,
+  Check,
   ChevronDown,
+  CloudUpload,
+  Download,
+  FolderOpen,
+  HardDrive,
+  Loader2,
   MapPin,
   Moon,
   Palette,
+  RefreshCw,
+  Send,
+  ShieldCheck,
   Sun,
+  X,
 } from 'lucide-react';
 import { AppSettings } from '../types';
 import { THEME_PRESETS, calculateSunTimes, isLightTheme } from '../themes';
@@ -18,14 +26,36 @@ import {
 import { requestCurrentLocation } from '../utils/nativeBridge';
 import { APP_VERSION_LABEL } from './DeveloperInfoModal';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
-import { runBuiltInTests } from '../shiftEngine';
+import type { AppUpdateState } from '../hooks/useAppUpdate';
+import {
+  LOCAL_APP_BUILD_ID,
+  LOCAL_APP_VERSION,
+  formatApkSizeMB,
+  publishCloudAppRelease,
+} from '../services/appUpdateService';
+import {
+  clearDriveAccessToken,
+  connectGoogleDriveWithOAuth,
+  getDriveAccessToken,
+  getDriveAccountEmail,
+  getTurkishAuthErrorMessage,
+} from '../firebase';
+import {
+  DRIVE_APK_FILE_NAME,
+  DRIVE_APK_FOLDER_NAME,
+  DriveApkFileItem,
+  ensureDriveFilePublicReadable,
+  listDriveApkFiles,
+  uploadCurrentServerApkToDrive,
+} from '../services/driveApkService';
 
 interface AdminAppSettingsSectionProps {
   settings: AppSettings;
   isLight: boolean;
-  isSuperAdmin?: boolean;
   senderDefaultName?: string;
   unitName?: string;
+  isSuperAdmin?: boolean;
+  appUpdate?: AppUpdateState;
   onUpdateSettings?: (s: AppSettings) => void;
   onTriggerToast: (title: string, message: string) => void;
 }
@@ -33,15 +63,197 @@ interface AdminAppSettingsSectionProps {
 export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = ({
   settings,
   isLight,
-  isSuperAdmin = false,
   senderDefaultName = '',
   unitName = '',
+  isSuperAdmin = false,
+  appUpdate,
   onUpdateSettings,
   onTriggerToast,
 }) => {
   const [locatingSun, setLocatingSun] = useState(false);
-  const [showDiagnosticsTests, setShowDiagnosticsTests] = useState(false);
-  const [testResults, setTestResults] = useState<string[]>([]);
+  const [showPublishForm, setShowPublishForm] = useState(false);
+  const [publishVersion, setPublishVersion] = useState(
+    () => appUpdate?.serverManifest?.version || LOCAL_APP_VERSION
+  );
+  const [publishTitle, setPublishTitle] = useState(
+    () => appUpdate?.serverManifest?.releaseTitle || 'Yeni Sürüm Güncellemesi'
+  );
+  const [publishNotes, setPublishNotes] = useState('');
+  const [publishApkUrl, setPublishApkUrl] = useState(() => {
+    const existing = appUpdate?.cloudRelease?.apkDownloadUrl || '';
+    if (existing.startsWith('https://')) return existing;
+    if (
+      typeof window !== 'undefined' &&
+      window.location?.protocol === 'https:' &&
+      !window.location.hostname.startsWith('ais-dev-') &&
+      window.location.hostname !== 'localhost'
+    ) {
+      return `${window.location.origin}/api/apk/download/Vardiya112.apk`;
+    }
+    return '';
+  });
+  const [publishForce, setPublishForce] = useState(false);
+  const [publishingRelease, setPublishingRelease] = useState(false);
+
+  // Google Drive APK Hosting state (OAuth access token stays strictly in memory in firebase.ts)
+  const [driveConnected, setDriveConnected] = useState<boolean>(() => Boolean(getDriveAccessToken()));
+  const [driveEmail, setDriveEmail] = useState<string>(() => getDriveAccountEmail() || '');
+  const [driveConnecting, setDriveConnecting] = useState(false);
+  const [driveBusyText, setDriveBusyText] = useState<string>('');
+  const [driveFiles, setDriveFiles] = useState<DriveApkFileItem[]>([]);
+  const [showDriveFiles, setShowDriveFiles] = useState(false);
+  const [loadingDriveFiles, setLoadingDriveFiles] = useState(false);
+  const [driveConfirmAction, setDriveConfirmAction] = useState<
+    | null
+    | { type: 'upload_and_publish' }
+    | { type: 'share_existing'; file: DriveApkFileItem }
+  >(null);
+
+  const resolveReleaseBuildId = () =>
+    appUpdate?.serverManifest?.buildId && appUpdate.serverManifest.buildId !== 'dev-live'
+      ? appUpdate.serverManifest.buildId
+      : LOCAL_APP_BUILD_ID !== 'dev-live'
+      ? LOCAL_APP_BUILD_ID
+      : `live-${Date.now().toString(36)}`;
+
+  const handleConnectGoogleDrive = async () => {
+    setDriveConnecting(true);
+    try {
+      const { user } = await connectGoogleDriveWithOAuth();
+      setDriveConnected(true);
+      setDriveEmail(user.email || '');
+      onTriggerToast(
+        'Google Drive Bağlandı',
+        'Artık güncel APK dosyasını doğrudan Google Drive üzerinden yayınlayabilirsiniz.'
+      );
+    } catch (err) {
+      setDriveConnected(Boolean(getDriveAccessToken()));
+      onTriggerToast('Drive Bağlantısı Başarısız', getTurkishAuthErrorMessage(err));
+    } finally {
+      setDriveConnecting(false);
+    }
+  };
+
+  const handleDisconnectGoogleDrive = () => {
+    clearDriveAccessToken();
+    setDriveConnected(false);
+    setDriveEmail('');
+    setDriveFiles([]);
+    setShowDriveFiles(false);
+    onTriggerToast('Drive Bağlantısı Kesildi', 'Google Drive oturum erişimi bellekten temizlendi.');
+  };
+
+  const handleLoadDriveApkList = async () => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      onTriggerToast('Drive Bağlantısı Gerekli', 'Önce Google Drive hesabınıza bağlanın.');
+      return;
+    }
+    setLoadingDriveFiles(true);
+    setShowDriveFiles(true);
+    try {
+      const files = await listDriveApkFiles(token);
+      setDriveFiles(files);
+      if (files.length === 0) {
+        onTriggerToast(
+          'APK Bulunamadı',
+          'Google Drive hesabınızda henüz .apk uzantılı dosya yok. "Drive\'a Yükle ve Yayınla" ile oluşturabilirsiniz.'
+        );
+      }
+    } catch (err) {
+      if (!getDriveAccessToken()) {
+        setDriveConnected(false);
+        setDriveEmail('');
+      }
+      onTriggerToast(
+        'Liste Alınamadı',
+        err instanceof Error ? err.message : 'Google Drive dosyaları okunamadı.'
+      );
+    } finally {
+      setLoadingDriveFiles(false);
+    }
+  };
+
+  const executeConfirmedDriveAction = async () => {
+    const action = driveConfirmAction;
+    if (!action) return;
+    setDriveConfirmAction(null);
+
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      onTriggerToast('Drive Bağlantısı Gerekli', 'Lütfen önce Google Drive hesabınıza bağlanın.');
+      return;
+    }
+
+    if (action.type === 'upload_and_publish') {
+      setPublishingRelease(true);
+      setDriveBusyText('Başlatılıyor...');
+      try {
+        const uploaded = await uploadCurrentServerApkToDrive(token, {
+          versionLabel: publishVersion || LOCAL_APP_VERSION,
+          onProgress: (stage) => setDriveBusyText(stage),
+        });
+        setPublishApkUrl(uploaded.directDownloadUrl);
+        setDriveBusyText('Tüm cihazlara güncelleme bildirimi yayınlanıyor...');
+        await publishCloudAppRelease({
+          version: publishVersion || LOCAL_APP_VERSION,
+          buildId: resolveReleaseBuildId(),
+          releaseTitle: publishTitle || 'Yeni Sürüm Hazır',
+          releaseNotes: publishNotes,
+          forceUpdate: publishForce,
+          apkDownloadUrl: uploaded.directDownloadUrl,
+        });
+        onTriggerToast(
+          'Drive\'a Yüklendi ve Yayınlandı',
+          `${uploaded.fileName} (${formatApkSizeMB(
+            uploaded.sizeBytes
+          )}) Google Drive üzerinden tüm telefonlara yayınlandı.`
+        );
+        setShowPublishForm(false);
+      } catch (err) {
+        if (!getDriveAccessToken()) {
+          setDriveConnected(false);
+          setDriveEmail('');
+        }
+        onTriggerToast(
+          'Drive Yayını Başarısız',
+          err instanceof Error ? err.message : 'APK Google Drive\'a yüklenemedi.'
+        );
+      } finally {
+        setDriveBusyText('');
+        setPublishingRelease(false);
+      }
+      return;
+    }
+
+    if (action.type === 'share_existing') {
+      setPublishingRelease(true);
+      setDriveBusyText(`${action.file.name} için indirme izni açılıyor...`);
+      try {
+        await ensureDriveFilePublicReadable(token, action.file.id);
+        setPublishApkUrl(action.file.directDownloadUrl);
+        setShowDriveFiles(false);
+        onTriggerToast(
+          'Drive APK Seçildi',
+          `${action.file.name} doğrudan indirme bağlantısı eklendi. "Cihazlara Yayınla" ile gönderebilirsiniz.`
+        );
+      } catch (err) {
+        if (!getDriveAccessToken()) {
+          setDriveConnected(false);
+          setDriveEmail('');
+        }
+        onTriggerToast(
+          'Paylaşım İzni Açılamadı',
+          err instanceof Error ? err.message : 'Drive dosyası paylaşıma açılamadı.'
+        );
+      } finally {
+        setDriveBusyText('');
+        setPublishingRelease(false);
+      }
+    }
+  };
 
   const sunTimes = calculateSunTimes(new Date(), settings.autoThemeLat, settings.autoThemeLng);
   const darkThemes = THEME_PRESETS.filter((t) => !t.isLight);
@@ -52,7 +264,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     : 'bg-[#0e1525]/90 border-slate-800/85';
   const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
 
-  const applySettings = (patch: Partial<AppSettings>, feedbackTitle?: string, feedbackMsg?: string) => {
+  const applySettings = (
+    patch: Partial<AppSettings>,
+    feedbackTitle?: string,
+    feedbackMsg?: string
+  ) => {
     if (!onUpdateSettings) return;
     onUpdateSettings({ ...settings, ...patch });
     if (feedbackTitle && feedbackMsg) {
@@ -60,32 +276,67 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     }
   };
 
+  const renderCompactThemeTile = (
+    tp: (typeof THEME_PRESETS)[number],
+    selected: boolean,
+    onSelect: () => void
+  ) => (
+    <button
+      key={tp.id}
+      type="button"
+      onClick={onSelect}
+      className={`group relative h-12 px-2.5 rounded-xl border flex items-center gap-2.5 text-left transition-all cursor-pointer ${
+        selected
+          ? isLight
+            ? 'bg-orange-50/90 border-orange-500 text-slate-950 ring-1 ring-orange-500/20'
+            : 'bg-orange-500/15 border-orange-400 text-white ring-1 ring-orange-400/25'
+          : isLight
+          ? 'bg-slate-50/70 hover:bg-slate-100 border-slate-200/90 text-slate-800'
+          : 'bg-[#090f1d] hover:bg-slate-900 border-slate-800 text-slate-200'
+      }`}
+    >
+      <span
+        className="w-7 h-7 rounded-lg shrink-0 border border-black/15 relative overflow-hidden flex items-end justify-end p-0.5"
+        style={{ backgroundColor: tp.bgPrimary }}
+      >
+        <span
+          className="w-3 h-3 rounded-full border border-white/50"
+          style={{ backgroundColor: tp.accentHex }}
+        />
+      </span>
+      <span className="text-xs font-bold truncate flex-1">{tp.name}</span>
+      {selected && (
+        <span className="w-4 h-4 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0">
+          <Check className="w-2.5 h-2.5 stroke-[3]" />
+        </span>
+      )}
+    </button>
+  );
+
   return (
-    <div className="space-y-6 animate-fade-in">
-      <div>
-        <h3 className="text-base font-bold">Uygulama Ayarları</h3>
-        <p className={`text-xs mt-0.5 ${mutedText}`}>
-          Görünüm teması, otomatik gün geçişi ve kurum konum ili tercihleri.
-        </p>
+    <div className="max-w-4xl space-y-4 animate-fade-in">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <h3 className="text-base font-bold">Uygulama Ayarları</h3>
+          <p className={`text-xs mt-0.5 ${mutedText}`}>
+            Görünüm teması, konum ili ve e-posta geri bildirimi.
+          </p>
+        </div>
+        <span className={`text-xs font-mono tabular-nums ${mutedText}`}>
+          Vardiya 112 · {APP_VERSION_LABEL}
+        </span>
       </div>
 
-      {/* DESKTOP 12-COLUMN BALANCED SETTINGS GRID */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-      {/* 1. THEME & APPEARANCE */}
-      <section className={`xl:col-span-7 p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+      {/* 1. COMPACT THEME & APPEARANCE */}
+      <section className={`p-4 rounded-2xl border space-y-3.5 ${cardSurface}`}>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2">
             <Palette className="w-4 h-4 text-orange-500 shrink-0" />
-            <div>
-              <h4 className="text-sm font-bold">Görünüm ve Tema</h4>
-              <p className={`text-xs ${mutedText}`}>
-                Manuel tema seçin veya gün doğumu/batımına göre otomatik değiştirin.
-              </p>
-            </div>
+            <h4 className="text-sm font-bold">Tema</h4>
           </div>
 
           <div
-            className={`grid grid-cols-2 p-1 rounded-xl border shrink-0 ${
+            className={`inline-grid grid-cols-2 p-0.5 rounded-lg border shrink-0 ${
               isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#080d18] border-slate-800'
             }`}
           >
@@ -94,10 +345,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               onClick={() =>
                 applySettings({ autoThemeEnabled: false }, 'Tema Modu', 'Manuel tema seçimi aktif.')
               }
-              className={`h-8 px-3 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                !settings.autoThemeEnabled
-                  ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
-                  : mutedText
+              className={`h-7 px-3 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                !settings.autoThemeEnabled ? 'bg-orange-600 text-white' : mutedText
               }`}
             >
               Manuel
@@ -115,13 +364,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       settings.autoThemeNight || (!currentIsLight ? settings.theme : 'dark'),
                   },
                   'Otomatik Tema',
-                  'Gün doğumu ve batımına göre otomatik geçiş açıldı.'
+                  'Gün ışığına göre otomatik geçiş açıldı.'
                 );
               }}
-              className={`h-8 px-3 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                settings.autoThemeEnabled
-                  ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
-                  : mutedText
+              className={`h-7 px-3 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                settings.autoThemeEnabled ? 'bg-orange-600 text-white' : mutedText
               }`}
             >
               Gün Işığı
@@ -130,163 +377,98 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </div>
 
         {!settings.autoThemeEnabled ? (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <div className={`text-xs font-semibold flex items-center gap-1.5 ${mutedText}`}>
-                <Moon className="w-3.5 h-3.5 text-amber-400" />
-                <span>Koyu Temalar</span>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <div className={`text-[11px] font-semibold flex items-center gap-1.5 ${mutedText}`}>
+                <Moon className="w-3 h-3 text-amber-400" />
+                <span>Koyu</span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {darkThemes.map((tp) => {
-                  const selected = (settings.theme || 'dark') === tp.id;
-                  return (
-                    <button
-                      key={tp.id}
-                      type="button"
-                      onClick={() =>
-                        applySettings(
-                          { theme: tp.id, autoThemeEnabled: false },
-                          'Tema Güncellendi',
-                          `${tp.name} uygulandı.`
-                        )
-                      }
-                      className={`p-3 rounded-xl border text-left space-y-2 transition cursor-pointer ${
-                        selected
-                          ? isLight
-                            ? 'bg-orange-50 border-orange-400 text-slate-900'
-                            : 'bg-orange-500/12 border-orange-500/60 text-white shadow-[0_0_20px_-6px_rgba(249,115,22,0.45)]'
-                          : isLight
-                          ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
-                          : 'bg-[#090f1d] hover:bg-slate-900 border-slate-800 text-slate-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1">
-                          {tp.previewSwatches.map((hex, i) => (
-                            <span
-                              key={i}
-                              className="w-3.5 h-3.5 rounded-full border border-white/25"
-                              style={{ backgroundColor: hex }}
-                            />
-                          ))}
-                        </div>
-                        {selected && <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0" />}
-                      </div>
-                      <div>
-                        <div className="text-xs font-bold truncate">{tp.name}</div>
-                        <div className={`text-[11px] truncate ${mutedText}`}>{tp.subtitle}</div>
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {darkThemes.map((tp) =>
+                  renderCompactThemeTile(tp, (settings.theme || 'dark') === tp.id, () =>
+                    applySettings(
+                      { theme: tp.id, autoThemeEnabled: false },
+                      'Tema Güncellendi',
+                      `${tp.name} uygulandı.`
+                    )
+                  )
+                )}
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className={`text-xs font-semibold flex items-center gap-1.5 ${mutedText}`}>
-                <Sun className="w-3.5 h-3.5 text-amber-500" />
-                <span>Açık Temalar</span>
+            <div className="space-y-1.5">
+              <div className={`text-[11px] font-semibold flex items-center gap-1.5 ${mutedText}`}>
+                <Sun className="w-3 h-3 text-amber-500" />
+                <span>Açık</span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {lightThemes.map((tp) => {
-                  const selected = (settings.theme || 'dark') === tp.id;
-                  return (
-                    <button
-                      key={tp.id}
-                      type="button"
-                      onClick={() =>
-                        applySettings(
-                          { theme: tp.id, autoThemeEnabled: false },
-                          'Tema Güncellendi',
-                          `${tp.name} uygulandı.`
-                        )
-                      }
-                      className={`p-3 rounded-xl border text-left space-y-2 transition cursor-pointer ${
-                        selected
-                          ? isLight
-                            ? 'bg-orange-50 border-orange-400 text-slate-900'
-                            : 'bg-orange-500/12 border-orange-500/60 text-white shadow-[0_0_20px_-6px_rgba(249,115,22,0.45)]'
-                          : isLight
-                          ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
-                          : 'bg-[#090f1d] hover:bg-slate-900 border-slate-800 text-slate-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1">
-                          {tp.previewSwatches.map((hex, i) => (
-                            <span
-                              key={i}
-                              className="w-3.5 h-3.5 rounded-full border border-slate-400/30"
-                              style={{ backgroundColor: hex }}
-                            />
-                          ))}
-                        </div>
-                        {selected && <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0" />}
-                      </div>
-                      <div>
-                        <div className="text-xs font-bold truncate">{tp.name}</div>
-                        <div className={`text-[11px] truncate ${mutedText}`}>{tp.subtitle}</div>
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {lightThemes.map((tp) =>
+                  renderCompactThemeTile(tp, (settings.theme || 'dark') === tp.id, () =>
+                    applySettings(
+                      { theme: tp.id, autoThemeEnabled: false },
+                      'Tema Güncellendi',
+                      `${tp.name} uygulandı.`
+                    )
+                  )
+                )}
               </div>
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3">
             <div
-              className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              className={`px-3 py-2.5 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${
                 isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#090f1d] border-slate-800'
               }`}
             >
-              <div className="text-xs space-y-0.5">
-                <div className="font-bold">
-                  {sunTimes.isDaytime ? 'Gündüz Modu Aktif' : 'Gece Modu Aktif'}
-                </div>
-                <div className={`font-mono tabular-nums ${mutedText}`}>
-                  Gün doğumu {sunTimes.sunriseText} · Gün batımı {sunTimes.sunsetText}
-                </div>
+              <div className="text-xs flex items-center gap-2 flex-wrap">
+                <span className="font-bold">
+                  {sunTimes.isDaytime ? 'Gündüz aktif' : 'Gece aktif'}
+                </span>
+                <span aria-hidden="true" className={mutedText}>
+                  ·
+                </span>
+                <span className={`font-mono tabular-nums ${mutedText}`}>
+                  Doğuş {sunTimes.sunriseText} / Batış {sunTimes.sunsetText}
+                </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={locatingSun}
-                  onClick={async () => {
-                    setLocatingSun(true);
-                    try {
-                      const coords = await requestCurrentLocation(10000);
-                      const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
-                      applySettings(
-                        {
-                          autoThemeLat: coords.lat,
-                          autoThemeLng: coords.lng,
-                          weatherCity: nearest.name,
-                        },
-                        'Konum Güncellendi',
-                        `${nearest.name} güneş saatleri kullanılıyor.`
-                      );
-                    } catch {
-                      onTriggerToast('Konum Alınamadı', 'Cihaz konum iznini kontrol edin.');
-                    } finally {
-                      setLocatingSun(false);
-                    }
-                  }}
-                  className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
-                    isLight
-                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <MapPin className="w-3.5 h-3.5 text-orange-500" />
-                  <span>{locatingSun ? 'Alınıyor...' : 'GPS Konum'}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={locatingSun}
+                onClick={async () => {
+                  setLocatingSun(true);
+                  try {
+                    const coords = await requestCurrentLocation(10000);
+                    const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
+                    applySettings(
+                      {
+                        autoThemeLat: coords.lat,
+                        autoThemeLng: coords.lng,
+                        weatherCity: nearest.name,
+                      },
+                      'Konum Güncellendi',
+                      `${nearest.name} güneş saatleri kullanılıyor.`
+                    );
+                  } catch {
+                    onTriggerToast('Konum Alınamadı', 'Cihaz konum iznini kontrol edin.');
+                  } finally {
+                    setLocatingSun(false);
+                  }
+                }}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                  isLight
+                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                <MapPin className="w-3 h-3 text-orange-500" />
+                <span>{locatingSun ? 'Alınıyor...' : 'GPS'}</span>
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className={`block text-xs font-semibold mb-1.5 ${mutedText}`}>
+                <label className={`block text-[11px] font-semibold mb-1 ${mutedText}`}>
                   Gündüz Teması
                 </label>
                 <select
@@ -298,7 +480,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       'Tercih kaydedildi.'
                     )
                   }
-                  className={`w-full h-10 px-3 rounded-xl border text-xs font-semibold outline-none ${
+                  className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
                     isLight
                       ? 'bg-white border-slate-300 text-slate-900'
                       : 'bg-slate-900 border-slate-700 text-white'
@@ -312,7 +494,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 </select>
               </div>
               <div>
-                <label className={`block text-xs font-semibold mb-1.5 ${mutedText}`}>
+                <label className={`block text-[11px] font-semibold mb-1 ${mutedText}`}>
                   Gece Teması
                 </label>
                 <select
@@ -324,7 +506,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       'Tercih kaydedildi.'
                     )
                   }
-                  className={`w-full h-10 px-3 rounded-xl border text-xs font-semibold outline-none ${
+                  className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
                     isLight
                       ? 'bg-white border-slate-300 text-slate-900'
                       : 'bg-slate-900 border-slate-700 text-white'
@@ -342,153 +524,576 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         )}
       </section>
 
-      {/* RIGHT COLUMN: LOCATION, SYSTEM VERIFICATION & FEEDBACK */}
-      <div className="xl:col-span-5 space-y-5">
-      {/* 2. LOCATION & SHIFT REMINDER */}
-      <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
-        <div className="space-y-1.5">
-          <label className="text-xs font-bold flex items-center gap-1.5">
-            <MapPin className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-            <span>Bulunulan İl</span>
-          </label>
-          <div className="flex items-center gap-2">
-            <select
-              value={settings.weatherCity || DEFAULT_WEATHER_CITY}
-              onChange={(e) =>
-                applySettings(
-                  { weatherCity: e.target.value },
-                  'İl Güncellendi',
-                  `${e.target.value} seçildi.`
-                )
-              }
-              aria-label="Bulunulan İl"
-              className={`flex-1 h-10 px-3 rounded-xl border text-xs font-semibold outline-none ${
-                isLight
-                  ? 'bg-white border-slate-300 text-slate-900'
-                  : 'bg-slate-900 border-slate-700 text-white'
-              }`}
-            >
-              {TURKISH_PROVINCES.map((prov) => (
-                <option key={prov.plate} value={prov.name}>
-                  {prov.name}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={locatingSun}
-              onClick={async () => {
-                setLocatingSun(true);
-                try {
-                  const coords = await requestCurrentLocation(10000);
-                  const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
-                  applySettings(
-                    {
-                      weatherCity: nearest.name,
-                      autoThemeLat: coords.lat,
-                      autoThemeLng: coords.lng,
-                    },
-                    'Konum Bulundu',
-                    `${nearest.name} seçildi.`
-                  );
-                } catch {
-                  onTriggerToast('Konum İzni Gerekli', 'GPS konumu alınamadı.');
-                } finally {
-                  setLocatingSun(false);
-                }
-              }}
-              className={`h-10 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
-                isLight
-                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                  : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-              }`}
-            >
-              <MapPin className="w-3.5 h-3.5 text-orange-500" />
-              <span>{locatingSun ? '...' : 'GPS'}</span>
-            </button>
+      {/* 2. COMPACT LOCATION ROW */}
+      <section className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardSurface}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <MapPin className="w-4 h-4 text-orange-500 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-xs font-bold">Bulunulan İl</div>
+            <div className={`text-[11px] ${mutedText}`}>Kurum konumu ve gün ışığı hesabı</div>
           </div>
         </div>
-      </section>
-
-      {/* 3. SYSTEM INFO & CALCULATION ENGINE VERIFICATION */}
-      <section className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
-        <div className="p-4 flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src="/vardiya112logo.png"
-              alt="Vardiya 112"
-              className="w-10 h-10 rounded-xl border border-orange-500/40 object-cover shrink-0"
-            />
-            <div className="min-w-0">
-              <div className="text-sm font-extrabold truncate">Vardiya 112 · {APP_VERSION_LABEL}</div>
-              <div className={`text-xs truncate ${mutedText}`}>
-                Tufan UYSAL · Kütahya 112 Acil Çağrı Merkezi
-              </div>
-            </div>
-          </div>
-
+        <div className="flex items-center gap-2 sm:w-64 shrink-0">
+          <select
+            value={settings.weatherCity || DEFAULT_WEATHER_CITY}
+            onChange={(e) =>
+              applySettings(
+                { weatherCity: e.target.value },
+                'İl Güncellendi',
+                `${e.target.value} seçildi.`
+              )
+            }
+            aria-label="Bulunulan İl"
+            className={`flex-1 h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
+              isLight
+                ? 'bg-white border-slate-300 text-slate-900'
+                : 'bg-slate-900 border-slate-700 text-white'
+            }`}
+          >
+            {TURKISH_PROVINCES.map((prov) => (
+              <option key={prov.plate} value={prov.name}>
+                {prov.name}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
-            onClick={() => {
-              if (!showDiagnosticsTests) {
-                setTestResults(runBuiltInTests());
+            disabled={locatingSun}
+            onClick={async () => {
+              setLocatingSun(true);
+              try {
+                const coords = await requestCurrentLocation(10000);
+                const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
+                applySettings(
+                  {
+                    weatherCity: nearest.name,
+                    autoThemeLat: coords.lat,
+                    autoThemeLng: coords.lng,
+                  },
+                  'Konum Bulundu',
+                  `${nearest.name} seçildi.`
+                );
+              } catch {
+                onTriggerToast('Konum İzni Gerekli', 'GPS konumu alınamadı.');
+              } finally {
+                setLocatingSun(false);
               }
-              setShowDiagnosticsTests((v) => !v);
             }}
-            className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+            className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
               isLight
                 ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
                 : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
             }`}
           >
-            <Activity className="w-3.5 h-3.5 text-orange-500" />
-            <span>Hesaplama Doğrulaması</span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${
-                showDiagnosticsTests ? 'rotate-180' : ''
-              }`}
-            />
+            <MapPin className="w-3.5 h-3.5 text-orange-500" />
+            <span>{locatingSun ? '...' : 'GPS'}</span>
           </button>
         </div>
-
-        {showDiagnosticsTests && (
-          <div
-            className={`px-4 pb-4 pt-3 border-t space-y-1.5 ${
-              isLight ? 'border-slate-200/80' : 'border-slate-800/80'
-            }`}
-          >
-            {testResults.map((line, i) => (
-              <div
-                key={i}
-                className={`text-[11px] font-mono px-2.5 py-1.5 rounded-lg ${
-                  line.includes('✅') || line.includes('PASS') || line.includes('BAŞARILI')
-                    ? isLight
-                      ? 'bg-emerald-50 text-emerald-800'
-                      : 'bg-emerald-950/35 text-emerald-300'
-                    : isLight
-                    ? 'bg-slate-50 text-slate-700'
-                    : 'bg-slate-900 text-slate-300'
-                }`}
-              >
-                {line}
-              </div>
-            ))}
-          </div>
-        )}
       </section>
 
-      {/* 4. DEVELOPER FEEDBACK & HIDDEN-EMAIL NOTIFICATION SYSTEM */}
+      {/* 3. SERVER-CONNECTED LIVE APP UPDATE & SUPER ADMIN OTA BROADCAST */}
+      {appUpdate && (
+        <section className={`p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="min-w-0">
+              <div className="text-xs font-bold flex items-center gap-2 flex-wrap">
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-emerald-500 shrink-0 ${
+                    appUpdate.isChecking ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>Sunucu Güncelleme Sistemi</span>
+                <span className="font-mono text-[11px] text-emerald-500">
+                  {appUpdate.updateAvailable
+                    ? `${appUpdate.localVersion} → ${appUpdate.latestVersion}`
+                    : `${appUpdate.localVersion} · Güncel`}
+                </span>
+              </div>
+              <div className={`text-[11px] mt-0.5 ${mutedText}`}>
+                Sunucuda yeni sürüm yayınlandığında kurulu cihazlar otomatik algılar.
+                {appUpdate.serverManifest?.apk?.available &&
+                  ` · APK hazır (${formatApkSizeMB(appUpdate.serverManifest.apk.sizeBytes)})`}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {appUpdate.updateAvailable && (
+                <button
+                  type="button"
+                  disabled={appUpdate.isApplying}
+                  onClick={() => void appUpdate.applyUpdate()}
+                  className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  {appUpdate.isNativeApk ? (
+                    <Download className="w-3.5 h-3.5" />
+                  ) : (
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${appUpdate.isApplying ? 'animate-spin' : ''}`}
+                    />
+                  )}
+                  <span>{appUpdate.isNativeApk ? 'APK İndir' : 'Şimdi Güncelle'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={appUpdate.isChecking}
+                onClick={async () => {
+                  const res = await appUpdate.checkForUpdates({ manual: true });
+                  if (res.error) {
+                    onTriggerToast('Bağlantı Hatası', res.error);
+                  } else if (res.hasUpdate) {
+                    onTriggerToast(
+                      'Yeni Güncelleme Bulundu',
+                      `${res.latestVersion} sürümü sunucuda hazır.`
+                    );
+                  } else {
+                    onTriggerToast(
+                      'Uygulama Güncel',
+                      `En güncel sürümü (${appUpdate.localVersion}) kullanıyorsunuz.`
+                    );
+                  }
+                }}
+                className={`h-8 px-3 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${appUpdate.isChecking ? 'animate-spin' : ''}`}
+                />
+                <span>{appUpdate.isChecking ? 'Denetleniyor...' : 'Denetle'}</span>
+              </button>
+            </div>
+          </div>
+
+          {isSuperAdmin && (
+            <div
+              className={`pt-2.5 border-t ${
+                isLight ? 'border-slate-200/80' : 'border-slate-800/80'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setShowPublishForm((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="text-[11px] font-bold text-orange-500">
+                  Tüm Cihazlara Anlık Güncelleme Bildirimi Yayınla
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 ${mutedText} transition-transform ${
+                    showPublishForm ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {showPublishForm && (
+                <div className="mt-3 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={publishVersion}
+                      onChange={(e) => setPublishVersion(e.target.value)}
+                      maxLength={24}
+                      placeholder="Sürüm (örn. v3.3)"
+                      className={`h-9 px-3 rounded-xl border text-xs font-mono font-bold outline-none ${
+                        isLight
+                          ? 'bg-white border-slate-300 text-slate-900'
+                          : 'bg-slate-900 border-slate-700 text-white'
+                      }`}
+                    />
+                    <input
+                      type="text"
+                      value={publishTitle}
+                      onChange={(e) => setPublishTitle(e.target.value)}
+                      maxLength={140}
+                      placeholder="Güncelleme başlığı"
+                      className={`sm:col-span-2 h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
+                        isLight
+                          ? 'bg-white border-slate-300 text-slate-900'
+                          : 'bg-slate-900 border-slate-700 text-white'
+                      }`}
+                    />
+                  </div>
+                  <textarea
+                    value={publishNotes}
+                    onChange={(e) => setPublishNotes(e.target.value)}
+                    rows={2}
+                    maxLength={800}
+                    placeholder="Kısa yenilik notu (isteğe bağlı)..."
+                    className={`w-full px-3 py-2 rounded-xl border text-xs outline-none resize-none ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-900'
+                        : 'bg-slate-900 border-slate-700 text-white'
+                    }`}
+                  />
+                  {/* GOOGLE DRIVE APK HOSTING & ONE-CLICK DISTRIBUTION */}
+                  <div
+                    className={`p-3 rounded-xl border space-y-2.5 ${
+                      isLight
+                        ? 'bg-slate-50/90 border-slate-200'
+                        : 'bg-[#090f1d] border-slate-800/90'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <HardDrive className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">
+                            Google Drive ile Kalıcı APK Dağıtımı
+                          </div>
+                          <div className={`text-[10.5px] ${mutedText}`}>
+                            {driveConnected
+                              ? `Bağlı hesap: ${driveEmail || 'Google Drive'}`
+                              : 'Telefonların 404 almadan APK indirebilmesi için Google Drive hesabınızı bağlayın.'}
+                          </div>
+                        </div>
+                      </div>
+                      {driveConnected && (
+                        <button
+                          type="button"
+                          disabled={publishingRelease}
+                          onClick={handleDisconnectGoogleDrive}
+                          className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                            isLight
+                              ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-600'
+                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          Bağlantıyı Kes
+                        </button>
+                      )}
+                    </div>
+
+                    {!driveConnected ? (
+                      <button
+                        type="button"
+                        disabled={driveConnecting}
+                        onClick={() => void handleConnectGoogleDrive()}
+                        className="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 text-[#1f1f1f] border border-[#747775]/45 shadow-xs text-xs font-semibold inline-flex items-center gap-2.5 transition cursor-pointer"
+                      >
+                        <svg
+                          className="w-4 h-4 shrink-0"
+                          viewBox="0 0 24 24"
+                          aria-hidden="true"
+                        >
+                          <path
+                            fill="#4285F4"
+                            d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                          />
+                        </svg>
+                        <span>
+                          {driveConnecting
+                            ? 'Google Drive Bağlanıyor...'
+                            : "Google Drive'a Bağlan"}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={publishingRelease}
+                            onClick={() =>
+                              setDriveConfirmAction({ type: 'upload_and_publish' })
+                            }
+                            className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                          >
+                            {publishingRelease && driveBusyText ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <CloudUpload className="w-3.5 h-3.5" />
+                            )}
+                            <span>Güncel APK'yı Drive'a Yükle ve Yayınla</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={publishingRelease || loadingDriveFiles}
+                            onClick={() => void handleLoadDriveApkList()}
+                            className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                              isLight
+                                ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            {loadingDriveFiles ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <FolderOpen className="w-3.5 h-3.5 text-orange-500" />
+                            )}
+                            <span>Drive'daki APK'ları Seç</span>
+                          </button>
+                        </div>
+
+                        {driveBusyText && (
+                          <div
+                            className={`px-3 py-2 rounded-lg text-[11px] font-semibold flex items-center gap-2 ${
+                              isLight
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
+                            }`}
+                          >
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <span>{driveBusyText}</span>
+                          </div>
+                        )}
+
+                        {showDriveFiles && driveFiles.length > 0 && (
+                          <div
+                            className={`rounded-xl border divide-y max-h-48 overflow-y-auto ${
+                              isLight
+                                ? 'bg-white border-slate-200 divide-slate-100'
+                                : 'bg-slate-950/70 border-slate-800 divide-slate-800/80'
+                            }`}
+                          >
+                            {driveFiles.map((file) => (
+                              <div
+                                key={file.id}
+                                className="px-3 py-2 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold truncate">{file.name}</div>
+                                  <div className={`text-[10.5px] font-mono ${mutedText}`}>
+                                    {formatApkSizeMB(file.sizeBytes) || 'APK'}
+                                    {file.modifiedTime
+                                      ? ` · ${new Date(file.modifiedTime).toLocaleDateString('tr-TR')}`
+                                      : ''}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={publishingRelease}
+                                  onClick={() =>
+                                    setDriveConfirmAction({ type: 'share_existing', file })
+                                  }
+                                  className="h-7 px-2.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                                >
+                                  Seç
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <input
+                      type="url"
+                      value={publishApkUrl}
+                      onChange={(e) => setPublishApkUrl(e.target.value)}
+                      maxLength={300}
+                      placeholder="APK indirme linki (Google Drive yüklendiğinde otomatik dolar)"
+                      className={`w-full h-9 px-3 rounded-xl border text-xs font-mono outline-none ${
+                        isLight
+                          ? 'bg-white border-slate-300 text-slate-900'
+                          : 'bg-slate-900 border-slate-700 text-white'
+                      }`}
+                    />
+                    <p className={`text-[10.5px] leading-snug ${mutedText}`}>
+                      Yukarıdaki "Güncel APK'yı Drive'a Yükle ve Yayınla" düğmesi Vardiya112.apk
+                      dosyasını otomatik olarak Google Drive'a yükleyip doğrudan indirme linkini
+                      tüm telefonlara gönderir.
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={publishForce}
+                        onChange={(e) => setPublishForce(e.target.checked)}
+                        className="rounded border-slate-400 accent-orange-600"
+                      />
+                      <span>Zorunlu güncelleme olarak gönder</span>
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={publishingRelease}
+                      onClick={async () => {
+                        setPublishingRelease(true);
+                        try {
+                          await publishCloudAppRelease({
+                            version: publishVersion || LOCAL_APP_VERSION,
+                            buildId: resolveReleaseBuildId(),
+                            releaseTitle: publishTitle || 'Yeni Sürüm Hazır',
+                            releaseNotes: publishNotes,
+                            forceUpdate: publishForce,
+                            apkDownloadUrl:
+                              publishApkUrl.trim() ||
+                              appUpdate.serverManifest?.apk?.downloadUrl ||
+                              '/api/apk/download/Vardiya112.apk',
+                          });
+                          onTriggerToast(
+                            'Güncelleme Yayınlandı',
+                            'Kurulu tüm cihazlara canlı güncelleme bildirimi iletildi.'
+                          );
+                          setShowPublishForm(false);
+                        } catch (err) {
+                          onTriggerToast(
+                            'Yayınlanamadı',
+                            err instanceof Error ? err.message : 'Güncelleme yayını başarısız.'
+                          );
+                        } finally {
+                          setPublishingRelease(false);
+                        }
+                      }}
+                      className="h-9 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{publishingRelease ? 'Yayınlanıyor...' : 'Cihazlara Yayınla'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 4. EMAIL-ONLY DEVELOPER FEEDBACK (NO IN-APP INBOX) */}
       <DeveloperFeedbackCard
         isLight={isLight}
         appRole="admin"
         senderDefaultName={senderDefaultName}
         unitName={unitName}
-        isSuperAdmin={isSuperAdmin}
-        showAdminInbox={isSuperAdmin}
+        compact
         onTriggerToast={onTriggerToast}
       />
-      </div>
-      </div>
+
+      {/* EXPLICIT CONFIRMATION DIALOG BEFORE MODIFYING GOOGLE DRIVE */}
+      {driveConfirmAction && (
+        <div
+          className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-950/75"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="drive-confirm-title"
+        >
+          <div
+            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900'
+                : 'bg-[#0e1525] border-slate-700 text-slate-100'
+            }`}
+          >
+            <div
+              className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
+                isLight ? 'border-slate-200' : 'border-slate-800'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                <h4 id="drive-confirm-title" className="text-sm font-extrabold">
+                  Google Drive İşlem Onayı
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDriveConfirmAction(null)}
+                aria-label="Kapat"
+                className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ${
+                  isLight ? 'hover:bg-slate-100 text-slate-500' : 'hover:bg-slate-800 text-slate-400'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs leading-relaxed">
+              {driveConfirmAction.type === 'upload_and_publish' ? (
+                <>
+                  <p>
+                    Onayladığınızda <strong>{driveEmail || 'bağlı Google Drive'}</strong> hesabınızda
+                    aşağıdaki işlemler gerçekleştirilecektir:
+                  </p>
+                  <ul
+                    className={`space-y-1.5 p-3 rounded-xl border text-[11.5px] ${
+                      isLight
+                        ? 'bg-slate-50 border-slate-200 text-slate-700'
+                        : 'bg-[#090f1d] border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <li>
+                      • Klasör: <strong>{DRIVE_APK_FOLDER_NAME}</strong> (yoksa oluşturulur)
+                    </li>
+                    <li>
+                      • Dosya: <strong>{DRIVE_APK_FILE_NAME}</strong> (varsa güncel paketle
+                      değiştirilir)
+                    </li>
+                    <li>
+                      • Paylaşım İzni: <strong>Bağlantıya sahip herkes görüntüleyebilir</strong>{' '}
+                      (Android cihazların indirilebilmesi için)
+                    </li>
+                    <li>
+                      • Canlı Yayın: <strong>{publishVersion || LOCAL_APP_VERSION}</strong> sürümü
+                      tüm cihazlara güncelleme olarak gönderilir
+                    </li>
+                  </ul>
+                </>
+              ) : (
+                <>
+                  <p>
+                    Seçtiğiniz <strong>{driveConfirmAction.file.name}</strong> dosyasının tüm
+                    personel telefonlarından indirilebilmesi için Google Drive paylaşım izni
+                    güncellenecektir:
+                  </p>
+                  <div
+                    className={`p-3 rounded-xl border text-[11.5px] ${
+                      isLight
+                        ? 'bg-slate-50 border-slate-200 text-slate-700'
+                        : 'bg-[#090f1d] border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    • Paylaşım İzni: <strong>Bağlantıya sahip herkes görüntüleyebilir</strong>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div
+              className={`px-4 py-3 border-t flex items-center justify-end gap-2 ${
+                isLight ? 'border-slate-200 bg-slate-50/70' : 'border-slate-800 bg-[#090f1d]/70'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setDriveConfirmAction(null)}
+                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  isLight
+                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                İptal
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeConfirmedDriveAction()}
+                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer"
+              >
+                {driveConfirmAction.type === 'upload_and_publish'
+                  ? "Onayla ve Drive'a Yükle"
+                  : 'Onayla ve Bağlantıyı Kullan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -4,10 +4,10 @@ import {
   AppSettings,
   InstitutionUnitDoc,
   NoteItem,
-  NotificationSoundId,
   ProfileAvatarColor,
   RefRecord,
   ShiftPresetOption,
+  UnitLeaveRequestDoc,
   UnitProfileLockDoc,
   UserProfile,
 } from '../types';
@@ -37,23 +37,24 @@ import {
   formatTitleCaseTR,
 } from '../storage';
 import { AdminSection } from './BureauAdminModal';
+import { requestSystemNotificationPermission } from './ToastNotification';
 import {
-  requestSystemNotificationPermission,
-  triggerSystemNotification,
-} from './ToastNotification';
-import {
+  PHONE_ALARM_SYNC_EVENT,
+  PhoneAlarmSyncState,
   exportMonthlyShiftsWithNativeAlarmICS,
   findNextUpcomingShiftForUser,
+  getPhoneAlarmSyncState,
+  isAndroidDevice,
+  isShiftSyncedToPhoneAlarm,
   openDeviceNativeAlarmClock,
-  playShiftAlarmTone,
   syncNativeLocalNotificationsForShifts,
 } from '../services/notifications/shiftAlarmService';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
+import type { AppUpdateState } from '../hooks/useAppUpdate';
 import {
   addUnitRosterNoteRangeToCloud,
-  isUserSuperAdmin,
   submitUnitLeaveRequestToCloud,
 } from '../services/institutionUnitService';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
@@ -110,10 +111,22 @@ import {
   Building2,
   MessageSquarePlus,
   Eye,
+  PenTool,
+  Printer,
+  Star,
 } from 'lucide-react';
 import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
+import {
+  SavedSignatureItem,
+  SIGNATURES_UPDATED_EVENT,
+  SignaturePadBox,
+  addSavedSignatureToStorage,
+  deleteSavedSignatureFromStorage,
+  getSavedSignaturesFromStorage,
+  setDefaultSavedSignatureInStorage,
+} from './SignaturePadBox';
 
 const PROFILE_AVATAR_BG: Record<ProfileAvatarColor, string> = {
   emerald: 'bg-emerald-600 text-white',
@@ -124,15 +137,15 @@ const PROFILE_AVATAR_BG: Record<ProfileAvatarColor, string> = {
 };
 
 const PERSONNEL_ROLE_PRESETS = [
-  '112 Personeli',
-  'Çağrı Karşılayıcı',
-  'Çağrı Yönlendirici',
-  'Paramedik',
-  'ATT',
-  'Komuta Kontrol',
-  'Grup Sorumlusu',
-  'Hemşire',
-  'Doktor',
+  '112 AÇM Personeli',
+  'Çağrı Karşılama Personeli',
+  'Grup Sorumlusu (GS)',
+  'Teknik Personel',
+  'Güvenlik Personeli',
+  'İdari Büro Personeli',
+  'Kalite Koordinasyon',
+  'Kurum Müdürü',
+  'Destek Personeli',
 ];
 
 interface SettingsTabProps {
@@ -160,6 +173,8 @@ interface SettingsTabProps {
   onOpenTestModal: () => void;
   activeUnit?: InstitutionUnitDoc | null;
   activeUnitProfileLocks?: UnitProfileLockDoc[];
+  approvedPetitions?: UnitLeaveRequestDoc[];
+  onOpenPetitionModal?: (req: UnitLeaveRequestDoc) => void;
   currentUser?: User | null;
   isAuthorizedAdmin?: boolean;
   onOpenFirstLaunchScreen?: () => void;
@@ -167,12 +182,15 @@ interface SettingsTabProps {
   onOpenBureauModal?: (section?: AdminSection) => void;
   onTriggerToast?: (title: string, message: string) => void;
   onTriggerTestReminder?: (title: string, message: string) => void;
+  appUpdate?: AppUpdateState;
   onClose?: () => void;
 }
 
 export type SettingsSubPage =
   | 'main'
   | 'profiles'
+  | 'petitions'
+  | 'signatures'
   | 'reference'
   | 'shift-hours'
   | 'groups'
@@ -244,11 +262,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onResyncFromServer,
   activeUnit = null,
   activeUnitProfileLocks = [],
+  approvedPetitions = [],
+  onOpenPetitionModal,
   currentUser = null,
-  onOpenFirstLaunchScreen,
   onSignOut,
   onOpenBureauModal,
   onTriggerToast,
+  appUpdate,
   onClose,
 }) => {
   const isAdminMode = settings.appRoleMode === 'admin';
@@ -264,10 +284,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [reportPhoto, setReportPhoto] = useState<ReportPhotoAttachment | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
+  const [petitionFilter, setPetitionFilter] = useState<'ALL' | 'LEAVE' | 'SWAP'>('ALL');
+  const [savedSignatures, setSavedSignatures] = useState<SavedSignatureItem[]>(() =>
+    getSavedSignaturesFromStorage()
+  );
+  const [newSigName, setNewSigName] = useState('');
+  const [newSigDraft, setNewSigDraft] = useState('');
 
   useEffect(() => {
     setActivePage(initialPage);
   }, [initialPage]);
+
+  useEffect(() => {
+    const syncSigs = () => setSavedSignatures(getSavedSignaturesFromStorage());
+    window.addEventListener(SIGNATURES_UPDATED_EVENT, syncSigs);
+    return () => window.removeEventListener(SIGNATURES_UPDATED_EVENT, syncSigs);
+  }, []);
 
   const [profileRoleDraft, setProfileRoleDraft] = useState<string>(
     activeProfile?.role || '112 Personeli'
@@ -290,6 +322,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return Notification.permission;
   });
+  const [phoneAlarmSyncState, setPhoneAlarmSyncState] = useState<PhoneAlarmSyncState>(() =>
+    getPhoneAlarmSyncState()
+  );
+
+  useEffect(() => {
+    const syncAlarmUi = () => setPhoneAlarmSyncState(getPhoneAlarmSyncState());
+    window.addEventListener(PHONE_ALARM_SYNC_EVENT, syncAlarmUi);
+    return () => window.removeEventListener(PHONE_ALARM_SYNC_EVENT, syncAlarmUi);
+  }, []);
   const sunTimes = calculateSunTimes(new Date(), settings.autoThemeLat, settings.autoThemeLng);
   const lightThemes = THEME_PRESETS.filter((t) => t.isLight);
   const darkThemes = THEME_PRESETS.filter((t) => !t.isLight);
@@ -1360,6 +1401,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const pageTitles: Record<SettingsSubPage, string> = {
     main: 'Ayarlar',
     profiles: 'Profil Bilgilerim',
+    petitions: 'Dilekçelerim',
+    signatures: 'İmzalarım',
     reference: 'Nöbet Referansı ve Vardiya Saatleri',
     'shift-hours': 'Nöbet Referansı ve Vardiya Saatleri',
     groups: 'Gruplar ve Personel',
@@ -1462,10 +1505,28 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           },
         ]
       : []),
+    ...(!isAdminMode
+      ? [
+          {
+            id: 'petitions' as const,
+            label: 'Dilekçelerim',
+            shortLabel: 'Dilekçeler',
+            icon: <FileText className="w-4 h-4 shrink-0" />,
+            badge: approvedPetitions.length > 0 ? approvedPetitions.length : undefined,
+          },
+        ]
+      : []),
+    {
+      id: 'signatures',
+      label: 'İmzalarım',
+      shortLabel: 'İmzalarım',
+      icon: <PenTool className="w-4 h-4 shrink-0" />,
+      badge: savedSignatures.length > 0 ? savedSignatures.length : undefined,
+    },
     {
       id: 'themes',
       label: 'Görünüm ve Temalar',
-      shortLabel: 'Görünüm',
+      shortLabel: 'Tema',
       icon: <Palette className="w-4 h-4 shrink-0" />,
     },
     ...(!isAdminMode || groupedNotes.length > 0
@@ -2051,6 +2112,60 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       </span>
                     </div>
 
+                    {/* Onaylanmış Dilekçelerim */}
+                    <button
+                      type="button"
+                      onClick={() => setActivePage('petitions')}
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer group"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={iconBoxClass('emerald')}>
+                          <FileText className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">Dilekçelerim</div>
+                          <div className="text-[10.5px] text-slate-400 truncate">
+                            Onaylanan izin, rapor ve nöbet değişimi dilekçeleri
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 text-slate-400 group-hover:text-emerald-500 transition shrink-0">
+                        {approvedPetitions.length > 0 && (
+                          <span className="text-[11px] font-mono tabular-nums font-semibold">
+                            {approvedPetitions.length}
+                          </span>
+                        )}
+                        <ChevronRight className="w-4 h-4" />
+                      </div>
+                    </button>
+
+                    {/* Kayıtlı İmzalarım */}
+                    <button
+                      type="button"
+                      onClick={() => setActivePage('signatures')}
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer group"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={iconBoxClass('sky')}>
+                          <PenTool className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">İmzalarım</div>
+                          <div className="text-[10.5px] text-slate-400 truncate">
+                            Dilekçe ve onaylarda kullanılan kayıtlı imzalarınız
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 text-slate-400 group-hover:text-sky-500 transition shrink-0">
+                        {savedSignatures.length > 0 && (
+                          <span className="text-[11px] font-mono tabular-nums font-semibold">
+                            {savedSignatures.length}
+                          </span>
+                        )}
+                        <ChevronRight className="w-4 h-4" />
+                      </div>
+                    </button>
+
                     {/* Kişisel Notlar ve Nöbet Değişimlerim */}
                     <button
                       type="button"
@@ -2321,56 +2436,126 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </section>
 
             {/* =================================================================
-                3. BİLDİRİMLER, NÖBET HATIRLATICISI & CİHAZ ALARMI (PERSONEL MODU)
+                3. NÖBET HATIRLATICI VE TELEFON ALARMI (PERSONEL MODU)
                ================================================================= */}
             {settings.appRoleMode !== 'admin' && (() => {
-              const nextUpcomingShift = findNextUpcomingShiftForUser(settings, refHistory, notes);
               const currentLead = settings.reminderMinutesBefore ?? 30;
-              const currentSound: NotificationSoundId = settings.notificationSound || 'telsiz';
+              const autoSyncEnabled = settings.autoPhoneAlarmSync !== false && currentLead > 0;
+              const nextUpcomingShift = findNextUpcomingShiftForUser(settings, refHistory, notes);
+              const isNextShiftSyncedToClock = isShiftSyncedToPhoneAlarm(nextUpcomingShift);
+              const hasNativeSchedule =
+                phoneAlarmSyncState.isNativeAvailable &&
+                phoneAlarmSyncState.nativeScheduledCount > 0;
+
+              const handleToggleAutoPhoneAlarm = async () => {
+                if (autoSyncEnabled) {
+                  const nextSettings: AppSettings = {
+                    ...settings,
+                    autoPhoneAlarmSync: false,
+                    reminderMinutesBefore: 0,
+                  };
+                  onUpdateSettings(nextSettings);
+                  await syncNativeLocalNotificationsForShifts(nextSettings, refHistory, notes);
+                  showTemporaryFeedback('Otomatik telefon alarmı kapatıldı');
+                  return;
+                }
+
+                const targetLead = currentLead > 0 ? currentLead : 30;
+                if (notifPermission === 'default') {
+                  const perm = await requestSystemNotificationPermission();
+                  setNotifPermission(perm);
+                }
+                const nextSettings: AppSettings = {
+                  ...settings,
+                  autoPhoneAlarmSync: true,
+                  reminderMinutesBefore: targetLead,
+                };
+                onUpdateSettings(nextSettings);
+                const nativeRes = await syncNativeLocalNotificationsForShifts(
+                  nextSettings,
+                  refHistory,
+                  notes
+                );
+                const computedNext = findNextUpcomingShiftForUser(nextSettings, refHistory, notes);
+
+                if (computedNext && isAndroidDevice()) {
+                  const res = openDeviceNativeAlarmClock(computedNext);
+                  showTemporaryFeedback(
+                    `Telefon alarmı ${res.alarmHHMM} için otomatik bağlandı`
+                  );
+                } else if (nativeRes.syncedCount > 0) {
+                  showTemporaryFeedback(
+                    `${nativeRes.syncedCount} nöbet telefon alarm sistemine bağlandı`
+                  );
+                } else {
+                  showTemporaryFeedback('Otomatik telefon alarmı açıldı');
+                }
+              };
 
               return (
                 <section>
                   <div className="flex items-center justify-between mb-1.5 px-1">
-                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
-                      Nöbet Hatırlatıcı ve Cihaz Alarmı
+                    <span className="text-xs font-semibold text-slate-400">
+                      Nöbet Hatırlatıcı ve Telefon Alarmı
                     </span>
-                    <span className="text-[10px] font-semibold text-emerald-500">
-                      Yerel Sistem Eşlemeli
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        autoSyncEnabled ? 'text-emerald-500' : 'text-slate-400'
+                      }`}
+                    >
+                      {autoSyncEnabled
+                        ? isNextShiftSyncedToClock || hasNativeSchedule
+                          ? 'Telefon Alarmına Bağlı'
+                          : 'Otomatik Açık'
+                        : 'Kapalı'}
                     </span>
                   </div>
 
-                  <div className={`rounded-2xl border p-3.5 flex flex-col gap-3 ${cardBoxClass}`}>
-                    <div className="flex items-center justify-between gap-2">
+                  <div className={`rounded-2xl border p-4 flex flex-col gap-3.5 ${cardBoxClass}`}>
+                    {/* Auto Phone Alarm Master Toggle */}
+                    <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <div className={iconBoxClass('emerald')}>
                           <Bell className="w-4 h-4" />
                         </div>
                         <div className="min-w-0">
-                          <div className="text-xs font-bold">Nöbet Hatırlatıcı & Alarm Süresi</div>
-                          <div className="text-[10.5px] text-slate-400 truncate">
-                            Vardiya başlamadan kaç dakika önce alarm/bildirim çalsın?
+                          <div className="text-xs font-bold">
+                            Telefon Alarmına Otomatik Bağla
+                          </div>
+                          <div className="text-[11px] text-slate-400 leading-snug">
+                            Uygulama sesi olmadan telefonun kendi alarm ve bildirim sistemini kullanır
                           </div>
                         </div>
                       </div>
 
-                      {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const res = await requestSystemNotificationPermission();
-                            setNotifPermission(res);
-                            showTemporaryFeedback(
-                              res === 'granted' ? 'Bildirim izni açıldı' : 'Tarayıcıdan izin verin'
-                            );
-                          }}
-                          className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-sky-600 hover:bg-sky-500 text-white transition cursor-pointer shrink-0"
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoSyncEnabled}
+                        aria-label="Telefon Alarmına Otomatik Bağla"
+                        onClick={() => void handleToggleAutoPhoneAlarm()}
+                        className="min-h-[44px] min-w-[52px] flex items-center justify-end shrink-0 cursor-pointer"
+                      >
+                        <span
+                          className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                            autoSyncEnabled
+                              ? 'bg-emerald-600'
+                              : isLight
+                              ? 'bg-slate-300'
+                              : 'bg-slate-700'
+                          }`}
                         >
-                          İzni Aç
-                        </button>
-                      )}
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                              autoSyncEnabled ? 'translate-x-6' : 'translate-x-1'
+                            }`}
+                          />
+                        </span>
+                      </button>
                     </div>
 
-                    <div className="grid grid-cols-5 gap-1">
+                    {/* Lead Time Segmented Selector */}
+                    <div className="grid grid-cols-5 gap-1.5">
                       {[
                         { label: 'Kapalı', val: 0 },
                         { label: '15 dk', val: 15 },
@@ -2378,7 +2563,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         { label: '1 saat', val: 60 },
                         { label: '2 saat', val: 120 },
                       ].map((opt) => {
-                        const isSelected = currentLead === opt.val;
+                        const isSelected = autoSyncEnabled
+                          ? currentLead === opt.val
+                          : opt.val === 0;
                         return (
                           <button
                             key={opt.val}
@@ -2391,18 +2578,39 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                               const nextSettings: AppSettings = {
                                 ...settings,
                                 reminderMinutesBefore: opt.val,
+                                autoPhoneAlarmSync: opt.val > 0,
                               };
                               onUpdateSettings(nextSettings);
-                              void syncNativeLocalNotificationsForShifts(nextSettings, refHistory, notes);
-                              showTemporaryFeedback(
-                                opt.val === 0
-                                  ? 'Hatırlatıcı kapatıldı'
-                                  : opt.val >= 60
-                                  ? `${opt.val / 60} saat önce alarm`
-                                  : `${opt.val} dk önce alarm`
+                              await syncNativeLocalNotificationsForShifts(
+                                nextSettings,
+                                refHistory,
+                                notes
                               );
+
+                              if (opt.val === 0) {
+                                showTemporaryFeedback('Nöbet hatırlatıcı kapatıldı');
+                                return;
+                              }
+
+                              const updatedShift = findNextUpcomingShiftForUser(
+                                nextSettings,
+                                refHistory,
+                                notes
+                              );
+                              if (updatedShift && isAndroidDevice()) {
+                                const res = openDeviceNativeAlarmClock(updatedShift);
+                                showTemporaryFeedback(
+                                  `Telefon alarmı ${res.alarmHHMM} olarak güncellendi`
+                                );
+                              } else {
+                                showTemporaryFeedback(
+                                  opt.val >= 60
+                                    ? `${opt.val / 60} saat önce telefon alarmı ayarlandı`
+                                    : `${opt.val} dk önce telefon alarmı ayarlandı`
+                                );
+                              }
                             }}
-                            className={`py-1.5 px-1 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                            className={`h-10 px-1 rounded-xl text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
                               isSelected
                                 ? opt.val === 0
                                   ? 'bg-rose-600 text-white shadow-2xs'
@@ -2416,139 +2624,108 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       })}
                     </div>
 
-                    {/* Alarm Sound & Live Test Row */}
+                    {/* Next Upcoming Shift & Direct Phone Alarm Integration */}
                     <div
-                      className={`pt-2.5 border-t flex flex-col gap-2 ${
+                      className={`pt-3 border-t flex flex-col gap-3 ${
                         isLight ? 'border-slate-200/80' : 'border-slate-800/80'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold">Alarm ve Uyarı Sesi</span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            playShiftAlarmTone(currentSound);
-                            if (notifPermission === 'default') {
-                              const res = await requestSystemNotificationPermission();
-                              setNotifPermission(res);
-                            }
-                            void triggerSystemNotification(
-                              '⏰ Nöbet Alarm Testi',
-                              nextUpcomingShift
-                                ? `Sıradaki nöbetiniz: ${nextUpcomingShift.displayDate} · ${nextUpcomingShift.shiftLabel} (${nextUpcomingShift.shiftStartHHMM})`
-                                : 'Cihaz alarm sesi ve sistem bildirimi başarıyla çalışıyor.'
-                            );
-                            showTemporaryFeedback('Alarm sesi ve bildirim test edildi');
-                          }}
-                          className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border transition cursor-pointer flex items-center gap-1 ${
-                            isLight
-                              ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
-                              : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-300'
-                          }`}
-                        >
-                          <Bell className="w-3 h-3" />
-                          <span>Sesi & Bildirimi Test Et</span>
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-5 gap-1">
-                        {(
-                          [
-                            { id: 'telsiz', label: 'Telsiz' },
-                            { id: 'radar', label: 'Radar' },
-                            { id: 'chime', label: 'Klasik' },
-                            { id: 'soft', label: 'Yumuşak' },
-                            { id: 'silent', label: 'Titreşim' },
-                          ] as Array<{ id: NotificationSoundId; label: string }>
-                        ).map((snd) => {
-                          const selected = currentSound === snd.id;
-                          return (
-                            <button
-                              key={snd.id}
-                              type="button"
-                              onClick={() => {
-                                playShiftAlarmTone(snd.id);
-                                onUpdateSettings({
-                                  ...settings,
-                                  notificationSound: snd.id,
-                                });
-                                showTemporaryFeedback(`${snd.label} sesi seçildi`);
-                              }}
-                              className={`py-1.5 px-1 rounded-xl text-[10.5px] font-bold transition cursor-pointer ${
-                                selected ? primaryBtnClass : secondaryBtnClass
-                              }`}
-                            >
-                              {snd.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Device Native Clock Alarm & Calendar Alarm Sync Card */}
-                    <div
-                      className={`p-3 rounded-xl border space-y-2.5 ${
-                        isLight
-                          ? 'bg-slate-50/90 border-slate-200/90 text-slate-800'
-                          : 'bg-slate-900/75 border-slate-800 text-slate-100'
-                      }`}
-                    >
                       {nextUpcomingShift ? (
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center justify-between gap-3">
                           <div className="min-w-0 space-y-0.5">
-                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-500">
-                              Sıradaki Nöbet & Hesaplanan Alarm
-                            </div>
-                            <div className="text-xs font-extrabold truncate">
+                            <div className="text-xs font-bold truncate">
                               {nextUpcomingShift.displayDate} · {nextUpcomingShift.shiftLabel}
                             </div>
-                            <div className="text-[11px] text-slate-400">
-                              Vardiya: <strong className="font-mono">{nextUpcomingShift.shiftStartHHMM} - {nextUpcomingShift.shiftEndHHMM}</strong>
+                            <div className="text-[11px] text-slate-400 tabular-nums">
+                              Vardiya {nextUpcomingShift.shiftStartHHMM} - {nextUpcomingShift.shiftEndHHMM}
                               {' · '}
-                              Alarm: <strong className="font-mono text-amber-400">{nextUpcomingShift.alarmHHMM}</strong> ({nextUpcomingShift.leadMinutes} dk önce)
+                              {nextUpcomingShift.leadMinutes} dk önce
                             </div>
                           </div>
-                          <span
-                            className={`px-2 py-1 rounded-lg text-xs font-black font-mono shrink-0 ${
-                              isLight
-                                ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                            }`}
-                          >
-                            ⏰ {nextUpcomingShift.alarmHHMM}
-                          </span>
+
+                          <div className="text-right shrink-0">
+                            <div className="text-base font-bold font-mono tabular-nums leading-none">
+                              {nextUpcomingShift.alarmHHMM}
+                            </div>
+                            <div
+                              className={`text-[10.5px] font-semibold mt-0.5 ${
+                                isNextShiftSyncedToClock || hasNativeSchedule
+                                  ? 'text-emerald-500'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              {isNextShiftSyncedToClock
+                                ? 'Saatle eşli'
+                                : hasNativeSchedule
+                                ? `${phoneAlarmSyncState.nativeScheduledCount} nöbet eşli`
+                                : 'Alarm saati'}
+                            </div>
+                          </div>
                         </div>
                       ) : (
                         <div className="text-[11px] text-slate-400">
-                          Yaklaşan nöbet alarmını kurmak için nöbet referansınızın veya kurumunuzun seçili olduğundan emin olun.
+                          Yaklaşan nöbet kaydınız oluştuğunda telefon alarm saati otomatik hesaplanır.
                         </div>
                       )}
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span>Sistem bildirimleri için izin gerekli</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await requestSystemNotificationPermission();
+                              setNotifPermission(res);
+                              showTemporaryFeedback(
+                                res === 'granted'
+                                  ? 'Sistem bildirim izni açıldı'
+                                  : 'Cihaz ayarlarından izin verin'
+                              );
+                            }}
+                            className="font-bold text-sky-500 hover:text-sky-400 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            İzni Aç
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
                           disabled={!nextUpcomingShift}
-                          onClick={() => {
+                          onClick={async () => {
                             if (!nextUpcomingShift) return;
-                            playShiftAlarmTone(currentSound);
+                            const nextSettings: AppSettings = {
+                              ...settings,
+                              autoPhoneAlarmSync: true,
+                              reminderMinutesBefore: currentLead > 0 ? currentLead : 30,
+                            };
+                            if (!settings.autoPhoneAlarmSync || currentLead <= 0) {
+                              onUpdateSettings(nextSettings);
+                            }
+                            void syncNativeLocalNotificationsForShifts(
+                              nextSettings,
+                              refHistory,
+                              notes
+                            );
                             const res = openDeviceNativeAlarmClock(nextUpcomingShift);
                             if (res.method === 'android_intent') {
                               showTemporaryFeedback(
-                                `Telefon Saat / Alarm uygulaması ${res.alarmHHMM} için açıldı`
+                                `Telefon Saat uygulaması ${res.alarmHHMM} için açıldı`
                               );
                             } else {
                               showTemporaryFeedback(
-                                `${res.alarmHHMM} nöbet alarmı cihaz takvim/saat sistemine indirildi`
+                                `${res.alarmHHMM} alarmı telefon takvim/saat sistemine aktarıldı`
                               );
                             }
                           }}
-                          className="h-10 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
+                          className="h-11 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
                         >
                           <Clock className="w-3.5 h-3.5 shrink-0" />
                           <span>
-                            {nextUpcomingShift
-                              ? `Telefon Alarmı Kur (${nextUpcomingShift.alarmHHMM})`
-                              : 'Telefon Alarmı Kur'}
+                            {isNextShiftSyncedToClock
+                              ? 'Alarmı Güncelle'
+                              : 'Telefon Alarmına Kur'}
                           </span>
                         </button>
 
@@ -2565,20 +2742,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             });
                             if (res.eventCount > 0) {
                               showTemporaryFeedback(
-                                `${res.monthLabel} ayı (${res.eventCount} nöbet) cihaz takvim alarmına eşlendi`
+                                `${res.monthLabel} (${res.eventCount} nöbet) telefon takvim alarmına eklendi`
                               );
                             } else {
                               showTemporaryFeedback('Bu ay için nöbet kaydı bulunamadı');
                             }
                           }}
-                          className={`h-10 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                          className={`h-11 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
                             isLight
                               ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
                               : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
                           }`}
                         >
                           <Calendar className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                          <span>Aylık Nöbetleri Cihaz Alarmına Eşle</span>
+                          <span>Aylık Takvime Ekle</span>
                         </button>
                       </div>
                     </div>
@@ -2691,37 +2868,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   </div>
                 </button>
 
-                {!isAdminMode && onOpenFirstLaunchScreen && (
-                  <button
-                    type="button"
-                    onClick={onOpenFirstLaunchScreen}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer group"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className={iconBoxClass('amber')}>
-                        <LogOut className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold">Giriş Ekranına Dön / Hesap Değiştir</div>
-                        <div className="text-[10.5px] text-slate-400 truncate">
-                          Personel veya yönetici giriş ekranına geç
-                        </div>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-amber-500 transition shrink-0" />
-                  </button>
-                )}
               </div>
             </section>
 
             {/* =================================================================
-                5. YÖNETİCİ OTURUM ÇIKIŞI
+                5. OTURUM ÇIKIŞI
                ================================================================= */}
-            {isAdminMode && onSignOut && (
+            {onSignOut && (
               <section>
                 <div className="flex items-center justify-between mb-1.5 px-1">
                   <span className="text-[10.5px] font-bold uppercase tracking-wider text-rose-400">
-                    Oturum Çıkışı
+                    Oturum
                   </span>
                 </div>
 
@@ -2744,12 +2901,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                               isLight ? 'text-rose-900' : 'text-rose-200'
                             }`}
                           >
-                            Yönetici Oturumunu Kapat
+                            Oturumu Kapat
                           </div>
                           <div className="text-[10.5px] text-slate-400 truncate">
                             {currentUser?.email
                               ? `${currentUser.email} hesabından çıkış yap`
-                              : 'Google yönetici oturumundan güvenli çıkış yap'}
+                              : 'Aktif oturumdan güvenli çıkış yap'}
                           </div>
                         </div>
                       </div>
@@ -2760,7 +2917,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         className="h-9 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 shadow-2xs whitespace-nowrap"
                       >
                         <LogOut className="w-3.5 h-3.5" />
-                        <span>Çıkış Yap</span>
+                        <span>Oturumu Kapat</span>
                       </button>
                     </div>
                   ) : (
@@ -2774,7 +2931,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           Oturumdan çıkmak istediğinize emin misiniz?
                         </div>
                         <div className="text-[10.5px] text-slate-400 mt-0.5">
-                          Google yönetici oturumunuz kapatılacak ve giriş ekranına yönlendirileceksiniz.
+                          Mevcut oturumunuz kapatılacak ve giriş ekranına yönlendirileceksiniz.
                         </div>
                       </div>
 
@@ -2901,7 +3058,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 list="settings-worker-role-presets"
                 value={profileRoleDraft}
                 onChange={(e) => setProfileRoleDraft(e.target.value)}
-                placeholder="Örn: Çağrı Karşılayıcı, Paramedik, ATT..."
+                placeholder="Örn: Çağrı Karşılama Personeli, Grup Sorumlusu, Teknik Personel..."
                 className={`w-full px-3 py-2 rounded-xl text-xs font-semibold border outline-none ${inputClass}`}
               />
               <datalist id="settings-worker-role-presets">
@@ -2944,7 +3101,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 onSaveProfile(
                   {
                     ...activeProfile,
-                    role: profileRoleDraft.trim() || '112 Personeli',
+                    role: profileRoleDraft.trim() || '112 AÇM Personeli',
                     avatarColor: profileColorDraft,
                   },
                   undefined,
@@ -2957,30 +3114,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             >
               Değişiklikleri Kaydet
             </button>
-          </div>
-
-          {/* Info Note + Switch Account via Login Screen */}
-          <div
-            className={`p-3.5 rounded-2xl border flex flex-col gap-2.5 text-xs ${
-              isLight
-                ? 'bg-slate-50 border-slate-200 text-slate-600'
-                : 'bg-slate-900/40 border-slate-800 text-slate-400'
-            }`}
-          >
-            <p className="text-[11px] leading-relaxed">
-              Kurum, nöbet grubu veya personel bilgilerinizi değiştirmek için giriş ekranını
-              kullanabilirsiniz.
-            </p>
-            {onOpenFirstLaunchScreen && (
-              <button
-                type="button"
-                onClick={onOpenFirstLaunchScreen}
-                className={`w-full py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${secondaryBtnClass}`}
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Giriş Ekranına Dön</span>
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -4054,6 +4187,90 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </span>
           </div>
 
+          {/* Server-Connected In-App Update Card */}
+          {appUpdate && (
+            <div
+              className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 flex-wrap ${
+                appUpdate.updateAvailable
+                  ? isLight
+                    ? 'bg-emerald-50/80 border-emerald-200 text-slate-900'
+                    : 'bg-emerald-950/25 border-emerald-500/35 text-white'
+                  : isLight
+                  ? 'bg-white border-slate-200/85 text-slate-800'
+                  : 'bg-slate-900/55 border-slate-800/85 text-white'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold flex items-center gap-1.5">
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-emerald-500 shrink-0 ${
+                      appUpdate.isChecking ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>
+                    {appUpdate.updateAvailable
+                      ? `Yeni Sürüm Hazır (${appUpdate.latestVersion})`
+                      : 'Sunucu Güncelleme Durumu'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {appUpdate.updateAvailable
+                    ? appUpdate.releaseTitle
+                    : `Kurulu sürüm (${appUpdate.localVersion}) sunucuyla güncel.`}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {appUpdate.updateAvailable && (
+                  <button
+                    type="button"
+                    disabled={appUpdate.isApplying}
+                    onClick={() => void appUpdate.applyUpdate()}
+                    className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    {appUpdate.isNativeApk ? (
+                      <Download className="w-3.5 h-3.5" />
+                    ) : (
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${appUpdate.isApplying ? 'animate-spin' : ''}`}
+                      />
+                    )}
+                    <span>{appUpdate.isNativeApk ? 'APK İndir' : 'Güncelle'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={appUpdate.isChecking}
+                  onClick={async () => {
+                    const res = await appUpdate.checkForUpdates({ manual: true });
+                    if (res.error) {
+                      onTriggerToast?.('Bağlantı Hatası', res.error);
+                    } else if (res.hasUpdate) {
+                      onTriggerToast?.(
+                        'Yeni Güncelleme Var',
+                        `${res.latestVersion} sürümü yüklenmeye hazır.`
+                      );
+                    } else {
+                      onTriggerToast?.(
+                        'Uygulama Güncel',
+                        `En güncel sürümü (${appUpdate.localVersion}) kullanıyorsunuz.`
+                      );
+                    }
+                  }}
+                  className={`h-8 px-3 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${appUpdate.isChecking ? 'animate-spin' : ''}`}
+                  />
+                  <span>{appUpdate.isChecking ? 'Kontrol...' : 'Denetle'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Short Plain-Language Intro */}
           <p
             className={`p-3.5 rounded-2xl border text-[11.5px] leading-relaxed ${
@@ -4203,83 +4420,401 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* =====================================================================
-          SUB-PAGE: THEMES & AUTO SUNRISE/SUNSET APPEARANCE
+          SUB-PAGE: DİLEKÇELERİM (ONAYLANMIŞ RESMİ İZİN, RAPOR & DEĞİŞİM FORMLARI)
          ===================================================================== */}
-      {activePage === 'themes' && (
+      {activePage === 'petitions' && (() => {
+        const filteredPetitions = approvedPetitions.filter((req) => {
+          if (petitionFilter === 'LEAVE') return req.type === 'İzin / Rapor';
+          if (petitionFilter === 'SWAP') return req.type === 'Nöbet Değişimi';
+          return true;
+        });
+
+        return (
+          <div className="flex flex-col gap-3.5 pb-8 animate-fade-in">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="text-xs text-slate-400">
+                Yalnızca tamamen onaylanan resmi dilekçeleriniz burada saklanır.
+              </div>
+              <div
+                className={`inline-flex p-0.5 rounded-xl border ${
+                  isLight ? 'bg-slate-100 border-slate-200' : 'bg-slate-900 border-slate-800'
+                }`}
+              >
+                {(
+                  [
+                    { id: 'ALL', label: `Tümü (${approvedPetitions.length})` },
+                    { id: 'LEAVE', label: 'İzin / Rapor' },
+                    { id: 'SWAP', label: 'Nöbet Değişimi' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setPetitionFilter(tab.id)}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                      petitionFilter === tab.id
+                        ? 'bg-orange-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredPetitions.length === 0 ? (
+              <div
+                className={`p-6 rounded-2xl border text-center space-y-1.5 ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-200 text-slate-600'
+                    : 'bg-slate-900/55 border-slate-800 text-slate-400'
+                }`}
+              >
+                <FileText className="w-6 h-6 mx-auto opacity-50" />
+                <div className="text-xs font-extrabold">Onaylanmış Dilekçe Bulunmuyor</div>
+                <p className="text-[11px] leading-relaxed max-w-sm mx-auto">
+                  Gönderdiğiniz izin, rapor veya nöbet değişimi talepleri onay sürecini tamamladığında
+                  imzalı resmi dilekçeleri otomatik olarak burada arşivlenir.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredPetitions.map((req) => {
+                  const days = countInclusiveDays(req.startDate, req.endDate || req.startDate);
+                  const approverParts = [
+                    req.approvals?.gs?.signedBy ? `GS: ${req.approvals.gs.signedBy}` : null,
+                    req.approvals?.bureau?.signedBy
+                      ? `Büro: ${req.approvals.bureau.signedBy}`
+                      : null,
+                    req.approvals?.director?.signedBy
+                      ? `Müdür: ${req.approvals.director.signedBy}`
+                      : null,
+                  ].filter(Boolean);
+
+                  return (
+                    <div
+                      key={req.id}
+                      className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                        isLight
+                          ? 'bg-white border-slate-200/90'
+                          : 'bg-slate-900/60 border-slate-800/90'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 flex-wrap">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-extrabold">{req.type}</span>
+                            <span className="text-[11px] font-semibold text-emerald-500">
+                              · Onaylandı
+                            </span>
+                            {req.type === 'İzin / Rapor' && (
+                              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                                · {days} Gün
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs font-mono tabular-nums font-semibold text-slate-400">
+                            {trDateFormatter(req.startDate)}
+                            {req.swapTargetDate
+                              ? ` ⇄ ${trDateFormatter(req.swapTargetDate)}`
+                              : req.endDate && req.endDate !== req.startDate
+                              ? ` – ${trDateFormatter(req.endDate)}`
+                              : ''}
+                            {req.swapWithPerson ? ` · ${req.swapWithPerson}` : ''}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {req.attachmentDataUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewDoc({
+                                  title: `${req.type} · Ekli Rapor`,
+                                  fileName: req.attachmentName || 'rapor_eki.jpg',
+                                  mimeType: req.attachmentType || 'image/jpeg',
+                                  dataUrl: req.attachmentDataUrl!,
+                                })
+                              }
+                              className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                                isLight
+                                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                              }`}
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Rapor Eki</span>
+                            </button>
+                          )}
+                          {onOpenPetitionModal && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenPetitionModal(req)}
+                              className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>Dilekçeyi Gör / Yazdır</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {req.desc && (
+                        <p className="text-[11px] text-slate-400 leading-snug">{req.desc}</p>
+                      )}
+
+                      {approverParts.length > 0 && (
+                        <div
+                          className={`pt-2 border-t text-[10.5px] text-slate-400 flex items-center gap-1.5 flex-wrap ${
+                            isLight ? 'border-slate-100' : 'border-slate-800/80'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          <span>{approverParts.join(' · ')}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* =====================================================================
+          SUB-PAGE: İMZALARIM (KAYITLI DİJİTAL ISLAK İMZALAR)
+         ===================================================================== */}
+      {activePage === 'signatures' && (
         <div className="flex flex-col gap-4 pb-8 animate-fade-in">
-          {/* Mod Seçici (Manuel vs Gün Doğumu / Batımı) */}
+          {/* Saved Signatures Gallery */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-0.5">
+              <span className="text-xs font-bold">Kayıtlı İmzalarım ({savedSignatures.length})</span>
+              <span className="text-[11px] text-slate-400">
+                Dilekçe ve onaylarda tek tıkla kullanılır
+              </span>
+            </div>
+
+            {savedSignatures.length === 0 ? (
+              <div
+                className={`p-5 rounded-2xl border text-center space-y-1.5 ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-200 text-slate-600'
+                    : 'bg-slate-900/55 border-slate-800 text-slate-400'
+                }`}
+              >
+                <PenTool className="w-5 h-5 mx-auto opacity-50" />
+                <div className="text-xs font-bold">Henüz kayıtlı imzanız yok</div>
+                <p className="text-[11px]">
+                  Aşağıdaki imza alanından yeni bir imza çizip kaydedebilirsiniz.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {savedSignatures.map((sig) => (
+                  <div
+                    key={sig.id}
+                    className={`p-3 rounded-2xl border space-y-2.5 ${
+                      sig.isDefault
+                        ? isLight
+                          ? 'bg-emerald-50/40 border-emerald-400'
+                          : 'bg-emerald-950/20 border-emerald-500/45'
+                        : isLight
+                        ? 'bg-white border-slate-200'
+                        : 'bg-slate-900/60 border-slate-800'
+                    }`}
+                  >
+                    <div className="rounded-xl bg-white border border-slate-200 h-20 flex items-center justify-center p-2 overflow-hidden">
+                      <img
+                        src={sig.dataUrl}
+                        alt={sig.name}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate flex items-center gap-1.5">
+                          <span className="truncate">{sig.name}</span>
+                          {sig.isDefault && (
+                            <span className="text-[10px] font-bold text-emerald-500 shrink-0">
+                              · Varsayılan
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] font-mono tabular-nums text-slate-400">
+                          {new Date(sig.createdAt).toLocaleDateString('tr-TR')}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!sig.isDefault && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSavedSignatures(setDefaultSavedSignatureInStorage(sig.id));
+                              showTemporaryFeedback('Varsayılan imza güncellendi');
+                            }}
+                            className={`h-8 px-2.5 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                              isLight
+                                ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                            }`}
+                            title="Varsayılan imza yap"
+                          >
+                            <Star className="w-3 h-3 text-amber-500" />
+                            <span>Varsayılan</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSavedSignatures(deleteSavedSignatureFromStorage(sig.id));
+                            showTemporaryFeedback('İmza silindi');
+                          }}
+                          className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer ${
+                            isLight
+                              ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
+                              : 'bg-slate-800 hover:bg-rose-950/50 border-slate-700 text-rose-400'
+                          }`}
+                          title="İmzayı Sil"
+                          aria-label="İmzayı Sil"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Draw & Save New Signature */}
           <div
-            className={`grid grid-cols-2 p-1 rounded-2xl border ${
-              isLight
-                ? 'bg-slate-100 border-slate-200/90'
-                : 'bg-slate-900/80 border-slate-800'
+            className={`p-4 rounded-2xl border space-y-3 ${
+              isLight ? 'bg-white border-slate-200/90' : 'bg-slate-900/55 border-slate-800/85'
             }`}
           >
+            <div className="text-xs font-bold">Yeni İmza Ekle</div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                İmza Adı (İsteğe Bağlı)
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={newSigName}
+                onChange={(e) => setNewSigName(e.target.value)}
+                placeholder="Örn: Resmi İmzam, Kısa Paraf"
+                className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${inputClass}`}
+              />
+            </div>
+
+            <SignaturePadBox
+              value={newSigDraft}
+              onChange={setNewSigDraft}
+              signerName={settings.activeWorkerName || activeProfile?.name || currentUser?.displayName || ''}
+              isLight={isLight}
+              compact
+              hideSaveButton
+              label="İmzanızı Çizin"
+            />
+
             <button
               type="button"
+              disabled={!newSigDraft}
               onClick={() => {
-                if (settings.autoThemeEnabled) {
-                  onUpdateSettings({ ...settings, autoThemeEnabled: false });
-                  showTemporaryFeedback('Manuel tema modu');
-                }
+                if (!newSigDraft) return;
+                const nextList = addSavedSignatureToStorage(newSigDraft, newSigName.trim() || undefined, true);
+                setSavedSignatures(nextList);
+                setNewSigDraft('');
+                setNewSigName('');
+                showTemporaryFeedback('İmza kaydedildi ✓');
               }}
-              className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                !settings.autoThemeEnabled
-                  ? isLight
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'bg-slate-800 text-white shadow-xs'
-                  : 'text-slate-400 hover:text-slate-200'
+              className="w-full h-9.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>İmzayı Kaydet ve Varsayılan Yap</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          SUB-PAGE: THEMES & AUTO SUNRISE/SUNSET APPEARANCE (COMPACT & REFINED)
+         ===================================================================== */}
+      {activePage === 'themes' && (
+        <div className="flex flex-col gap-3.5 pb-8 animate-fade-in">
+          {/* Compact Mode Switcher */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-slate-400">
+              {settings.autoThemeEnabled ? 'Gün ışığına göre otomatik' : currentThemePreset.name}
+            </span>
+            <div
+              className={`inline-grid grid-cols-2 p-0.5 rounded-xl border ${
+                isLight ? 'bg-slate-100 border-slate-200/90' : 'bg-slate-900/80 border-slate-800'
               }`}
             >
-              <Palette className="w-3.5 h-3.5" />
-              <span>Manuel Tema</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!settings.autoThemeEnabled) {
-                  const currentIsLight = isLightTheme(settings.theme);
-                  onUpdateSettings({
-                    ...settings,
-                    autoThemeEnabled: true,
-                    autoThemeDay:
-                      settings.autoThemeDay || (currentIsLight ? settings.theme : 'light'),
-                    autoThemeNight:
-                      settings.autoThemeNight || (!currentIsLight ? settings.theme : 'dark'),
-                  });
-                  showTemporaryFeedback('Otomatik gün geçişi açıldı');
-                }
-              }}
-              className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                settings.autoThemeEnabled
-                  ? isLight
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'bg-slate-800 text-white shadow-xs'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {sunTimes.isDaytime ? (
-                <Sun className="w-3.5 h-3.5 text-amber-500" />
-              ) : (
-                <Moon className="w-3.5 h-3.5 text-sky-400" />
-              )}
-              <span>Gün Doğumu / Batımı</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (settings.autoThemeEnabled) {
+                    onUpdateSettings({ ...settings, autoThemeEnabled: false });
+                    showTemporaryFeedback('Manuel tema modu');
+                  }
+                }}
+                className={`h-7 px-3 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  !settings.autoThemeEnabled
+                    ? 'bg-orange-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Palette className="w-3 h-3" />
+                <span>Manuel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!settings.autoThemeEnabled) {
+                    const currentIsLight = isLightTheme(settings.theme);
+                    onUpdateSettings({
+                      ...settings,
+                      autoThemeEnabled: true,
+                      autoThemeDay:
+                        settings.autoThemeDay || (currentIsLight ? settings.theme : 'light'),
+                      autoThemeNight:
+                        settings.autoThemeNight || (!currentIsLight ? settings.theme : 'dark'),
+                    });
+                    showTemporaryFeedback('Otomatik gün geçişi açıldı');
+                  }
+                }}
+                className={`h-7 px-3 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  settings.autoThemeEnabled
+                    ? 'bg-orange-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {sunTimes.isDaytime ? (
+                  <Sun className="w-3 h-3" />
+                ) : (
+                  <Moon className="w-3 h-3" />
+                )}
+                <span>Gün Işığı</span>
+              </button>
+            </div>
           </div>
 
           {!settings.autoThemeEnabled ? (
-            /* ---------------- MANUEL TEMA SEÇİMİ ---------------- */
-            <div className="flex flex-col gap-4">
-              {/* Karanlık Temalar */}
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between px-0.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Moon className="w-3.5 h-3.5" />
-                    Karanlık Temalar
-                  </span>
-                  <span className="text-[10px] text-slate-400">{darkThemes.length} tema</span>
+            <div className="flex flex-col gap-3">
+              {/* Koyu Temalar */}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 px-0.5">
+                  <Moon className="w-3 h-3 text-amber-400" />
+                  <span>Koyu</span>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {darkThemes.map((tp) => {
                     const isSelected = (settings.theme || 'dark') === tp.id;
                     return (
@@ -4294,56 +4829,44 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           });
                           showTemporaryFeedback(`${tp.name} uygulandı`);
                         }}
-                        className={`p-3 rounded-2xl border text-left flex flex-col gap-2.5 transition cursor-pointer ${
+                        className={`h-12 px-2.5 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
                           isSelected
                             ? isLight
-                              ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                              : 'bg-slate-800/95 text-white border-sky-400 shadow-sm'
+                              ? 'bg-orange-50/90 border-orange-500 text-slate-950 ring-1 ring-orange-500/20'
+                              : 'bg-orange-500/15 border-orange-400 text-white ring-1 ring-orange-400/25'
                             : isLight
                             ? 'bg-white hover:bg-slate-50 border-slate-200/90 text-slate-800'
                             : 'bg-slate-900/60 hover:bg-slate-800/70 border-slate-800/90 text-slate-200'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1">
-                            {tp.previewSwatches.map((hex, idx) => (
-                              <span
-                                key={idx}
-                                className="w-4 h-4 rounded-full border border-white/25"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
-                          </div>
-                          {isSelected && (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                          )}
-                        </div>
-                        <div>
-                          <div className="text-xs font-bold leading-tight">{tp.name}</div>
-                          <div
-                            className={`text-[10px] mt-0.5 line-clamp-1 ${
-                              isSelected ? 'text-slate-300' : 'text-slate-400'
-                            }`}
-                          >
-                            {tp.subtitle}
-                          </div>
-                        </div>
+                        <span
+                          className="w-7 h-7 rounded-lg shrink-0 border border-black/20 flex items-end justify-end p-0.5"
+                          style={{ backgroundColor: tp.bgPrimary }}
+                        >
+                          <span
+                            className="w-3 h-3 rounded-full border border-white/50"
+                            style={{ backgroundColor: tp.accentHex }}
+                          />
+                        </span>
+                        <span className="text-xs font-bold truncate flex-1">{tp.name}</span>
+                        {isSelected && (
+                          <span className="w-4 h-4 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0">
+                            <Check className="w-2.5 h-2.5 stroke-[3]" />
+                          </span>
+                        )}
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Aydınlık Temalar */}
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between px-0.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Sun className="w-3.5 h-3.5" />
-                    Aydınlık Temalar
-                  </span>
-                  <span className="text-[10px] text-slate-400">{lightThemes.length} tema</span>
+              {/* Açık Temalar */}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 px-0.5">
+                  <Sun className="w-3 h-3 text-amber-500" />
+                  <span>Açık</span>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {lightThemes.map((tp) => {
                     const isSelected = (settings.theme || 'dark') === tp.id;
                     return (
@@ -4358,40 +4881,31 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           });
                           showTemporaryFeedback(`${tp.name} uygulandı`);
                         }}
-                        className={`p-3 rounded-2xl border text-left flex flex-col gap-2.5 transition cursor-pointer ${
+                        className={`h-12 px-2.5 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
                           isSelected
                             ? isLight
-                              ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                              : 'bg-slate-800/95 text-white border-sky-400 shadow-sm'
+                              ? 'bg-orange-50/90 border-orange-500 text-slate-950 ring-1 ring-orange-500/20'
+                              : 'bg-orange-500/15 border-orange-400 text-white ring-1 ring-orange-400/25'
                             : isLight
                             ? 'bg-white hover:bg-slate-50 border-slate-200/90 text-slate-800'
                             : 'bg-slate-900/60 hover:bg-slate-800/70 border-slate-800/90 text-slate-200'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1">
-                            {tp.previewSwatches.map((hex, idx) => (
-                              <span
-                                key={idx}
-                                className="w-4 h-4 rounded-full border border-slate-400/30"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
-                          </div>
-                          {isSelected && (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                          )}
-                        </div>
-                        <div>
-                          <div className="text-xs font-bold leading-tight">{tp.name}</div>
-                          <div
-                            className={`text-[10px] mt-0.5 line-clamp-1 ${
-                              isSelected ? 'text-slate-300' : 'text-slate-400'
-                            }`}
-                          >
-                            {tp.subtitle}
-                          </div>
-                        </div>
+                        <span
+                          className="w-7 h-7 rounded-lg shrink-0 border border-slate-300/80 flex items-end justify-end p-0.5"
+                          style={{ backgroundColor: tp.bgPrimary }}
+                        >
+                          <span
+                            className="w-3 h-3 rounded-full border border-white/60"
+                            style={{ backgroundColor: tp.accentHex }}
+                          />
+                        </span>
+                        <span className="text-xs font-bold truncate flex-1">{tp.name}</span>
+                        {isSelected && (
+                          <span className="w-4 h-4 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0">
+                            <Check className="w-2.5 h-2.5 stroke-[3]" />
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -4399,205 +4913,120 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             </div>
           ) : (
-            /* ---------------- GÜN DOĞUMU / BATIMI OTOMATİK MOD ---------------- */
-            <div className="flex flex-col gap-4">
-              {/* Güneş Saatleri ve Konum Kartı */}
+            <div className="flex flex-col gap-3">
+              {/* Compact Sun Times Bar */}
               <div
-                className={`p-3.5 rounded-2xl border flex flex-col gap-3 ${
+                className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2 flex-wrap ${
                   isLight
-                    ? 'bg-white border-slate-200/90 shadow-xs'
+                    ? 'bg-white border-slate-200/90'
                     : 'bg-slate-900/65 border-slate-800'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold">
-                      {sunTimes.isDaytime ? 'Şu an Gündüz Modu Aktif' : 'Şu an Gece Modu Aktif'}
-                    </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      {sunTimes.isDaytime
-                        ? `Saat ${sunTimes.sunsetText} olunca gece temasına geçer`
-                        : `Saat ${sunTimes.sunriseText} olunca gündüz temasına geçer`}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                <div className="text-xs flex items-center gap-2 flex-wrap">
+                  <span className="font-bold">
+                    {sunTimes.isDaytime ? 'Gündüz aktif' : 'Gece aktif'}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-400">
+                    ·
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-400">
+                    Doğuş {sunTimes.sunriseText} / Batış {sunTimes.sunsetText}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={locatingSun}
+                    onClick={async () => {
+                      setLocatingSun(true);
+                      try {
+                        const coords = await requestCurrentLocation(10000);
+                        const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
+                        onUpdateSettings({
+                          ...settings,
+                          autoThemeLat: coords.lat,
+                          autoThemeLng: coords.lng,
+                          weatherCity: nearest.name,
+                        });
+                        showTemporaryFeedback(`Konum güncellendi (${nearest.name})`);
+                      } catch (err) {
+                        showTemporaryFeedback(
+                          err instanceof Error ? err.message : 'Konum izni alınamadı'
+                        );
+                      } finally {
+                        setLocatingSun(false);
+                      }
+                    }}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                      isLight
+                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <MapPin className="w-3 h-3 text-amber-500" />
+                    <span>{locatingSun ? '...' : 'GPS'}</span>
+                  </button>
+                  {sunTimes.usingCustomLocation && (
                     <button
                       type="button"
-                      disabled={locatingSun}
-                      onClick={async () => {
-                        setLocatingSun(true);
-                        try {
-                          const coords = await requestCurrentLocation(10000);
-                          const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
-                          onUpdateSettings({
-                            ...settings,
-                            autoThemeLat: coords.lat,
-                            autoThemeLng: coords.lng,
-                            weatherCity: nearest.name,
-                          });
-                          showTemporaryFeedback(`Konum güncellendi (${nearest.name})`);
-                        } catch (err) {
-                          showTemporaryFeedback(
-                            err instanceof Error ? err.message : 'Konum izni alınamadı'
-                          );
-                        } finally {
-                          setLocatingSun(false);
-                        }
+                      onClick={() => {
+                        onUpdateSettings({
+                          ...settings,
+                          autoThemeLat: undefined,
+                          autoThemeLng: undefined,
+                        });
+                        showTemporaryFeedback('Varsayılan konuma dönüldü');
                       }}
-                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
-                        isLight
-                          ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                      }`}
+                      className="h-7 px-2 rounded-lg text-[11px] font-semibold text-slate-400 hover:text-rose-400 transition cursor-pointer"
                     >
-                      <MapPin className="w-3.5 h-3.5 text-amber-500" />
-                      <span>
-                        {locatingSun
-                          ? 'Alınıyor...'
-                          : sunTimes.usingCustomLocation
-                          ? 'Konum Güncel'
-                          : 'Konum Kullan'}
-                      </span>
+                      Sıfırla
                     </button>
-
-                    {sunTimes.usingCustomLocation && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onUpdateSettings({
-                            ...settings,
-                            autoThemeLat: undefined,
-                            autoThemeLng: undefined,
-                          });
-                          showTemporaryFeedback('Varsayılan konuma dönüldü');
-                        }}
-                        className="px-2 py-1.5 rounded-xl text-[11px] font-semibold text-slate-400 hover:text-rose-400 transition cursor-pointer"
-                      >
-                        Sıfırla
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div
-                    className={`p-2.5 rounded-xl flex items-center gap-2.5 ${
-                      isLight ? 'bg-amber-50/80' : 'bg-slate-800/60'
-                    }`}
-                  >
-                    <Sun className="w-4 h-4 text-amber-500 shrink-0" />
-                    <div>
-                      <div className="text-[10px] text-slate-400 font-medium">Gün Doğumu</div>
-                      <div className="text-sm font-black tabular-nums">{sunTimes.sunriseText}</div>
-                    </div>
-                  </div>
-                  <div
-                    className={`p-2.5 rounded-xl flex items-center gap-2.5 ${
-                      isLight ? 'bg-indigo-50/80' : 'bg-slate-800/60'
-                    }`}
-                  >
-                    <Moon className="w-4 h-4 text-indigo-400 shrink-0" />
-                    <div>
-                      <div className="text-[10px] text-slate-400 font-medium">Gün Batımı</div>
-                      <div className="text-sm font-black tabular-nums">{sunTimes.sunsetText}</div>
-                    </div>
-                  </div>
+                  )}
                 </div>
               </div>
 
-              {/* Gündüz Teması Seçimi */}
-              <div className="flex flex-col gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1.5">
-                  <Sun className="w-3.5 h-3.5 text-amber-500" />
-                  Gündüz Kullanılacak Tema
-                </span>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {lightThemes.map((tp) => {
-                    const activeDay = (settings.autoThemeDay || 'light') === tp.id;
-                    return (
-                      <button
-                        key={tp.id}
-                        type="button"
-                        onClick={() => {
-                          onUpdateSettings({ ...settings, autoThemeDay: tp.id });
-                          showTemporaryFeedback(`Gündüz teması: ${tp.name}`);
-                        }}
-                        className={`p-3 rounded-2xl border text-left flex flex-col gap-2 transition cursor-pointer ${
-                          activeDay
-                            ? isLight
-                              ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                              : 'bg-slate-800/95 text-white border-amber-400 shadow-sm'
-                            : isLight
-                            ? 'bg-white hover:bg-slate-50 border-slate-200/90 text-slate-800'
-                            : 'bg-slate-900/60 hover:bg-slate-800/70 border-slate-800/90 text-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1">
-                            {tp.previewSwatches.map((hex, idx) => (
-                              <span
-                                key={idx}
-                                className="w-3.5 h-3.5 rounded-full border border-slate-400/30"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
-                          </div>
-                          {activeDay && (
-                            <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
-                          )}
-                        </div>
-                        <div className="text-xs font-bold leading-tight">{tp.name}</div>
-                      </button>
-                    );
-                  })}
+              {/* Compact Day/Night Theme Selectors */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                    Gündüz Teması
+                  </label>
+                  <select
+                    value={settings.autoThemeDay || 'light'}
+                    onChange={(e) => {
+                      const next = e.target.value as AppSettings['theme'];
+                      onUpdateSettings({ ...settings, autoThemeDay: next });
+                      showTemporaryFeedback('Gündüz teması güncellendi');
+                    }}
+                    className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${inputClass}`}
+                  >
+                    {lightThemes.map((tp) => (
+                      <option key={tp.id} value={tp.id}>
+                        {tp.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              </div>
 
-              {/* Gece Teması Seçimi */}
-              <div className="flex flex-col gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1.5">
-                  <Moon className="w-3.5 h-3.5 text-sky-400" />
-                  Gece Kullanılacak Tema
-                </span>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {darkThemes.map((tp) => {
-                    const activeNight = (settings.autoThemeNight || 'dark') === tp.id;
-                    return (
-                      <button
-                        key={tp.id}
-                        type="button"
-                        onClick={() => {
-                          onUpdateSettings({ ...settings, autoThemeNight: tp.id });
-                          showTemporaryFeedback(`Gece teması: ${tp.name}`);
-                        }}
-                        className={`p-3 rounded-2xl border text-left flex flex-col gap-2 transition cursor-pointer ${
-                          activeNight
-                            ? isLight
-                              ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                              : 'bg-slate-800/95 text-white border-sky-400 shadow-sm'
-                            : isLight
-                            ? 'bg-white hover:bg-slate-50 border-slate-200/90 text-slate-800'
-                            : 'bg-slate-900/60 hover:bg-slate-800/70 border-slate-800/90 text-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1">
-                            {tp.previewSwatches.map((hex, idx) => (
-                              <span
-                                key={idx}
-                                className="w-3.5 h-3.5 rounded-full border border-white/25"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
-                          </div>
-                          {activeNight && (
-                            <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
-                          )}
-                        </div>
-                        <div className="text-xs font-bold leading-tight">{tp.name}</div>
-                      </button>
-                    );
-                  })}
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                    Gece Teması
+                  </label>
+                  <select
+                    value={settings.autoThemeNight || 'dark'}
+                    onChange={(e) => {
+                      const next = e.target.value as AppSettings['theme'];
+                      onUpdateSettings({ ...settings, autoThemeNight: next });
+                      showTemporaryFeedback('Gece teması güncellendi');
+                    }}
+                    className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${inputClass}`}
+                  >
+                    {darkThemes.map((tp) => (
+                      <option key={tp.id} value={tp.id}>
+                        {tp.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             </div>
@@ -4606,7 +5035,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* =====================================================================
-          SUB-PAGE: GELİŞTİRİCİYE ÖNERİ, ÖZELLİK VE HATA BİLDİRİMİ
+          SUB-PAGE: GELİŞTİRİCİYE ÖNERİ, ÖZELLİK VE HATA BİLDİRİMİ (E-POSTA)
          ===================================================================== */}
       {activePage === 'feedback' && (
         <div className="flex flex-col gap-4 pb-6 animate-fade-in">
@@ -4617,8 +5046,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               settings.activeWorkerName || activeProfile?.name || currentUser?.displayName || ''
             }
             unitName={activeUnit?.name || settings.activeUnitName || ''}
-            isSuperAdmin={isUserSuperAdmin(currentUser?.email)}
-            showAdminInbox={isAdminMode && isUserSuperAdmin(currentUser?.email)}
             onTriggerToast={(title) => showTemporaryFeedback(title)}
           />
         </div>

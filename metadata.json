@@ -1,6 +1,6 @@
 {
   "name": "Vardiya 112",
-  "description": "112 Acil Çağrı Merkezi ve Acil Sağlık Hizmetleri için canlı vardiya takip, gerçek 3D dünya, 5'li grup döngüsü, nöbet değişimi ve takvim yönetim sistemi.",
+  "description": "112 Acil Çağrı Merkezi (112 AÇM) personeli için canlı vardiya takip, 5'li grup döngüsü, nöbet değişimi, izin onay ve takvim yönetim sistemi.",
   "requestFramePermissions": [
     "microphone",
     "geolocation",

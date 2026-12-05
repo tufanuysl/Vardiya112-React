@@ -1252,7 +1252,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                     value={applicantTitle}
                     onChange={(e) => setApplicantTitle(e.target.value)}
                     maxLength={80}
-                    placeholder="Örn: Çağrı Karşılama Personeli, Büro Personeli, Sağlık Memuru..."
+                    placeholder="Örn: Çağrı Karşılama Personeli, Teknik Personel, İdari Büro Personeli..."
                     className={`w-full p-2 rounded-xl text-xs font-semibold border outline-none ${
                       isLight
                         ? 'bg-slate-50 border-slate-200 text-slate-900'

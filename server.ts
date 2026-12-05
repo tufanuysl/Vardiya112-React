@@ -1,5 +1,6 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -102,6 +103,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 const STATIC_TRUSTED_ORIGINS = new Set<string>([
   'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
   'https://ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
+  'https://ais-mob-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
+  'https://vardiya112-695298772500.europe-west1.run.app',
+  'https://intrepid-league-2bcxw.firebaseapp.com',
+  'https://intrepid-league-2bcxw.web.app',
   'capacitor://localhost',
   'ionic://localhost',
   'http://localhost',
@@ -563,18 +568,18 @@ app.post(
 
       const ai = getGenAIClient();
 
-      const promptText = `Sen 112 Acil Çağrı Merkezi, hastane, sağlık ve vardiya çizelgelerini okuyan uzman bir yapay zeka asistanısın.
-Kullanıcı bir vardiya/nöbet listesi belgesi (PDF veya fotoğraf) yükledi.
+      const promptText = `Sen 112 Acil Çağrı Merkezi (112 AÇM) vardiya ve nöbet çizelgelerini okuyan uzman bir yapay zeka asistanısın.
+Kullanıcı bir 112 AÇM vardiya/nöbet listesi belgesi (PDF veya fotoğraf) yükledi.
 Mevcut sistem bağlamı:
 - Mevcut yıl/ay referansı: ${safeYearMonth} (Eğer belgede yıl yazmıyorsa bu yılı baz al, ay yazmıyorsa bu ayı baz al).
 - Mevcut grup sayısı: ${safeNumGroups}
 - Mevcut grup adları: ${safeGroupNames.join(', ')}
 
 GÖREVİN:
-1. Belgedeki nöbet/vardiya sistemini analiz et:
-   - Kaç grup var? (Örn: 5 grup, 4 grup, 3 grup vb. Eğer grup isimleri A, B, C, D, E veya 1. Grup, 2. Grup ise bunları sırayla 0'dan başlayan groupIndex ile eşleştir).
-   - Çalışma sistemi 12/36 (Gündüz - Gece dönüşümlü) mi yoksa 24 saatlik (24/48, 24/72) mi?
-   - Vardiya başlangıç ve bitiş saatleri belgede yazıyorsa çıkar (yazmıyorsa standart 08:00-20:00 ve 20:00-08:00 kullan).
+1. Belgedeki 112 AÇM nöbet/vardiya sistemini analiz et:
+   - Kaç grup var? (Örn: 5 grup 10/14 112 AÇM Klasik, 4 grup 112 AÇM Güvenlik veya özel grup düzeni. Eğer grup isimleri A, B, C, D, E veya 1. Grup, 2. Grup ise bunları sırayla 0'dan başlayan groupIndex ile eşleştir).
+   - Çalışma sistemi 112 AÇM 10/14 dönüşümlü mü (09:00-19:00 / 19:00-09:00), 112 AÇM Güvenlik düzeni mi yoksa özel bir vardiya düzeni mi?
+   - Vardiya başlangıç ve bitiş saatleri belgede yazıyorsa çıkar (yazmıyorsa standart 112 AÇM 09:00-19:00 ve 19:00-09:00 kullan).
 2. Belgede gruplara ait personel/üye isimleri varsa her grubun üyelerini çıkar.
 3. Belgedeki tablodan veya listeden tarih bazlı nöbet kayıtlarını (referenceCandidates) çıkar:
    - Her kayıt için tarih (YYYY-MM-DD formatında), hangi grup olduğu (0 tabanlı groupIndex ve groupName) ve vardiya tipi ('GUNDUZ' veya 'AKSAM') belirt.
@@ -648,7 +653,7 @@ GÖREVİN:
                   },
                   shiftPreset: {
                     type: Type.STRING,
-                    description: '112_5G, 112_4G, 24_48, 24_72 veya CUSTOM',
+                    description: '112_5G, SECURITY_NWH_4G veya CUSTOM',
                   },
                 },
                 required: [
@@ -1352,6 +1357,157 @@ app.post(
   }
 );
 
+// ============================================================================
+// SERVER-CONNECTED IN-APP UPDATE MANIFEST (/api/app-version)
+// ============================================================================
+const SERVER_BOOT_ISO = new Date().toISOString();
+let cachedApkMeta: {
+  mtimeMs: number;
+  sizeBytes: number;
+  sha256Short: string;
+  updatedAt: string;
+} | null = null;
+
+function resolveCurrentApkInfo(): {
+  available: boolean;
+  downloadUrl: string;
+  sizeBytes: number;
+  sha256Short: string;
+  updatedAt: string;
+} {
+  const candidates = [
+    path.resolve(__dirname, 'apk-release', 'Vardiya112.apk'),
+    path.resolve(__dirname, 'public', 'Vardiya112.apk'),
+  ];
+  const apkPath = candidates.find((p) => fs.existsSync(p));
+  if (!apkPath) {
+    return {
+      available: false,
+      downloadUrl: '/api/apk/download/Vardiya112.apk',
+      sizeBytes: 0,
+      sha256Short: '',
+      updatedAt: '',
+    };
+  }
+  try {
+    const stat = fs.statSync(apkPath);
+    if (
+      !cachedApkMeta ||
+      cachedApkMeta.mtimeMs !== stat.mtimeMs ||
+      cachedApkMeta.sizeBytes !== stat.size
+    ) {
+      const hash = crypto.createHash('sha256').update(fs.readFileSync(apkPath)).digest('hex').slice(0, 12);
+      cachedApkMeta = {
+        mtimeMs: stat.mtimeMs,
+        sizeBytes: stat.size,
+        sha256Short: hash,
+        updatedAt: stat.mtime.toISOString(),
+      };
+    }
+    return {
+      available: true,
+      downloadUrl: '/api/apk/download/Vardiya112.apk',
+      sizeBytes: cachedApkMeta.sizeBytes,
+      sha256Short: cachedApkMeta.sha256Short,
+      updatedAt: cachedApkMeta.updatedAt,
+    };
+  } catch {
+    return {
+      available: false,
+      downloadUrl: '/api/apk/download/Vardiya112.apk',
+      sizeBytes: 0,
+      sha256Short: '',
+      updatedAt: '',
+    };
+  }
+}
+
+function readServerAppVersionManifest(): {
+  version: string;
+  buildId: string;
+  builtAt: string;
+  releaseTitle: string;
+} {
+  if (IS_PRODUCTION) {
+    const manifestPath = path.resolve(__dirname, 'dist', 'app-version.json');
+    try {
+      if (fs.existsSync(manifestPath)) {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Partial<{
+          version: string;
+          buildId: string;
+          builtAt: string;
+          releaseTitle: string;
+        }>;
+        if (parsed.buildId && parsed.version) {
+          return {
+            version: sanitizePlainText(parsed.version, 24) || 'v3.6',
+            buildId: sanitizePlainText(parsed.buildId, 48),
+            builtAt: sanitizePlainText(parsed.builtAt, 40) || SERVER_BOOT_ISO,
+            releaseTitle:
+              sanitizePlainText(parsed.releaseTitle, 140) ||
+              'Personel Giriş Güvenliği, Hızlı Açılış, 60 FPS & Tam Ekran Kaydırma',
+          };
+        }
+      }
+    } catch {
+      // Fallback to boot metadata
+    }
+  }
+  return {
+    version: 'v3.6',
+    buildId: IS_PRODUCTION ? `prod-${SERVER_BOOT_ISO.slice(0, 19).replace(/[^0-9]/g, '')}` : 'dev-live',
+    builtAt: SERVER_BOOT_ISO,
+    releaseTitle: 'Personel Giriş Güvenliği, Hızlı Açılış, 60 FPS & Tam Ekran Kaydırma',
+  };
+}
+
+app.get('/api/app-version', exportRateLimiter, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  const manifest = readServerAppVersionManifest();
+  const apk = resolveCurrentApkInfo();
+  res.json({
+    ok: true,
+    version: manifest.version,
+    buildId: manifest.buildId,
+    builtAt: manifest.builtAt,
+    releaseTitle: manifest.releaseTitle,
+    environment: IS_PRODUCTION ? 'production' : 'development',
+    apk,
+    serverTime: new Date().toISOString(),
+  });
+});
+
+// ============================================================================
+// ANDROID APK DOWNLOAD ENDPOINT (/api/apk/download/Vardiya112.apk & /Vardiya112.apk)
+// ============================================================================
+function handleApkDownload(_req: Request, res: Response): void {
+  const candidates = [
+    path.resolve(__dirname, 'apk-release', 'Vardiya112.apk'),
+    path.resolve(__dirname, 'public', 'Vardiya112.apk'),
+  ];
+  const apkPath = candidates.find((p) => fs.existsSync(p));
+  if (!apkPath) {
+    res.status(404).json({ error: 'APK paketi bulunamadı.' });
+    return;
+  }
+  const stat = fs.statSync(apkPath);
+  res.writeHead(200, {
+    'Content-Type': 'application/vnd.android.package-archive',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': 'attachment; filename="Vardiya112.apk"',
+    'Content-Length': String(stat.size),
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+  });
+  fs.createReadStream(apkPath).pipe(res);
+}
+
+app.get('/api/apk/download', exportRateLimiter, handleApkDownload);
+app.get('/api/apk/download/:filename', exportRateLimiter, handleApkDownload);
+app.get('/Vardiya112.apk', exportRateLimiter, handleApkDownload);
+
 async function startServer() {
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
@@ -1420,12 +1576,33 @@ export class ErrorOverlay {}
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    const NO_CACHE_FILES = new Set([
+      'index.html',
+      'sw.js',
+      'registerSW.js',
+      'manifest.webmanifest',
+      'manifest.json',
+      'app-version.json',
+    ]);
     app.use(
       express.static(distPath, {
         dotfiles: 'deny',
+        setHeaders(res, filePath) {
+          const baseName = path.basename(filePath);
+          if (NO_CACHE_FILES.has(baseName)) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
       })
     );
     app.use((_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

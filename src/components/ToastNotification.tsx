@@ -39,7 +39,6 @@ export const triggerSystemNotification = async (title: string, message: string) 
     body: message,
     icon: '/vardiya112logo.png',
     badge: '/vardiya112logo.png',
-    silent: true,
     tag: 'vardiya112-shift-reminder',
   };
 

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { User } from 'firebase/auth';
 import {
   AppRoleMode,
@@ -11,31 +11,38 @@ import {
   UserCloudProfileDoc,
 } from '../types';
 import {
+  canAccessAdminPortal,
+  canAdminManageUnit,
+  fetchAllUnitsFromServer,
   findPersonnelUnitMatch,
-  getInstitutionMeta,
-  resolveSlotPersonnelList,
+  isGroupSupervisorOnlyAdmin,
 } from '../services/institutionUnitService';
-import { signInBureauWithGoogle, signOutBureau } from '../firebase';
 import {
-  isSamePersonNameTR,
-  toISODate,
-  verifyGoogleAccountMatchesPerson,
-} from '../shiftEngine';
+  auth,
+  getTurkishAuthErrorMessage,
+  registerWithUsernamePassword,
+  sendPasswordResetForUser,
+  signInBureauWithGoogle,
+  signInWithUsernamePassword,
+  signOutBureau,
+} from '../firebase';
+import { toISODate } from '../shiftEngine';
 import { formatTitleCaseTR } from '../storage';
 import { THEME_PRESETS, getThemePreset } from '../themes';
-import { TURKISH_PROVINCES } from '../utils/weather';
 import {
   AlertTriangle,
-  Building2,
+  ArrowRight,
   Check,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Crown,
+  Download,
+  Eye,
+  EyeOff,
   FileText,
-  Info,
+  KeyRound,
+  Lock,
   LogOut,
-  MapPin,
   Moon,
   Palette,
   ShieldCheck,
@@ -45,47 +52,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { isCapacitorNative } from '../services/platform/platformService';
 
 const LOGIN_COMPATIBLE_THEME_IDS: AppThemeId[] = ['dark', 'light'];
-
-const stripLeadingCityTR = (text: string, city: string): string => {
-  const cleanCity = city.trim();
-  if (!cleanCity) return text;
-  const lowerText = text.toLocaleLowerCase('tr-TR');
-  const lowerCity = cleanCity.toLocaleLowerCase('tr-TR');
-  if (lowerText.startsWith(lowerCity)) {
-    const nextChar = text.slice(cleanCity.length, cleanCity.length + 1);
-    if (!nextChar || /[\s\-–—·•:/,()]/.test(nextChar)) {
-      return text
-        .slice(cleanCity.length)
-        .replace(/^[\s\-–—·•:/,]+/, '')
-        .trim();
-    }
-  }
-  return text;
-};
-
-const formatLoginUnitLabel = (unit: InstitutionUnitDoc, selectedCityName?: string): string => {
-  let label = (unit.name || '').trim();
-  const cityCandidates = [selectedCityName, unit.city]
-    .map((c) => (c || '').trim())
-    .filter(Boolean);
-
-  for (const city of cityCandidates) {
-    label = stripLeadingCityTR(label, city);
-  }
-
-  label = label
-    .replace(/^112\b[\s\-–—·•:/]*/iu, '')
-    .replace(/^(?:acil\s+çağrı\s+merkezi|açm|acm)\b[\s\-–—·•:/]+/iu, '')
-    .replace(/[\s\-–—·•:/]+112$/iu, '')
-    .trim();
-
-  if (!label) {
-    return getInstitutionMeta(unit.institutionType).shortLabel || unit.name;
-  }
-  return label;
-};
 
 const GoogleGLogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -110,7 +79,6 @@ const GoogleGLogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }
 
 const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
   <div className="relative flex flex-col items-center justify-center select-none">
-    {/* Soft ambient crimson aura behind the logo */}
     <div
       className="pointer-events-none absolute -inset-x-10 -inset-y-4 rounded-full blur-2xl opacity-65 animate-pulse"
       style={{
@@ -119,10 +87,9 @@ const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
       }}
     />
 
-    {/* Vector Headset + VARDİYA + Heartbeat Pulse + 112 Lockup */}
     <svg
       viewBox="0 0 430 124"
-      className="relative z-10 w-[268px] sm:w-[306px] h-auto overflow-visible drop-shadow-[0_6px_22px_rgba(220,38,38,0.28)]"
+      className="relative z-10 w-[260px] sm:w-[300px] h-auto overflow-visible drop-shadow-[0_6px_22px_rgba(220,38,38,0.28)]"
       role="img"
       aria-label="Vardiya 112"
     >
@@ -142,8 +109,6 @@ const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
         </filter>
       </defs>
 
-      {/* Left Headset Silhouette wrapping around VARDİYA */}
-      {/* Outer Headband Arc */}
       <path
         d="M 44 49 C 46 11, 128 8, 138 43"
         fill="none"
@@ -151,21 +116,8 @@ const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
         strokeWidth="7.5"
         strokeLinecap="round"
       />
-      {/* Left Earcup Outer Dome */}
-      <path
-        d="M 33 48 C 21 51, 21 78, 33 81 Z"
-        fill="url(#v112-red-grad)"
-      />
-      {/* Left Earcup Cushion Vertical Pill */}
-      <rect
-        x="36.5"
-        y="43"
-        width="10"
-        height="41"
-        rx="5"
-        fill="url(#v112-red-grad)"
-      />
-      {/* Lower Microphone Boom Arm */}
+      <path d="M 33 48 C 21 51, 21 78, 33 81 Z" fill="url(#v112-red-grad)" />
+      <rect x="36.5" y="43" width="10" height="41" rx="5" fill="url(#v112-red-grad)" />
       <path
         d="M 43 81 C 50 103, 76 111, 102 109"
         fill="none"
@@ -173,17 +125,8 @@ const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
         strokeWidth="4.8"
         strokeLinecap="round"
       />
-      {/* Microphone Tip Capsule */}
-      <rect
-        x="96"
-        y="103.5"
-        width="24"
-        height="10.5"
-        rx="5.25"
-        fill="url(#v112-red-grad)"
-      />
+      <rect x="96" y="103.5" width="24" height="10.5" rx="5.25" fill="url(#v112-red-grad)" />
 
-      {/* VARDİYA Typography */}
       <text
         x="61"
         y="79"
@@ -197,7 +140,6 @@ const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
         VARDİYA
       </text>
 
-      {/* ECG Heartbeat Line under VARDİYA */}
       <path
         d="M 102 95 L 178 95 L 182 90 L 186 101 L 192 78 L 198 113 L 204 86 L 208 99 L 212 95 L 245 95"
         fill="none"
@@ -208,7 +150,6 @@ const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
         filter="url(#v112-red-glow)"
       />
 
-      {/* Big Bold Italic 112 on the Right */}
       <text
         x="266"
         y="94"
@@ -224,7 +165,6 @@ const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
       </text>
     </svg>
 
-    {/* Slogan underneath logo — no unnecessary flanking lines */}
     <p
       className={`relative z-10 mt-1 text-[10.5px] sm:text-[11.5px] font-semibold tracking-[0.42em] uppercase ${
         isLight ? 'text-zinc-600' : 'text-zinc-400/90'
@@ -235,13 +175,48 @@ const Vardiya112HeroLogo: React.FC<{ isLight: boolean }> = ({ isLight }) => (
   </div>
 );
 
+function deriveWorkerDisplayNameFromUser(user: User, fallbackName?: string): string {
+  const cleanFallback = (fallbackName || '').replace(/\s+/g, ' ').trim();
+  if (cleanFallback && cleanFallback !== 'Ana Profilim') {
+    return formatTitleCaseTR(cleanFallback);
+  }
+  const cleanDisplay = (user.displayName || '').replace(/\s+/g, ' ').trim();
+  if (cleanDisplay) {
+    return formatTitleCaseTR(cleanDisplay);
+  }
+  const emailLocal = (user.email || '').split('@')[0] || '';
+  const spaced = emailLocal
+    .replace(/[._-]+/g, ' ')
+    .replace(/\d+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (spaced.length >= 2) {
+    return formatTitleCaseTR(spaced);
+  }
+  return '112 Personeli';
+}
+
+function getMaskedAccountLabel(user: User): string {
+  const email = (user.email || '').trim();
+  if (!email) return user.displayName || 'Doğrulanmış Hesap';
+  const [local, domain] = email.split('@');
+  if (!domain) return email;
+  if (domain === 'vardiya112.app') {
+    return `@${local}`;
+  }
+  const visible = local.length <= 3 ? local.slice(0, 1) : local.slice(0, 3);
+  return `${visible}***@${domain}`;
+}
+
 interface FirstLaunchAuthScreenProps {
   settings: AppSettings;
   refHistory: RefRecord[];
   allUnits: InstitutionUnitDoc[];
+  unitsLoaded?: boolean;
   activeUnit: InstitutionUnitDoc | null;
   currentUser: User | null;
   myAdminDoc: AuthorizedAdminDoc | null;
+  adminDocResolved?: boolean;
   cloudUserProfile?: UserCloudProfileDoc | null;
   isSuperAdmin: boolean;
   isAuthorizedAdmin: boolean;
@@ -264,12 +239,17 @@ interface FirstLaunchAuthScreenProps {
   }) => void;
 }
 
+type AuthMethodTab = 'google' | 'credentials';
+type CredentialsSubMode = 'login' | 'register';
+
 export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   settings,
-  refHistory,
   allUnits,
+  unitsLoaded = true,
   activeUnit,
   currentUser,
+  myAdminDoc,
+  adminDocResolved = true,
   cloudUserProfile = null,
   isSuperAdmin,
   isAuthorizedAdmin,
@@ -279,17 +259,51 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   onUpdateSettings,
   onCompleteLogin,
 }) => {
-  // Always default to 'personnel' (Personel Girişi) on initial launch
   const [selectedRole, setSelectedRole] = useState<AppRoleMode>('personnel');
+  const [authMethod, setAuthMethod] = useState<AuthMethodTab>('google');
+  const [credentialsSubMode, setCredentialsSubMode] = useState<CredentialsSubMode>('login');
+
+  // Credentials form state
+  const [identifierInput, setIdentifierInput] = useState<string>('');
+  const [passwordInput, setPasswordInput] = useState<string>('');
+  const [fullNameInput, setFullNameInput] = useState<string>('');
+  const [showPassword, setShowPassword] = useState<boolean>(false);
+
+  // Theme & visuals
   const [showThemeMenu, setShowThemeMenu] = useState<boolean>(false);
   const [callCenterImgError, setCallCenterImgError] = useState<boolean>(false);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // KVKK state (auto-satisfied if already accepted in local settings or cloud profile)
+  const [kvkkAccepted, setKvkkAccepted] = useState<boolean>(() =>
+    Boolean(settings.kvkkAccepted || cloudUserProfile?.kvkkAccepted)
+  );
+  const [showKvkkModal, setShowKvkkModal] = useState<boolean>(false);
+  const [kvkkModalScrolledToEnd, setKvkkModalScrolledToEnd] = useState<boolean>(false);
+  const kvkkScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Async & feedback state
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [infoMsg, setInfoMsg] = useState<string>('');
+
+  // Pending explicit auto-enter ref (ONLY armed when user clicks a login button!)
+  const pendingAutoEnterRef = useRef<{
+    role: AppRoleMode;
+    explicitFullName?: string;
+    armedAt: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (settings.kvkkAccepted || cloudUserProfile?.kvkkAccepted) {
+      setKvkkAccepted(true);
+    }
+  }, [settings.kvkkAccepted, cloudUserProfile?.kvkkAccepted]);
 
   const loginThemes = useMemo(
     () => THEME_PRESETS.filter((t) => LOGIN_COMPATIBLE_THEME_IDS.includes(t.id)),
     []
   );
-
   const activeLoginThemeId: AppThemeId = isLight ? 'light' : 'dark';
   const activeThemePreset = useMemo(
     () => getThemePreset(activeLoginThemeId),
@@ -311,459 +325,376 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     onUpdateSettings?.({
       ...settings,
       theme: themeId,
-      autoThemeEnabled: false,
     });
     setShowThemeMenu(false);
   };
 
-  // Interactive horizontal touch swipe + smooth sliding height between Personel & Yönetici panels
-  const swipeStartRef = useRef<{ x: number; y: number; locked: 'x' | 'y' | null } | null>(null);
-  const [swipeOffset, setSwipeOffset] = useState<number>(0);
-  const [isSwiping, setIsSwiping] = useState<boolean>(false);
-  const personnelPanelRef = useRef<HTMLDivElement | null>(null);
-  const adminPanelRef = useRef<HTMLDivElement | null>(null);
-  const [activePanelHeight, setActivePanelHeight] = useState<number | undefined>(undefined);
-
-  useEffect(() => {
-    const targetEl =
-      selectedRole === 'personnel' ? personnelPanelRef.current : adminPanelRef.current;
-    if (!targetEl) return;
-
-    const measure = () => {
-      const h = Math.ceil(targetEl.getBoundingClientRect().height);
-      if (h > 0) setActivePanelHeight(h);
-    };
-
-    measure();
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(measure);
-      ro.observe(targetEl);
-      return () => ro.disconnect();
-    }
-    return undefined;
-  }, [selectedRole]);
-
-  // Build list of provinces that have active registered institutions on the server
-  const serverProvinces = useMemo(() => {
-    const map = new Map<string, { city: string; count: number }>();
-    allUnits.forEach((u) => {
-      const rawCity = (u.city || 'Kütahya').trim();
-      const key = rawCity.toLocaleLowerCase('tr-TR');
-      const existing = map.get(key);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        map.set(key, { city: rawCity, count: 1 });
-      }
-    });
-    const list = Array.from(map.values());
-    list.sort((a, b) => {
-      if (isSamePersonNameTR(a.city, 'Kütahya')) return -1;
-      if (isSamePersonNameTR(b.city, 'Kütahya')) return 1;
-      return a.city.localeCompare(b.city, 'tr');
-    });
-    return list;
-  }, [allUnits]);
-
-  const otherProvinces = useMemo(() => {
-    return TURKISH_PROVINCES.filter(
-      (p) => !serverProvinces.some((sp) => isSamePersonNameTR(sp.city, p.name))
-    );
-  }, [serverProvinces]);
-
-  const hasSavedLocalLogin = Boolean(
-    settings.onboardingCompleted &&
-      (settings.personnelUnitId ||
-        settings.activeUnitId ||
-        settings.activeWorkerName ||
-        settings.appRoleMode === 'admin')
+  // Detect whether signed-in user is strictly a Group Supervisor (GS)
+  const isGsOnly = useMemo(
+    () => isGroupSupervisorOnlyAdmin(isSuperAdmin, myAdminDoc),
+    [isSuperAdmin, myAdminDoc]
   );
 
-  // Resolve the institution that this personnel ACTUALLY belongs to (never inheriting an admin-browsed institution)
-  const personnelOwnMatch = useMemo(
-    () =>
-      findPersonnelUnitMatch(
-        allUnits,
-        settings.personnelUnitId,
-        [settings.activeWorkerName, cloudUserProfile?.workerName],
-        currentUser
-      ),
+  const canEnterPortalAsAdmin = useMemo(
+    () => canAccessAdminPortal(isSuperAdmin, myAdminDoc),
+    [isSuperAdmin, myAdminDoc]
+  );
+
+  const accessibleAdminUnits = useMemo(
+    () => allUnits.filter((u) => canAdminManageUnit(u, myAdminDoc, isSuperAdmin)),
+    [allUnits, myAdminDoc, isSuperAdmin]
+  );
+
+  const completePersonnelEntry = useCallback(
+    async (user: User, explicitFullName?: string) => {
+      const isCloudProfileForUser = Boolean(
+        cloudUserProfile && currentUser && currentUser.uid === user.uid
+      );
+      const preferredUnitId =
+        isCloudProfileForUser && cloudUserProfile?.activeUnitId
+          ? cloudUserProfile.activeUnitId
+          : '';
+      // Strictly match ONLY against the currently signed-in account's own identity
+      // (never stale names from a previous user stored locally on this device)
+      const candidateNames = [
+        explicitFullName,
+        user.displayName,
+        isCloudProfileForUser ? cloudUserProfile?.workerName : undefined,
+      ];
+      const identityPayload = {
+        displayName: explicitFullName || user.displayName,
+        email: user.email,
+      };
+
+      let matched = findPersonnelUnitMatch(allUnits, preferredUnitId, candidateNames, identityPayload);
+
+      // If not matched locally (or units have not loaded yet), double-check directly against Firestore server
+      if (!matched || !matched.matchedByMember || !matched.unit || !matched.memberName) {
+        try {
+          const freshUnits = await fetchAllUnitsFromServer();
+          if (freshUnits.length > 0) {
+            matched = findPersonnelUnitMatch(
+              freshUnits,
+              preferredUnitId,
+              candidateNames,
+              identityPayload
+            );
+          }
+        } catch {
+          // keep local match result
+        }
+      }
+
+      // STRICT FAIL-CLOSED: Reject any account not explicitly registered in a 112 AÇM unit's personnel roster
+      if (!matched || !matched.matchedByMember || !matched.unit || !matched.memberName) {
+        pendingAutoEnterRef.current = null;
+        setAuthBusy(false);
+        setInfoMsg('');
+        setErrorMsg(
+          'Bu hesap herhangi bir 112 AÇM biriminde kayıtlı personel olarak tanımlı değil. Personel ekranına yalnızca kurum yöneticisi tarafından vardiya listesine eklenen personeller giriş yapabilir.'
+        );
+        try {
+          await signOutBureau();
+        } catch {
+          // ignore sign-out error
+        }
+        return;
+      }
+
+      const resolvedUnit = matched.unit;
+      const resolvedGroupIdx = matched.groupIdx;
+      const resolvedWorkerName = matched.memberName;
+
+      pendingAutoEnterRef.current = null;
+      setAuthBusy(false);
+      setErrorMsg('');
+      setInfoMsg('');
+
+      onCompleteLogin({
+        roleMode: 'personnel',
+        selectedUnit: resolvedUnit,
+        selectedCity: resolvedUnit.city,
+        groupIdx: resolvedGroupIdx,
+        workerName: resolvedWorkerName,
+        workerRole: initialWorkerRole || '112 Personeli',
+        avatarColor: initialAvatarColor,
+        localRefDate: toISODate(new Date()),
+        localRefType: 'GUNDUZ',
+        kvkkAccepted: true,
+      });
+    },
     [
       allUnits,
-      settings.personnelUnitId,
-      settings.activeWorkerName,
-      cloudUserProfile?.workerName,
+      cloudUserProfile,
       currentUser,
+      initialAvatarColor,
+      initialWorkerRole,
+      onCompleteLogin,
     ]
   );
 
-  const initialPersonnelUnit = useMemo(() => {
-    if (personnelOwnMatch) return personnelOwnMatch.unit;
-    if (settings.personnelUnitId) {
-      const bySaved = allUnits.find((u) => u.id === settings.personnelUnitId);
-      if (bySaved) return bySaved;
-    }
-    if (settings.appRoleMode !== 'admin') {
-      if (activeUnit) return activeUnit;
-      if (settings.activeUnitId) {
-        return allUnits.find((u) => u.id === settings.activeUnitId) || null;
+  const completeAdminEntry = useCallback(
+    (user: User) => {
+      if (isGroupSupervisorOnlyAdmin(isSuperAdmin, myAdminDoc)) {
+        pendingAutoEnterRef.current = null;
+        setAuthBusy(false);
+        setErrorMsg(
+          'Grup Sorumlusu (GS) yetkiniz bireysel personel sayfasında aktiftir. Yönetici paneline girmenize gerek yoktur; onay işlemlerinizi kendi personel ekranınızdan yapabilirsiniz.'
+        );
+        return;
       }
-    }
-    return null;
-  }, [
-    personnelOwnMatch,
-    settings.personnelUnitId,
-    settings.appRoleMode,
-    settings.activeUnitId,
-    activeUnit,
-    allUnits,
-  ]);
 
-  // Step 1: Selected Province (İl) — defaults to personnel's own institution province
-  const [selectedCity, setSelectedCity] = useState<string>(() => {
-    if (initialPersonnelUnit?.city) return initialPersonnelUnit.city;
-    if (!hasSavedLocalLogin) return '';
-    return settings.weatherCity || '';
-  });
+      if (!canAccessAdminPortal(isSuperAdmin, myAdminDoc)) {
+        pendingAutoEnterRef.current = null;
+        setAuthBusy(false);
+        if (!user.emailVerified) {
+          setErrorMsg(
+            'Yönetici girişi için e-posta adresinizin doğrulanmış olması gerekir. Gelen kutunuzdaki doğrulama bağlantısına tıklayıp tekrar deneyin veya Google ile giriş yapın.'
+          );
+        } else {
+          setErrorMsg(
+            'Bu hesap için tanımlı bir kurum yöneticisi yetkisi bulunmuyor. Ana yönetici tarafından e-posta adresinizin ilgili 112 AÇM birimine atanması gerekir.'
+          );
+        }
+        return;
+      }
 
-  // Step 2: Selected Institution Unit ID — defaults to personnel's own institution
-  const [selectedUnitId, setSelectedUnitId] = useState<string>(() => {
-    if (initialPersonnelUnit?.id) return initialPersonnelUnit.id;
-    if (!hasSavedLocalLogin) return '';
-    if (settings.personnelUnitId) return settings.personnelUnitId;
-    if (settings.appRoleMode !== 'admin' && settings.activeUnitId) return settings.activeUnitId;
-    return '';
-  });
+      const preferredAdminUnitId = settings.adminUnitId || activeUnit?.id || '';
+      const targetUnit =
+        accessibleAdminUnits.find((u) => u.id === preferredAdminUnitId) ||
+        accessibleAdminUnits[0] ||
+        null;
 
-  // Step 3: Group Index — prefers matched group inside personnel's own institution
-  const [selectedGroupIdx, setSelectedGroupIdx] = useState<number | null>(() => {
-    if (personnelOwnMatch) return personnelOwnMatch.groupIdx;
-    if (!hasSavedLocalLogin) return null;
-    return typeof refHistory[0]?.myGroupIdx === 'number' ? refHistory[0].myGroupIdx : null;
-  });
+      pendingAutoEnterRef.current = null;
+      setAuthBusy(false);
+      setErrorMsg('');
+      setInfoMsg('');
 
-  // Step 4: Personnel Name — empty ('') until user selects or saved login exists
-  const [workerName, setWorkerName] = useState<string>(() => {
-    if (personnelOwnMatch?.memberName) return personnelOwnMatch.memberName;
-    if (!hasSavedLocalLogin) return '';
-    return settings.activeWorkerName || '';
-  });
-
-  const [localRefDate] = useState<string>(() =>
-    hasSavedLocalLogin && refHistory[0]?.refDate ? refHistory[0].refDate : toISODate(new Date())
+      onCompleteLogin({
+        roleMode: 'admin',
+        selectedUnit: targetUnit,
+        selectedCity: targetUnit?.city || settings.weatherCity,
+        groupIdx: targetUnit?.refGroupIdx ?? 0,
+        workerName: '',
+        openBureauCreator: !targetUnit,
+        kvkkAccepted: true,
+      });
+    },
+    [
+      accessibleAdminUnits,
+      activeUnit?.id,
+      isSuperAdmin,
+      myAdminDoc,
+      onCompleteLogin,
+      settings.adminUnitId,
+      settings.weatherCity,
+    ]
   );
-  const [localRefType] = useState<'GUNDUZ' | 'AKSAM'>(() =>
-    hasSavedLocalLogin && refHistory[0]?.refType ? refHistory[0].refType : 'GUNDUZ'
-  );
 
-  // Mandatory KVKK & Legal Consent State (must read the text before approving)
-  const [kvkkAccepted, setKvkkAccepted] = useState<boolean>(() =>
-    hasSavedLocalLogin ? Boolean(settings.kvkkAccepted) : false
-  );
-  const [kvkkReadCompleted, setKvkkReadCompleted] = useState<boolean>(() =>
-    hasSavedLocalLogin ? Boolean(settings.kvkkAccepted) : false
-  );
-  const [showKvkkModal, setShowKvkkModal] = useState<boolean>(false);
-  const [kvkkModalScrolledToEnd, setKvkkModalScrolledToEnd] = useState<boolean>(false);
-  const kvkkScrollRef = useRef<HTMLDivElement | null>(null);
-
+  // Reactive one-step auto-entry after explicit sign-in completes
   useEffect(() => {
-    if (!showKvkkModal) {
-      setKvkkModalScrolledToEnd(false);
+    const pending = pendingAutoEnterRef.current;
+    if (!pending) return;
+
+    const activeUser = currentUser || auth.currentUser;
+    if (!activeUser) return;
+
+    // Expire stale pending requests older than 30 seconds
+    if (Date.now() - pending.armedAt > 30_000) {
+      pendingAutoEnterRef.current = null;
+      setAuthBusy(false);
       return;
     }
-    const rafId = window.requestAnimationFrame(() => {
-      const el = kvkkScrollRef.current;
-      if (!el) return;
-      if (el.scrollHeight <= el.clientHeight + 16) {
-        setKvkkModalScrolledToEnd(true);
+
+    if (pending.role === 'personnel') {
+      if (!unitsLoaded && allUnits.length === 0) return;
+      pendingAutoEnterRef.current = null;
+      void completePersonnelEntry(activeUser, pending.explicitFullName);
+      return;
+    }
+
+    // For admin role, wait until adminDocResolved confirms myAdminDoc from Firestore
+    if (!adminDocResolved) return;
+    completeAdminEntry(activeUser);
+  }, [
+    currentUser,
+    adminDocResolved,
+    unitsLoaded,
+    allUnits.length,
+    isAuthorizedAdmin,
+    isSuperAdmin,
+    myAdminDoc,
+    completePersonnelEntry,
+    completeAdminEntry,
+  ]);
+
+  const handleDirectGoogleLogin = async () => {
+    setErrorMsg('');
+    setInfoMsg('');
+
+    if (selectedRole === 'personnel' && !kvkkAccepted) {
+      setErrorMsg('Giriş yapabilmek için KVKK Aydınlatma Metni ve Kullanım Koşullarını onaylayın.');
+      return;
+    }
+
+    const existingUser = currentUser || auth.currentUser;
+    if (existingUser) {
+      // Already signed into Firebase — verify and complete entry!
+      if (selectedRole === 'personnel') {
+        setAuthBusy(true);
+        await completePersonnelEntry(existingUser);
+      } else if (!adminDocResolved) {
+        pendingAutoEnterRef.current = { role: 'admin', armedAt: Date.now() };
+        setAuthBusy(true);
       } else {
-        setKvkkModalScrolledToEnd(false);
-      }
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [showKvkkModal]);
-
-  const handleKvkkScroll = () => {
-    const el = kvkkScrollRef.current;
-    if (!el || kvkkModalScrolledToEnd) return;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 20) {
-      setKvkkModalScrolledToEnd(true);
-    }
-  };
-
-  const handleKvkkCheckboxInteraction = () => {
-    setErrorMsg('');
-    if (!kvkkReadCompleted) {
-      setShowKvkkModal(true);
-      return;
-    }
-    setHasManuallyEditedForm(true);
-    setKvkkAccepted((prev) => !prev);
-  };
-
-  const [hasManuallyEditedForm, setHasManuallyEditedForm] = useState<boolean>(false);
-  const [hasManuallyEditedAdminForm, setHasManuallyEditedAdminForm] = useState<boolean>(false);
-  const [hasRestoredCloudProfile, setHasRestoredCloudProfile] = useState<boolean>(false);
-
-  // Separate Admin (İdari Büro) Form State — completely independent from Personnel Login selections
-  const initialAdminUnit = useMemo(() => {
-    if (settings.adminUnitId) {
-      const byAdminId = allUnits.find((u) => u.id === settings.adminUnitId);
-      if (byAdminId) return byAdminId;
-    }
-    if (settings.appRoleMode === 'admin') {
-      if (activeUnit) return activeUnit;
-      if (settings.activeUnitId) {
-        return allUnits.find((u) => u.id === settings.activeUnitId) || null;
-      }
-    }
-    return null;
-  }, [settings.adminUnitId, settings.appRoleMode, settings.activeUnitId, activeUnit, allUnits]);
-
-  const [adminSelectedCity, setAdminSelectedCity] = useState<string>(() => {
-    if (initialAdminUnit?.city) return initialAdminUnit.city;
-    return '';
-  });
-
-  const [adminSelectedUnitId, setAdminSelectedUnitId] = useState<string>(() => {
-    if (initialAdminUnit?.id) return initialAdminUnit.id;
-    if (settings.adminUnitId) return settings.adminUnitId;
-    return '';
-  });
-
-  // Strict per-role authentication session tracker:
-  // Even if the same person is both an admin and a personnel, authenticating for Personnel NEVER auto-authenticates Admin, and vice versa.
-  const [verifiedRoleSession, setVerifiedRoleSession] = useState<AppRoleMode | null>(null);
-
-  const switchRoleTab = (nextRole: AppRoleMode) => {
-    setSelectedRole(nextRole);
-    setErrorMsg('');
-    if (
-      nextRole === 'personnel' &&
-      personnelOwnMatch &&
-      (!hasManuallyEditedForm || selectedUnitId !== personnelOwnMatch.unit.id)
-    ) {
-      setSelectedCity(personnelOwnMatch.unit.city || '');
-      setSelectedUnitId(personnelOwnMatch.unit.id);
-      setSelectedGroupIdx(personnelOwnMatch.groupIdx);
-      if (personnelOwnMatch.memberName) {
-        setWorkerName(personnelOwnMatch.memberName);
-      }
-    }
-  };
-
-  // Restore saved fields once units load, always prioritizing the personnel's own matched institution in personnel tab
-  useEffect(() => {
-    if (hasManuallyEditedForm) return;
-
-    if (selectedRole === 'personnel' && personnelOwnMatch) {
-      if (selectedCity !== (personnelOwnMatch.unit.city || '')) {
-        setSelectedCity(personnelOwnMatch.unit.city || '');
-      }
-      if (selectedUnitId !== personnelOwnMatch.unit.id) {
-        setSelectedUnitId(personnelOwnMatch.unit.id);
-      }
-      if (selectedGroupIdx !== personnelOwnMatch.groupIdx) {
-        setSelectedGroupIdx(personnelOwnMatch.groupIdx);
-      }
-      if (personnelOwnMatch.memberName && workerName !== personnelOwnMatch.memberName) {
-        setWorkerName(personnelOwnMatch.memberName);
-      }
-      if (cloudUserProfile && !hasRestoredCloudProfile) {
-        if (cloudUserProfile.kvkkAccepted) {
-          setKvkkReadCompleted(true);
-          setKvkkAccepted(true);
-        }
-        setHasRestoredCloudProfile(true);
+        completeAdminEntry(existingUser);
       }
       return;
     }
 
-    const fallbackUnitId =
-      selectedRole === 'admin'
-        ? settings.adminUnitId || settings.activeUnitId
-        : settings.personnelUnitId ||
-          (settings.appRoleMode !== 'admin' ? settings.activeUnitId : '');
-    if (hasSavedLocalLogin && allUnits.length > 0 && fallbackUnitId) {
-      const savedUnit = allUnits.find((u) => u.id === fallbackUnitId);
-      if (savedUnit) {
-        if (!selectedCity) setSelectedCity(savedUnit.city || '');
-        if (!selectedUnitId) setSelectedUnitId(savedUnit.id);
+    setAuthBusy(true);
+    pendingAutoEnterRef.current = {
+      role: selectedRole,
+      armedAt: Date.now(),
+    };
+
+    try {
+      const result = await signInBureauWithGoogle();
+      if (!result) {
+        // Redirect flow started on Capacitor Android WebView
+        return;
       }
-    }
-
-    if (cloudUserProfile && !hasRestoredCloudProfile) {
-      const hasCloudData = Boolean(
-        cloudUserProfile.activeUnitId ||
-          cloudUserProfile.activeUnitCity ||
-          cloudUserProfile.workerName
-      );
-      if (hasCloudData) {
-        const matchedCloudUnit = cloudUserProfile.activeUnitId
-          ? allUnits.find((u) => u.id === cloudUserProfile.activeUnitId)
-          : undefined;
-
-        const restoredCity =
-          matchedCloudUnit?.city || cloudUserProfile.activeUnitCity || selectedCity;
-        if (restoredCity) {
-          setSelectedCity(restoredCity);
-        }
-        if (matchedCloudUnit?.id || cloudUserProfile.activeUnitId) {
-          setSelectedUnitId(matchedCloudUnit?.id || cloudUserProfile.activeUnitId || '');
-        }
-        if (
-          typeof cloudUserProfile.myGroupIdx === 'number' &&
-          cloudUserProfile.myGroupIdx >= 0
-        ) {
-          setSelectedGroupIdx(cloudUserProfile.myGroupIdx);
-        }
-        if (cloudUserProfile.workerName) {
-          setWorkerName(cloudUserProfile.workerName);
-        }
-        if (cloudUserProfile.kvkkAccepted) {
-          setKvkkReadCompleted(true);
-          setKvkkAccepted(true);
-        }
-        if (!allUnits.length && cloudUserProfile.activeUnitId) {
-          return;
-        }
+      if (selectedRole === 'personnel') {
+        pendingAutoEnterRef.current = null;
+        await completePersonnelEntry(result.user);
       }
-      setHasRestoredCloudProfile(true);
+      // For admin role, wait for onAuthStateChanged + subscribeToMyAdminDoc in the useEffect above
+    } catch (err: unknown) {
+      pendingAutoEnterRef.current = null;
+      setAuthBusy(false);
+      setErrorMsg(getTurkishAuthErrorMessage(err));
     }
-  }, [
-    allUnits,
-    selectedRole,
-    personnelOwnMatch,
-    hasSavedLocalLogin,
-    hasManuallyEditedForm,
-    hasRestoredCloudProfile,
-    cloudUserProfile,
-    settings.activeUnitId,
-    settings.personnelUnitId,
-    settings.adminUnitId,
-    settings.appRoleMode,
-    selectedCity,
-    selectedUnitId,
-    selectedGroupIdx,
-    workerName,
-    kvkkAccepted,
-  ]);
+  };
 
-  // Restore saved Admin institution independently once allUnits loads
-  useEffect(() => {
-    if (hasManuallyEditedAdminForm || allUnits.length === 0) return;
-    const savedAdminUnitId =
-      settings.adminUnitId || (settings.appRoleMode === 'admin' ? settings.activeUnitId : '');
-    if (savedAdminUnitId) {
-      const found = allUnits.find((u) => u.id === savedAdminUnitId);
-      if (found) {
-        if (!adminSelectedCity) setAdminSelectedCity(found.city || '');
-        if (!adminSelectedUnitId) setAdminSelectedUnitId(found.id);
-      }
-    }
-  }, [
-    allUnits,
-    hasManuallyEditedAdminForm,
-    settings.adminUnitId,
-    settings.appRoleMode,
-    settings.activeUnitId,
-    adminSelectedCity,
-    adminSelectedUnitId,
-  ]);
-
-  // Filter server units by Step 1 (selectedCity for Personnel)
-  const cityUnits = useMemo(() => {
-    if (!selectedCity || selectedCity === '__LOCAL__') return [];
-    return allUnits.filter((u) => isSamePersonNameTR(u.city || 'Kütahya', selectedCity));
-  }, [allUnits, selectedCity]);
-
-  const chosenUnit = useMemo(() => {
-    if (!selectedCity || selectedCity === '__LOCAL__' || !selectedUnitId) return null;
-    return cityUnits.find((u) => u.id === selectedUnitId) || null;
-  }, [selectedCity, selectedUnitId, cityUnits]);
-
-  // Filter server units by Step 1 (adminSelectedCity for Admin)
-  const adminCityUnits = useMemo(() => {
-    if (!adminSelectedCity || adminSelectedCity === '__LOCAL__') return [];
-    return allUnits.filter((u) => isSamePersonNameTR(u.city || 'Kütahya', adminSelectedCity));
-  }, [allUnits, adminSelectedCity]);
-
-  const adminChosenUnit = useMemo(() => {
-    if (!adminSelectedCity || adminSelectedCity === '__LOCAL__' || !adminSelectedUnitId)
-      return null;
-    return adminCityUnits.find((u) => u.id === adminSelectedUnitId) || null;
-  }, [adminSelectedCity, adminSelectedUnitId, adminCityUnits]);
-
-  const effectiveNumGroups = chosenUnit ? chosenUnit.numGroups : settings.numGroups;
-  const effectiveGroupNames = chosenUnit ? chosenUnit.groupNames : settings.groupNames;
-  const effectiveGroupMembers = chosenUnit ? chosenUnit.groupMembers : settings.groupMembers;
-
-  const [errorMsg, setErrorMsg] = useState<string>('');
-  const [authBusy, setAuthBusy] = useState<boolean>(false);
-
-  // Personnel list for the selected group on the server
-  const groupMemberList = useMemo(() => {
-    if (selectedGroupIdx === null || selectedGroupIdx < 0) return [];
-    return resolveSlotPersonnelList(
-      effectiveGroupNames[selectedGroupIdx],
-      effectiveGroupMembers[selectedGroupIdx]
-    );
-  }, [effectiveGroupNames, effectiveGroupMembers, selectedGroupIdx]);
-
-  useEffect(() => {
-    if (selectedGroupIdx !== null && selectedGroupIdx >= effectiveNumGroups) {
-      setSelectedGroupIdx(null);
-    }
-  }, [effectiveNumGroups, selectedGroupIdx]);
-
-  // Verify that the signed-in Google account matches the selected personnel name
-  const googleIdentityCheck = useMemo(
-    () => verifyGoogleAccountMatchesPerson(workerName, currentUser),
-    [workerName, currentUser]
-  );
-
-  // If the signed-in Google user matches a member inside the chosen institution, find them for 1-click selection
-  const matchedMemberInUnit = useMemo(() => {
-    if (!chosenUnit || !currentUser) return null;
-    for (let gIdx = 0; gIdx < chosenUnit.numGroups; gIdx++) {
-      const members = resolveSlotPersonnelList(
-        chosenUnit.groupNames[gIdx],
-        chosenUnit.groupMembers[gIdx]
-      );
-      const found = members.find((m) => verifyGoogleAccountMatchesPerson(m, currentUser).matched);
-      if (found) {
-        return {
-          groupIdx: gIdx,
-          groupName: chosenUnit.groupNames[gIdx] || `${gIdx + 1}. Grup`,
-          name: found,
-        };
-      }
-    }
-    return null;
-  }, [chosenUnit, currentUser]);
-
-  const handleGoogleSignIn = async (targetRole: AppRoleMode) => {
+  const handleCredentialsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg('');
+    setInfoMsg('');
+
+    if (selectedRole === 'personnel' && !kvkkAccepted) {
+      setErrorMsg('Giriş yapabilmek için KVKK Aydınlatma Metni ve Kullanım Koşullarını onaylayın.');
+      return;
+    }
+
+    const cleanIdentifier = identifierInput.trim();
+    const cleanFullName = fullNameInput.replace(/\s+/g, ' ').trim();
+
+    if (!cleanIdentifier) {
+      setErrorMsg(
+        selectedRole === 'admin'
+          ? 'Lütfen yetkili e-posta adresinizi girin.'
+          : 'Lütfen kullanıcı adınızı veya e-posta adresinizi girin.'
+      );
+      return;
+    }
+
+    if (passwordInput.length < 6) {
+      setErrorMsg('Şifre en az 6 karakter olmalıdır.');
+      return;
+    }
+
+    if (credentialsSubMode === 'register' && selectedRole === 'personnel' && cleanFullName.length < 3) {
+      setErrorMsg('Kurum çizelgesiyle eşleşebilmek için ad ve soyadınızı girin.');
+      return;
+    }
+
+    setAuthBusy(true);
+
+    // Pre-check roster membership BEFORE creating a new Firebase account on personnel registration
+    if (credentialsSubMode === 'register' && selectedRole === 'personnel') {
+      let unitsPool = allUnits;
+      let preMatch = findPersonnelUnitMatch(unitsPool, '', [cleanFullName], {
+        displayName: cleanFullName,
+        email: cleanIdentifier.includes('@') ? cleanIdentifier : undefined,
+      });
+      if (!preMatch || !preMatch.matchedByMember) {
+        try {
+          unitsPool = await fetchAllUnitsFromServer();
+          preMatch = findPersonnelUnitMatch(unitsPool, '', [cleanFullName], {
+            displayName: cleanFullName,
+            email: cleanIdentifier.includes('@') ? cleanIdentifier : undefined,
+          });
+        } catch {
+          // ignore
+        }
+      }
+      if (!preMatch || !preMatch.matchedByMember || !preMatch.unit) {
+        setAuthBusy(false);
+        setErrorMsg(
+          'Girdiğiniz ad soyad herhangi bir 112 AÇM biriminin personel listesinde bulunamadı. Yalnızca kurum yöneticisi tarafından tanımlanan personeller kayıt olabilir.'
+        );
+        return;
+      }
+    }
+
+    pendingAutoEnterRef.current = {
+      role: selectedRole,
+      explicitFullName: cleanFullName || undefined,
+      armedAt: Date.now(),
+    };
+
+    try {
+      if (credentialsSubMode === 'register' && selectedRole === 'personnel') {
+        const { credential, verificationSent } = await registerWithUsernamePassword(
+          cleanIdentifier,
+          passwordInput,
+          cleanFullName
+        );
+        if (verificationSent) {
+          setInfoMsg('Doğrulama e-postası gönderildi.');
+        }
+        pendingAutoEnterRef.current = null;
+        await completePersonnelEntry(credential.user, cleanFullName);
+      } else {
+        const cred = await signInWithUsernamePassword(cleanIdentifier, passwordInput);
+        if (selectedRole === 'personnel') {
+          pendingAutoEnterRef.current = null;
+          await completePersonnelEntry(cred.user);
+        }
+        // Admin role will auto-resolve in useEffect once adminDocResolved completes
+      }
+    } catch (err: unknown) {
+      pendingAutoEnterRef.current = null;
+      setAuthBusy(false);
+      setErrorMsg(getTurkishAuthErrorMessage(err));
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setErrorMsg('');
+    setInfoMsg('');
+    if (!identifierInput.trim() || !identifierInput.includes('@')) {
+      setErrorMsg(
+        'Şifre sıfırlama bağlantısı göndermek için yukarıya kayıtlı e-posta adresinizi yazın.'
+      );
+      return;
+    }
     setAuthBusy(true);
     try {
-      await signInBureauWithGoogle();
-      setVerifiedRoleSession(targetRole);
+      await sendPasswordResetForUser(identifierInput);
+      setInfoMsg('Şifre sıfırlama bağlantısı e-posta adresinize gönderildi.');
     } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : String(err || '');
-      if (raw.includes('popup-closed-by-user') || raw.includes('cancelled-popup-request')) {
-        setErrorMsg('Google giriş penceresi kapatıldı.');
-      } else {
-        setErrorMsg('Google ile giriş yapılamadı. Lütfen tekrar deneyin.');
-      }
+      setErrorMsg(getTurkishAuthErrorMessage(err));
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const handleGoogleSignOut = async () => {
+  const handleSignOutAccount = async () => {
+    pendingAutoEnterRef.current = null;
+    setAuthBusy(false);
     setErrorMsg('');
-    setVerifiedRoleSession(null);
+    setInfoMsg('');
     try {
       await signOutBureau();
     } catch {
@@ -771,1025 +702,643 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     }
   };
 
-  const isPersonnelSessionVerified = Boolean(currentUser) && verifiedRoleSession === 'personnel';
-  const isAdminSessionVerified = Boolean(currentUser) && verifiedRoleSession === 'admin';
-
-  const handlePersonnelSubmit = () => {
-    setErrorMsg('');
-    const cleanName = formatTitleCaseTR(workerName.trim());
-
-    if (!selectedCity) {
-      setErrorMsg('Lütfen il seçimi yapın.');
-      return;
+  const handleKvkkScroll = () => {
+    const el = kvkkScrollRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
+      setKvkkModalScrolledToEnd(true);
     }
-
-    if (selectedCity !== '__LOCAL__' && !chosenUnit) {
-      setErrorMsg('Lütfen kurum seçimi yapın.');
-      return;
-    }
-
-    if (selectedGroupIdx === null || selectedGroupIdx < 0) {
-      setErrorMsg('Lütfen nöbet grubunuzu seçin.');
-      return;
-    }
-
-    if (chosenUnit && groupMemberList.length > 0 && !cleanName) {
-      setErrorMsg('Lütfen listeden personel adınızı seçin.');
-      return;
-    }
-
-    if (!cleanName) {
-      setErrorMsg('Lütfen personel adınızı seçin veya girin.');
-      return;
-    }
-
-    if (!currentUser || !isPersonnelSessionVerified) {
-      setErrorMsg('Lütfen Google hesabınızla personel girişini doğrulayın.');
-      return;
-    }
-
-    if (!verifyGoogleAccountMatchesPerson(cleanName, currentUser).matched) {
-      const googleDisplay = isSuperAdmin
-        ? currentUser.displayName || 'Google Hesabı'
-        : currentUser.displayName || currentUser.email || 'Google Hesabı';
-      setErrorMsg(
-        `Google hesap adınız ("${googleDisplay}") seçtiğiniz "${cleanName}" ismiyle eşleşmiyor.`
-      );
-      return;
-    }
-
-    if (!kvkkAccepted) {
-      setErrorMsg('Devam etmek için KVKK ve Kullanım Koşullarını onaylamalısınız.');
-      return;
-    }
-
-    onCompleteLogin({
-      roleMode: 'personnel',
-      selectedUnit: chosenUnit,
-      selectedCity: selectedCity !== '__LOCAL__' ? selectedCity : undefined,
-      groupIdx: selectedGroupIdx,
-      workerName: cleanName,
-      workerRole: (initialWorkerRole || '').trim() || '112 Personeli',
-      avatarColor: initialAvatarColor || 'emerald',
-      localRefDate,
-      localRefType,
-      kvkkAccepted: true,
-    });
   };
 
-  const handleAdminSubmit = (openBureauCreator = false) => {
-    setErrorMsg('');
-    if (!adminSelectedCity) {
-      setErrorMsg('Lütfen il seçimi yapın.');
-      return;
-    }
-    if (adminCityUnits.length > 0 && !adminChosenUnit) {
-      setErrorMsg('Lütfen kurum seçimi yapın.');
-      return;
-    }
-    if (!currentUser || !isAdminSessionVerified) {
-      setErrorMsg('Lütfen Google hesabınızla yönetici girişini doğrulayın.');
-      return;
-    }
-    if (!isAuthorizedAdmin) {
-      setErrorMsg('Bu Google hesabının yönetici yetkisi bulunmuyor.');
-      return;
-    }
-    onCompleteLogin({
-      roleMode: 'admin',
-      selectedUnit: adminChosenUnit || null,
-      selectedCity: adminSelectedCity !== '__LOCAL__' ? adminSelectedCity : undefined,
-      groupIdx: adminChosenUnit?.refGroupIdx ?? 0,
-      workerName: '',
-      openBureauCreator,
-      kvkkAccepted: true,
+  useEffect(() => {
+    if (!showKvkkModal) return;
+    setKvkkModalScrolledToEnd(false);
+    const raf = window.requestAnimationFrame(() => {
+      const el = kvkkScrollRef.current;
+      if (el && el.scrollHeight <= el.clientHeight + 24) {
+        setKvkkModalScrolledToEnd(true);
+      }
     });
-  };
+    return () => window.cancelAnimationFrame(raf);
+  }, [showKvkkModal]);
 
-  const maskedAccountLabel = currentUser
-    ? isSuperAdmin
-      ? currentUser.displayName || 'Ana Yönetici Hesabı'
-      : currentUser.displayName || currentUser.email || 'Google Hesabı'
-    : '';
+  const inputBoxClass = isLight
+    ? 'bg-zinc-100/95 border-zinc-300 text-zinc-900 placeholder:text-zinc-400 focus-within:border-red-500/80'
+    : 'bg-[#0b0c10]/95 border-white/[0.10] text-zinc-100 placeholder:text-zinc-500 focus-within:border-red-500/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]';
 
-  const canEnterPersonnel =
-    Boolean(selectedCity) &&
-    (selectedCity === '__LOCAL__' || Boolean(chosenUnit)) &&
-    selectedGroupIdx !== null &&
-    selectedGroupIdx >= 0 &&
-    Boolean(workerName.trim()) &&
-    isPersonnelSessionVerified &&
-    googleIdentityCheck.matched &&
-    kvkkAccepted;
-
-  const canEnterAdmin =
-    Boolean(adminSelectedCity) &&
-    (adminCityUnits.length === 0 || Boolean(adminChosenUnit)) &&
-    isAdminSessionVerified &&
-    isAuthorizedAdmin;
-
-  // Theme-adaptive anthracite & crimson styling (strictly 2 compatible themes: dark & light)
-  const outerCanvasStyle = useMemo<React.CSSProperties>(() => {
-    if (isLight) {
-      return {
-        background:
-          'radial-gradient(circle at 50% 10%, rgba(220, 38, 38, 0.09) 0%, #F4F5F8 55%, #E8ECF2 100%)',
-      };
-    }
-    return {
-      background:
-        'radial-gradient(circle at 50% 8%, rgba(220, 38, 38, 0.18) 0%, #090D16 46%, #040406 100%)',
-    };
-  }, [isLight]);
-
-  const glassCardClass = isLight
-    ? 'bg-white/92 border-zinc-300/90 shadow-[0_16px_45px_rgba(15,23,42,0.12)]'
-    : 'bg-[#121318]/88 border-white/[0.09] shadow-[0_20px_55px_rgba(0,0,0,0.82),inset_0_1px_0_rgba(255,255,255,0.08)]';
-
-  const fieldBoxClass = isLight
-    ? 'bg-zinc-100/90 border-zinc-300/90 text-zinc-900 focus-within:border-red-500/80'
-    : 'bg-[#0b0c10]/95 border-white/[0.11] text-zinc-100 focus-within:border-red-500/75';
-
-  const selectResetClass = `w-full h-full bg-transparent text-xs sm:text-[13px] font-semibold outline-none appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed truncate ${
-    isLight ? 'text-zinc-900' : 'text-zinc-100'
-  }`;
-
-  const optionBgClass = isLight ? 'bg-white text-zinc-900' : 'bg-[#121318] text-zinc-100';
-
-  const labelTextClass = `flex items-center gap-1.5 text-[11.5px] font-semibold mb-1.5 truncate ${
+  const labelTextClass = `flex items-center gap-1.5 text-[11px] font-bold tracking-wide mb-1.5 ${
     isLight ? 'text-zinc-700' : 'text-zinc-300'
   }`;
 
-  const activeRedTabClass =
-    'bg-gradient-to-b from-[#dc2626] via-[#b91c1c] to-[#991b1b] text-white border border-red-400/60 shadow-[0_0_22px_rgba(220,38,38,0.52),inset_0_1px_1px_rgba(255,255,255,0.28)]';
-
-  const inactiveTabClass = isLight
-    ? 'text-zinc-600 hover:text-zinc-900 border border-transparent'
-    : 'text-zinc-300/85 hover:text-white border border-transparent';
-
   const primaryRedCtaClass =
-    'group relative w-full h-12 sm:h-[50px] rounded-full bg-gradient-to-r from-[#881313] via-[#dc2626] to-[#991b1b] hover:from-[#991b1b] hover:via-[#ef4444] hover:to-[#b91c1c] active:scale-[0.99] disabled:opacity-45 disabled:pointer-events-none text-white text-sm sm:text-[15px] font-bold tracking-wide border border-red-400/55 shadow-[0_6px_26px_rgba(220,38,38,0.48),inset_0_1px_1px_rgba(255,255,255,0.3)] flex items-center justify-center transition-all duration-200 cursor-pointer overflow-hidden';
+    'group relative w-full h-12 sm:h-[52px] rounded-xl bg-gradient-to-b from-[#ea2835] via-[#d31724] to-[#ab101b] hover:from-[#f33340] hover:via-[#df1b29] hover:to-[#b8131f] disabled:opacity-45 disabled:pointer-events-none text-white font-extrabold text-[14px] sm:text-[15px] tracking-wide flex items-center justify-center gap-2.5 shadow-[0_10px_28px_rgba(220,38,38,0.42),inset_0_1px_0_rgba(255,255,255,0.22)] transition-all duration-150 active:scale-[0.985] cursor-pointer';
+
+  const activeUser = currentUser;
 
   return (
     <div
-      style={outerCanvasStyle}
-      className={`fixed inset-0 z-50 h-[100dvh] w-full overflow-y-auto overflow-x-hidden select-none ${
-        isLight ? 'text-zinc-900' : 'text-zinc-100'
+      className={`relative min-h-[100dvh] w-full flex flex-col items-center justify-center px-4 py-6 sm:py-8 overflow-x-hidden overflow-y-auto ${
+        isLight ? 'bg-zinc-100 text-zinc-900' : 'bg-[#070709] text-zinc-100'
       }`}
     >
-      <div className="relative min-h-full w-full flex flex-col justify-center">
-      {/* Subtle Ambient Red Light Effects (No harsh/unnecessary top lines) */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden z-0">
-        <div
-          className="absolute -top-24 left-1/2 -translate-x-1/2 w-[480px] h-[240px] rounded-full blur-3xl opacity-45"
-          style={{
-            background:
-              'radial-gradient(circle, rgba(220, 38, 38, 0.36) 0%, rgba(153, 27, 27, 0.08) 60%, transparent 100%)',
-          }}
-        />
-        <div
-          className="absolute top-[38%] -left-24 w-64 h-64 rounded-full blur-3xl opacity-20"
-          style={{
-            background: `radial-gradient(circle, ${activeThemePreset.accentHex}44 0%, transparent 75%)`,
-          }}
-        />
-        <div
-          className="absolute top-[42%] -right-24 w-64 h-64 rounded-full blur-3xl opacity-25"
-          style={{
-            background: 'radial-gradient(circle, rgba(220, 38, 38, 0.35) 0%, transparent 75%)',
-          }}
-        />
-      </div>
-
-      {/* 5. ALT BÖLÜM: Sinematik 112 Acil Çağrı Merkezi Arka Plan Fotoğrafı */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[5] w-full max-w-[960px] mx-auto h-[42dvh] min-h-[220px] max-h-[400px] select-none overflow-hidden flex items-stretch">
-        {!callCenterImgError ? (
-          <div
-            className="relative w-full flex-1"
-            style={{
-              WebkitMaskImage:
-                'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.35) 22%, rgba(0,0,0,0.86) 52%, black 78%)',
-              maskImage:
-                'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.35) 22%, rgba(0,0,0,0.86) 52%, black 78%)',
-            }}
-          >
-            <img
-              src="/assets/login-112-callcenter.png"
-              alt="112 Acil Çağrı Merkezi"
-              referrerPolicy="no-referrer"
-              onError={() => setCallCenterImgError(true)}
-              className={`absolute inset-0 w-full h-full object-cover object-[50%_38%] filter blur-[0.45px] brightness-90 contrast-105 ${
-                isLight ? 'opacity-80' : 'opacity-85'
-              }`}
-            />
-          </div>
-        ) : (
-          <div className="w-full flex-1 bg-gradient-to-t from-black via-red-950/25 to-transparent flex items-center justify-center">
-            <div className="px-4 py-1.5 rounded-xl border border-red-500/40 bg-black/60 text-red-500 font-black text-sm tracking-widest uppercase">
-              112 ACİL ÇAĞRI
-            </div>
-          </div>
-        )}
-        <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/75 to-transparent z-10" />
-      </div>
-
-      {/* Top-Right Compact Theme Selector Button (2 Compatible Themes Only) */}
-      <div ref={themeMenuRef} className="fixed top-3 right-3 z-40">
-        <button
-          type="button"
-          onClick={() => setShowThemeMenu((prev) => !prev)}
-          title={`Tema Seçimi (${activeThemePreset.name})`}
-          aria-label="Tema Seçimi"
-          className={`h-8 px-2.5 rounded-full border backdrop-blur-md flex items-center gap-1.5 text-[11px] font-semibold transition-all duration-150 active:scale-95 cursor-pointer ${
-            isLight
-              ? 'bg-white/85 hover:bg-white border-zinc-300 text-zinc-800 shadow-sm'
-              : 'bg-[#14151c]/85 hover:bg-[#1c1e28] border-white/15 text-zinc-200 shadow-[0_4px_14px_rgba(0,0,0,0.5)]'
-          }`}
-        >
-          <Palette className="w-3.5 h-3.5 text-red-500 shrink-0" />
-          {isLight ? (
-            <Sun className="w-3 h-3 text-amber-500 shrink-0" />
-          ) : (
-            <Moon className="w-3 h-3 text-red-400 shrink-0" />
-          )}
-          <span className="hidden sm:inline max-w-[92px] truncate">{activeThemePreset.name}</span>
-        </button>
-
-        {showThemeMenu && (
-          <div
-            className={`mt-1.5 w-44 rounded-2xl border p-1.5 backdrop-blur-xl shadow-2xl animate-fade-in ${
+      {/* Background atmosphere */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden">
+        {!callCenterImgError && (
+          <img
+            src="/112-call-center-bg.png"
+            alt=""
+            aria-hidden="true"
+            onError={() => setCallCenterImgError(true)}
+            className={`absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-700 ${
               isLight
-                ? 'bg-white/95 border-zinc-200 text-zinc-900'
-                : 'bg-[#12131a]/95 border-white/15 text-zinc-100'
+                ? 'opacity-[0.14] scale-105 blur-[1px]'
+                : 'opacity-[0.34] scale-[1.03] saturate-[1.1] contrast-[1.06]'
+            }`}
+          />
+        )}
+        <div
+          className="absolute inset-0"
+          style={{
+            background: isLight
+              ? 'linear-gradient(180deg, rgba(244,244,245,0.88) 0%, rgba(244,244,245,0.72) 48%, rgba(228,228,231,0.92) 100%)'
+              : 'linear-gradient(180deg, rgba(6,7,10,0.84) 0%, rgba(8,9,13,0.68) 42%, rgba(5,6,9,0.94) 100%)',
+          }}
+        />
+        <div
+          className="absolute -top-24 left-1/2 -translate-x-1/2 w-[540px] h-[360px] rounded-full blur-3xl"
+          style={{
+            background: isLight
+              ? 'radial-gradient(ellipse at center, rgba(220,38,38,0.14) 0%, transparent 70%)'
+              : 'radial-gradient(ellipse at center, rgba(220,38,38,0.22) 0%, transparent 70%)',
+          }}
+        />
+      </div>
+
+      {/* Top-right compact controls (Theme + APK Download on web) */}
+      <div className="fixed top-3.5 right-3.5 sm:top-5 sm:right-5 z-40 flex items-center gap-2">
+        {!isCapacitorNative() && (
+          <a
+            href="/api/apk/download"
+            download="Vardiya112.apk"
+            title="Android APK İndir"
+            aria-label="Android APK İndir"
+            className={`h-9 w-9 rounded-full border backdrop-blur-md flex items-center justify-center transition-all cursor-pointer shadow-lg ${
+              isLight
+                ? 'bg-white/90 hover:bg-white border-zinc-300 text-emerald-700'
+                : 'bg-[#121319]/85 hover:bg-[#1a1c24] border-white/15 text-emerald-400'
             }`}
           >
-            <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider opacity-60">
-              Tema Seçimi
-            </div>
-            <div className="grid grid-cols-1 gap-0.5">
+            <Download className="w-4 h-4" />
+          </a>
+        )}
+
+        <div ref={themeMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setShowThemeMenu((prev) => !prev)}
+            className={`h-9 px-3 rounded-full border backdrop-blur-md flex items-center gap-1.5 text-[11px] font-bold transition-all cursor-pointer shadow-lg ${
+              isLight
+                ? 'bg-white/90 hover:bg-white border-zinc-300 text-zinc-800'
+                : 'bg-[#121319]/85 hover:bg-[#1a1c24] border-white/15 text-zinc-200'
+            }`}
+          >
+            {isLight ? (
+              <Sun className="w-3.5 h-3.5 text-amber-500" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-red-400" />
+            )}
+            <span className="hidden sm:inline">{activeThemePreset.name}</span>
+          </button>
+
+          {showThemeMenu && (
+            <div
+              className={`absolute right-0 mt-2 w-40 rounded-2xl border p-1.5 shadow-2xl backdrop-blur-xl ${
+                isLight
+                  ? 'bg-white/95 border-zinc-200 text-zinc-900'
+                  : 'bg-[#14161e]/95 border-white/15 text-zinc-100'
+              }`}
+            >
+              <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider opacity-60 flex items-center gap-1.5">
+                <Palette className="w-3 h-3" />
+                <span>Görünüm</span>
+              </div>
               {loginThemes.map((preset) => {
-                const isSelected = preset.id === activeLoginThemeId;
+                const selected = preset.id === activeLoginThemeId;
                 return (
                   <button
                     key={preset.id}
                     type="button"
                     onClick={() => handleSelectTheme(preset.id)}
-                    className={`w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold flex items-center justify-between gap-2 transition cursor-pointer ${
-                      isSelected
-                        ? isLight
-                          ? 'bg-red-50 text-red-700'
-                          : 'bg-red-500/20 text-white border border-red-500/35'
+                    className={`w-full px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition cursor-pointer ${
+                      selected
+                        ? 'bg-red-600 text-white'
                         : isLight
                         ? 'hover:bg-zinc-100 text-zinc-700'
-                        : 'hover:bg-white/[0.06] text-zinc-300'
+                        : 'hover:bg-white/10 text-zinc-300'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {preset.isLight ? (
-                        <Sun className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      ) : (
-                        <Moon className="w-3.5 h-3.5 text-red-400 shrink-0" />
-                      )}
-                      <span className="truncate">{preset.name}</span>
-                    </div>
-                    {isSelected && <Check className="w-3.5 h-3.5 text-red-500 shrink-0" />}
+                    <span>{preset.name}</span>
+                    {selected && <Check className="w-3.5 h-3.5" />}
                   </button>
                 );
               })}
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Main Content Column — Vertically Centered on Page */}
-      <div className="relative z-20 w-full max-w-[430px] mx-auto my-auto px-3.5 py-6 sm:py-8 flex flex-col gap-3 shrink-0">
-        {/* 1. ÜST BÖLÜM: Vardiya 112 Logo & DAİMA GÖREVDE Slogan */}
-        <Vardiya112HeroLogo isLight={isLight} />
+      {/* Main Centered Login Column */}
+      <div className="relative z-10 w-full max-w-[420px] flex flex-col items-center">
+        <div className="mb-5 sm:mb-6">
+          <Vardiya112HeroLogo isLight={isLight} />
+        </div>
 
-        {/* 2. GİRİŞ TÜRLERİ: Kaydırmalı Kırmızı Neon Pill Switcher */}
+        {/* Auth Card */}
         <div
-          className={`relative grid grid-cols-2 p-1 rounded-full border backdrop-blur-xl ${
+          className={`w-full rounded-[24px] border backdrop-blur-2xl overflow-hidden transition-colors ${
             isLight
-              ? 'bg-zinc-200/90 border-zinc-300/90 shadow-inner'
-              : 'bg-[#13141a]/90 border-white/[0.09] shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]'
+              ? 'bg-white/92 border-zinc-200/90 shadow-[0_20px_55px_rgba(0,0,0,0.10)]'
+              : 'bg-[#111218]/92 border-white/[0.10] shadow-[0_24px_65px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.06)]'
           }`}
         >
-          {/* Sliding Active Red Glow Pill */}
+          {/* Role Switcher Tabs: Personel Girişi | Yönetici Girişi */}
           <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeRedTabClass} ${
-              selectedRole === 'admin' ? 'translate-x-full' : 'translate-x-0'
+            className={`relative grid grid-cols-2 p-1.5 border-b ${
+              isLight ? 'bg-zinc-100/90 border-zinc-200' : 'bg-[#0b0c10]/90 border-white/[0.07]'
             }`}
-          />
-
-          <button
-            type="button"
-            onClick={() => switchRoleTab('personnel')}
-            className={`relative z-10 h-10 sm:h-11 px-3 rounded-full text-xs sm:text-[13.5px] font-bold flex items-center justify-center gap-2 transition-colors duration-200 cursor-pointer whitespace-nowrap ${
-              selectedRole === 'personnel' ? 'text-white' : inactiveTabClass
-            }`}
-          >
-            <UserPlus className="w-4 h-4 shrink-0" />
-            <span>Personel Girişi</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => switchRoleTab('admin')}
-            className={`relative z-10 h-10 sm:h-11 px-3 rounded-full text-xs sm:text-[13.5px] font-bold flex items-center justify-center gap-2 transition-colors duration-200 cursor-pointer whitespace-nowrap ${
-              selectedRole === 'admin' ? 'text-white' : inactiveTabClass
-            }`}
-          >
-            <Crown className="w-4 h-4 shrink-0" />
-            <span>Yönetici Girişi</span>
-          </button>
-        </div>
-
-        {/* 3 & 4. GİRİŞ PANELİ: Antrasit Cam Efektli Kart + Sağa-Sola Kaydırma Animasyonu */}
-        <div
-          className={`rounded-[26px] border backdrop-blur-xl p-3.5 sm:p-4 transition-all duration-200 overflow-hidden ${glassCardClass}`}
-          onTouchStart={(e) => {
-            if (e.touches.length !== 1) return;
-            swipeStartRef.current = {
-              x: e.touches[0].clientX,
-              y: e.touches[0].clientY,
-              locked: null,
-            };
-          }}
-          onTouchMove={(e) => {
-            const start = swipeStartRef.current;
-            if (!start || e.touches.length !== 1) return;
-            const dx = e.touches[0].clientX - start.x;
-            const dy = e.touches[0].clientY - start.y;
-            if (!start.locked) {
-              if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-                start.locked = 'x';
-                setIsSwiping(true);
-              } else if (Math.abs(dy) > 10) {
-                start.locked = 'y';
-              }
-            }
-            if (start.locked === 'x') {
-              const resistance =
-                (selectedRole === 'personnel' && dx > 0) || (selectedRole === 'admin' && dx < 0)
-                  ? 0.25
-                  : 0.85;
-              setSwipeOffset(Math.max(-160, Math.min(160, dx * resistance)));
-            }
-          }}
-          onTouchEnd={(e) => {
-            const start = swipeStartRef.current;
-            swipeStartRef.current = null;
-            setIsSwiping(false);
-            setSwipeOffset(0);
-            if (!start || start.locked !== 'x' || e.changedTouches.length !== 1) return;
-            const dx = e.changedTouches[0].clientX - start.x;
-            if (dx < -50 && selectedRole === 'personnel') {
-              switchRoleTab('admin');
-            } else if (dx > 50 && selectedRole === 'admin') {
-              switchRoleTab('personnel');
-            }
-          }}
-          onTouchCancel={() => {
-            swipeStartRef.current = null;
-            setIsSwiping(false);
-            setSwipeOffset(0);
-          }}
-        >
-          {errorMsg && (
-            <div className="mb-3 px-3 py-2 rounded-xl bg-red-500/15 border border-red-500/40 text-red-400 text-xs font-semibold flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {/* Horizontal Sliding Track */}
-          <div
-            className="overflow-hidden transition-[height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
-            style={{ height: activePanelHeight ? `${activePanelHeight}px` : 'auto' }}
           >
             <div
-              className={`flex items-start w-[200%] ${
-                isSwiping
-                  ? 'transition-none'
-                  : 'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+              className={`pointer-events-none absolute top-1.5 bottom-1.5 w-[calc(50%-6px)] rounded-[14px] bg-gradient-to-b from-[#e42431] to-[#b5121d] shadow-[0_4px_16px_rgba(220,38,38,0.35)] transition-transform duration-200 ease-out ${
+                selectedRole === 'admin' ? 'translate-x-[calc(100%+4px)]' : 'translate-x-0'
               }`}
-              style={{
-                transform: `translate3d(calc(${
-                  selectedRole === 'personnel' ? '0%' : '-50%'
-                } + ${swipeOffset}px), 0, 0)`,
+              style={{ left: '6px' }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRole('personnel');
+                setErrorMsg('');
+                setInfoMsg('');
               }}
+              className={`relative z-10 h-10 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                selectedRole === 'personnel'
+                  ? 'text-white'
+                  : isLight
+                  ? 'text-zinc-600 hover:text-zinc-900'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
             >
-              {/* PANEL 1: PERSONEL GİRİŞ ALANLARI */}
-              <div
-                ref={personnelPanelRef}
-                aria-hidden={selectedRole !== 'personnel'}
-                className={`w-1/2 shrink-0 pr-1 space-y-2.5 sm:space-y-3 transition-opacity duration-200 ${
-                  selectedRole === 'personnel' ? 'opacity-100' : 'opacity-40 pointer-events-none'
-                }`}
-              >
-              {/* Row 1: İl & Kurum */}
-              <div className="grid grid-cols-12 gap-2.5">
-                <div className="col-span-5">
-                  <label className={labelTextClass}>
-                    <Info className="w-3.5 h-3.5 opacity-70 shrink-0" />
-                    <span>İl</span>
-                  </label>
-                  <div
-                    className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center gap-1.5 transition-colors ${fieldBoxClass}`}
-                  >
-                    <MapPin className="w-3.5 h-3.5 text-red-500 shrink-0 pointer-events-none" />
-                    <select
-                      value={selectedCity}
-                      onChange={(e) => {
-                        const nextCity = e.target.value;
-                        setHasManuallyEditedForm(true);
-                        setSelectedCity(nextCity);
-                        setSelectedUnitId('');
-                        setSelectedGroupIdx(null);
-                        setWorkerName('');
-                        setErrorMsg('');
-                      }}
-                      className={`${selectResetClass} pr-4`}
-                    >
-                      <option value="" className={optionBgClass}>
-                        İl seçin...
-                      </option>
-                      {serverProvinces.length > 0 && (
-                        <optgroup label="Kayıtlı İller" className={optionBgClass}>
-                          {serverProvinces.map((sp) => (
-                            <option
-                              key={`srv-${sp.city}`}
-                              value={sp.city}
-                              className={optionBgClass}
-                            >
-                              {sp.city}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      <optgroup label="Tüm İller" className={optionBgClass}>
-                        {otherProvinces.map((p) => (
-                          <option key={`prov-${p.name}`} value={p.name} className={optionBgClass}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                  </div>
-                </div>
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span>Personel Girişi</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRole('admin');
+                setCredentialsSubMode('login');
+                setErrorMsg('');
+                setInfoMsg('');
+              }}
+              className={`relative z-10 h-10 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                selectedRole === 'admin'
+                  ? 'text-white'
+                  : isLight
+                  ? 'text-zinc-600 hover:text-zinc-900'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Crown className="w-3.5 h-3.5 shrink-0" />
+              <span>Yönetici Girişi</span>
+            </button>
+          </div>
 
-                <div className="col-span-7">
-                  <label className={labelTextClass}>
-                    <span>Kurum</span>
-                  </label>
-                  {!selectedCity ? (
-                    <div
-                      className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center gap-1.5 opacity-60 ${fieldBoxClass}`}
-                    >
-                      <Building2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                      <select disabled value="" className={`${selectResetClass} pr-4`}>
-                        <option value="">Önce il seçin...</option>
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                    </div>
-                  ) : cityUnits.length > 0 ? (
-                    <div
-                      className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center gap-1.5 transition-colors ${fieldBoxClass}`}
-                    >
-                      <span className="w-5 h-5 rounded-md bg-sky-500/20 border border-sky-400/35 flex items-center justify-center text-sky-400 shrink-0 pointer-events-none">
-                        <Building2 className="w-3 h-3" />
-                      </span>
-                      <select
-                        value={selectedUnitId}
-                        onChange={(e) => {
-                          setHasManuallyEditedForm(true);
-                          setSelectedUnitId(e.target.value);
-                          setSelectedGroupIdx(null);
-                          setWorkerName('');
-                          setErrorMsg('');
-                        }}
-                        className={`${selectResetClass} pr-4`}
-                      >
-                        <option value="" className={optionBgClass}>
-                          Kurum seçin...
-                        </option>
-                        {cityUnits.map((u) => (
-                          <option key={u.id} value={u.id} className={optionBgClass}>
-                            {formatLoginUnitLabel(u, selectedCity)}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                    </div>
-                  ) : (
-                    <div
-                      className={`h-10 sm:h-11 px-2.5 rounded-xl border flex items-center justify-between gap-1 text-[11px] font-bold ${
-                        isLight
-                          ? 'bg-amber-50 border-amber-200 text-amber-800'
-                          : 'bg-amber-950/30 border-amber-500/30 text-amber-300'
-                      }`}
-                    >
-                      <span className="truncate">Bu ilde kayıtlı kurum yok</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Row 2: Nöbet Grubu & Personel */}
-              <div className="grid grid-cols-12 gap-2.5">
-                <div className="col-span-5">
-                  <label className={labelTextClass}>
-                    <Users className="w-3.5 h-3.5 opacity-75 shrink-0" />
-                    <span>Nöbet Grubu</span>
-                  </label>
-                  <div
-                    className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center transition-colors ${fieldBoxClass}`}
-                  >
-                    <select
-                      disabled={!chosenUnit}
-                      value={selectedGroupIdx !== null ? String(selectedGroupIdx) : ''}
-                      onChange={(e) => {
-                        setHasManuallyEditedForm(true);
-                        const val = e.target.value;
-                        if (val === '') {
-                          setSelectedGroupIdx(null);
-                          setWorkerName('');
-                        } else {
-                          const nextIdx = parseInt(val, 10);
-                          setSelectedGroupIdx(nextIdx);
-                          const slotMembers = resolveSlotPersonnelList(
-                            effectiveGroupNames[nextIdx],
-                            effectiveGroupMembers[nextIdx]
-                          );
-                          setWorkerName(slotMembers.length === 1 ? slotMembers[0] : '');
-                        }
-                        setErrorMsg('');
-                      }}
-                      className={`${selectResetClass} pr-4`}
-                    >
-                      <option value="" className={optionBgClass}>
-                        {!chosenUnit ? 'Önce kurum seçin...' : 'Grup seçin...'}
-                      </option>
-                      {chosenUnit &&
-                        Array.from({ length: effectiveNumGroups }, (_, idx) => {
-                          const gName = effectiveGroupNames[idx] || `${idx + 1}. Grup`;
-                          return (
-                            <option key={idx} value={String(idx)} className={optionBgClass}>
-                              {gName}
-                            </option>
-                          );
-                        })}
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                  </div>
-                </div>
-
-                <div className="col-span-7">
-                  <label className={labelTextClass}>
-                    <UserIcon className="w-3.5 h-3.5 opacity-75 shrink-0" />
-                    <span>Personel</span>
-                  </label>
-                  {selectedGroupIdx === null || !chosenUnit ? (
-                    <div
-                      className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center opacity-60 ${fieldBoxClass}`}
-                    >
-                      <select disabled value="" className={`${selectResetClass} pr-4`}>
-                        <option value="">Önce grup seçin...</option>
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                    </div>
-                  ) : groupMemberList.length > 0 ? (
-                    <div
-                      className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center transition-colors ${fieldBoxClass}`}
-                    >
-                      <select
-                        value={workerName}
-                        onChange={(e) => {
-                          setHasManuallyEditedForm(true);
-                          setWorkerName(e.target.value);
-                          setErrorMsg('');
-                        }}
-                        className={`${selectResetClass} pr-4`}
-                      >
-                        <option value="" className={optionBgClass}>
-                          Personel seçin...
-                        </option>
-                        {groupMemberList.map((m) => (
-                          <option
-                            key={`member-${selectedGroupIdx}-${m}`}
-                            value={m}
-                            className={optionBgClass}
-                          >
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                    </div>
-                  ) : (
-                    <div
-                      className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center transition-colors ${fieldBoxClass}`}
-                    >
-                      <input
-                        type="text"
-                        value={workerName}
-                        onChange={(e) => {
-                          setHasManuallyEditedForm(true);
-                          setWorkerName(e.target.value);
-                          setErrorMsg('');
-                        }}
-                        placeholder="Adınız Soyadınız"
-                        className="w-full h-full bg-transparent text-xs sm:text-[13px] font-semibold outline-none"
-                      />
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Row 3: Google Hesabı Doğrulama */}
-              <div>
-                <label className={labelTextClass}>
-                  <GoogleGLogo className="w-3.5 h-3.5 shrink-0" />
-                  <span>Google Hesabı</span>
-                </label>
-
-                {isPersonnelSessionVerified && currentUser ? (
-                  googleIdentityCheck.matched ? (
-                    <div
-                      className={`min-h-[44px] px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
-                        isLight
-                          ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                          : 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                        <div className="min-w-0">
-                          <div className="font-bold truncate">{workerName}</div>
-                          <div className="text-[10.5px] opacity-80 truncate">
-                            {maskedAccountLabel}
-                          </div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleGoogleSignOut()}
-                        className="text-[11px] font-bold opacity-85 hover:opacity-100 shrink-0 flex items-center gap-1 cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>Çıkış</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      className={`p-2.5 rounded-xl border space-y-2 text-xs ${
-                        isLight
-                          ? 'bg-red-50 border-red-300 text-red-900'
-                          : 'bg-red-950/40 border-red-500/45 text-red-200'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-2 min-w-0">
-                          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="font-bold text-red-400">
-                              {workerName.trim()
-                                ? 'Google Hesap İsmi Eşleşmiyor'
-                                : 'Personel Adınızı Seçin'}
-                            </div>
-                            <div className="text-[11px] leading-snug opacity-90">
-                              Google: <strong>{maskedAccountLabel}</strong> · Seçili:{' '}
-                              <strong>{workerName || 'Seçilmedi'}</strong>
-                            </div>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => void handleGoogleSignOut()}
-                          className="text-[11px] font-bold text-red-300 hover:text-white shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg bg-red-500/20 cursor-pointer"
-                        >
-                          <LogOut className="w-3 h-3" />
-                          <span>Değiştir</span>
-                        </button>
-                      </div>
-
-                      {matchedMemberInUnit && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHasManuallyEditedForm(true);
-                            setSelectedGroupIdx(matchedMemberInUnit.groupIdx);
-                            setWorkerName(matchedMemberInUnit.name);
-                            setErrorMsg('');
-                          }}
-                          className="w-full py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">
-                            Kendi Kaydımı Seç: {matchedMemberInUnit.name} (
-                            {matchedMemberInUnit.groupName})
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  )
-                ) : (
-                  <button
-                    type="button"
-                    disabled={authBusy}
-                    onClick={() => void handleGoogleSignIn('personnel')}
-                    className={`w-full h-11 px-3 rounded-xl border text-xs sm:text-[13.5px] font-bold flex items-center justify-center gap-2.5 transition-all duration-150 active:scale-[0.99] cursor-pointer whitespace-nowrap ${
-                      isLight
-                        ? 'bg-zinc-100 hover:bg-zinc-200/80 border-zinc-300 text-zinc-900'
-                        : 'bg-[#0b0c10]/95 hover:bg-[#161821] border-white/[0.12] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
-                    }`}
-                  >
-                    <GoogleGLogo className="w-4 h-4 shrink-0" />
-                    <span className="truncate">
-                      {authBusy ? 'Google bağlantısı açılıyor...' : 'Google ile Doğrula'}
-                    </span>
-                  </button>
-                )}
-              </div>
-
-              {/* Row 4: KVKK Aydınlatma Metni, Açık Rıza ve Kullanım Koşulları */}
-              <div className="pt-0.5 flex items-start gap-2.5">
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={kvkkAccepted}
-                  aria-label="KVKK Aydınlatma Metni ve Kullanım Koşulları onayı"
-                  onClick={handleKvkkCheckboxInteraction}
-                  className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/70 ${
-                    kvkkAccepted
-                      ? 'bg-gradient-to-b from-red-500 to-red-700 border-red-400 text-white shadow-[0_0_10px_rgba(220,38,38,0.45)]'
-                      : !kvkkReadCompleted
-                      ? isLight
-                        ? 'bg-zinc-200/80 border-zinc-400/80 text-transparent hover:border-red-500'
-                        : 'bg-[#0b0c10] border-white/20 text-transparent hover:border-red-400/70'
-                      : isLight
-                      ? 'bg-zinc-100 border-zinc-400 text-transparent hover:border-red-500'
-                      : 'bg-[#0b0c10] border-white/30 text-transparent hover:border-red-400/80'
+          <div className="p-5 sm:p-6 space-y-4">
+            {/* Compact Heading + Auth Method Selector */}
+            <div className="space-y-3">
+              <div className="text-center">
+                <h1
+                  className={`text-[15px] sm:text-base font-black tracking-tight ${
+                    isLight ? 'text-zinc-900' : 'text-white'
                   }`}
                 >
-                  <Check className="w-3.5 h-3.5 stroke-[3]" />
-                </button>
-
-                <div className="text-[11.5px] leading-relaxed min-w-0 flex-1">
-                  <span
-                    onClick={handleKvkkCheckboxInteraction}
-                    className={`font-medium cursor-pointer ${
-                      isLight ? 'text-zinc-700' : 'text-zinc-200/90'
-                    }`}
-                  >
-                    6698 sayılı KVKK Aydınlatma Metni, Açık Rıza ve Kullanım Koşullarını okudum,
-                    onaylıyorum.
-                  </span>{' '}
-                  <button
-                    type="button"
-                    onClick={() => setShowKvkkModal(true)}
-                    className="inline-flex items-center gap-1 text-red-500 hover:text-red-400 font-bold underline underline-offset-2 cursor-pointer ml-1"
-                  >
-                    <FileText className="w-3.5 h-3.5 shrink-0" />
-                    <span>Metni Oku</span>
-                  </button>
-                  {!kvkkReadCompleted && !kvkkAccepted && (
-                    <div
-                      className={`mt-0.5 text-[10.5px] font-medium ${
-                        isLight ? 'text-red-600/85' : 'text-red-400/85'
-                      }`}
-                    >
-                      Onaylamak için önce metni okuyun.
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Row 5: Personel Girişi Yap Primary Red Pill CTA */}
-              <div className="pt-1">
-                <button
-                  type="button"
-                  disabled={!canEnterPersonnel}
-                  onClick={handlePersonnelSubmit}
-                  className={primaryRedCtaClass}
+                  {selectedRole === 'personnel'
+                    ? '112 AÇM Personel Girişi'
+                    : '112 AÇM Yönetici Girişi'}
+                </h1>
+                <p
+                  className={`mt-0.5 text-[11.5px] leading-relaxed ${
+                    isLight ? 'text-zinc-500' : 'text-zinc-400'
+                  }`}
                 >
-                  <span>Personel Girişi Yap</span>
-                  <ChevronRight className="w-5 h-5 absolute right-4 opacity-90 group-hover:translate-x-0.5 transition-transform" />
-                </button>
-              </div>
+                  {selectedRole === 'personnel'
+                    ? 'Hesabınızla tek dokunuşta giriş yapın; birim ve nöbet grubunuz otomatik tanımlanır.'
+                    : 'Yalnızca yetkili birim yöneticileri kendi sorumlu olduğu kategorilere erişebilir.'}
+                </p>
               </div>
 
-              {/* PANEL 2: YÖNETİCİ GİRİŞ ALANLARI (Sadece İl, Kurum, Google Doğrulama ve Yönetici Girişi Yap) */}
+              {/* Auth Method Toggle: Google | Kullanıcı Adı / Şifre */}
               <div
-                ref={adminPanelRef}
-                aria-hidden={selectedRole !== 'admin'}
-                className={`w-1/2 shrink-0 pl-1 space-y-3 transition-opacity duration-200 ${
-                  selectedRole === 'admin' ? 'opacity-100' : 'opacity-40 pointer-events-none'
+                className={`grid grid-cols-2 p-1 rounded-xl border ${
+                  isLight
+                    ? 'bg-zinc-100 border-zinc-200/90'
+                    : 'bg-[#0b0c10] border-white/[0.08]'
                 }`}
               >
-              {/* Row 1: İl & Kurum — Separate Admin State */}
-              <div className="grid grid-cols-12 gap-2.5">
-                <div className="col-span-5">
-                  <label className={labelTextClass}>
-                    <Info className="w-3.5 h-3.5 opacity-70 shrink-0" />
-                    <span>İl</span>
-                  </label>
-                  <div
-                    className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center gap-1.5 transition-colors ${fieldBoxClass}`}
-                  >
-                    <MapPin className="w-3.5 h-3.5 text-red-500 shrink-0 pointer-events-none" />
-                    <select
-                      value={adminSelectedCity === '__LOCAL__' ? '' : adminSelectedCity}
-                      onChange={(e) => {
-                        setHasManuallyEditedAdminForm(true);
-                        setAdminSelectedCity(e.target.value);
-                        setAdminSelectedUnitId('');
-                        setErrorMsg('');
-                      }}
-                      className={`${selectResetClass} pr-4`}
-                    >
-                      <option value="" className={optionBgClass}>
-                        İl seçin...
-                      </option>
-                      {serverProvinces.length > 0 && (
-                        <optgroup label="Kayıtlı İller" className={optionBgClass}>
-                          {serverProvinces.map((sp) => (
-                            <option
-                              key={`adm-srv-${sp.city}`}
-                              value={sp.city}
-                              className={optionBgClass}
-                            >
-                              {sp.city}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      <optgroup label="Tüm İller" className={optionBgClass}>
-                        {otherProvinces.map((p) => (
-                          <option
-                            key={`adm-prov-${p.name}`}
-                            value={p.name}
-                            className={optionBgClass}
-                          >
-                            {p.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                  </div>
-                </div>
-
-                <div className="col-span-7">
-                  <label className={labelTextClass}>
-                    <span>Kurum</span>
-                  </label>
-                  {!adminSelectedCity || adminSelectedCity === '__LOCAL__' ? (
-                    <div
-                      className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center gap-1.5 opacity-60 ${fieldBoxClass}`}
-                    >
-                      <Building2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                      <select disabled value="" className={`${selectResetClass} pr-4`}>
-                        <option value="">Önce il seçin...</option>
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                    </div>
-                  ) : adminCityUnits.length > 0 ? (
-                    <div
-                      className={`relative h-10 sm:h-11 px-2.5 rounded-xl border flex items-center gap-1.5 transition-colors ${fieldBoxClass}`}
-                    >
-                      <span className="w-5 h-5 rounded-md bg-sky-500/20 border border-sky-400/35 flex items-center justify-center text-sky-400 shrink-0 pointer-events-none">
-                        <Building2 className="w-3 h-3" />
-                      </span>
-                      <select
-                        value={adminSelectedUnitId}
-                        onChange={(e) => {
-                          setHasManuallyEditedAdminForm(true);
-                          setAdminSelectedUnitId(e.target.value);
-                          setErrorMsg('');
-                        }}
-                        className={`${selectResetClass} pr-4`}
-                      >
-                        <option value="" className={optionBgClass}>
-                          Kurum seçin...
-                        </option>
-                        {adminCityUnits.map((u) => (
-                          <option key={u.id} value={u.id} className={optionBgClass}>
-                            {formatLoginUnitLabel(u, adminSelectedCity)}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 opacity-60 pointer-events-none absolute right-2.5" />
-                    </div>
-                  ) : (
-                    <div
-                      className={`h-10 sm:h-11 px-3 rounded-xl border flex items-center text-[11px] font-bold ${fieldBoxClass}`}
-                    >
-                      Yeni Kurum Oluşturulabilir
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Row 2: Google ile Doğrulama — Separate Admin Session Verification */}
-              <div>
-                <label className={labelTextClass}>
-                  <GoogleGLogo className="w-3.5 h-3.5 shrink-0" />
-                  <span>Google Hesabı</span>
-                </label>
-                {isAdminSessionVerified && currentUser ? (
-                  <div
-                    className={`min-h-[44px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
-                      isAuthorizedAdmin
-                        ? isLight
-                          ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                          : 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
-                        : isLight
-                        ? 'bg-red-50 border-red-300 text-red-900'
-                        : 'bg-red-950/40 border-red-500/45 text-red-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-bold truncate">
-                          {isSuperAdmin
-                            ? 'Ana Yönetici'
-                            : isAuthorizedAdmin
-                            ? 'Kurum Yöneticisi'
-                            : 'Yönetici Yetkisi Bulunmuyor'}
-                        </div>
-                        {!isSuperAdmin && (
-                          <div className="text-[11px] opacity-80 truncate">
-                            {maskedAccountLabel}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleGoogleSignOut()}
-                      className="text-[11px] font-bold opacity-85 hover:opacity-100 shrink-0 flex items-center gap-1 cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>Çıkış</span>
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={authBusy}
-                    onClick={() => void handleGoogleSignIn('admin')}
-                    className={`w-full h-11 px-3 rounded-xl border text-xs sm:text-[13.5px] font-bold flex items-center justify-center gap-2.5 transition-all duration-150 active:scale-[0.99] cursor-pointer whitespace-nowrap ${
-                      isLight
-                        ? 'bg-zinc-100 hover:bg-zinc-200/80 border-zinc-300 text-zinc-900'
-                        : 'bg-[#0b0c10]/95 hover:bg-[#161821] border-white/[0.12] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
-                    }`}
-                  >
-                    <GoogleGLogo className="w-4 h-4 shrink-0" />
-                    <span>{authBusy ? 'Doğrulanıyor...' : 'Google ile Doğrula'}</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Row 3: Yönetici Girişi Yap Primary Red Pill CTA */}
-              <div className="space-y-2 pt-1">
                 <button
                   type="button"
-                  disabled={!canEnterAdmin}
-                  onClick={() => handleAdminSubmit(false)}
-                  className={primaryRedCtaClass}
+                  onClick={() => {
+                    setAuthMethod('google');
+                    setErrorMsg('');
+                    setInfoMsg('');
+                  }}
+                  className={`h-9 rounded-lg text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    authMethod === 'google'
+                      ? isLight
+                        ? 'bg-white text-zinc-900 shadow-sm'
+                        : 'bg-[#1c1e28] text-white shadow-sm'
+                      : isLight
+                      ? 'text-zinc-500 hover:text-zinc-800'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
                 >
-                  <span>Yönetici Girişi Yap</span>
-                  <ChevronRight className="w-5 h-5 absolute right-4 opacity-90 group-hover:translate-x-0.5 transition-transform" />
+                  <GoogleGLogo className="w-3.5 h-3.5 shrink-0" />
+                  <span>Google Hesabı</span>
                 </button>
-
-                {canEnterAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => handleAdminSubmit(true)}
-                    className={`w-full h-9 rounded-full text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                      isLight
-                        ? 'text-zinc-600 hover:bg-zinc-200/70'
-                        : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
-                    }`}
-                  >
-                    <Building2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Yönetim Panelini Aç</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMethod('credentials');
+                    if (selectedRole === 'admin') {
+                      setCredentialsSubMode('login');
+                    }
+                    setErrorMsg('');
+                    setInfoMsg('');
+                  }}
+                  className={`h-9 rounded-lg text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    authMethod === 'credentials'
+                      ? isLight
+                        ? 'bg-white text-zinc-900 shadow-sm'
+                        : 'bg-[#1c1e28] text-white shadow-sm'
+                      : isLight
+                      ? 'text-zinc-500 hover:text-zinc-800'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5 shrink-0 text-red-500" />
+                  <span>Kullanıcı Adı / Şifre</span>
+                </button>
               </div>
             </div>
+
+            {/* Active Session Notice (if already authenticated in Firebase while on login screen) */}
+            {activeUser && (
+              <div
+                className={`px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                  isLight
+                    ? 'bg-zinc-50 border-zinc-200 text-zinc-800'
+                    : 'bg-white/[0.04] border-white/[0.09] text-zinc-200'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-bold truncate text-[12px]">
+                      {activeUser.displayName || 'Aktif Oturum'}
+                    </div>
+                    <div className="text-[10.5px] opacity-70 truncate">
+                      {getMaskedAccountLabel(activeUser)}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOutAccount()}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 transition cursor-pointer ${
+                    isLight
+                      ? 'bg-zinc-200/80 hover:bg-zinc-300 text-zinc-800'
+                      : 'bg-white/[0.08] hover:bg-white/[0.14] text-zinc-200'
+                  }`}
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>Çıkış</span>
+                </button>
+              </div>
+            )}
+
+            {/* GS-Only Helpful Redirect Card on Admin Tab */}
+            {selectedRole === 'admin' && activeUser && adminDocResolved && isGsOnly && (
+              <div
+                className={`p-3.5 rounded-xl border space-y-2.5 ${
+                  isLight
+                    ? 'bg-amber-50 border-amber-300 text-amber-950'
+                    : 'bg-amber-950/35 border-amber-500/40 text-amber-100'
+                }`}
+              >
+                <div className="flex items-start gap-2 text-xs leading-relaxed">
+                  <ShieldCheck className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-extrabold">Grup Sorumlusu (GS) Yetkisi</div>
+                    <p className="mt-0.5 opacity-90 text-[11.5px]">
+                      Grup sorumluları için yönetici paneline giriş gerekmez. Onay işlemlerinizi
+                      doğrudan kendi personel sayfanızdan yapabilirsiniz.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedRole('personnel');
+                    setKvkkAccepted(true);
+                    completePersonnelEntry(activeUser);
+                  }}
+                  className="w-full h-9 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <span>Personel Sayfama Geç</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Error & Info Banners */}
+            {errorMsg && (
+              <div
+                role="alert"
+                className={`px-3 py-2.5 rounded-xl border text-[11.5px] font-semibold flex items-start gap-2 leading-relaxed ${
+                  isLight
+                    ? 'bg-red-50 border-red-300 text-red-800'
+                    : 'bg-red-950/45 border-red-500/40 text-red-200'
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {infoMsg && (
+              <div
+                className={`px-3 py-2.5 rounded-xl border text-[11.5px] font-semibold flex items-start gap-2 leading-relaxed ${
+                  isLight
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                <span>{infoMsg}</span>
+              </div>
+            )}
+
+            {/* AUTH METHOD 1: SINGLE-BUTTON GOOGLE SIGN-IN */}
+            {authMethod === 'google' ? (
+              <div className="space-y-3.5 pt-1">
+                {selectedRole === 'personnel' && (
+                  <div className="flex items-start gap-2.5">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={kvkkAccepted}
+                      onClick={() => {
+                        setKvkkAccepted((prev) => !prev);
+                        setErrorMsg('');
+                      }}
+                      className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition cursor-pointer ${
+                        kvkkAccepted
+                          ? 'bg-red-600 border-red-500 text-white shadow-sm shadow-red-600/40'
+                          : isLight
+                          ? 'bg-white border-zinc-400 hover:border-red-500'
+                          : 'bg-[#0b0c10] border-white/25 hover:border-red-400'
+                      }`}
+                    >
+                      {kvkkAccepted && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                    </button>
+                    <div className="text-[11.5px] leading-snug">
+                      <span
+                        onClick={() => {
+                          setKvkkAccepted((prev) => !prev);
+                          setErrorMsg('');
+                        }}
+                        className={`cursor-pointer ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}
+                      >
+                        6698 sayılı KVKK Aydınlatma Metni ve Kullanım Koşullarını okudum,
+                        onaylıyorum.
+                      </span>{' '}
+                      <button
+                        type="button"
+                        onClick={() => setShowKvkkModal(true)}
+                        className="inline-flex items-center gap-1 text-red-500 hover:text-red-400 font-bold underline underline-offset-2 cursor-pointer ml-0.5"
+                      >
+                        <FileText className="w-3 h-3 shrink-0" />
+                        <span>Metni Oku</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => void handleDirectGoogleLogin()}
+                  className={primaryRedCtaClass}
+                >
+                  <span className="w-6 h-6 rounded-full bg-white flex items-center justify-center shadow-sm shrink-0">
+                    <GoogleGLogo className="w-3.5 h-3.5" />
+                  </span>
+                  <span>
+                    {authBusy
+                      ? 'Giriş Yapılıyor...'
+                      : selectedRole === 'admin' && activeUser && canEnterPortalAsAdmin
+                      ? 'Yönetici Paneline Gir'
+                      : 'Google ile Giriş Yap'}
+                  </span>
+                  <ChevronRight className="w-4 h-4 absolute right-4 opacity-85 group-hover:translate-x-0.5 transition-transform" />
+                </button>
+              </div>
+            ) : (
+              /* AUTH METHOD 2: USERNAME & PASSWORD */
+              <form onSubmit={(e) => void handleCredentialsSubmit(e)} className="space-y-3">
+                {selectedRole === 'personnel' && (
+                  <div className="flex items-center justify-center gap-4 pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCredentialsSubMode('login');
+                        setErrorMsg('');
+                        setInfoMsg('');
+                      }}
+                      className={`text-xs font-extrabold pb-1 border-b-2 transition cursor-pointer ${
+                        credentialsSubMode === 'login'
+                          ? 'border-red-500 text-red-500'
+                          : isLight
+                          ? 'border-transparent text-zinc-500 hover:text-zinc-800'
+                          : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      Giriş Yap
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCredentialsSubMode('register');
+                        setErrorMsg('');
+                        setInfoMsg('');
+                      }}
+                      className={`text-xs font-extrabold pb-1 border-b-2 transition flex items-center gap-1 cursor-pointer ${
+                        credentialsSubMode === 'register'
+                          ? 'border-red-500 text-red-500'
+                          : isLight
+                          ? 'border-transparent text-zinc-500 hover:text-zinc-800'
+                          : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Yeni Hesap Oluştur</span>
+                    </button>
+                  </div>
+                )}
+
+                {selectedRole === 'personnel' && credentialsSubMode === 'register' && (
+                  <div>
+                    <label className={labelTextClass}>
+                      <UserIcon className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                      <span>Ad Soyad</span>
+                    </label>
+                    <div className={`h-11 px-3 rounded-xl border flex items-center ${inputBoxClass}`}>
+                      <input
+                        type="text"
+                        autoComplete="name"
+                        value={fullNameInput}
+                        onChange={(e) => setFullNameInput(e.target.value)}
+                        placeholder="Örn: Ahmet Yılmaz"
+                        className="w-full bg-transparent text-xs sm:text-[13px] font-semibold outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className={labelTextClass}>
+                    <UserIcon className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                    <span>
+                      {selectedRole === 'admin'
+                        ? 'Yetkili E-posta Adresi'
+                        : 'Kullanıcı Adı veya E-posta'}
+                    </span>
+                  </label>
+                  <div className={`h-11 px-3 rounded-xl border flex items-center ${inputBoxClass}`}>
+                    <input
+                      type={selectedRole === 'admin' ? 'email' : 'text'}
+                      autoComplete="username"
+                      value={identifierInput}
+                      onChange={(e) => setIdentifierInput(e.target.value)}
+                      placeholder={
+                        selectedRole === 'admin'
+                          ? 'yonetici@kurum.gov.tr'
+                          : 'kullanici.adi veya ornek@gmail.com'
+                      }
+                      className="w-full bg-transparent text-xs sm:text-[13px] font-semibold outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-inherit opacity-85">
+                      <Lock className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                      <span>Şifre</span>
+                    </label>
+                    {credentialsSubMode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleForgotPassword()}
+                        className="text-[11px] font-bold text-red-500 hover:text-red-400 cursor-pointer"
+                      >
+                        Şifremi Unuttum
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    className={`h-11 px-3 rounded-xl border flex items-center gap-2 ${inputBoxClass}`}
+                  >
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={
+                        credentialsSubMode === 'register' ? 'new-password' : 'current-password'
+                      }
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="En az 6 karakter"
+                      className="w-full bg-transparent text-xs sm:text-[13px] font-semibold outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Şifreyi Gizle' : 'Şifreyi Göster'}
+                      className="opacity-65 hover:opacity-100 cursor-pointer shrink-0"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {selectedRole === 'personnel' && (
+                  <div className="flex items-start gap-2.5 pt-0.5">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={kvkkAccepted}
+                      onClick={() => {
+                        setKvkkAccepted((prev) => !prev);
+                        setErrorMsg('');
+                      }}
+                      className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition cursor-pointer ${
+                        kvkkAccepted
+                          ? 'bg-red-600 border-red-500 text-white shadow-sm shadow-red-600/40'
+                          : isLight
+                          ? 'bg-white border-zinc-400 hover:border-red-500'
+                          : 'bg-[#0b0c10] border-white/25 hover:border-red-400'
+                      }`}
+                    >
+                      {kvkkAccepted && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                    </button>
+                    <div className="text-[11.5px] leading-snug">
+                      <span
+                        onClick={() => {
+                          setKvkkAccepted((prev) => !prev);
+                          setErrorMsg('');
+                        }}
+                        className={`cursor-pointer ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}
+                      >
+                        6698 sayılı KVKK Aydınlatma Metni ve Kullanım Koşullarını okudum,
+                        onaylıyorum.
+                      </span>{' '}
+                      <button
+                        type="button"
+                        onClick={() => setShowKvkkModal(true)}
+                        className="inline-flex items-center gap-1 text-red-500 hover:text-red-400 font-bold underline underline-offset-2 cursor-pointer ml-0.5"
+                      >
+                        <FileText className="w-3 h-3 shrink-0" />
+                        <span>Metni Oku</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <button type="submit" disabled={authBusy} className={primaryRedCtaClass}>
+                  <span>
+                    {authBusy
+                      ? 'İşleniyor...'
+                      : credentialsSubMode === 'register' && selectedRole === 'personnel'
+                      ? 'Hesap Oluştur ve Giriş Yap'
+                      : 'Giriş Yap'}
+                  </span>
+                  <ChevronRight className="w-4 h-4 absolute right-4 opacity-85 group-hover:translate-x-0.5 transition-transform" />
+                </button>
+              </form>
+            )}
           </div>
         </div>
       </div>
-      </div>
-      </div>
 
-      {/* KVKK AYDINLATMA METNİ & KULLANIM KOŞULLARI MODALI */}
+      {/* KVKK Modal */}
       {showKvkkModal && (
         <div
           onClick={() => setShowKvkkModal(false)}
@@ -1834,24 +1383,21 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   1. 6698 Sayılı KVKK Aydınlatma Metni
                 </h3>
                 <p className={isLight ? 'text-zinc-600' : 'text-zinc-300'}>
-                  Vardiya 112 uygulaması kapsamında Google hesabınız üzerinden sağlanan temel kimlik
-                  bilgileri (ad, e-posta, kullanıcı kimliği) ile seçtiğiniz il, kurum, nöbet grubu,
-                  personel adı ve oluşturduğunuz bireysel izin/nöbet değişimi/not kayıtları yalnızca
-                  nöbet çizelgesi takibi, kurum içi vardiya senkronizasyonu ve kimlik doğrulama
-                  amacıyla işlenmektedir.
+                  Vardiya 112 uygulaması kapsamında hesabınız üzerinden sağlanan temel kimlik
+                  bilgileri (ad, e-posta/kullanıcı adı, kullanıcı kimliği) ile bağlı 112 AÇM
+                  biriminiz, nöbet grubunuz ve oluşturduğunuz bireysel izin/nöbet değişimi/not
+                  kayıtları yalnızca nöbet çizelgesi takibi, kurum içi vardiya senkronizasyonu ve
+                  kimlik doğrulama amacıyla işlenmektedir.
                 </p>
               </div>
 
               <div className="space-y-1">
-                <h3 className="font-extrabold text-red-500">
-                  2. Açık Rıza ve Veri Gizliliği
-                </h3>
+                <h3 className="font-extrabold text-red-500">2. Açık Rıza ve Veri Gizliliği</h3>
                 <p className={isLight ? 'text-zinc-600' : 'text-zinc-300'}>
-                  Kişisel vardiya notlarınız, izin ve nöbet değişimi talepleriniz yalnızca seçili
-                  personel hesabınıza özel olarak ayrıştırılır ve yetkili kurum idari bürosu onay
+                  Kişisel vardiya notlarınız, izin ve nöbet değişimi talepleriniz yalnızca kendi
+                  personel hesabınıza özel olarak ayrıştırılır ve yetkili 112 AÇM idari büro onay
                   süreçleri dışında üçüncü kişi veya ticari kuruluşlarla paylaşılmaz. 6698 sayılı
-                  Kanun&apos;un 11. maddesi kapsamındaki bilgi talep etme, düzeltme ve silme
-                  haklarınız saklıdır.
+                  Kanun&apos;un 11. maddesi kapsamındaki haklarınız saklıdır.
                 </p>
               </div>
 
@@ -1862,8 +1408,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 <p className={isLight ? 'text-zinc-600' : 'text-zinc-300'}>
                   Uygulamada yer alan vardiya, icap ve nöbet değişimi kayıtları planlama ve
                   bilgilendirme kolaylığı sağlar. Resmi nöbet listelerinde kurum idari bürosunun
-                  onaylı çizelgeleri esas alınır. Kullanıcı, yalnızca kendi adına doğru personel
-                  seçimi yaparak işlem gerçekleştirmeyi kabul eder.
+                  onaylı çizelgeleri esas alınır. Kullanıcı yalnızca kendi hesabı ile işlem
+                  gerçekleştirmeyi kabul eder.
                 </p>
               </div>
             </div>
@@ -1873,24 +1419,17 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 isLight ? 'bg-zinc-50 border-zinc-200' : 'bg-[#181922] border-white/10'
               }`}
             >
-              {!kvkkModalScrolledToEnd ? (
-                <span className="text-[11px] font-semibold text-red-400">
-                  Onaylamak için metnin sonuna kaydırın
-                </span>
-              ) : (
-                <span className="text-[11px] font-semibold text-emerald-500">
-                  Metin okundu
-                </span>
-              )}
+              <span
+                className={`text-[11px] font-semibold ${
+                  kvkkModalScrolledToEnd ? 'text-emerald-500' : 'text-zinc-400'
+                }`}
+              >
+                {kvkkModalScrolledToEnd ? 'Metin okundu' : 'Aydınlatma metni'}
+              </span>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (kvkkModalScrolledToEnd) {
-                      setKvkkReadCompleted(true);
-                    }
-                    setShowKvkkModal(false);
-                  }}
+                  onClick={() => setShowKvkkModal(false)}
                   className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                     isLight
                       ? 'bg-zinc-200 text-zinc-700 hover:bg-zinc-300'
@@ -1901,15 +1440,12 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!kvkkModalScrolledToEnd}
                   onClick={() => {
-                    setHasManuallyEditedForm(true);
-                    setKvkkReadCompleted(true);
                     setKvkkAccepted(true);
                     setErrorMsg('');
                     setShowKvkkModal(false);
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-extrabold cursor-pointer shadow-md shadow-red-600/25"
+                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white text-xs font-extrabold cursor-pointer shadow-md shadow-red-600/25"
                 >
                   Okudum, Onaylıyorum
                 </button>

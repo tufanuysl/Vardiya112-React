@@ -1,10 +1,4 @@
-export type ShiftPresetId =
-  | '112_5G'
-  | 'SECURITY_NWH_4G'
-  | '12_24_48_4G'
-  | '12_36_3G'
-  | '12_48_5G'
-  | 'CUSTOM';
+export type ShiftPresetId = '112_5G' | 'SECURITY_NWH_4G' | 'CUSTOM';
 
 export type GroupCycleMode = '112_CLASSIC' | 'SEQUENTIAL' | 'SECURITY_NWH';
 
@@ -27,8 +21,6 @@ export interface ShiftPresetOption {
   groupCycleMode?: GroupCycleMode;
 }
 
-export type NotificationSoundId = 'chime' | 'telsiz' | 'radar' | 'soft' | 'silent';
-
 export type AppThemeId =
   | 'dark'
   | 'light'
@@ -50,8 +42,8 @@ export interface AppSettings {
   shift24Start: string; // e.g. "08:00"
   is24HourSystem: boolean;
   restHours: number; // e.g. 48 or 72
-  dayRestHours?: number; // e.g. 24 in 12/24-12/48, defaults to restHours
-  nightRestHours?: number; // e.g. 48 in 12/24-12/48, defaults to restHours
+  dayRestHours?: number; // optional custom day rest hours, defaults to restHours
+  nightRestHours?: number; // optional custom night rest hours, defaults to restHours
   numGroups: number; // 2..10 (default 5)
   shiftTransition: string; // "ALTERNATE" | "SAME"
   groupCycleMode?: GroupCycleMode;
@@ -65,8 +57,8 @@ export interface AppSettings {
   autoThemeLng?: number;
   defaultStartTab?: 'home' | 'calendar';
   weatherCity?: string;
-  reminderMinutesBefore?: number; // 0, 15, 30, 60 (minutes before shift start)
-  notificationSound?: NotificationSoundId;
+  reminderMinutesBefore?: number; // 0, 15, 30, 60, 120 (minutes before shift start)
+  autoPhoneAlarmSync?: boolean; // Automatically sync shift reminders to the phone's native alarm/notification system
   activeUnitId?: string;
   personnelUnitId?: string;
   adminUnitId?: string;
@@ -86,18 +78,10 @@ export interface AppSettings {
 
 export type KnownInstitutionType =
   | 'CAGRI_ALICI'
-  | 'POLIS'
-  | 'JANDARMA'
-  | 'SAGLIK_112'
-  | 'ITFAIYE'
-  | 'AFAD'
-  | 'ORMAN'
-  | 'SAHIL_GUVENLIK'
-  | 'GUVENLIK'
   | 'TEKNIK'
+  | 'GUVENLIK'
   | 'IDARI_BURO'
   | 'HIZMETLI'
-  | 'ZABITA'
   | 'DIGER';
 
 export type InstitutionType = KnownInstitutionType | (string & {});

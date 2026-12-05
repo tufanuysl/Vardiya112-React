@@ -61,6 +61,83 @@ export function isUserSuperAdmin(email?: string | null): boolean {
   return (email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL;
 }
 
+/**
+ * Only Super Admin or authorized admins whose role is NOT GROUP_SUPERVISOR
+ * may enter the Bureau / Admin Portal. Grup Sorumlusu (GS) users perform their
+ * approval duties strictly from their individual Personnel page.
+ */
+export function canAccessAdminPortal(
+  isSuperAdmin: boolean,
+  myAdminDoc?: AuthorizedAdminDoc | null
+): boolean {
+  if (isSuperAdmin) return true;
+  if (!myAdminDoc) return false;
+  return myAdminDoc.adminRole !== 'GROUP_SUPERVISOR';
+}
+
+export function isGroupSupervisorOnlyAdmin(
+  isSuperAdmin: boolean,
+  myAdminDoc?: AuthorizedAdminDoc | null
+): boolean {
+  return !isSuperAdmin && Boolean(myAdminDoc) && myAdminDoc?.adminRole === 'GROUP_SUPERVISOR';
+}
+
+/**
+ * Enforces strict category and unit-code scoping for administrators.
+ * - Super Admin: can manage all units.
+ * - GROUP_SUPERVISOR or unverified/non-admin: cannot manage any unit in the Admin Portal.
+ * - Admin with specific unitCode: can ONLY manage units matching that exact unitCode.
+ * - Admin with specific institutionType (e.g. GUVENLIK, CAGRI_ALICI, IDARI_BURO, TEKNIK):
+ *   can ONLY manage units of that exact institutionType.
+ * - Admin with institutionType === 'ALL' and empty unitCode: can manage all units.
+ */
+export function canAdminManageUnit(
+  unit: InstitutionUnitDoc | null | undefined,
+  myAdminDoc?: AuthorizedAdminDoc | null,
+  isSuperAdmin = false
+): boolean {
+  if (isSuperAdmin) return true;
+  if (!unit || !myAdminDoc) return false;
+  if (myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return false;
+
+  const scopedUnitCode = sanitizeUnitCode(myAdminDoc.unitCode || '');
+  if (scopedUnitCode) {
+    return sanitizeUnitCode(unit.unitCode || '') === scopedUnitCode;
+  }
+
+  const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
+  if (scopedType === 'ALL') {
+    return true;
+  }
+
+  const unitType = sanitizeInstitutionType(unit.institutionType, false);
+  return unitType === scopedType;
+}
+
+export function canAdminCreateInstitutionCategory(
+  institutionType: InstitutionType,
+  myAdminDoc?: AuthorizedAdminDoc | null,
+  isSuperAdmin = false
+): boolean {
+  if (isSuperAdmin) return true;
+  if (!myAdminDoc || myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return false;
+  const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
+  if (scopedType === 'ALL') return true;
+  return sanitizeInstitutionType(institutionType, false) === scopedType;
+}
+
+export function getAdminAllowedInstitutionTypes(
+  myAdminDoc?: AuthorizedAdminDoc | null,
+  isSuperAdmin = false
+): InstitutionTypeMeta[] {
+  if (isSuperAdmin) return INSTITUTION_TYPES;
+  if (!myAdminDoc || myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return [];
+  const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
+  if (scopedType === 'ALL') return INSTITUTION_TYPES;
+  const matched = INSTITUTION_TYPES.filter((it) => it.id === scopedType);
+  return matched.length > 0 ? matched : [getInstitutionMeta(scopedType)];
+}
+
 export type InstitutionCategoryGroup = 'acil' | 'destek' | 'custom';
 
 export interface InstitutionTypeMeta {
@@ -73,134 +150,78 @@ export interface InstitutionTypeMeta {
   group: InstitutionCategoryGroup;
 }
 
+export const REMOVED_EXTERNAL_INSTITUTION_TYPES = new Set<string>([
+  'POLIS',
+  'JANDARMA',
+  'SAGLIK_112',
+  'ITFAIYE',
+  'AFAD',
+  'ORMAN',
+  'SAHIL_GUVENLIK',
+  'ZABITA',
+]);
+
+export function isRemovedExternalInstitutionType(type?: string | null): boolean {
+  const upper = (type || '').trim().toUpperCase();
+  if (!upper) return false;
+  return REMOVED_EXTERNAL_INSTITUTION_TYPES.has(upper);
+}
+
 export const INSTITUTION_TYPES: InstitutionTypeMeta[] = [
-  // 112 & Acil Müdahale Birimleri
+  // 112 AÇM Ana Vardiya Birimleri
   {
     id: 'CAGRI_ALICI',
-    label: '112 Çağrı Alıcı (ÇKM)',
+    label: '112 Çağrı Alıcı (AÇM)',
     shortLabel: 'Çağrı Alıcı',
     emoji: '🎧',
     badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
-    defaultUnitName: '112 Çağrı Alıcı Birimi',
+    defaultUnitName: '112 AÇM Çağrı Alıcı Birimi',
     group: 'acil',
-  },
-  {
-    id: 'POLIS',
-    label: 'Emniyet (Polis 112 / Haber Merkezi)',
-    shortLabel: 'Polis',
-    emoji: '🚓',
-    badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
-    defaultUnitName: 'Emniyet 112 Yönlendirme Birimi',
-    group: 'acil',
-  },
-  {
-    id: 'JANDARMA',
-    label: 'Jandarma 112 Birimi',
-    shortLabel: 'Jandarma',
-    emoji: '🛡️',
-    badgeClass: 'bg-red-500/20 text-red-300 border-red-500/40',
-    defaultUnitName: 'Jandarma 112 Yönlendirme Birimi',
-    group: 'acil',
-  },
-  {
-    id: 'SAGLIK_112',
-    label: '112 Acil Sağlık (KKM / İstasyon)',
-    shortLabel: '112 Sağlık',
-    emoji: '🚑',
-    badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
-    defaultUnitName: '112 Acil Sağlık Komuta Birimi',
-    group: 'acil',
-  },
-  {
-    id: 'ITFAIYE',
-    label: 'İtfaiye 112 Birimi',
-    shortLabel: 'İtfaiye',
-    emoji: '🚒',
-    badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-    defaultUnitName: 'İtfaiye 112 Haber Merkezi',
-    group: 'acil',
-  },
-  {
-    id: 'AFAD',
-    label: 'AFAD Nöbet Birimi',
-    shortLabel: 'AFAD',
-    emoji: '⛺',
-    badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
-    defaultUnitName: 'AFAD 112 Nöbet Birimi',
-    group: 'acil',
-  },
-  {
-    id: 'ORMAN',
-    label: 'Orman Yangın (112) Birimi',
-    shortLabel: 'Orman',
-    emoji: '🌲',
-    badgeClass: 'bg-lime-500/20 text-lime-300 border-lime-500/40',
-    defaultUnitName: 'Orman 112 Haber Merkezi',
-    group: 'acil',
-  },
-  {
-    id: 'SAHIL_GUVENLIK',
-    label: 'Sahil Güvenlik 112 Birimi',
-    shortLabel: 'Sahil Güvenlik',
-    emoji: '⚓',
-    badgeClass: 'bg-blue-500/20 text-blue-300 border-blue-500/40',
-    defaultUnitName: 'Sahil Güvenlik 112 Birimi',
-    group: 'acil',
-  },
-
-  // Güvenlik, Teknik & Destek Birimleri
-  {
-    id: 'GUVENLIK',
-    label: 'Güvenlik Personeli (Özel / Koruma)',
-    shortLabel: 'Güvenlik',
-    emoji: '🛂',
-    badgeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
-    defaultUnitName: 'Güvenlik Personeli Birimi',
-    group: 'destek',
   },
   {
     id: 'TEKNIK',
-    label: 'Teknik Personel (Bilişim / Sistem / Bakım)',
+    label: '112 AÇM Teknik Personel (Bilişim / Sistem / Bakım)',
     shortLabel: 'Teknik Personel',
     emoji: '🛠️',
     badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
-    defaultUnitName: 'Teknik Personel Birimi',
-    group: 'destek',
+    defaultUnitName: '112 AÇM Teknik Personel Birimi',
+    group: 'acil',
   },
   {
+    id: 'GUVENLIK',
+    label: '112 AÇM Güvenlik Personeli (Koruma)',
+    shortLabel: 'Güvenlik',
+    emoji: '🛂',
+    badgeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
+    defaultUnitName: '112 AÇM Güvenlik Personeli Birimi',
+    group: 'acil',
+  },
+
+  {
     id: 'IDARI_BURO',
-    label: 'İdari Büro & Koordinasyon',
+    label: '112 AÇM İdari Büro & Kalite Koordinasyon',
     shortLabel: 'İdari Büro',
     emoji: '📋',
     badgeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
-    defaultUnitName: 'İdari Büro Birimi',
-    group: 'destek',
+    defaultUnitName: '112 AÇM İdari Büro Birimi',
+    group: 'acil',
   },
   {
     id: 'HIZMETLI',
-    label: 'Destek / Hizmetli & Şoför',
+    label: '112 AÇM Destek / Hizmetli & Şoför',
     shortLabel: 'Destek / Hizmetli',
     emoji: '🏢',
     badgeClass: 'bg-slate-500/20 text-slate-300 border-slate-500/40',
-    defaultUnitName: 'Destek Hizmetleri Birimi',
-    group: 'destek',
-  },
-  {
-    id: 'ZABITA',
-    label: 'Zabıta & Belediye Nöbet',
-    shortLabel: 'Zabıta',
-    emoji: '🏛️',
-    badgeClass: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40',
-    defaultUnitName: 'Zabıta Nöbet Birimi',
+    defaultUnitName: '112 AÇM Destek Hizmetleri Birimi',
     group: 'destek',
   },
   {
     id: 'DIGER',
-    label: 'Diğer Kurum / Genel Birim',
-    shortLabel: 'Diğer Kurum',
+    label: 'Diğer 112 AÇM Birimi',
+    shortLabel: 'Diğer AÇM Birimi',
     emoji: '🏷️',
     badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
-    defaultUnitName: 'Kurum Vardiya Birimi',
+    defaultUnitName: '112 AÇM Birimi',
     group: 'destek',
   },
 ];
@@ -216,11 +237,14 @@ export function sanitizeInstitutionType(
 ): InstitutionType {
   const cleaned = (raw || '').replace(/\s+/g, ' ').trim().slice(0, 40);
   if (!cleaned || cleaned.length < 2) {
-    return allowAll ? 'ALL' : 'DIGER';
+    return allowAll ? 'ALL' : 'CAGRI_ALICI';
   }
   const upper = cleaned.toUpperCase();
   if (allowAll && upper === 'ALL') {
     return 'ALL';
+  }
+  if (isRemovedExternalInstitutionType(upper)) {
+    return 'CAGRI_ALICI';
   }
   const matchedBuiltIn = INSTITUTION_TYPES.find(
     (it) => it.id === upper || it.label.toLowerCase() === cleaned.toLowerCase()
@@ -390,8 +414,8 @@ export function isLeakedSecurityRosterOnNonSecurityUnit(
 
 
 /**
- * Subscribes to all published InstitutionUnits in Firestore so any worker
- * (police, call taker, paramedic, firefighter) can select their unit and view its live roster.
+ * Subscribes to all published 112 AÇM InstitutionUnits in Firestore so any 112 AÇM
+ * personnel can select their unit and view its live roster.
  */
 export function subscribeToAllUnits(
   onUnits: (units: InstitutionUnitDoc[]) => void,
@@ -409,6 +433,7 @@ export function subscribeToAllUnits(
       const list: InstitutionUnitDoc[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as Omit<InstitutionUnitDoc, 'id'>;
+        if (isRemovedExternalInstitutionType(data.institutionType)) return;
         list.push({
           ...data,
           id: docSnap.id,
@@ -424,7 +449,7 @@ export function subscribeToAllUnits(
 }
 
 /**
- * Forces a fresh fetch of all published InstitutionUnits directly from the Firestore server
+ * Forces a fresh fetch of all published 112 AÇM InstitutionUnits directly from the Firestore server
  * (bypassing stale local browser cache after an app reset or device sync).
  */
 export async function fetchAllUnitsFromServer(): Promise<InstitutionUnitDoc[]> {
@@ -439,6 +464,7 @@ export async function fetchAllUnitsFromServer(): Promise<InstitutionUnitDoc[]> {
     const list: InstitutionUnitDoc[] = [];
     snapshot.forEach((docSnap) => {
       const data = docSnap.data() as Omit<InstitutionUnitDoc, 'id'>;
+      if (isRemovedExternalInstitutionType(data.institutionType)) return;
       list.push({
         ...data,
         id: docSnap.id,
@@ -673,16 +699,45 @@ export function subscribeToActiveUnit(
 /**
  * Converts a Firestore UnitRosterNoteDoc list into NoteItem[] so the existing shiftEngine
  * and ShiftRosterTableModal automatically highlight every person's official leaves & swaps!
+ * Dynamically resolves the person's current group index from `unitOrGroups` if provided so
+ * transferring a person to a new group never orphans or hides their existing leaves/swaps.
  */
 export function convertCloudNotesToLocalNotes(
-  cloudNotes: UnitRosterNoteDoc[]
+  cloudNotes: UnitRosterNoteDoc[],
+  unitOrGroups?: {
+    numGroups?: number;
+    groupNames?: string[];
+    groupMembers?: string[];
+  } | null
 ): NoteItem[] {
+  const numG =
+    unitOrGroups?.numGroups ||
+    Math.max(unitOrGroups?.groupNames?.length || 0, unitOrGroups?.groupMembers?.length || 0);
+  const currentGroupByPerson: Array<{ name: string; groupIdx: number }> = [];
+  if (unitOrGroups && numG > 0) {
+    for (let g = 0; g < numG; g++) {
+      const members = resolveSlotPersonnelList(
+        unitOrGroups.groupNames?.[g],
+        unitOrGroups.groupMembers?.[g]
+      );
+      for (const m of members) {
+        currentGroupByPerson.push({ name: m, groupIdx: g });
+      }
+    }
+  }
+
   return cloudNotes.map((cn, idx) => {
     let hash = 0;
     for (let i = 0; i < cn.id.length; i++) {
       hash = (hash * 31 + cn.id.charCodeAt(i)) | 0;
     }
     const numericId = 900000 + Math.abs(hash) + idx;
+    const matchedCurrent = cn.personName
+      ? currentGroupByPerson.find((p) => isSamePersonNameTR(p.name, cn.personName))
+      : undefined;
+    const resolvedGroupIdx =
+      typeof matchedCurrent?.groupIdx === 'number' ? matchedCurrent.groupIdx : cn.groupIdx;
+
     return {
       id: numericId,
       cloudNoteId: cn.id,
@@ -694,13 +749,221 @@ export function convertCloudNotesToLocalNotes(
       swapWithPerson: cn.swapWithPerson || undefined,
       swapTargetDate: cn.swapTargetDate || undefined,
       swapShiftType: cn.swapShiftType,
-      targetGroupIdx: cn.groupIdx,
+      targetGroupIdx: resolvedGroupIdx,
       unitId: cn.unitId,
       attachmentName: cn.attachmentName || undefined,
       attachmentType: cn.attachmentType || undefined,
       attachmentDataUrl: cn.attachmentDataUrl || undefined,
     };
   });
+}
+
+const recentGroupChangeNotifMap = new Map<string, number>();
+
+export interface PersonnelGroupChangeItem {
+  personName: string;
+  fromGroupIdx: number;
+  fromGroupName: string;
+  toGroupIdx: number;
+  toGroupName: string;
+}
+
+/**
+ * Compares previous and updated groupMembers/groupNames arrays on a unit and returns
+ * every personnel whose assigned group index changed (e.g. moved from 1. Grup to 3. Grup).
+ */
+export function detectPersonnelGroupChanges(params: {
+  oldGroupNames?: string[] | null;
+  oldGroupMembers?: string[] | null;
+  newGroupNames?: string[] | null;
+  newGroupMembers?: string[] | null;
+}): PersonnelGroupChangeItem[] {
+  const oldMembersArr = params.oldGroupMembers || [];
+  const oldNamesArr = params.oldGroupNames || [];
+  const newMembersArr = params.newGroupMembers || [];
+  const newNamesArr = params.newGroupNames || [];
+
+  const oldLen = Math.max(oldMembersArr.length, oldNamesArr.length);
+  const newLen = Math.max(newMembersArr.length, newNamesArr.length);
+  if (oldLen === 0 || newLen === 0) return [];
+
+  const oldGroupByPerson: Array<{ personName: string; groupIdx: number; groupName: string }> = [];
+  for (let g = 0; g < oldLen; g++) {
+    const gName = (oldNamesArr[g] || '').trim() || `${g + 1}. Grup`;
+    const list = resolveSlotPersonnelList(oldNamesArr[g], oldMembersArr[g]);
+    for (const person of list) {
+      if (!oldGroupByPerson.some((item) => isSamePersonNameTR(item.personName, person))) {
+        oldGroupByPerson.push({ personName: person, groupIdx: g, groupName: gName });
+      }
+    }
+  }
+
+  if (oldGroupByPerson.length === 0) return [];
+
+  const changes: PersonnelGroupChangeItem[] = [];
+  for (let toG = 0; toG < newLen; toG++) {
+    const toGroupName = (newNamesArr[toG] || '').trim() || `${toG + 1}. Grup`;
+    const list = resolveSlotPersonnelList(newNamesArr[toG], newMembersArr[toG]);
+    for (const person of list) {
+      const prevEntry = oldGroupByPerson.find((item) =>
+        isSamePersonNameTR(item.personName, person)
+      );
+      if (prevEntry && prevEntry.groupIdx !== toG) {
+        changes.push({
+          personName: person,
+          fromGroupIdx: prevEntry.groupIdx,
+          fromGroupName: prevEntry.groupName,
+          toGroupIdx: toG,
+          toGroupName,
+        });
+      }
+    }
+  }
+
+  return changes;
+}
+
+function mergePersonnelGroupChanges(
+  detected: PersonnelGroupChangeItem[],
+  explicit?: PersonnelGroupChangeItem[]
+): PersonnelGroupChangeItem[] {
+  const combined = [...(explicit || []), ...detected];
+  const unique: PersonnelGroupChangeItem[] = [];
+  for (const item of combined) {
+    if (!item || !item.personName || item.fromGroupIdx === item.toGroupIdx) continue;
+    const exists = unique.some(
+      (u) =>
+        isSamePersonNameTR(u.personName, item.personName) && u.toGroupIdx === item.toGroupIdx
+    );
+    if (!exists) {
+      unique.push(item);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Migrates existing `/rosterNotes` and `/leaveRequests` documents in Firestore for transferred
+ * personnel so their processed leaves, shift swaps, on-call duties, and requests stay attached
+ * to their new group index (`toGroupIdx`).
+ */
+async function migrateTransferredPersonnelRecordsInCloud(
+  unitId: string,
+  changes: PersonnelGroupChangeItem[]
+): Promise<void> {
+  if (!unitId || changes.length === 0) return;
+
+  try {
+    const notesQuery = query(
+      collection(db, 'units', unitId, 'rosterNotes'),
+      where('unitId', '==', unitId)
+    );
+    const notesSnap = await getDocs(notesQuery);
+    const noteUpdates: Promise<void>[] = [];
+    notesSnap.forEach((d) => {
+      const data = d.data() as Omit<UnitRosterNoteDoc, 'id'>;
+      const matchedChange = changes.find((c) => isSamePersonNameTR(c.personName, data.personName));
+      if (matchedChange && data.groupIdx !== matchedChange.toGroupIdx) {
+        noteUpdates.push(
+          updateDoc(doc(db, 'units', unitId, 'rosterNotes', d.id), {
+            groupIdx: matchedChange.toGroupIdx,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {})
+        );
+      }
+    });
+    if (noteUpdates.length > 0) {
+      await Promise.all(noteUpdates);
+    }
+  } catch {
+    // Non-fatal if note migration encounters transient error
+  }
+
+  try {
+    const reqsQuery = query(
+      collection(db, 'units', unitId, 'leaveRequests'),
+      where('unitId', '==', unitId)
+    );
+    const reqsSnap = await getDocs(reqsQuery);
+    const reqUpdates: Promise<void>[] = [];
+    reqsSnap.forEach((d) => {
+      const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
+      const matchedChange = changes.find((c) => isSamePersonNameTR(c.personName, data.personName));
+      if (matchedChange && data.groupIdx !== matchedChange.toGroupIdx) {
+        reqUpdates.push(
+          updateDoc(doc(db, 'units', unitId, 'leaveRequests', d.id), {
+            groupIdx: matchedChange.toGroupIdx,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {})
+        );
+      }
+    });
+    if (reqUpdates.length > 0) {
+      await Promise.all(reqUpdates);
+    }
+  } catch {
+    // Non-fatal if request migration encounters transient error
+  }
+}
+
+/**
+ * Emits a targeted personal notification document into `/units/{unitId}/announcements`
+ * for each worker whose shift group was changed by the Director or Bureau Admin, and
+ * migrates their existing rosterNotes/leaveRequests to their new group index.
+ */
+export async function emitPersonnelGroupChangeNotifications(
+  unitId: string,
+  changes: PersonnelGroupChangeItem[]
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !unitId || changes.length === 0) return;
+
+  // Migrate the personnel's processed leaves/swaps/requests to their new group in Firestore
+  void migrateTransferredPersonnelRecordsInCloud(unitId, changes);
+
+  const authorName = clampString(
+    user.displayName || user.email || 'İdari Büro / Kurum Müdürü',
+    100,
+    'İdari Büro / Kurum Müdürü'
+  );
+  const safeAuthorName = authorName.length >= 1 ? authorName : 'İdari Büro / Kurum Müdürü';
+  const nowMs = Date.now();
+
+  for (let i = 0; i < changes.length; i++) {
+    const change = changes[i];
+    const dedupeKey = `${unitId}:${change.personName.toLocaleLowerCase('tr-TR')}:${change.fromGroupIdx}->${change.toGroupIdx}`;
+    const lastSent = recentGroupChangeNotifMap.get(dedupeKey) || 0;
+    if (nowMs - lastSent < 2500) {
+      continue;
+    }
+    recentGroupChangeNotifMap.set(dedupeKey, nowMs);
+
+    const annId = `ann_${nowMs}_grp_${i}_${Math.random().toString(36).slice(2, 6)}`;
+    const content = clampString(
+      `Sayın ${change.personName}, vardiya çalışma grubunuz yönetici (${safeAuthorName}) tarafından ${change.fromGroupName} grubundan ${change.toGroupName} grubuna değiştirilmiştir. İşlenmiş izinleriniz ve nöbet çizelgeniz yeni grubunuza otomatik olarak aktarılmıştır.`,
+      2000,
+      ''
+    );
+
+    const payload = {
+      unitId,
+      title: `Vardiya Grubu Değişikliği (${change.personName})`,
+      content,
+      authorName: safeAuthorName,
+      authorUid: user.uid,
+      attachmentName: clampString(change.personName, 160, ''),
+      attachmentType: 'GROUP_CHANGE_NOTIF',
+      attachmentDataUrl: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'units', unitId, 'announcements', annId), payload);
+    } catch {
+      // Non-fatal if notification write fails
+    }
+  }
 }
 
 /**
@@ -717,6 +980,7 @@ export async function saveInstitutionUnitToCloud(params: {
   refGroupIdx: number;
   refType: 'GUNDUZ' | 'AKSAM';
   announcement: string;
+  explicitGroupChanges?: PersonnelGroupChangeItem[];
 }): Promise<string> {
   const user = auth.currentUser;
   if (!user) {
@@ -763,6 +1027,14 @@ export async function saveInstitutionUnitToCloud(params: {
   }
 
   if (existingDocData) {
+    const detectedChanges = detectPersonnelGroupChanges({
+      oldGroupNames: existingDocData.groupNames,
+      oldGroupMembers: existingDocData.groupMembers,
+      newGroupNames: groupNames,
+      newGroupMembers: groupMembers,
+    });
+    const groupChanges = mergePersonnelGroupChanges(detectedChanges, params.explicitGroupChanges);
+
     const existingOwnerUid = existingDocData.ownerUid || user.uid;
     const existingAdmins = Array.isArray(existingDocData.adminUids) && existingDocData.adminUids.length > 0
       ? existingDocData.adminUids.slice(0, 10)
@@ -809,6 +1081,9 @@ export async function saveInstitutionUnitToCloud(params: {
 
     try {
       await updateDoc(doc(db, 'units', unitId), updatePayload);
+      if (groupChanges.length > 0) {
+        await emitPersonnelGroupChangeNotifications(unitId, groupChanges);
+      }
       return unitId;
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
@@ -869,6 +1144,7 @@ export async function updateUnitRosterStructureInCloud(params: {
   unit: InstitutionUnitDoc;
   groupNames: string[];
   groupMembers: string[];
+  explicitGroupChanges?: PersonnelGroupChangeItem[];
 }): Promise<void> {
   const user = auth.currentUser;
   if (!user) {
@@ -884,6 +1160,14 @@ export async function updateUnitRosterStructureInCloud(params: {
     clampString(params.groupMembers[i], 1200, '')
   );
 
+  const detectedChanges = detectPersonnelGroupChanges({
+    oldGroupNames: params.unit.groupNames,
+    oldGroupMembers: params.unit.groupMembers,
+    newGroupNames: cleanGroupNames,
+    newGroupMembers: cleanGroupMembers,
+  });
+  const groupChanges = mergePersonnelGroupChanges(detectedChanges, params.explicitGroupChanges);
+
   const path = `units/${params.unit.id}`;
   try {
     await updateDoc(doc(db, 'units', params.unit.id), {
@@ -891,6 +1175,9 @@ export async function updateUnitRosterStructureInCloud(params: {
       groupMembers: cleanGroupMembers,
       updatedAt: serverTimestamp(),
     });
+    if (groupChanges.length > 0) {
+      await emitPersonnelGroupChangeNotifications(params.unit.id, groupChanges);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -916,6 +1203,13 @@ export async function syncUnitSettingsToCloud(params: {
   const cleanGroupMembers = Array.from({ length: numGroups }, (_, i) =>
     clampString(params.settings.groupMembers[i], 1200, '')
   );
+
+  const groupChanges = detectPersonnelGroupChanges({
+    oldGroupNames: params.unit.groupNames,
+    oldGroupMembers: params.unit.groupMembers,
+    newGroupNames: cleanGroupNames,
+    newGroupMembers: cleanGroupMembers,
+  });
 
   const restHours = Math.min(168, Math.max(12, Math.round(params.settings.restHours || params.unit.restHours || 48)));
   const dayRestHours = Math.min(
@@ -961,6 +1255,9 @@ export async function syncUnitSettingsToCloud(params: {
   const path = `units/${params.unit.id}`;
   try {
     await updateDoc(doc(db, 'units', params.unit.id), updatePayload);
+    if (groupChanges.length > 0) {
+      await emitPersonnelGroupChangeNotifications(params.unit.id, groupChanges);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1130,7 +1427,7 @@ export async function saveUserCloudProfileToCloud(params: {
   defaultStartTab: 'home' | 'calendar';
 }): Promise<void> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user) return;
 
   const path = `userProfiles/${user.uid}`;
   const profileRef = doc(db, 'userProfiles', user.uid);
@@ -1505,11 +1802,9 @@ export async function submitUnitLeaveRequestToCloud(params: {
     throw new Error('Rapor fotoğrafı boyutu sunucu sınırını aşıyor.');
   }
 
-  let initialStatus: LeaveRequestStatus = 'PENDING';
+  let initialStatus: LeaveRequestStatus = 'PENDING_GS';
   if (params.type === 'Nöbet Değişimi' && cleanSwapWith) {
     initialStatus = 'PENDING_PARTNER';
-  } else if (params.type === 'İzin / Rapor' || params.type === 'Nöbet Değişimi') {
-    initialStatus = 'PENDING_GS';
   }
 
   const verificationCode = generateVerificationCode(`${params.unitId}:${safePerson}:${startISO}`);
@@ -1581,31 +1876,95 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
   signerRoleLabel?: string;
   signatureDataUrl?: string;
   forceFinalApprove?: boolean;
+  overrideNextStatus?: LeaveRequestStatus;
+  overrideApprovalKey?: keyof LeaveRequestApprovalsMap;
 }): Promise<{ nextStatus: LeaveRequestStatus; addedDays: number }> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Onay ve imza işlemi için Google oturumu gereklidir.');
   }
 
-  const { reqDoc, signerName, signerRoleLabel, signatureDataUrl, forceFinalApprove } = params;
+  const {
+    reqDoc,
+    signerName,
+    signerRoleLabel,
+    signatureDataUrl,
+    forceFinalApprove,
+    overrideNextStatus,
+    overrideApprovalKey,
+  } = params;
+
+  // Strict Anti-Self-Approval Guard
+  const isUidSelf = Boolean(reqDoc.requesterUid && user.uid === reqDoc.requesterUid);
+  const isSignerSelf = Boolean(
+    signerName && isSamePersonNameTR(signerName.trim(), reqDoc.personName)
+  );
+  const isGoogleSelf = verifyGoogleAccountMatchesPerson(reqDoc.personName, user).matched;
+  if (isUidSelf || isSignerSelf || isGoogleSelf) {
+    throw new Error(
+      'Güvenlik kuralı gereği kendi oluşturduğunuz izin veya nöbet değişimi talebini kendiniz onaylayamazsınız.'
+    );
+  }
+
+  // Prevent skipping Partner or GS stage on official multi-stage forms
+  const isOfficialForm = reqDoc.type === 'İzin / Rapor' || reqDoc.type === 'Nöbet Değişimi';
+  if (
+    isOfficialForm &&
+    forceFinalApprove &&
+    (reqDoc.status === 'PENDING_PARTNER' || reqDoc.status === 'PENDING_GS')
+  ) {
+    throw new Error(
+      reqDoc.status === 'PENDING_PARTNER'
+        ? 'Bu nöbet değişimi talebi henüz karşı personel tarafından kendi hesabıyla onaylanmamıştır.'
+        : 'Bu talep henüz Grup Sorumlusu (GS) tarafından kendi hesabıyla onaylanmamıştır.'
+    );
+  }
+
   const stageMeta = getRequestStageMeta(reqDoc);
-  const targetStatus: LeaveRequestStatus = forceFinalApprove ? 'APPROVED' : stageMeta.nextStatus;
+  const targetStatus: LeaveRequestStatus = forceFinalApprove
+    ? 'APPROVED'
+    : overrideNextStatus || stageMeta.nextStatus;
   const targetKey: keyof LeaveRequestApprovalsMap = forceFinalApprove
     ? 'director'
-    : stageMeta.approvalKey;
+    : overrideApprovalKey || stageMeta.approvalKey;
 
   const stampCode = generateVerificationCode(`${reqDoc.id}:${targetKey}:${user.uid}`);
   const stamp = sanitizeApprovalStamp({
     signedBy: signerName.trim() || user.displayName || user.email || 'Yetkili',
     signerUid: user.uid,
-    roleLabel: signerRoleLabel?.trim() || (forceFinalApprove ? 'Onaylayan · Kurum Müdürü' : stageMeta.signerRoleLabel),
+    roleLabel:
+      signerRoleLabel?.trim() ||
+      (forceFinalApprove
+        ? 'Onaylayan · Kurum Müdürü'
+        : targetKey === 'gs'
+          ? 'Grup Sorumlusu (GS)'
+          : targetKey === 'partner'
+            ? 'Nöbet Değişen Karşı Personel'
+            : stageMeta.signerRoleLabel),
     signedAtIso: new Date().toISOString(),
     signatureDataUrl,
     verificationCode: stampCode,
     approved: true,
   });
 
-  const existingApprovals: LeaveRequestApprovalsMap = { ...(reqDoc.approvals || {}) };
+  const existingApprovals: LeaveRequestApprovalsMap = {};
+  const validApprovalKeys: Array<keyof LeaveRequestApprovalsMap> = [
+    'applicant',
+    'partner',
+    'gs',
+    'partnerGs',
+    'bureau',
+    'quality',
+    'director',
+  ];
+  if (reqDoc.approvals && typeof reqDoc.approvals === 'object') {
+    for (const k of validApprovalKeys) {
+      const prevStamp = reqDoc.approvals[k];
+      if (prevStamp && typeof prevStamp === 'object') {
+        existingApprovals[k] = sanitizeApprovalStamp(prevStamp);
+      }
+    }
+  }
   existingApprovals[targetKey] = stamp;
 
   let addedDays = 0;
@@ -2307,7 +2666,7 @@ export async function submitDeveloperFeedbackToCloud(
   input: SubmitDeveloperFeedbackInput
 ): Promise<string | null> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
+  if (!user) {
     return null;
   }
 

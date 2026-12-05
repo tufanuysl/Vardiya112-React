@@ -89,9 +89,9 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'emerald',
     name: '112 Zümrüt',
-    subtitle: 'Acil sağlık yeşili ve kuzey ışıkları atmosferi',
+    subtitle: '112 AÇM zümrüt yeşili ve kuzey ışıkları atmosferi',
     worldArtifactLabel: '🌌 3D Kuzey Işıkları (Aurora) ve 112 Sinyal Halkası',
-    emoji: '🚑',
+    emoji: '📡',
     isLight: false,
     bgPrimary: '#06120E',
     textPrimary: '#ECFDF5',

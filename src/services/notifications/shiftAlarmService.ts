@@ -1,4 +1,4 @@
-import { AppSettings, NoteItem, NotificationSoundId, RefRecord } from '../../types';
+import { AppSettings, NoteItem, RefRecord } from '../../types';
 import { querySingleDayForGroup, toISODate } from '../../shiftEngine';
 import { getNativePlugin } from '../platform/platformService';
 
@@ -18,13 +18,27 @@ export interface UpcomingShiftAlarmInfo {
   groupName: string;
 }
 
+export interface PhoneAlarmSyncState {
+  nativeScheduledCount: number;
+  isNativeAvailable: boolean;
+  lastNativeSyncAt?: string;
+  lastClockSignature?: string;
+  lastClockAlarmHHMM?: string;
+  lastClockShiftDate?: string;
+  lastClockMethod?: 'android_intent' | 'ios_ics';
+  lastClockSyncedAt?: string;
+}
+
+export const PHONE_ALARM_SYNC_EVENT = 'vardiya112-phone-alarm-sync-updated';
+const PHONE_ALARM_STORAGE_KEY = 'vardiya112_phone_alarm_sync_v2';
+
 const TURKISH_MONTHS = [
   'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
-  'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'
+  'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık',
 ];
 
 const TURKISH_DAYS = [
-  'Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'
+  'Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi',
 ];
 
 function format2(n: number): string {
@@ -39,6 +53,11 @@ function parseHHMM(hhmm: string): { h: number; m: number } | null {
   return { h: parts[0], m: parts[1] };
 }
 
+export function isAndroidDevice(): boolean {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  return /Android/i.test(ua);
+}
+
 export function formatTurkishReadableDate(isoDate: string): string {
   const parts = isoDate.split('-').map(Number);
   if (parts.length !== 3) return isoDate;
@@ -46,6 +65,51 @@ export function formatTurkishReadableDate(isoDate: string): string {
   const dayName = TURKISH_DAYS[dt.getDay()] || '';
   const monthName = TURKISH_MONTHS[dt.getMonth()] || '';
   return `${parts[2]} ${monthName} ${dayName}`;
+}
+
+export function getShiftAlarmSignature(alarmInfo: UpcomingShiftAlarmInfo): string {
+  return `${alarmInfo.isoDate}_${alarmInfo.shiftType}_${alarmInfo.alarmHHMM}_${alarmInfo.leadMinutes}`;
+}
+
+export function getPhoneAlarmSyncState(): PhoneAlarmSyncState {
+  const fallback: PhoneAlarmSyncState = {
+    nativeScheduledCount: 0,
+    isNativeAvailable: false,
+  };
+  try {
+    if (typeof window === 'undefined') return fallback;
+    const raw = window.localStorage.getItem(PHONE_ALARM_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return {
+      ...fallback,
+      ...parsed,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function savePhoneAlarmSyncState(patch: Partial<PhoneAlarmSyncState>): PhoneAlarmSyncState {
+  const next: PhoneAlarmSyncState = {
+    ...getPhoneAlarmSyncState(),
+    ...patch,
+  };
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(PHONE_ALARM_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent(PHONE_ALARM_SYNC_EVENT, { detail: next }));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function isShiftSyncedToPhoneAlarm(alarmInfo: UpcomingShiftAlarmInfo | null): boolean {
+  if (!alarmInfo) return false;
+  const state = getPhoneAlarmSyncState();
+  return state.lastClockSignature === getShiftAlarmSignature(alarmInfo);
 }
 
 /**
@@ -165,85 +229,9 @@ export function findNextUpcomingShiftForUser(
 }
 
 /**
- * Plays a distinct synthesized Web Audio alarm tone + triggers native device vibration.
- */
-export function playShiftAlarmTone(soundId: NotificationSoundId = 'telsiz'): void {
-  try {
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      if (soundId !== 'silent') {
-        navigator.vibrate([260, 120, 260, 120, 450]);
-      } else {
-        navigator.vibrate([200, 100, 200]);
-      }
-    }
-  } catch {
-    // ignore vibration errors
-  }
-
-  if (soundId === 'silent') return;
-
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-
-    const playTone = (
-      freq: number,
-      startOffset: number,
-      duration: number,
-      type: OscillatorType = 'sine',
-      gainPeak = 0.28
-    ) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, now + startOffset);
-      gain.gain.setValueAtTime(0.001, now + startOffset);
-      gain.gain.exponentialRampToValueAtTime(gainPeak, now + startOffset + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + startOffset);
-      osc.stop(now + startOffset + duration + 0.02);
-    };
-
-    if (soundId === 'telsiz') {
-      // Tactical 112 dual-chirp radio beep
-      playTone(1480, 0.0, 0.09, 'square', 0.22);
-      playTone(1760, 0.11, 0.11, 'square', 0.24);
-      playTone(1480, 0.32, 0.09, 'square', 0.22);
-      playTone(1980, 0.43, 0.16, 'square', 0.26);
-    } else if (soundId === 'radar') {
-      // High-visibility pulsing radar alarm
-      playTone(880, 0.0, 0.14, 'sawtooth', 0.24);
-      playTone(1174.66, 0.16, 0.14, 'sawtooth', 0.26);
-      playTone(1318.5, 0.34, 0.18, 'sawtooth', 0.28);
-      playTone(1760, 0.56, 0.24, 'sawtooth', 0.3);
-    } else if (soundId === 'chime') {
-      // Classic harmonic clock alarm
-      playTone(587.33, 0.0, 0.18, 'triangle', 0.3);
-      playTone(783.99, 0.2, 0.18, 'triangle', 0.3);
-      playTone(1046.5, 0.4, 0.28, 'triangle', 0.32);
-    } else {
-      // Soft wake tone
-      playTone(523.25, 0.0, 0.22, 'sine', 0.22);
-      playTone(659.25, 0.24, 0.28, 'sine', 0.24);
-    }
-
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 1200);
-  } catch {
-    // ignore Web Audio autoplay restrictions
-  }
-}
-
-/**
- * Synchronizes upcoming shifts (next 14 days) with Capacitor Native LocalNotifications if running in a native shell.
+ * Automatically synchronizes upcoming shifts (next 30 days) with the phone's native
+ * OS alarm/notification scheduler (Capacitor LocalNotifications) using the device's
+ * own built-in alarm & notification sounds (zero in-app audio).
  */
 export async function syncNativeLocalNotificationsForShifts(
   settings: AppSettings,
@@ -259,6 +247,10 @@ export async function syncNativeLocalNotificationsForShifts(
   }>('LocalNotifications');
 
   if (!localNotifications || typeof localNotifications.schedule !== 'function') {
+    savePhoneAlarmSyncState({
+      isNativeAvailable: false,
+      nativeScheduledCount: 0,
+    });
     return { syncedCount: 0, isNativeAvailable: false };
   }
 
@@ -266,6 +258,10 @@ export async function syncNativeLocalNotificationsForShifts(
     if (typeof localNotifications.requestPermissions === 'function') {
       const perm = await localNotifications.requestPermissions();
       if (perm?.display && perm.display !== 'granted') {
+        savePhoneAlarmSyncState({
+          isNativeAvailable: true,
+          nativeScheduledCount: 0,
+        });
         return { syncedCount: 0, isNativeAvailable: true };
       }
     }
@@ -274,8 +270,8 @@ export async function syncNativeLocalNotificationsForShifts(
       await localNotifications
         .createChannel({
           id: 'vardiya112_alarm_channel',
-          name: 'Nöbet Alarm ve Hatırlatıcı',
-          description: 'Vardiya başlangıç ve nöbet alarm bildirimleri',
+          name: 'Nöbet Alarmı ve Hatırlatıcı',
+          description: 'Telefonun kendi alarm ve bildirim sesini kullanan vardiya hatırlatmaları',
           importance: 5,
           visibility: 1,
           vibration: true,
@@ -284,27 +280,34 @@ export async function syncNativeLocalNotificationsForShifts(
         .catch(() => {});
     }
 
-    // Clear previously scheduled shift alarms (IDs 70000 - 70099)
+    // Clear previously scheduled shift alarms (IDs 70000 - 70199)
     if (
       typeof localNotifications.getPending === 'function' &&
       typeof localNotifications.cancel === 'function'
     ) {
       const pending = await localNotifications.getPending();
       const existingShiftIds = (pending?.notifications || []).filter(
-        (n) => n.id >= 70000 && n.id < 70100
+        (n) => n.id >= 70000 && n.id < 70200
       );
       if (existingShiftIds.length > 0) {
         await localNotifications.cancel({ notifications: existingShiftIds });
       }
     }
 
+    const autoEnabled = settings.autoPhoneAlarmSync !== false;
     if (
       settings.appRoleMode === 'admin' ||
+      !autoEnabled ||
       !refHistory ||
       refHistory.length === 0 ||
       !settings.reminderMinutesBefore ||
       settings.reminderMinutesBefore <= 0
     ) {
+      savePhoneAlarmSyncState({
+        isNativeAvailable: true,
+        nativeScheduledCount: 0,
+        lastNativeSyncAt: new Date().toISOString(),
+      });
       return { syncedCount: 0, isNativeAvailable: true };
     }
 
@@ -317,7 +320,7 @@ export async function syncNativeLocalNotificationsForShifts(
     const toSchedule: Array<Record<string, unknown>> = [];
     let notifId = 70001;
 
-    for (let offset = 0; offset <= 14; offset++) {
+    for (let offset = 0; offset <= 30; offset++) {
       const checkDate = new Date(
         now.getFullYear(),
         now.getMonth(),
@@ -353,8 +356,8 @@ export async function syncNativeLocalNotificationsForShifts(
           : 'Gündüz Nöbeti';
         toSchedule.push({
           id: notifId++,
-          title: `⏰ Nöbet Alarmı — ${shiftLabel}`,
-          body: `${dayInfo.groupName || 'Grubunuz'} için vardiyanız ${leadMin} dakika sonra (${format2(parsed.h)}:${format2(parsed.m)}) başlayacak.`,
+          title: `Nöbet Alarmı — ${shiftLabel}`,
+          body: `${dayInfo.groupName || 'Grubunuz'} vardiyanız ${leadMin} dk sonra (${format2(parsed.h)}:${format2(parsed.m)}) başlayacak.`,
           channelId: 'vardiya112_alarm_channel',
           schedule: {
             at: alarmDT,
@@ -368,6 +371,12 @@ export async function syncNativeLocalNotificationsForShifts(
       await localNotifications.schedule({ notifications: toSchedule });
     }
 
+    savePhoneAlarmSyncState({
+      isNativeAvailable: true,
+      nativeScheduledCount: toSchedule.length,
+      lastNativeSyncAt: new Date().toISOString(),
+    });
+
     return { syncedCount: toSchedule.length, isNativeAvailable: true };
   } catch {
     return { syncedCount: 0, isNativeAvailable: true };
@@ -375,18 +384,20 @@ export async function syncNativeLocalNotificationsForShifts(
 }
 
 /**
- * Launches the device's native Alarm Clock app on Android via Intent URI,
- * or exports a direct single-shift VALARM .ics event on iOS/Desktop so the native calendar/clock alerts the user.
+ * Integrates the upcoming shift directly with the phone's native Clock / Alarm system:
+ * - Android: launches `android.intent.action.SET_ALARM` so the phone's built-in Clock app
+ *   registers the alarm with the phone's own ringtone and vibration.
+ * - iOS / Desktop: exports a native RFC-5545 `.ics` event with embedded `VALARM` triggers
+ *   so the device's native Calendar/Alarm system alerts automatically even offline or closed.
  */
 export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
   method: 'android_intent' | 'ios_ics';
   alarmHHMM: string;
 } {
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const isAndroid = /Android/i.test(ua);
   const message = `Vardiya 112: ${alarmInfo.shiftLabel} (${alarmInfo.shiftStartHHMM})`;
+  const signature = getShiftAlarmSignature(alarmInfo);
 
-  if (isAndroid) {
+  if (isAndroidDevice()) {
     const intentUrl =
       `intent://#Intent;action=android.intent.action.SET_ALARM;` +
       `i.android.intent.extra.alarm.HOUR=${alarmInfo.alarmHour};` +
@@ -402,13 +413,22 @@ export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+
+      savePhoneAlarmSyncState({
+        lastClockSignature: signature,
+        lastClockAlarmHHMM: alarmInfo.alarmHHMM,
+        lastClockShiftDate: alarmInfo.isoDate,
+        lastClockMethod: 'android_intent',
+        lastClockSyncedAt: new Date().toISOString(),
+      });
+
       return { method: 'android_intent', alarmHHMM: alarmInfo.alarmHHMM };
     } catch {
       // fall through to ICS alarm file
     }
   }
 
-  // On iOS / Desktop (or if Android intent is blocked in iframe), trigger a single-event ICS with native VALARM
+  // On iOS / Desktop (or if Android intent is unavailable), trigger a single-event ICS with native VALARM
   const dtStamp = formatICSDateUTC(new Date());
   const startLocal = formatICSDateLocal(alarmInfo.shiftStartDT);
   const durationHours = alarmInfo.shiftType === '24' ? 24 : 12;
@@ -418,7 +438,7 @@ export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
   const icsLines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Vardiya112//Cihaz Alarm Sistemi//TR',
+    'PRODID:-//Vardiya112//Telefon Alarm Sistemi//TR',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',
@@ -426,13 +446,13 @@ export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
     `DTSTAMP:${dtStamp}`,
     `DTSTART:${startLocal}`,
     `DTEND:${endLocal}`,
-    `SUMMARY:⏰ ${alarmInfo.shiftLabel} (${alarmInfo.groupName})`,
-    `DESCRIPTION:${alarmInfo.displayDate} tarihinde ${alarmInfo.shiftStartHHMM} vardiyası için cihaz alarmı (${alarmInfo.leadMinutes} dk önce: ${alarmInfo.alarmHHMM}).`,
+    `SUMMARY:${alarmInfo.shiftLabel} (${alarmInfo.groupName})`,
+    `DESCRIPTION:${alarmInfo.displayDate} tarihinde ${alarmInfo.shiftStartHHMM} vardiyası için telefon alarmı (${alarmInfo.leadMinutes} dk önce: ${alarmInfo.alarmHHMM}).`,
     'STATUS:CONFIRMED',
     'BEGIN:VALARM',
     `TRIGGER:-PT${alarmInfo.leadMinutes}M`,
     'ACTION:DISPLAY',
-    `DESCRIPTION:⏰ ${alarmInfo.shiftLabel} ${alarmInfo.leadMinutes} dk sonra başlıyor (${alarmInfo.shiftStartHHMM})`,
+    `DESCRIPTION:${alarmInfo.shiftLabel} ${alarmInfo.leadMinutes} dk sonra başlıyor (${alarmInfo.shiftStartHHMM})`,
     'END:VALARM',
     'BEGIN:VALARM',
     `TRIGGER:-PT${alarmInfo.leadMinutes}M`,
@@ -443,6 +463,15 @@ export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
   ];
 
   downloadICSFile(icsLines.join('\r\n'), `nobet_alarm_${alarmInfo.isoDate}.ics`);
+
+  savePhoneAlarmSyncState({
+    lastClockSignature: signature,
+    lastClockAlarmHHMM: alarmInfo.alarmHHMM,
+    lastClockShiftDate: alarmInfo.isoDate,
+    lastClockMethod: 'ios_ics',
+    lastClockSyncedAt: new Date().toISOString(),
+  });
+
   return { method: 'ios_ics', alarmHHMM: alarmInfo.alarmHHMM };
 }
 
@@ -478,9 +507,9 @@ function downloadICSFile(icsContent: string, filename: string): void {
 }
 
 /**
- * Exports all of the personnel's shifts in the given month
- * as a native RFC-5545 `.ics` calendar file with embedded `VALARM` triggers so the phone's
- * native Calendar & Alarm system rings automatically even when offline or closed.
+ * Exports all of the personnel's shifts in the given month as a native RFC-5545 `.ics`
+ * calendar file with embedded `VALARM` triggers so the phone's native Calendar & Alarm
+ * system alerts automatically even when offline or closed.
  */
 export function exportMonthlyShiftsWithNativeAlarmICS(params: {
   year: number;
@@ -510,7 +539,7 @@ export function exportMonthlyShiftsWithNativeAlarmICS(params: {
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Vardiya112//Aylik Nobet ve Cihaz Alarmi//TR',
+    'PRODID:-//Vardiya112//Aylik Nobet ve Telefon Alarmi//TR',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-CALNAME:Nöbet Alarmı (${monthLabel})`,
@@ -557,13 +586,13 @@ export function exportMonthlyShiftsWithNativeAlarmICS(params: {
       `DTSTAMP:${dtStamp}`,
       `DTSTART:${formatICSDateLocal(startDT)}`,
       `DTEND:${formatICSDateLocal(endDT)}`,
-      `SUMMARY:🛡️ ${shiftLabel} (${groupName})`,
-      `DESCRIPTION:${formatTurkishReadableDate(iso)} — ${shiftLabel} (${format2(parsedStart.h)}:${format2(parsedStart.m)}). Cihaz Alarmı: ${alarmHHMM} (${leadMinutes} dk önce).`,
+      `SUMMARY:${shiftLabel} (${groupName})`,
+      `DESCRIPTION:${formatTurkishReadableDate(iso)} — ${shiftLabel} (${format2(parsedStart.h)}:${format2(parsedStart.m)}). Telefon Alarmı: ${alarmHHMM} (${leadMinutes} dk önce).`,
       'STATUS:CONFIRMED',
       'BEGIN:VALARM',
       `TRIGGER:-PT${leadMinutes}M`,
       'ACTION:DISPLAY',
-      `DESCRIPTION:⏰ ${shiftLabel} ${leadMinutes} dk sonra başlıyor (${format2(parsedStart.h)}:${format2(parsedStart.m)})`,
+      `DESCRIPTION:${shiftLabel} ${leadMinutes} dk sonra başlıyor (${format2(parsedStart.h)}:${format2(parsedStart.m)})`,
       'END:VALARM',
       'BEGIN:VALARM',
       `TRIGGER:-PT${leadMinutes}M`,

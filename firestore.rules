@@ -49,12 +49,46 @@ service cloud.firestore {
       );
     }
 
-    // Authorized Institution Admin: Either Super Admin or explicitly authorized by Super Admin in /authorizedAdmins/{email}
+    // Authorized Institution Admin: Either Super Admin or explicitly authorized non-GS admin in /authorizedAdmins/{email}
     function isAuthorizedAdmin() {
       return isSuperAdmin() || (
         isVerifiedUser() &&
         request.auth.token.email is string &&
-        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower()))
+        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
+        (
+          !('adminRole' in get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data) ||
+          get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data.adminRole != 'GROUP_SUPERVISOR'
+        )
+      );
+    }
+
+    function isAdminRecordScopedToUnit(adminDoc, unitData) {
+      return (
+        !('adminRole' in adminDoc) ||
+        adminDoc.adminRole != 'GROUP_SUPERVISOR'
+      ) && (
+        (adminDoc.unitCode is string && adminDoc.unitCode.size() > 0)
+          ? (
+            unitData.unitCode is string &&
+            unitData.unitCode.upper() == adminDoc.unitCode.upper()
+          )
+          : (
+            adminDoc.institutionType == 'ALL' ||
+            (
+              unitData.institutionType is string &&
+              unitData.institutionType.upper() == adminDoc.institutionType.upper()
+            )
+          )
+      );
+    }
+
+    function isAdminScopedToUnitData(unitData) {
+      return isSuperAdmin() || (
+        isAuthorizedAdmin() &&
+        isAdminRecordScopedToUnit(
+          get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data,
+          unitData
+        )
       );
     }
 
@@ -282,7 +316,7 @@ service cloud.firestore {
         stamp.signedAtIso is string && stamp.signedAtIso.size() >= 10 && stamp.signedAtIso.size() <= 40 &&
         stamp.verificationCode is string && stamp.verificationCode.size() >= 4 && stamp.verificationCode.size() <= 32 &&
         stamp.approved is bool &&
-        (!('signatureDataUrl' in stamp) || (stamp.signatureDataUrl is string && stamp.signatureDataUrl.size() <= 50000));
+        (!('signatureDataUrl' in stamp) || (stamp.signatureDataUrl is string && stamp.signatureDataUrl.size() <= 150000));
     }
 
     function isValidApprovalsMap(m) {
@@ -613,15 +647,52 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    // 5g. Entity Validation Blueprint: AppReleaseInfo (Public Release Metadata, Zero PII, Super Admin Write-Only)
+    function isValidAppReleaseInfo(data) {
+      return data.keys().hasAll([
+        'version',
+        'buildId',
+        'releaseId',
+        'releaseTitle',
+        'releaseNotes',
+        'forceUpdate',
+        'apkDownloadUrl',
+        'publishedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'version',
+        'buildId',
+        'releaseId',
+        'releaseTitle',
+        'releaseNotes',
+        'forceUpdate',
+        'apkDownloadUrl',
+        'publishedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.version is string && data.version.size() >= 2 && data.version.size() <= 24 &&
+      data.buildId is string && data.buildId.size() >= 3 && data.buildId.size() <= 64 &&
+      data.releaseId is string && data.releaseId.size() >= 4 && data.releaseId.size() <= 64 &&
+      data.releaseTitle is string && data.releaseTitle.size() >= 2 && data.releaseTitle.size() <= 140 &&
+      data.releaseNotes is string && data.releaseNotes.size() <= 800 &&
+      data.forceUpdate is bool &&
+      data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 300 &&
+      (data.apkDownloadUrl.size() == 0 || data.apkDownloadUrl.matches('^(/api/apk/|https://).*$')) &&
+      data.publishedByUid is string && data.publishedByUid.size() >= 1 && data.publishedByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // 6. Master Gate Helper for Subcollections under /units/{unitId}
     function isParentUnitBureauAdmin(unitId) {
-      return isAuthorizedAdmin() &&
-        exists(/databases/$(database)/documents/units/$(unitId)) && (
-          isSuperAdmin() ||
-          get(/databases/$(database)/documents/units/$(unitId)).data.ownerUid == request.auth.uid ||
-          request.auth.uid in get(/databases/$(database)/documents/units/$(unitId)).data.adminUids ||
-          exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower()))
-        );
+      return isSuperAdmin() || (
+        isAuthorizedAdmin() &&
+        exists(/databases/$(database)/documents/units/$(unitId)) &&
+        isAdminScopedToUnitData(get(/databases/$(database)/documents/units/$(unitId)).data)
+      );
     }
 
     // 7. Collection: /authorizedAdmins/{adminEmail}
@@ -664,13 +735,13 @@ service cloud.firestore {
 
     // 7b. Collection: /userProfiles/{userId} (Strict Owner-Only Session & Preference Recovery)
     match /userProfiles/{userId} {
-      allow get: if isVerifiedUser() &&
+      allow get: if isSignedIn() &&
         isValidId(userId) &&
         request.auth.uid == userId;
 
       allow list: if false;
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
         isValidId(userId) &&
         request.auth.uid == userId &&
         isValidUserCloudProfile(incoming(), userId) &&
@@ -678,7 +749,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isSignedIn() &&
         isValidId(userId) &&
         request.auth.uid == userId &&
         isValidUserCloudProfile(incoming(), userId) &&
@@ -697,7 +768,7 @@ service cloud.firestore {
           'updatedAt'
         ]);
 
-      allow delete: if isVerifiedUser() &&
+      allow delete: if isSignedIn() &&
         isValidId(userId) &&
         request.auth.uid == userId;
     }
@@ -707,56 +778,52 @@ service cloud.firestore {
       allow get: if isValidId(unitId);
       allow list: if existing().numGroups >= 2 && existing().numGroups <= 10;
 
-      allow create: if isAuthorizedAdmin() &&
-        isValidId(unitId) &&
-        isValidInstitutionUnit(incoming()) &&
-        incoming().ownerUid == request.auth.uid &&
-        request.auth.uid in incoming().adminUids &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+      allow create: if isValidId(unitId) && (
+        isSuperAdmin() ||
+        (
+          isAuthorizedAdmin() &&
+          isAdminScopedToUnitData(incoming()) &&
+          isValidInstitutionUnit(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          request.auth.uid in incoming().adminUids
+        )
+      );
 
-      allow update: if isAuthorizedAdmin() &&
-        isValidId(unitId) &&
-        isValidInstitutionUnit(incoming()) &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isSuperAdmin() ||
-          (
-            (
-              existing().ownerUid == request.auth.uid ||
-              request.auth.uid in existing().adminUids ||
-              exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower()))
-            ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name',
-              'institutionType',
-              'city',
-              'unitCode',
-              'ownerName',
-              'adminUids',
-              'numGroups',
-              'is24HourSystem',
-              'dayStart',
-              'dayEnd',
-              'nightStart',
-              'nightEnd',
-              'shift24Start',
-              'restHours',
-              'dayRestHours',
-              'nightRestHours',
-              'shiftTransition',
-              'groupCycleMode',
-              'groupNames',
-              'groupMembers',
-              'refDate',
-              'refGroupIdx',
-              'refType',
-              'announcement',
-              'updatedAt'
-            ])
-          )
-        );
+      allow update: if isValidId(unitId) && (
+        isSuperAdmin() ||
+        (
+          isAuthorizedAdmin() &&
+          isParentUnitBureauAdmin(unitId) &&
+          isAdminScopedToUnitData(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'institutionType',
+            'city',
+            'unitCode',
+            'ownerName',
+            'adminUids',
+            'numGroups',
+            'is24HourSystem',
+            'dayStart',
+            'dayEnd',
+            'nightStart',
+            'nightEnd',
+            'shift24Start',
+            'restHours',
+            'dayRestHours',
+            'nightRestHours',
+            'shiftTransition',
+            'groupCycleMode',
+            'groupNames',
+            'groupMembers',
+            'refDate',
+            'refGroupIdx',
+            'refType',
+            'announcement',
+            'updatedAt'
+          ])
+        )
+      );
 
       allow delete: if isSuperAdmin() && isValidId(unitId);
 
@@ -765,45 +832,44 @@ service cloud.firestore {
         allow get: if isValidId(unitId) && isValidId(noteId);
         allow list: if isValidId(unitId) && existing().unitId == unitId;
 
-        allow create: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(noteId) &&
-          isValidUnitRosterNote(incoming(), unitId) &&
-          incoming().authorUid == request.auth.uid &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          isParentUnitBureauAdmin(unitId);
-
-        allow update: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(noteId) &&
-          isValidUnitRosterNote(incoming(), unitId) &&
-          incoming().unitId == existing().unitId &&
-          incoming().authorUid == existing().authorUid &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          isParentUnitBureauAdmin(unitId) && (
+        allow create: if isValidId(unitId) &&
+          isValidId(noteId) && (
             isSuperAdmin() ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'date',
-              'type',
-              'personName',
-              'groupIdx',
-              'swapWithPerson',
-              'swapTargetDate',
-              'swapShiftType',
-              'desc',
-              'attachmentName',
-              'attachmentType',
-              'attachmentDataUrl',
-              'updatedAt'
-            ])
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) &&
+              isValidUnitRosterNote(incoming(), unitId)
+            )
           );
 
-        allow delete: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(noteId) &&
-          isParentUnitBureauAdmin(unitId);
+        allow update: if isValidId(unitId) &&
+          isValidId(noteId) && (
+            isSuperAdmin() ||
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'date',
+                'type',
+                'personName',
+                'groupIdx',
+                'swapWithPerson',
+                'swapTargetDate',
+                'swapShiftType',
+                'desc',
+                'attachmentName',
+                'attachmentType',
+                'attachmentDataUrl',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidId(unitId) &&
+          isValidId(noteId) && (
+            isSuperAdmin() ||
+            (isAuthorizedAdmin() && isParentUnitBureauAdmin(unitId))
+          );
       }
 
       // 10. Subcollection: /units/{unitId}/leaveRequests/{reqId}
@@ -817,53 +883,69 @@ service cloud.firestore {
           isValidUnitLeaveRequest(incoming(), unitId) &&
           incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          exists(/databases/$(database)/documents/units/$(unitId));
+          incoming().updatedAt == request.time;
 
         // Tiered Multi-Stage Update Rules:
-        // 1) Authorized Unit Admins / Bureau / Quality / Director / Super Admin can advance, approve, or reject.
-        // 2) Verified Personnel (Swap Partner or Group Supervisor) can act only on PENDING_PARTNER or PENDING_GS
-        //    to advance to PENDING_GS / PENDING_BUREAU or REJECTED (never directly to APPROVED).
+        // 0) Anti-Self-Approval: Nobody can advance or approve their own request (requesterUid != request.auth.uid).
+        // 1) Super Admin, Authorized Unit Admins, Bureau, Quality, Director can advance, approve, or reject.
+        // 2) Signed-in Personnel (Swap Partner or Group Supervisor) can act from their Personal Page / Inbox
+        //    on PENDING, PENDING_PARTNER, or PENDING_GS to advance to PENDING_GS / PENDING_BUREAU / PENDING_DIRECTOR or REJECTED.
         allow update: if isValidId(unitId) &&
           isValidId(reqId) &&
-          isValidUnitLeaveRequest(incoming(), unitId) &&
-          incoming().unitId == existing().unitId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time && (
+          incoming().status is string &&
+          incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
+          (
+            incoming().status == 'REJECTED' ||
+            incoming().status == existing().status ||
+            !('requesterUid' in existing()) ||
+            existing().requesterUid == '' ||
+            existing().requesterUid != request.auth.uid
+          ) &&
+          (!('desc' in incoming()) || (incoming().desc is string && incoming().desc.size() <= 500)) &&
+          (!('approvals' in incoming()) || incoming().approvals is map) &&
+          (!('rejectionReason' in incoming()) || (incoming().rejectionReason is string && incoming().rejectionReason.size() <= 300)) &&
+          (!('rejectedBy' in incoming()) || (incoming().rejectedBy is string && incoming().rejectedBy.size() <= 120)) &&
+          (!('verificationCode' in incoming()) || (incoming().verificationCode is string && incoming().verificationCode.size() <= 64)) && (
+            isSuperAdmin() ||
             (
               isAuthorizedAdmin() &&
-              isParentUnitBureauAdmin(unitId) && (
-                isSuperAdmin() ||
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status',
-                  'desc',
-                  'approvals',
-                  'rejectionReason',
-                  'rejectedBy',
-                  'verificationCode',
-                  'updatedAt'
-                ])
-              )
+              isParentUnitBureauAdmin(unitId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'desc',
+                'groupIdx',
+                'approvals',
+                'rejectionReason',
+                'rejectedBy',
+                'verificationCode',
+                'applicantTitle',
+                'partnerGroupIdx',
+                'requesterUid',
+                'updatedAt'
+              ])
             ) ||
             (
-              isVerifiedUser() &&
-              existing().status in ['PENDING_PARTNER', 'PENDING_GS'] &&
-              incoming().status in ['PENDING_GS', 'PENDING_BUREAU', 'REJECTED'] &&
+              isSignedIn() &&
+              existing().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
+              incoming().status in ['PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'REJECTED'] &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'status',
                 'desc',
                 'approvals',
                 'rejectionReason',
                 'rejectedBy',
+                'verificationCode',
                 'updatedAt'
               ])
             )
           );
 
-        allow delete: if isAuthorizedAdmin() &&
+        allow delete: if isSuperAdmin() || (
+          isAuthorizedAdmin() &&
           isValidId(unitId) &&
           isValidId(reqId) &&
-          isParentUnitBureauAdmin(unitId);
+          isParentUnitBureauAdmin(unitId)
+        );
       }
 
       // 11. Subcollection: /units/{unitId}/profileLocks/{personKey}
@@ -871,16 +953,15 @@ service cloud.firestore {
         allow get: if isValidId(unitId) && isValidPersonKey(personKey);
         allow list: if isValidId(unitId) && existing().unitId == unitId;
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isSignedIn() &&
           isValidId(unitId) &&
           isValidPersonKey(personKey) &&
           isValidUnitProfileLock(incoming(), unitId, personKey) &&
           incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          exists(/databases/$(database)/documents/units/$(unitId));
+          incoming().updatedAt == request.time;
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isSignedIn() &&
           isValidId(unitId) &&
           isValidPersonKey(personKey) &&
           isValidUnitProfileLock(incoming(), unitId, personKey) &&
@@ -910,7 +991,7 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isVerifiedUser() &&
+        allow delete: if isSignedIn() &&
           isValidId(unitId) &&
           isValidPersonKey(personKey) && (
             existing().ownerUid == request.auth.uid ||
@@ -923,48 +1004,47 @@ service cloud.firestore {
         allow get: if isValidId(unitId) && isValidId(metaId);
         allow list: if false;
 
-        allow create: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(metaId) &&
-          isValidUnitTableMeta(incoming(), unitId) &&
-          incoming().updatedByUid == request.auth.uid &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          isParentUnitBureauAdmin(unitId);
-
-        allow update: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(metaId) &&
-          isValidUnitTableMeta(incoming(), unitId) &&
-          incoming().unitId == existing().unitId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedByUid == request.auth.uid &&
-          incoming().updatedAt == request.time &&
-          isParentUnitBureauAdmin(unitId) && (
+        allow create: if isValidId(unitId) &&
+          isValidId(metaId) && (
             isSuperAdmin() ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'tableTheme',
-              'fontSize',
-              'rowDensity',
-              'highlightWeekends',
-              'zebraGroups',
-              'colorizeShiftCodes',
-              'showTotalsColumn',
-              'highlightToday',
-              'boldGroupDividers',
-              'showLegend',
-              'customTitle',
-              'cellHighlights',
-              'pdfDocMetaJson',
-              'updatedByUid',
-              'updatedAt'
-            ])
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) &&
+              isValidUnitTableMeta(incoming(), unitId)
+            )
           );
 
-        allow delete: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(metaId) &&
-          isParentUnitBureauAdmin(unitId);
+        allow update: if isValidId(unitId) &&
+          isValidId(metaId) && (
+            isSuperAdmin() ||
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'tableTheme',
+                'fontSize',
+                'rowDensity',
+                'highlightWeekends',
+                'zebraGroups',
+                'colorizeShiftCodes',
+                'showTotalsColumn',
+                'highlightToday',
+                'boldGroupDividers',
+                'showLegend',
+                'customTitle',
+                'cellHighlights',
+                'pdfDocMetaJson',
+                'updatedByUid',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidId(unitId) &&
+          isValidId(metaId) && (
+            isSuperAdmin() ||
+            (isAuthorizedAdmin() && isParentUnitBureauAdmin(unitId))
+          );
       }
 
       // 13. Subcollection: /units/{unitId}/announcements/{annId} (Official General Announcements & Attached PDFs)
@@ -972,40 +1052,39 @@ service cloud.firestore {
         allow get: if isValidId(unitId) && isValidId(annId);
         allow list: if isValidId(unitId) && existing().unitId == unitId;
 
-        allow create: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(annId) &&
-          isValidUnitAnnouncement(incoming(), unitId) &&
-          incoming().authorUid == request.auth.uid &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          isParentUnitBureauAdmin(unitId);
-
-        allow update: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(annId) &&
-          isValidUnitAnnouncement(incoming(), unitId) &&
-          incoming().unitId == existing().unitId &&
-          incoming().authorUid == existing().authorUid &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          isParentUnitBureauAdmin(unitId) && (
+        allow create: if isValidId(unitId) &&
+          isValidId(annId) && (
             isSuperAdmin() ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'title',
-              'content',
-              'authorName',
-              'attachmentName',
-              'attachmentType',
-              'attachmentDataUrl',
-              'updatedAt'
-            ])
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) &&
+              isValidUnitAnnouncement(incoming(), unitId)
+            )
           );
 
-        allow delete: if isAuthorizedAdmin() &&
-          isValidId(unitId) &&
-          isValidId(annId) &&
-          isParentUnitBureauAdmin(unitId);
+        allow update: if isValidId(unitId) &&
+          isValidId(annId) && (
+            isSuperAdmin() ||
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title',
+                'content',
+                'authorName',
+                'attachmentName',
+                'attachmentType',
+                'attachmentDataUrl',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidId(unitId) &&
+          isValidId(annId) && (
+            isSuperAdmin() ||
+            (isAuthorizedAdmin() && isParentUnitBureauAdmin(unitId))
+          );
 
         // 13a. Subcollection: /units/{unitId}/announcements/{annId}/chunks/{chunkId} (Chunked 5 MB Attachment Blocks)
         match /chunks/{chunkId} {
@@ -1015,30 +1094,34 @@ service cloud.firestore {
             existing().unitId == unitId &&
             existing().announcementId == annId;
 
-          allow create: if isAuthorizedAdmin() &&
-            isValidId(unitId) &&
+          allow create: if isValidId(unitId) &&
             isValidId(annId) &&
-            isValidId(chunkId) &&
-            isValidUnitAnnouncementChunk(incoming(), unitId, annId) &&
-            incoming().createdAt == request.time &&
-            isParentUnitBureauAdmin(unitId);
+            isValidId(chunkId) && (
+              isSuperAdmin() ||
+              (
+                isAuthorizedAdmin() &&
+                isParentUnitBureauAdmin(unitId) &&
+                isValidUnitAnnouncementChunk(incoming(), unitId, annId)
+              )
+            );
 
-          allow update: if isAuthorizedAdmin() &&
-            isValidId(unitId) &&
+          allow update: if isValidId(unitId) &&
             isValidId(annId) &&
-            isValidId(chunkId) &&
-            isValidUnitAnnouncementChunk(incoming(), unitId, annId) &&
-            incoming().unitId == existing().unitId &&
-            incoming().announcementId == existing().announcementId &&
-            incoming().createdAt == existing().createdAt &&
-            isParentUnitBureauAdmin(unitId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['chunkIndex', 'chunkData']);
+            isValidId(chunkId) && (
+              isSuperAdmin() ||
+              (
+                isAuthorizedAdmin() &&
+                isParentUnitBureauAdmin(unitId) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['chunkIndex', 'chunkData'])
+              )
+            );
 
-          allow delete: if isAuthorizedAdmin() &&
-            isValidId(unitId) &&
+          allow delete: if isValidId(unitId) &&
             isValidId(annId) &&
-            isValidId(chunkId) &&
-            isParentUnitBureauAdmin(unitId);
+            isValidId(chunkId) && (
+              isSuperAdmin() ||
+              (isAuthorizedAdmin() && isParentUnitBureauAdmin(unitId))
+            );
         }
       }
     }
@@ -1048,7 +1131,7 @@ service cloud.firestore {
       allow get: if isSuperAdmin() && isValidId(feedbackId);
       allow list: if isSuperAdmin();
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isSignedIn() &&
         isValidId(feedbackId) &&
         isValidDeveloperFeedback(incoming()) &&
         incoming().authorUid == request.auth.uid &&
@@ -1065,6 +1148,41 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
 
       allow delete: if isSuperAdmin() && isValidId(feedbackId);
+    }
+
+    // 15. Collection: /appMeta/{docId} (Server-Connected Live App Release Broadcast)
+    match /appMeta/{docId} {
+      allow get: if isValidId(docId) && docId == 'release';
+      allow list: if false;
+
+      allow create: if isSuperAdmin() &&
+        isValidId(docId) &&
+        docId == 'release' &&
+        isValidAppReleaseInfo(incoming()) &&
+        incoming().publishedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSuperAdmin() &&
+        isValidId(docId) &&
+        docId == 'release' &&
+        isValidAppReleaseInfo(incoming()) &&
+        incoming().publishedByUid == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'version',
+          'buildId',
+          'releaseId',
+          'releaseTitle',
+          'releaseNotes',
+          'forceUpdate',
+          'apkDownloadUrl',
+          'publishedByUid',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdmin() && isValidId(docId) && docId == 'release';
     }
   }
 }

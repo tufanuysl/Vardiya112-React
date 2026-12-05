@@ -133,15 +133,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     onInspectedPersonChange?.(name);
   };
 
-  // Horizontal swipe gesture state on the calendar card for smooth month switching
-  const [monthSwipeDx, setMonthSwipeDx] = useState(0);
-  const monthSwipeRef = useRef<{
-    startX: number;
-    startY: number;
-    active: boolean;
-    locked: 'x' | 'y' | null;
-  } | null>(null);
-  const didMonthSwipeRef = useRef<boolean>(false);
+  // Track initial touch coordinates only to cancel day long-press when user starts swiping
+  const dayTouchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const handlePrevMonth = () => {
     if (calendarMonth === 1) {
@@ -738,10 +731,6 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   };
 
   const handleDayShortClick = (isoDate: string) => {
-    if (didMonthSwipeRef.current) {
-      didMonthSwipeRef.current = false;
-      return;
-    }
     if (longPressTriggeredRef.current) {
       longPressTriggeredRef.current = false;
       return;
@@ -750,21 +739,6 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     if (isAdminBureauMode) {
       onDutyDateChange(isoDate);
     }
-  };
-
-  // Horizontal swipe handlers for month switching inside the calendar card
-  const finishMonthSwipe = () => {
-    const st = monthSwipeRef.current;
-    if (!st || !st.active) return;
-    if (st.locked === 'x') {
-      if (monthSwipeDx <= -45) {
-        handleNextMonth();
-      } else if (monthSwipeDx >= 45) {
-        handlePrevMonth();
-      }
-    }
-    monthSwipeRef.current = null;
-    setMonthSwipeDx(0);
   };
 
   const isConfigured = refHistory && refHistory.length > 0;
@@ -922,37 +896,30 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         embeddedInAdminHome ? 'w-full gap-2.5' : 'h-full max-h-full w-full justify-center gap-2'
       } max-w-[400px] mx-auto flex flex-col items-center select-none`}
     >
-      {/* 1. SWIPEABLE ROUNDED CALENDAR CARD (Swipe left/right on calendar to switch months!) */}
+      {/* 1. ROUNDED CALENDAR CARD (Touch swipe bubbles cleanly to page carousel from anywhere) */}
       <div
-        data-no-swipe="true"
         onTouchStart={(e) => {
           const t = e.touches[0];
-          monthSwipeRef.current = {
-            startX: t.clientX,
-            startY: t.clientY,
-            active: true,
-            locked: null,
-          };
-          didMonthSwipeRef.current = false;
+          if (t) {
+            dayTouchStartRef.current = { x: t.clientX, y: t.clientY };
+          }
         }}
         onTouchMove={(e) => {
-          const st = monthSwipeRef.current;
-          if (!st || !st.active) return;
+          const start = dayTouchStartRef.current;
           const t = e.touches[0];
-          const dx = t.clientX - st.startX;
-          const dy = t.clientY - st.startY;
-          if (!st.locked) {
-            if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-            st.locked = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
-          }
-          if (st.locked === 'x') {
+          if (!start || !t) return;
+          if (Math.abs(t.clientX - start.x) > 7 || Math.abs(t.clientY - start.y) > 7) {
             clearLongPressTimer();
-            didMonthSwipeRef.current = true;
-            setMonthSwipeDx(Math.max(-90, Math.min(90, dx * 0.45)));
           }
         }}
-        onTouchEnd={finishMonthSwipe}
-        onTouchCancel={finishMonthSwipe}
+        onTouchEnd={() => {
+          dayTouchStartRef.current = null;
+          clearLongPressTimer();
+        }}
+        onTouchCancel={() => {
+          dayTouchStartRef.current = null;
+          clearLongPressTimer();
+        }}
         className={`w-full rounded-3xl border p-3.5 flex flex-col transition relative overflow-hidden ${
           isLight
             ? 'bg-white/95 border-slate-200 shadow-sm'
@@ -1555,16 +1522,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           ))}
         </div>
 
-        {/* Fixed-Height Vertically Centered Swipeable Day Grid Container */}
+        {/* Fixed-Height Vertically Centered Day Grid Container */}
         <div
-          style={{
-            transform: monthSwipeDx ? `translate3d(${monthSwipeDx}px, 0, 0)` : undefined,
-          }}
           className={`${
             embeddedInAdminHome ? 'h-[224px] sm:h-[238px]' : 'h-[306px] sm:h-[318px]'
-          } w-full flex flex-col justify-center ${
-            monthSwipeDx ? '' : 'transition-transform duration-200 ease-out'
-          }`}
+          } w-full flex flex-col justify-center`}
         >
           <div className="w-full grid grid-cols-7 gap-1.5">
             {cells.map((cell, idx) => {
@@ -2095,10 +2057,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       </div>
 
       {/* 3. PROMINENT FULL-WIDTH MONTHLY ROSTER TABLE BUTTON + HARMONIOUS ADMIN PANEL & SETTINGS BUTTONS BELOW IT */}
-      <div
-        data-no-swipe="true"
-        className="w-full min-w-0 flex-shrink-0 flex flex-col gap-1.5 relative z-30 no-share"
-      >
+      <div className="w-full min-w-0 flex-shrink-0 flex flex-col gap-1.5 relative z-30 no-share">
         <button
           type="button"
           onClick={onOpenRosterTable}

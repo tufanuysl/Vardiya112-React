@@ -992,6 +992,81 @@
         "chunkData",
         "createdAt"
       ]
+    },
+    "AppReleaseInfo": {
+      "title": "Uygulama Sürüm ve Canlı Güncelleme Kaydı",
+      "description": "Sunucuda yayınlanan güncel uygulama sürümü, build kodu, sürüm notları ve zorunlu güncelleme bayrağı (PII içermez; yalnızca Ana Yönetici yazar)",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Yayınlanan sürüm etiketi (örn. v3.3)",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "buildId": {
+          "type": "string",
+          "description": "Sunucu derleme kimliği",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "releaseId": {
+          "type": "string",
+          "description": "Canlı güncelleme yayını için benzersiz yayın kimliği",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "releaseTitle": {
+          "type": "string",
+          "description": "Güncelleme başlığı",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "releaseNotes": {
+          "type": "string",
+          "description": "Güncelleme notları",
+          "minLength": 0,
+          "maxLength": 800
+        },
+        "forceUpdate": {
+          "type": "boolean",
+          "description": "Zorunlu güncelleme durumu"
+        },
+        "apkDownloadUrl": {
+          "type": "string",
+          "description": "Güncel Android APK indirme yolu veya HTTPS adresi",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "publishedByUid": {
+          "type": "string",
+          "description": "Güncellemeyi yayınlayan Ana Yöneticinin Firebase Auth UID değeri",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "İlk yayın zamanı"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son yayın zamanı"
+        }
+      },
+      "required": [
+        "version",
+        "buildId",
+        "releaseId",
+        "releaseTitle",
+        "releaseNotes",
+        "forceUpdate",
+        "apkDownloadUrl",
+        "publishedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1054,6 +1129,12 @@
         "$ref": "DeveloperFeedback"
       },
       "description": "Kullanıcıların geliştiriciye gönderdiği gizli-alıcılı özellik ekleme, tavsiye ve hata bildirimleri (sadece Ana Yönetici okur ve yönetir)"
+    },
+    "/appMeta/{docId}": {
+      "schema": {
+        "$ref": "AppReleaseInfo"
+      },
+      "description": "Sunucuya bağlı canlı uygulama güncelleme sürüm ve yayın kaydı (herkes okur, yalnızca Ana Yönetici yazar)"
     }
   }
 }

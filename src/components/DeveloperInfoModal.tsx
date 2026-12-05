@@ -2,7 +2,7 @@ import React from 'react';
 import { X } from 'lucide-react';
 import { AppSettings } from '../types';
 
-export const APP_VERSION_LABEL = 'v3.2';
+export const APP_VERSION_LABEL = 'v3.6';
 
 export interface AppReleaseBullet {
   lead?: string;
@@ -18,9 +18,45 @@ export interface AppReleaseNote {
 
 export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
   {
+    version: 'v3.6',
+    title: 'Personel Giriş Güvenliği, Hızlı Açılış, 60 FPS & Tam Ekran Kaydırma',
+    isLatest: true,
+    items: [
+      {
+        lead: 'Kayıtlı Personel Doğrulaması:',
+        text: 'Personel ekranına yalnızca kurum vardiya listesinde tanımlı 112 AÇM personellerinin giriş yapması zorunlu hale getirildi.',
+      },
+      {
+        lead: 'Hızlı Açılış ve 60 FPS Akıcılık:',
+        text: 'Android açılışındaki oturum beklemesi kaldırıldı, 3D animasyonlar 60 FPS akıcılığa çıkarıldı ve alt menü çubuğu yükseltildi.',
+      },
+      {
+        lead: 'Tam Ekran Sayfa Kaydırma & Güncelleme İyileştirmesi:',
+        text: 'Takvim ve ana ekranın her yerinden pürüzsüz sayfa kaydırma aktif edildi; hatalı güncelleme uyarı döngüsü giderildi.',
+      },
+    ],
+  },
+  {
+    version: 'v3.3',
+    title: 'Sunucuya Bağlı Canlı Güncelleme, Dilekçelerim & İmzalarım',
+    items: [
+      {
+        lead: 'Sunucuya Bağlı Uygulama İçi Güncelleme:',
+        text: 'Sunucuda yeni sürüm yayınlandığında kurulu cihazlar güncellemeyi otomatik algılar ve tek dokunuşla (PWA anlık yenileme veya güncel APK paketi ile) en son sürüme geçer.',
+      },
+      {
+        lead: 'Dilekçelerim ve İmzalarım:',
+        text: 'Onaylanan resmi izin, rapor ve nöbet değişimi dilekçeleri Ayarlar > Dilekçelerim altında arşivlenir; kayıtlı dijital imzalarınızı Ayarlar > İmzalarım sekmesinden yönetebilirsiniz.',
+      },
+      {
+        lead: 'Sadeleştirilen Ayarlar ve Tema Seçici:',
+        text: 'Yönetici ve personel ayar ekranları sadeleştirildi, tema seçimi kompakt ve göz yormayan yeni kartlarla yenilendi.',
+      },
+    ],
+  },
+  {
     version: 'v3.2',
     title: 'Canlı Ana Ekran, Güvenli Giriş & Takvim İyileştirmeleri',
-    isLatest: true,
     items: [
       {
         lead: 'Sabit Canlı Ana Ekran ve Kavisli Tarih:',

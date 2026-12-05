@@ -4,11 +4,11 @@
   "start_url": "/",
   "name": "Vardiya 112",
   "short_name": "Vardiya 112",
-  "description": "112 Acil Çağrı Merkezi, Emniyet, Jandarma, Sağlık, İtfaiye ve AFAD kurum bazlı canlı vardiya takip ve nöbet çizelgesi sistemi.",
+  "description": "112 Acil Çağrı Merkezi (112 AÇM) personeli için canlı vardiya takip, nöbet çizelgesi ve izin onay sistemi.",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#020617",
-  "theme_color": "#020617",
+  "background_color": "#000000",
+  "theme_color": "#000000",
   "lang": "tr",
   "icons": [
     {

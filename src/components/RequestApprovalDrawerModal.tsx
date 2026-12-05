@@ -50,6 +50,8 @@ interface RequestApprovalDrawerModalProps {
   myAdminDoc?: AuthorizedAdminDoc | null;
   isSuperAdmin?: boolean;
   isAuthorizedAdmin?: boolean;
+  fallbackGroupMembers?: string[] | null;
+  fallbackGroupNames?: string[] | null;
   onTriggerToast?: (title: string, message: string) => void;
   onClose: () => void;
 }
@@ -64,6 +66,8 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
   myAdminDoc = null,
   isSuperAdmin = false,
   isAuthorizedAdmin = false,
+  fallbackGroupMembers = null,
+  fallbackGroupNames = null,
   onTriggerToast,
   onClose,
 }) => {
@@ -90,8 +94,19 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         isSuperAdmin,
         isAuthorizedAdmin,
         unit,
+        fallbackGroupMembers,
+        fallbackGroupNames,
       }),
-    [requestDoc, currentSignerName, myAdminDoc, isSuperAdmin, isAuthorizedAdmin, unit]
+    [
+      requestDoc,
+      currentSignerName,
+      myAdminDoc,
+      isSuperAdmin,
+      isAuthorizedAdmin,
+      unit,
+      fallbackGroupMembers,
+      fallbackGroupNames,
+    ]
   );
 
   const isPending = isLeaveRequestPendingStatus(requestDoc.status);
@@ -112,6 +127,8 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         signerName: currentSignerName || 'Yetkili',
         signatureDataUrl: signatureDataUrl || undefined,
         forceFinalApprove: forceFinal,
+        overrideNextStatus: !forceFinal ? permission.personalNextStatus : undefined,
+        overrideApprovalKey: !forceFinal ? permission.personalApprovalKey : undefined,
       });
 
       if (res.nextStatus === 'APPROVED') {
@@ -590,14 +607,47 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     onClick={() => void handleAdvanceStage(false)}
                     className="h-9.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
                   >
-                    {stageMeta.nextStatus === 'APPROVED' ? (
+                    {(permission.personalNextStatus || stageMeta.nextStatus) === 'APPROVED' ? (
                       <CheckCircle2 className="w-4 h-4" />
                     ) : (
                       <Send className="w-3.5 h-3.5" />
                     )}
-                    <span>{busy ? 'Kaydediliyor...' : stageMeta.actionButtonLabel}</span>
+                    <span>
+                      {busy
+                        ? 'Kaydediliyor...'
+                        : permission.personalButtonLabel || stageMeta.actionButtonLabel}
+                    </span>
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Notice when pending but current user is NOT authorized for this stage or is blocked by self-approval */}
+          {isPending && !permission.canSign && (
+            <div
+              className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
+                permission.isSelfBlocked
+                  ? isLight
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : 'bg-rose-950/35 border-rose-500/40 text-rose-200'
+                  : isLight
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-amber-950/30 border-amber-500/35 text-amber-200'
+              }`}
+            >
+              <AlertCircle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  permission.isSelfBlocked ? 'text-rose-500' : 'text-amber-500'
+                }`}
+              />
+              <div className="space-y-0.5">
+                <div className="font-extrabold">
+                  {permission.waitingForLabel || stageMeta.label}
+                </div>
+                {permission.reasonLabel && (
+                  <div className="opacity-85 leading-relaxed">{permission.reasonLabel}</div>
+                )}
               </div>
             </div>
           )}

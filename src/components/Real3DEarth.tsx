@@ -345,9 +345,9 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       height = totalH;
       earthCenterY = topGap + rect.height * 0.5;
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      skyCanvas.width = width * dpr;
-      skyCanvas.height = height * dpr;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      skyCanvas.width = Math.round(width * dpr);
+      skyCanvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
@@ -449,12 +449,18 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
 
     const renderSky = (nowTs: number) => {
       animId = requestAnimationFrame(renderSky);
-      if (document.hidden || isPausedRef.current) return;
-      // Throttle decorative 2D sky canvas to ~30fps to save mobile CPU & battery
-      if (lastSkyDrawTs !== 0 && nowTs - lastSkyDrawTs < 32) return;
+      if (
+        document.hidden ||
+        isPausedRef.current ||
+        (window as Window & { __vardiyaSwiping?: boolean }).__vardiyaSwiping
+      ) {
+        return;
+      }
+      // Throttle decorative 2D sky canvas to ~22fps to keep 60fps headroom for WebGL & touch swipes
+      if (lastSkyDrawTs !== 0 && nowTs - lastSkyDrawTs < 45) return;
       lastSkyDrawTs = nowTs;
 
-      timeTick += 0.032;
+      timeTick += 0.042;
       ctx.clearRect(0, 0, width, height);
       const earthCenterX = width * 0.5;
       const earthRadius = 148;
@@ -1003,7 +1009,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       preserveDrawingBuffer: false,
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
@@ -1022,7 +1028,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     pmremGenerator.dispose();
 
     const { dayTexture, nightTexture, cloudTexture } = getEarthTextures();
-    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+    const maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
     dayTexture.anisotropy = maxAnisotropy;
     nightTexture.anisotropy = maxAnisotropy;
     cloudTexture.anisotropy = maxAnisotropy;
@@ -1037,7 +1043,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
 
     // Pure Natural Earth Surface (no tint, no emissive wash, no specular/atmosphere coating)
     const earthRadius = 0.99;
-    const earthGeometry = new THREE.SphereGeometry(earthRadius, 64, 64);
+    const earthGeometry = new THREE.SphereGeometry(earthRadius, 36, 36);
     const globeBaseMap = isDarkTheme ? nightTexture : dayTexture;
 
     const initialProvince = getProvinceByName(cityNameRef.current);
@@ -1053,7 +1059,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     scene.add(earthMesh);
 
     // Pure Natural Clouds Only (AdditiveBlending on MeshBasicMaterial: black = 100% transparent, white = crisp clouds)
-    const cloudGeometry = new THREE.SphereGeometry(earthRadius * 1.012, 64, 64);
+    const cloudGeometry = new THREE.SphereGeometry(earthRadius * 1.012, 36, 36);
     const cloudMaterial = new THREE.MeshBasicMaterial({
       map: cloudTexture,
       color: 0xffffff,
@@ -1692,19 +1698,36 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     let animationFrameId: number;
     const clock = new THREE.Clock();
     let hasRenderedInitialFrame = false;
+    let lastGlobeRenderTs = 0;
 
-    const animate = () => {
+    const animate = (nowTs: number) => {
       animationFrameId = requestAnimationFrame(animate);
-      if ((document.hidden || isPausedRef.current) && hasRenderedInitialFrame) {
+      if (
+        (document.hidden ||
+          isPausedRef.current ||
+          (window as Window & { __vardiyaSwiping?: boolean }).__vardiyaSwiping) &&
+        hasRenderedInitialFrame
+      ) {
+        lastGlobeRenderTs = nowTs;
         return;
       }
+      // Smooth delta-timed 60fps loop (caps at ~60fps on 90/120Hz screens without stuttery 30fps throttling)
+      if (hasRenderedInitialFrame && nowTs - lastGlobeRenderTs < 15) {
+        return;
+      }
+      const dtSec =
+        lastGlobeRenderTs === 0
+          ? 1 / 60
+          : Math.min(0.05, Math.max(0.008, (nowTs - lastGlobeRenderTs) / 1000));
+      const dtScale = dtSec * 60;
+      lastGlobeRenderTs = nowTs;
 
       const elapsed = clock.getElapsedTime();
 
       if (!isDraggingRef.current) {
-        earthMesh.rotation.y += 0.0009 + dragVelocityRef.current;
-        cloudMesh.rotation.y += 0.0012 + dragVelocityRef.current;
-        dragVelocityRef.current *= 0.94;
+        earthMesh.rotation.y += 0.00085 * dtScale + dragVelocityRef.current;
+        cloudMesh.rotation.y += 0.00115 * dtScale + dragVelocityRef.current;
+        dragVelocityRef.current *= Math.pow(0.92, dtScale);
       }
 
       if (customUpdateArtifact) {
@@ -1756,6 +1779,8 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     resizeObserver.observe(container);
 
     const onPointerDown = (e: PointerEvent) => {
+      // Let touch gestures pass straight through to the page carousel on mobile
+      if (e.pointerType === 'touch') return;
       isDraggingRef.current = true;
       prevMouseXRef.current = e.clientX;
     };
@@ -1890,7 +1915,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   return (
     <div
       ref={wrapperRef}
-      className="relative w-full h-[304px] sm:h-[312px] -translate-y-[10px] mx-auto flex items-center justify-center select-none touch-none"
+      className="relative w-full h-[304px] sm:h-[312px] -translate-y-[10px] mx-auto flex items-center justify-center select-none touch-pan-y"
     >
       {/* Full-Upper-Screen Sky Canvas (dynamically anchored from y=0 at the very top of the screen down to right above the 5 group boxes) */}
       <canvas
@@ -1980,8 +2005,8 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
 
       {/* Centered Overlay on the Globe */}
       <div className="absolute inset-0 z-30 flex flex-col items-center justify-center text-center px-2.5 pointer-events-none">
-        {/* 1. Eyebrow Status Capsule */}
-        <div className="inline-flex items-center gap-2 px-3.5 py-0.5 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/20 shadow-md">
+        {/* 1. Eyebrow Status Capsule (opaque fill avoids per-frame WebGL backdrop-blur stalls) */}
+        <div className="inline-flex items-center gap-2 px-3.5 py-0.5 rounded-full bg-slate-950/82 border border-white/20 shadow-md">
           <span
             className="w-2 h-2 rounded-full shrink-0"
             style={{ backgroundColor: themePreset.accentHex }}
@@ -2078,14 +2103,14 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
           </div>
         )}
 
-        {/* 4. Shift Type Pill */}
+        {/* 4. Shift Type Pill (opaque fill avoids per-frame WebGL backdrop-blur stalls) */}
         <div
           className={`${
             teknikOnDuty || guvenlikOnDuty ? 'mt-1.5' : 'mt-2.5'
-          } inline-flex items-center gap-1.5 px-3.5 py-0.5 rounded-full backdrop-blur-md border shadow-md ${
+          } inline-flex items-center gap-1.5 px-3.5 py-0.5 rounded-full border shadow-md ${
             shiftType.includes('Gündüz')
-              ? 'bg-amber-950/65 border-amber-300/40 text-amber-50'
-              : 'bg-indigo-950/65 border-indigo-300/40 text-indigo-50'
+              ? 'bg-amber-950/85 border-amber-300/45 text-amber-50'
+              : 'bg-indigo-950/85 border-indigo-300/45 text-indigo-50'
           }`}
         >
           <span className="text-xs leading-normal">

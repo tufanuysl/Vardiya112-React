@@ -652,7 +652,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                 type="text"
                 value={roleInput}
                 onChange={(e) => setRoleInput(e.target.value)}
-                placeholder="Örn: Paramedik, ATT, Çağrı Yönlendirici"
+                placeholder="Örn: Çağrı Karşılama Personeli, Grup Sorumlusu, Teknik Personel"
                 className={`w-full p-2 rounded-xl text-xs font-semibold border outline-none ${
                   isLight
                     ? 'bg-slate-100 border-slate-200 text-slate-900'

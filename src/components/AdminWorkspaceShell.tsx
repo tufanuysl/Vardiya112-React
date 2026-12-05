@@ -3,6 +3,7 @@ import {
   Building2,
   CalendarClock,
   Clock,
+  Download,
   FileSpreadsheet,
   LayoutDashboard,
   LogOut,
@@ -19,6 +20,7 @@ import { InstitutionUnitDoc } from '../types';
 import { AdminSection } from './BureauAdminModal';
 import { getInstitutionMeta } from '../services/institutionUnitService';
 import { trDateFormatter } from '../shiftEngine';
+import { isCapacitorNative } from '../services/platform/platformService';
 
 export type AdminWorkspaceView =
   | 'roster'
@@ -46,7 +48,7 @@ interface AdminWorkspaceShellProps {
   onToggleDesktopLivePanel: () => void;
   adminDisplayName: string;
   isSuperAdmin: boolean;
-  onOpenFirstLaunchScreen: () => void;
+  onOpenFirstLaunchScreen?: () => void;
   onSignOut: () => void;
   children: React.ReactNode;
 }
@@ -98,7 +100,6 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   onToggleDesktopLivePanel,
   adminDisplayName,
   isSuperAdmin,
-  onOpenFirstLaunchScreen,
   onSignOut,
   children,
 }) => {
@@ -388,39 +389,36 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
             </div>
           )}
 
-          <div
-            className={`flex items-center gap-1.5 ${
-              sidebarCollapsed ? 'flex-col w-full' : 'w-full'
-            }`}
-          >
-            {!sidebarCollapsed && (
-              <button
-                type="button"
-                onClick={onOpenFirstLaunchScreen}
-                className={`flex-1 h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
-                }`}
-              >
-                Giriş Ekranı
-              </button>
-            )}
+          {!isCapacitorNative() && (
+            <a
+              href="/api/apk/download/Vardiya112.apk"
+              download="Vardiya112.apk"
+              title="Vardiya 112 Android APK İndir"
+              className={`h-9 rounded-xl border border-emerald-500/40 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shadow-xs ${
+                sidebarCollapsed ? 'w-10 px-0' : 'w-full px-3'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              {!sidebarCollapsed && <span>Android APK İndir</span>}
+            </a>
+          )}
+
+          <div className="flex items-center w-full justify-center">
             <button
               type="button"
               onClick={onSignOut}
               className={`h-9 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                sidebarCollapsed ? 'w-10 px-0' : 'px-3'
+                sidebarCollapsed ? 'w-10 px-0' : 'w-full px-3'
               } ${
                 isLight
                   ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
                   : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
               }`}
-              title="Yönetici Oturumunu Kapat"
-              aria-label="Yönetici Oturumunu Kapat"
+              title="Oturumu Kapat"
+              aria-label="Oturumu Kapat"
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
-              {!sidebarCollapsed && <span>Çıkış</span>}
+              {!sidebarCollapsed && <span>Oturumu Kapat</span>}
             </button>
           </div>
         </div>

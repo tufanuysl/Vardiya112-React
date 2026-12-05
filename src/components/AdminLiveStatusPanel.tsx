@@ -113,12 +113,11 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       );
 
     const matchGuvenlik = (u: InstitutionUnitDoc) =>
-      u.institutionType !== 'SAHIL_GUVENLIK' &&
-      (u.institutionType === 'GUVENLIK' ||
-        u.groupCycleMode === 'SECURITY_NWH' ||
-        /güvenlik|guvenlik|koruma/i.test(
-          `${u.name || ''} ${u.unitCode || ''} ${u.institutionType || ''}`
-        ));
+      u.institutionType === 'GUVENLIK' ||
+      u.groupCycleMode === 'SECURITY_NWH' ||
+      /güvenlik|guvenlik|koruma/i.test(
+        `${u.name || ''} ${u.unitCode || ''} ${u.institutionType || ''}`
+      );
 
     const cagriUnit = sameCityUnits.find(matchCagri) || units.find(matchCagri) || null;
     const teknikUnit = sameCityUnits.find(matchTeknik) || units.find(matchTeknik) || null;

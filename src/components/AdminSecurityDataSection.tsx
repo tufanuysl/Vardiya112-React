@@ -45,6 +45,7 @@ interface AdminSecurityDataSectionProps {
   initialSubTab?: 'security' | 'backup';
   currentUser: User | null;
   isSuperAdmin: boolean;
+  myAdminDoc?: AuthorizedAdminDoc | null;
   allUnits: InstitutionUnitDoc[];
   allAuthorizedAdmins: AuthorizedAdminDoc[];
   allCategoryMetas: CategoryMetaItem[];
@@ -55,7 +56,6 @@ interface AdminSecurityDataSectionProps {
   newAdminRole: AdminAuthorityRole;
   newAdminGroupIdx: number;
   savingNewAdmin: boolean;
-  showInfraHelper: boolean;
   settings: AppSettings;
   refHistory: RefRecord[];
   notes: NoteItem[];
@@ -68,9 +68,7 @@ interface AdminSecurityDataSectionProps {
   onChangeNewAdminGroupIdx: (v: number) => void;
   onAddAuthorizedAdmin: () => Promise<void>;
   onRemoveAuthorizedAdmin: (email: string) => Promise<void>;
-  onToggleInfraHelper: () => void;
   onSignOut: () => Promise<void>;
-  onOpenFirstLaunchScreen?: () => void;
   onResyncFromServer?: () => Promise<void>;
   onUpdateSettings?: (s: AppSettings) => void;
   onSaveNotes?: (notes: NoteItem[], refs: RefRecord[]) => void;
@@ -86,6 +84,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   initialSubTab = 'security',
   currentUser,
   isSuperAdmin,
+  myAdminDoc = null,
   allUnits,
   allAuthorizedAdmins,
   allCategoryMetas,
@@ -96,7 +95,6 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   newAdminRole,
   newAdminGroupIdx,
   savingNewAdmin,
-  showInfraHelper,
   settings,
   refHistory,
   notes,
@@ -109,9 +107,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   onChangeNewAdminGroupIdx,
   onAddAuthorizedAdmin,
   onRemoveAuthorizedAdmin,
-  onToggleInfraHelper,
   onSignOut,
-  onOpenFirstLaunchScreen,
   onResyncFromServer,
   onUpdateSettings,
   onSaveNotes,
@@ -305,10 +301,18 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
               className={`pt-3.5 border-t grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs ${borderHairline}`}
             >
               <div className="space-y-0.5">
-                <div className={`text-[11px] font-medium ${mutedText}`}>Kimlik Doğrulama</div>
+                <div className={`text-[11px] font-medium ${mutedText}`}>Yetki Kapsamı</div>
                 <div className="font-semibold flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Google OAuth + Firestore Yetki Doğrulaması</span>
+                  <span>
+                    {isSuperAdmin
+                      ? 'Tüm 112 AÇM Birimleri (Ana Yönetici)'
+                      : myAdminDoc?.unitCode
+                      ? `Kurum Kodu: ${myAdminDoc.unitCode}`
+                      : myAdminDoc?.institutionType && myAdminDoc.institutionType !== 'ALL'
+                      ? `Yalnızca ${getInstitutionMeta(myAdminDoc.institutionType).shortLabel} Birimleri`
+                      : 'Tüm 112 AÇM Birimleri'}
+                  </span>
                 </div>
               </div>
               <div className="space-y-0.5">
@@ -321,30 +325,6 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {onOpenFirstLaunchScreen && (
-                <button
-                  type="button"
-                  onClick={onOpenFirstLaunchScreen}
-                  className={`h-9 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                    isLight
-                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  Giriş Ekranına Dön
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onToggleInfraHelper}
-                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                }`}
-              >
-                {showInfraHelper ? 'Bağlantı Bilgisini Gizle' : 'APK / OAuth Bağlantı Bilgisi'}
-              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -381,10 +361,11 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
           {isSuperAdmin && (
             <div className="xl:col-span-7 space-y-4">
               <div>
-                <h4 className="text-sm font-bold">Yetkili Kurum Adminleri</h4>
+                <h4 className="text-sm font-bold">Yetkili Kurum Adminleri &amp; Birim Sınırları</h4>
                 <p className={`text-xs mt-0.5 ${mutedText}`}>
-                  Kurum adına vardiya, izin ve icap verisi yönetebilecek Google hesaplarını
-                  yetkilendirin.
+                  Her admin yalnızca atandığı 112 AÇM kategorisine (ör. Güvenlik, İdari Büro,
+                  Çağrı Alıcı) veya kurum koduna erişebilir. Grup Sorumlusu (GS) yönetici paneline
+                  girmez; onayları kendi personel sayfasından yapar.
                 </p>
               </div>
 
@@ -406,12 +387,12 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                       type="text"
                       value={newAdminName}
                       onChange={(e) => onChangeNewAdminName(e.target.value)}
-                      placeholder="Örn: Ahmet Yılmaz (Polis Büro)"
+                      placeholder="Örn: Ahmet Yılmaz (112 AÇM İdari Büro)"
                       className={inputClass}
                     />
                   </div>
                   <div>
-                    <label className={labelClass}>Yetkili Kurum Türü</label>
+                    <label className={labelClass}>Yetkili 112 AÇM Birimi</label>
                     <select
                       value={newAdminInstType}
                       onChange={(e) =>
@@ -419,7 +400,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                       }
                       className={inputClass}
                     >
-                      <option value="ALL">Tüm Kurumlar</option>
+                      <option value="ALL">Tüm 112 AÇM Birimleri</option>
                       {allCategoryMetas.map((inst) => (
                         <option key={inst.id} value={inst.id}>
                           {inst.emoji} {inst.label}

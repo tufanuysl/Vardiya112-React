@@ -18,6 +18,7 @@ import {
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
 import { RequestApprovalDrawerModal } from './RequestApprovalDrawerModal';
 import {
+  canUserSignCurrentStage,
   getRequestStageMeta,
   getWorkflowStepsForRequest,
   isLeaveRequestPendingStatus,
@@ -30,14 +31,19 @@ import {
   addAuthorizedAdminToCloud,
   addUnitAnnouncementToCloud,
   addUnitRosterNoteRangeToCloud,
+  advanceUnitLeaveRequestStageInCloud,
   approveUnitLeaveRequestInCloud,
+  canAccessAdminPortal,
+  canAdminCreateInstitutionCategory,
   deleteUnitAnnouncementFromCloud,
   deleteUnitRosterNoteFromCloud,
   getInstitutionMeta,
   INSTITUTION_TYPES,
   isBuiltInInstitutionType,
   isGenericGroupLabel,
+  isRemovedExternalInstitutionType,
   isUserSuperAdmin,
+  PersonnelGroupChangeItem,
   rejectOrDeleteUnitLeaveRequestInCloud,
   removeAuthorizedAdminFromCloud,
   resolveSlotPersonnelList,
@@ -46,6 +52,7 @@ import {
   saveInstitutionUnitToCloud,
   subscribeToAllAuthorizedAdmins,
   subscribeToMyAdminDoc,
+  updateUnitRosterStructureInCloud,
 } from '../services/institutionUnitService';
 import {
   SHIFT_PRESETS,
@@ -81,6 +88,7 @@ import {
 import { AdminConfirmDialog, ConfirmDialogState } from './AdminConfirmDialog';
 import { AdminOverviewSection, OverviewTargetSection } from './AdminOverviewSection';
 import { AdminAppSettingsSection } from './AdminAppSettingsSection';
+import type { AppUpdateState } from '../hooks/useAppUpdate';
 import { AdminSecurityDataSection } from './AdminSecurityDataSection';
 import {
   AlertTriangle,
@@ -150,6 +158,7 @@ interface BureauAdminModalProps {
   onResyncFromServer?: () => Promise<void>;
   onTriggerToast: (title: string, message: string) => void;
   onOpenFirstLaunchScreen?: () => void;
+  appUpdate?: AppUpdateState;
   onClose: () => void;
 }
 
@@ -280,6 +289,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   onResyncFromServer,
   onTriggerToast,
   onOpenFirstLaunchScreen,
+  appUpdate,
   onClose,
 }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
@@ -342,7 +352,6 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     activeUnitLeaveRequests.some((r) => isLeaveRequestPendingStatus(r.status)) ? 'pending' : 'create'
   );
   const [recordTypeFilter, setRecordTypeFilter] = useState<string>('ALL');
-  const [showInfraHelper, setShowInfraHelper] = useState<boolean>(false);
 
   // Personnel Management search, filter & inline edit state
   const [personnelSearchQuery, setPersonnelSearchQuery] = useState<string>('');
@@ -384,26 +393,28 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   );
   const [isCreatingNewDraft, setIsCreatingNewDraft] = useState<boolean>(false);
   const [resyncingServer, setResyncingServer] = useState<boolean>(false);
+  const pendingGroupChangesRef = React.useRef<PersonnelGroupChangeItem[]>([]);
   const editingUnitDoc = useMemo(
-    () => allUnits.find((u) => u.id === editingUnitId) || null,
-    [allUnits, editingUnitId]
+    () =>
+      allUnits.find((u) => u.id === editingUnitId) ||
+      (activeUnit && (!editingUnitId || activeUnit.id === editingUnitId) ? activeUnit : null),
+    [allUnits, editingUnitId, activeUnit]
   );
 
   // Auto-select an existing server unit if units finish loading and user did not click "Yeni Kurum"
   useEffect(() => {
-    if (!isCreatingNewDraft && !editingUnitId && allUnits.length > 0) {
+    if (!isCreatingNewDraft && !editingUnitId && (activeUnit?.id || allUnits.length > 0)) {
       setEditingUnitId(activeUnit?.id || allUnits[0].id);
     }
   }, [isCreatingNewDraft, editingUnitId, allUnits, activeUnit?.id]);
 
-  // Keep embedded desktop workspace editor synced when admin switches active unit from the outer sidebar
+  // Keep workspace editor synced when admin switches active unit
   useEffect(() => {
-    if (embeddedInWorkspace && activeUnit?.id && activeUnit.id !== editingUnitId) {
-      setIsCreatingNewDraft(false);
+    if (!isCreatingNewDraft && activeUnit?.id && activeUnit.id !== editingUnitId) {
       setEditingUnitId(activeUnit.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [embeddedInWorkspace, activeUnit?.id]);
+  }, [activeUnit?.id]);
 
   useEffect(() => {
     if (requestNewUnitNonce > 0) {
@@ -468,10 +479,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   );
   const [groupNames, setGroupNames] = useState<string[]>(
     activeUnit?.groupNames ||
+      (settings.groupNames && settings.groupNames.length > 0 ? settings.groupNames : null) ||
       Array.from({ length: activeUnit?.numGroups || settings.numGroups || 5 }, (_, i) => `${i + 1}. Grup`)
   );
   const [groupMembers, setGroupMembers] = useState<string[]>(
     activeUnit?.groupMembers ||
+      (settings.groupMembers && settings.groupMembers.length > 0 ? settings.groupMembers : null) ||
       Array.from({ length: activeUnit?.numGroups || settings.numGroups || 5 }, () => '')
   );
   const [refDate, setRefDate] = useState<string>(
@@ -514,8 +527,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   }, []);
 
   const isSuperAdmin = useMemo(
-    () => isUserSuperAdmin(currentUser?.email),
-    [currentUser?.email]
+    () => Boolean(currentUser?.emailVerified) && isUserSuperAdmin(currentUser?.email),
+    [currentUser?.email, currentUser?.emailVerified]
   );
 
   useEffect(() => {
@@ -525,7 +538,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     return () => unsub();
   }, [currentUser?.email]);
 
-  const isAuthorizedAdmin = isSuperAdmin || Boolean(myAdminDoc);
+  const isAuthorizedAdmin = canAccessAdminPortal(isSuperAdmin, myAdminDoc);
 
   const pendingLeaveRequests = useMemo(
     () => activeUnitLeaveRequests.filter((r) => isLeaveRequestPendingStatus(r.status)),
@@ -607,7 +620,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     const consider = (raw?: string) => {
       if (!raw) return;
       const cleaned = raw.trim();
-      if (!cleaned || cleaned === 'ALL' || isBuiltInInstitutionType(cleaned)) return;
+      if (
+        !cleaned ||
+        cleaned === 'ALL' ||
+        isBuiltInInstitutionType(cleaned) ||
+        isRemovedExternalInstitutionType(cleaned)
+      ) {
+        return;
+      }
       const key = cleaned.toLocaleLowerCase('tr-TR');
       if (seen.has(key)) return;
       seen.add(key);
@@ -625,19 +645,41 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   }, [customCategoriesInUse]);
 
   const acilCategoryMetas = useMemo(
-    () => INSTITUTION_TYPES.filter((it) => it.group === 'acil'),
-    []
+    () =>
+      INSTITUTION_TYPES.filter(
+        (it) =>
+          it.group === 'acil' &&
+          canAdminCreateInstitutionCategory(it.id, myAdminDoc, isSuperAdmin)
+      ),
+    [myAdminDoc, isSuperAdmin]
   );
 
   const destekCategoryMetas = useMemo(
-    () => INSTITUTION_TYPES.filter((it) => it.group === 'destek'),
-    []
+    () =>
+      INSTITUTION_TYPES.filter(
+        (it) =>
+          it.group === 'destek' &&
+          canAdminCreateInstitutionCategory(it.id, myAdminDoc, isSuperAdmin)
+      ),
+    [myAdminDoc, isSuperAdmin]
   );
+
+  const canUseCustomCategories =
+    isSuperAdmin ||
+    !myAdminDoc ||
+    sanitizeInstitutionType(myAdminDoc.institutionType, true) === 'ALL';
 
   const selectedCategoryMeta = useMemo(() => getInstitutionMeta(unitType), [unitType]);
 
   const applySelectedCategory = (nextRaw: InstitutionType) => {
     const nextClean = sanitizeInstitutionType(nextRaw);
+    if (!canAdminCreateInstitutionCategory(nextClean, myAdminDoc, isSuperAdmin)) {
+      onTriggerToast(
+        'Yetki Kapsamı Dışında',
+        'Yalnızca sorumlu olduğunuz 112 AÇM birim kategorisi seçilebilir.'
+      );
+      return;
+    }
     setUnitType(nextClean);
     const meta = getInstitutionMeta(nextClean);
     setIdentityCategoryTab(
@@ -645,7 +687,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     );
     if (!editingUnitId) {
       setUnitName(`${unitCity} ${meta.defaultUnitName}`);
-      setUnitCode(sanitizeUnitCode(`${unitCity}-${meta.shortLabel}-112`));
+      const lockedCode = !isSuperAdmin ? sanitizeUnitCode(myAdminDoc?.unitCode || '') : '';
+      setUnitCode(lockedCode || sanitizeUnitCode(`${unitCity}-${meta.shortLabel}-112`));
       const hasAnyEnteredPersonnel = groupMembers.some((m) => m.trim().length > 0);
       if (nextClean === 'GUVENLIK') {
         setIs24Hour(false);
@@ -826,13 +869,67 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     const [person] = sourceList.splice(memberIdx, 1);
     if (!person) return;
     const destList = [...(allPersonnelByGroup[toGIdx] || []), person];
-    setGroupMembers((prev) => {
-      const copy = [...prev];
-      while (copy.length <= Math.max(fromGIdx, toGIdx)) copy.push('');
-      copy[fromGIdx] = sourceList.join(', ');
-      copy[toGIdx] = destList.join(', ');
-      return copy;
+    const totalLen = Math.max(fromGIdx + 1, toGIdx + 1, numGroups);
+    const nextGroupMembers = Array.from({ length: totalLen }, (_, g) => {
+      if (g === fromGIdx) return sourceList.join(', ');
+      if (g === toGIdx) return destList.join(', ');
+      return (allPersonnelByGroup[g] || []).join(', ');
     });
+    const nextGroupNames = Array.from({ length: totalLen }, (_, g) => {
+      const currentName = (groupNames[g] || `${g + 1}. Grup`).trim() || `${g + 1}. Grup`;
+      const slotList =
+        g === fromGIdx ? sourceList : g === toGIdx ? destList : allPersonnelByGroup[g] || [];
+      if (!isGenericGroupLabel(currentName)) {
+        return slotList.length === 1 ? slotList[0] : `${g + 1}. Grup`;
+      }
+      return currentName;
+    });
+
+    setGroupMembers(nextGroupMembers);
+    setGroupNames(nextGroupNames);
+
+    const fromGroupLabel = groupNames[fromGIdx] || `${fromGIdx + 1}. Grup`;
+    const toGroupLabel = groupNames[toGIdx] || `${toGIdx + 1}. Grup`;
+    const changeItem: PersonnelGroupChangeItem = {
+      personName: person,
+      fromGroupIdx: fromGIdx,
+      fromGroupName: fromGroupLabel,
+      toGroupIdx: toGIdx,
+      toGroupName: toGroupLabel,
+    };
+    pendingGroupChangesRef.current = [
+      ...pendingGroupChangesRef.current.filter(
+        (c) => !isSamePersonNameTR(c.personName, person)
+      ),
+      changeItem,
+    ];
+
+    const targetUnit = editingUnitDoc || activeUnit;
+    if (targetUnit && !isCreatingNewDraft && canEditSelectedUnit) {
+      void updateUnitRosterStructureInCloud({
+        unit: targetUnit,
+        groupNames: nextGroupNames,
+        groupMembers: nextGroupMembers,
+        explicitGroupChanges: [changeItem],
+      })
+        .then(() => {
+          pendingGroupChangesRef.current = pendingGroupChangesRef.current.filter(
+            (c) => !isSamePersonNameTR(c.personName, person)
+          );
+          onTriggerToast(
+            'Personel Grubu Değiştirildi & Bildirim İletildi',
+            `${person} personeli ${fromGroupLabel} → ${toGroupLabel} grubuna taşındı. İşlenmiş izinleri korundu ve bildirim kutusuna bildirim gönderildi.`
+          );
+        })
+        .catch(() => {
+          // Will still be saved when user clicks Kaydet
+        });
+    } else {
+      onTriggerToast(
+        'Personel Grubu Değiştirildi',
+        `${person} personeli ${fromGroupLabel} → ${toGroupLabel} grubuna taşındı.`
+      );
+    }
   };
 
   const handleRemoveMemberFromGroup = (gIdx: number, memberIdx: number) => {
@@ -1034,12 +1131,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   };
 
   const handlePrepareNewUnit = (typeOverride?: InstitutionType) => {
-    const nextType = typeOverride || 'CAGRI_ALICI';
+    const scopedDefaultType =
+      !isSuperAdmin && myAdminDoc && sanitizeInstitutionType(myAdminDoc.institutionType, true) !== 'ALL'
+        ? sanitizeInstitutionType(myAdminDoc.institutionType, false)
+        : 'CAGRI_ALICI';
+    const candidateType = typeOverride || scopedDefaultType;
+    const nextType = canAdminCreateInstitutionCategory(candidateType, myAdminDoc, isSuperAdmin)
+      ? candidateType
+      : scopedDefaultType;
     const meta = getInstitutionMeta(nextType);
     const city = settings.weatherCity || activeUnit?.city || 'Manisa';
     const todayISO = toISODate(new Date());
     const isSecurity = nextType === 'GUVENLIK';
     const nextNumGroups = isSecurity ? 4 : 5;
+    const lockedUnitCode = !isSuperAdmin ? sanitizeUnitCode(myAdminDoc?.unitCode || '') : '';
 
     setIsCreatingNewDraft(true);
     setEditingUnitId(null);
@@ -1049,7 +1154,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     );
     setUnitCity(city);
     setUnitName(`${city} ${meta.defaultUnitName}`);
-    setUnitCode(sanitizeUnitCode(`${city}-${meta.shortLabel}-112`));
+    setUnitCode(lockedUnitCode || sanitizeUnitCode(`${city}-${meta.shortLabel}-112`));
 
     // Always start a new institution with a completely EMPTY personnel list & fresh schedule
     setNumGroups(nextNumGroups);
@@ -1097,6 +1202,21 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const handlePublishUnitToServer = async (): Promise<string | null> => {
     if (!currentUser || !isAuthorizedAdmin) return null;
+    if (!canAdminCreateInstitutionCategory(unitType, myAdminDoc, isSuperAdmin)) {
+      onTriggerToast(
+        'Yetki Kapsamı Dışında',
+        'Yalnızca sorumlu olduğunuz 112 AÇM birim kategorisinde kayıt yapabilirsiniz.'
+      );
+      return null;
+    }
+    const lockedCode = !isSuperAdmin ? sanitizeUnitCode(myAdminDoc?.unitCode || '') : '';
+    if (lockedCode && sanitizeUnitCode(unitCode) !== lockedCode) {
+      onTriggerToast(
+        'Kurum Kodu Yetki Kısıtı',
+        `Bu yönetici hesabı yalnızca ${lockedCode} kurum kodunda değişiklik yapabilir.`
+      );
+      return null;
+    }
     setSavingUnit(true);
     setAuthError('');
     try {
@@ -1118,8 +1238,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         groupMembers: Array.from({ length: numGroups }, (_, i) => groupMembers[i] || ''),
       };
 
+      const explicitChanges = [...pendingGroupChangesRef.current];
       const savedId = await saveInstitutionUnitToCloud({
-        existingUnit: editingUnitDoc,
+        existingUnit: editingUnitDoc || activeUnit,
         name: unitName,
         institutionType: unitType,
         city: unitCity,
@@ -1128,8 +1249,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         refDate,
         refGroupIdx,
         refType,
-        announcement: editingUnitDoc?.announcement || '',
+        announcement: (editingUnitDoc || activeUnit)?.announcement || '',
+        explicitGroupChanges: explicitChanges,
       });
+      pendingGroupChangesRef.current = [];
 
       setIsCreatingNewDraft(false);
       setEditingUnitId(savedId);
@@ -2025,27 +2148,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
             {isSuperAdmin ? 'Ana Yönetici' : 'Yetkili Kurum Admini'}
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
-          {onOpenFirstLaunchScreen && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenFirstLaunchScreen();
-              }}
-              className={`flex-1 h-9 px-2 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
-                isLight
-                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                  : 'bg-slate-900/80 hover:bg-slate-800 border-slate-800 text-slate-300'
-              }`}
-            >
-              <span>Giriş Ekranı</span>
-            </button>
-          )}
+        <div className="flex items-center">
           <button
             type="button"
             onClick={() => void signOutBureau()}
-            className={`h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+            className={`w-full h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
               isLight
                 ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
                 : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
@@ -2053,7 +2160,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
             title="Oturumu Kapat"
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" />
-            <span>Çıkış</span>
+            <span>Oturumu Kapat</span>
           </button>
         </div>
       </div>
@@ -2173,18 +2280,6 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   </p>
                 </div>
                 <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-2">
-                  {onOpenFirstLaunchScreen && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenFirstLaunchScreen();
-                      }}
-                      className="w-full sm:w-auto h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
-                    >
-                      Giriş Ekranına Dön
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => void signOutBureau()}
@@ -2195,7 +2290,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     }`}
                   >
                     <LogOut className="w-3.5 h-3.5" />
-                    <span>Farklı Hesapla Giriş Yap</span>
+                    <span>Oturumu Kapat</span>
                   </button>
                 </div>
               </div>
@@ -2398,29 +2493,6 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
-                  </div>
-                )}
-
-                {/* Collapsible APK / Google Setup Helper */}
-                {showInfraHelper && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className={`text-xs font-semibold ${mutedText}`}>
-                        APK &amp; Google OAuth Ayarları
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowInfraHelper(false)}
-                        className={`text-xs font-semibold cursor-pointer ${mutedText}`}
-                      >
-                        Gizle
-                      </button>
-                    </div>
-                    <VardiyaGoogleAuthCard
-                      isLight={isLight}
-                      compact
-                      onError={(msg) => setAuthError(msg)}
-                    />
                   </div>
                 )}
 
@@ -2733,30 +2805,37 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         >
                           Tümü ({allUnits.length})
                         </button>
-                        {allCategoryMetas.map((inst) => {
-                          const count = allUnits.filter(
-                            (u) => u.institutionType === inst.id
-                          ).length;
-                          if (count === 0 && filterType !== inst.id) return null;
-                          const isSelected = filterType === inst.id;
-                          return (
-                            <button
-                              key={inst.id}
-                              type="button"
-                              onClick={() => setFilterType(inst.id)}
-                              className={`h-8 px-3 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                                isSelected
-                                  ? 'bg-indigo-600 border-indigo-500 text-white'
-                                  : isLight
-                                  ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
-                              }`}
-                            >
-                              <span>{inst.shortLabel}</span>
-                              <span className="font-mono tabular-nums opacity-80">({count})</span>
-                            </button>
-                          );
-                        })}
+                        {allCategoryMetas
+                          .filter((inst) =>
+                            canAdminCreateInstitutionCategory(inst.id, myAdminDoc, isSuperAdmin)
+                          )
+                          .map((inst) => {
+                            const count = allUnits.filter(
+                              (u) => u.institutionType === inst.id
+                            ).length;
+                            const isPrimaryCategory = inst.group === 'acil';
+                            if (count === 0 && !isPrimaryCategory && filterType !== inst.id) {
+                              return null;
+                            }
+                            const isSelected = filterType === inst.id;
+                            return (
+                              <button
+                                key={inst.id}
+                                type="button"
+                                onClick={() => setFilterType(inst.id)}
+                                className={`h-8 px-3 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                                  isSelected
+                                    ? 'bg-indigo-600 border-indigo-500 text-white'
+                                    : isLight
+                                    ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                }`}
+                              >
+                                <span>{inst.shortLabel}</span>
+                                <span className="font-mono tabular-nums opacity-80">({count})</span>
+                              </button>
+                            );
+                          })}
                       </div>
                     </div>
 
@@ -2770,11 +2849,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </p>
                         <button
                           type="button"
-                          onClick={() => handlePrepareNewUnit()}
+                          onClick={() =>
+                            handlePrepareNewUnit(filterType !== 'ALL' ? filterType : undefined)
+                          }
                           className="h-10 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
                         >
                           <Plus className="w-4 h-4" />
-                          <span>Yeni Kurum Oluştur</span>
+                          <span>
+                            {filterType !== 'ALL'
+                              ? `Yeni ${getInstitutionMeta(filterType).shortLabel} Birimi Oluştur`
+                              : 'Yeni Kurum Oluştur'}
+                          </span>
                         </button>
                       </div>
                     ) : (
@@ -2983,16 +3068,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           </p>
                         </div>
 
-                        {/* Clean 3-Tab Segmented Switcher */}
+                        {/* Clean Segmented Switcher (scoped to admin's authorized categories) */}
                         <div
                           className={`inline-flex p-1 rounded-lg border gap-1 self-start sm:self-auto ${
                             isLight ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
                           }`}
                         >
                           {[
-                            { id: 'acil' as IdentityCategoryTab, label: '112 & Acil' },
-                            { id: 'destek' as IdentityCategoryTab, label: 'Güvenlik & Destek' },
-                            { id: 'custom' as IdentityCategoryTab, label: 'Özel Kategori' },
+                            ...(acilCategoryMetas.length > 0
+                              ? [{ id: 'acil' as IdentityCategoryTab, label: '112 AÇM Birimleri' }]
+                              : []),
+                            ...(destekCategoryMetas.length > 0
+                              ? [{ id: 'destek' as IdentityCategoryTab, label: 'Destek' }]
+                              : []),
+                            ...(canUseCustomCategories
+                              ? [{ id: 'custom' as IdentityCategoryTab, label: 'Özel Birim' }]
+                              : []),
                           ].map((tab) => (
                             <button
                               key={tab.id}
@@ -5242,6 +5333,16 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               const isFormReq =
                                 req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi';
                               const isAlreadyApproved = req.status === 'APPROVED';
+                              const stagePerm = canUserSignCurrentStage({
+                                req,
+                                workerName: myAdminDoc?.name || currentUser?.displayName || '',
+                                myAdminDoc,
+                                isSuperAdmin,
+                                isAuthorizedAdmin,
+                                unit: activeUnit,
+                                fallbackGroupMembers: settings.groupMembers,
+                                fallbackGroupNames: settings.groupNames,
+                              });
 
                               return (
                               <div
@@ -5391,57 +5492,105 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                                   {!isAlreadyApproved && (
                                     <>
-                                      <button
-                                        type="button"
-                                        onClick={async () => {
-                                          try {
-                                            if (req.type === 'İzin / Rapor') {
-                                              const reqDates = expandDateRangeISO(
-                                                req.startDate,
-                                                req.endDate || req.startDate
-                                              );
-                                              const effSecSettings: AppSettings = {
-                                                ...settings,
-                                                groupCycleMode,
-                                              };
-                                              const conflict = findSecurityConcurrentLeaveConflict(
-                                                reqDates,
-                                                req.personName,
-                                                activeUnitCloudNotes.length > 0
-                                                  ? activeUnitCloudNotes
-                                                  : notes || [],
-                                                effSecSettings
-                                              );
-                                              if (conflict) {
-                                                setAuthError(
-                                                  `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
-                                                    .slice(0, 3)
-                                                    .map(trDateFormatter)
-                                                    .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                                      {stagePerm.canSign ? (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              if (req.type === 'İzin / Rapor') {
+                                                const reqDates = expandDateRangeISO(
+                                                  req.startDate,
+                                                  req.endDate || req.startDate
                                                 );
-                                                return;
+                                                const effSecSettings: AppSettings = {
+                                                  ...settings,
+                                                  groupCycleMode,
+                                                };
+                                                const conflict = findSecurityConcurrentLeaveConflict(
+                                                  reqDates,
+                                                  req.personName,
+                                                  activeUnitCloudNotes.length > 0
+                                                    ? activeUnitCloudNotes
+                                                    : notes || [],
+                                                  effSecSettings
+                                                );
+                                                if (conflict) {
+                                                  setAuthError(
+                                                    `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+                                                      .slice(0, 3)
+                                                      .map(trDateFormatter)
+                                                      .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                                                  );
+                                                  return;
+                                                }
                                               }
+                                              const signerLabel =
+                                                myAdminDoc?.name ||
+                                                currentUser?.displayName ||
+                                                'Yetkili Yönetici';
+                                              if (isFormReq) {
+                                                const res = await advanceUnitLeaveRequestStageInCloud({
+                                                  reqDoc: req,
+                                                  signerName: signerLabel,
+                                                  overrideNextStatus: stagePerm.personalNextStatus,
+                                                  overrideApprovalKey: stagePerm.personalApprovalKey,
+                                                });
+                                                if (res.nextStatus === 'APPROVED') {
+                                                  onTriggerToast(
+                                                    'Talep Onaylandı',
+                                                    `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
+                                                  );
+                                                } else {
+                                                  const nextMeta = getRequestStageMeta({
+                                                    ...req,
+                                                    status: res.nextStatus,
+                                                  });
+                                                  onTriggerToast(
+                                                    'Aşama Onaylandı',
+                                                    `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
+                                                  );
+                                                }
+                                              } else {
+                                                const addedDays = await approveUnitLeaveRequestInCloud(
+                                                  req,
+                                                  signerLabel
+                                                );
+                                                onTriggerToast(
+                                                  'Talep Onaylandı',
+                                                  `${req.personName} için ${addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
+                                                );
+                                              }
+                                            } catch (err) {
+                                              setAuthError(
+                                                formatFriendlyError(err, 'Talep onaylanamadı.')
+                                              );
                                             }
-                                            const addedDays = await approveUnitLeaveRequestInCloud(
-                                              req,
-                                              myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici'
-                                            );
-                                            onTriggerToast(
-                                              'Talep Onaylandı',
-                                              `${req.personName} için ${addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
-                                            );
-                                          } catch (err) {
-                                            setAuthError(
-                                              formatFriendlyError(err, 'Talep onaylanamadı.')
-                                            );
-                                          }
-                                        }}
-                                        className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                                        title="Doğrudan son onayı ver ve çizelgeye işle"
-                                      >
-                                        <Check className="w-3.5 h-3.5" />
-                                        <span>Onayla</span>
-                                      </button>
+                                          }}
+                                          className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                                          title={stagePerm.reasonLabel || 'Mevcut aşamayı onayla'}
+                                        >
+                                          <Check className="w-3.5 h-3.5" />
+                                          <span>
+                                            {stagePerm.personalButtonLabel ||
+                                              stageMeta.actionButtonLabel}
+                                          </span>
+                                        </button>
+                                      ) : (
+                                        <span
+                                          className={`h-9 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                                            stagePerm.isSelfBlocked
+                                              ? isLight
+                                                ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                                : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                                              : isLight
+                                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                              : 'bg-amber-950/35 border-amber-500/35 text-amber-300'
+                                          }`}
+                                          title={stagePerm.reasonLabel}
+                                        >
+                                          {stagePerm.waitingForLabel || stageMeta.shortLabel}
+                                        </span>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -5983,6 +6132,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     initialSubTab={securitySubTab}
                     currentUser={currentUser}
                     isSuperAdmin={isSuperAdmin}
+                    myAdminDoc={myAdminDoc}
                     allUnits={allUnits}
                     allAuthorizedAdmins={allAuthorizedAdmins}
                     allCategoryMetas={allCategoryMetas}
@@ -5993,7 +6143,6 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     newAdminRole={newAdminRole}
                     newAdminGroupIdx={newAdminGroupIdx}
                     savingNewAdmin={savingNewAdmin}
-                    showInfraHelper={showInfraHelper}
                     settings={settings}
                     refHistory={refHistory}
                     notes={notes}
@@ -6006,18 +6155,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     onChangeNewAdminGroupIdx={setNewAdminGroupIdx}
                     onAddAuthorizedAdmin={handleAddAuthorizedAdmin}
                     onRemoveAuthorizedAdmin={handleRemoveAuthorizedAdmin}
-                    onToggleInfraHelper={() => setShowInfraHelper((v) => !v)}
                     onSignOut={async () => {
                       await signOutBureau();
                     }}
-                    onOpenFirstLaunchScreen={
-                      onOpenFirstLaunchScreen
-                        ? () => {
-                            onClose();
-                            onOpenFirstLaunchScreen();
-                          }
-                        : undefined
-                    }
                     onResyncFromServer={
                       onResyncFromServer
                         ? async () => {
@@ -6041,15 +6181,16 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 )}
 
                 {/* =========================================================
-                    CATEGORY G: UYGULAMA AYARLARI (TEMA, KONUM, BİLDİRİM, TANI)
+                    CATEGORY G: UYGULAMA AYARLARI (TEMA, KONUM, GERİ BİLDİRİM)
                    ========================================================= */}
                 {adminSection === 'app_settings' && (
                   <AdminAppSettingsSection
                     settings={settings}
                     isLight={isLight}
-                    isSuperAdmin={isSuperAdmin}
                     senderDefaultName={currentUser?.displayName || settings.activeWorkerName || ''}
                     unitName={activeUnit?.name || settings.activeUnitName || ''}
+                    isSuperAdmin={isSuperAdmin}
+                    appUpdate={appUpdate}
                     onUpdateSettings={onUpdateSettings}
                     onTriggerToast={onTriggerToast}
                   />

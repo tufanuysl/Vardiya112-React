@@ -341,16 +341,47 @@ export async function openExternalSystemUrl(url: string): Promise<boolean> {
   if (!isSafeExternalHttpUrl(url)) {
     return false;
   }
+
+  // 1. Native Android APK bridge (MainActivity$NativeBridge.openExternalUrl -> Intent.ACTION_VIEW)
+  if (typeof window !== 'undefined') {
+    const nativeBridge = (
+      window as unknown as {
+        VardiyaNativeBridge?: { openExternalUrl?: (targetUrl: string) => void };
+      }
+    ).VardiyaNativeBridge;
+    if (nativeBridge && typeof nativeBridge.openExternalUrl === 'function') {
+      try {
+        nativeBridge.openExternalUrl(url);
+        return true;
+      } catch {
+        // fall through
+      }
+    }
+  }
+
+  // 2. Capacitor Browser plugin (if present)
   const Browser = getNativePlugin('Browser');
   if (Browser && typeof Browser.open === 'function') {
     try {
       await Browser.open({ url });
       return true;
     } catch {
-      // fall through to anchor navigation
+      // fall through
     }
   }
 
+  // 3. Inside native Android WebView without bridge: direct navigation triggers DownloadListener / shouldOverrideUrlLoading
+  // instead of target="_blank" (which opens WebView's "Google Güvenli Giriş" OAuth popup window)
+  if (isCapacitorNative()) {
+    try {
+      window.location.href = url;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 4. Standard Web / PWA browser
   try {
     const link = document.createElement('a');
     link.href = url;

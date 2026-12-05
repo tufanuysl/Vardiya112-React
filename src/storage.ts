@@ -11,7 +11,7 @@ import {
 export const SHIFT_PRESETS: ShiftPresetOption[] = [
   {
     id: '112_5G',
-    name: '112 Klasik (10/14 · 5 Grup)',
+    name: '112 AÇM Klasik (10/14 · 5 Grup)',
     shortBadge: '10/14 · 5G',
     desc: '09:00-19:00 Gündüz, 48s izin, 19:00-09:00 Gece, 48s izin',
     is24HourSystem: false,
@@ -29,7 +29,7 @@ export const SHIFT_PRESETS: ShiftPresetOption[] = [
   },
   {
     id: 'SECURITY_NWH_4G',
-    name: 'Güvenlik (Hafta İçi Gece · HS/Tatil S-A)',
+    name: '112 AÇM Güvenlik (Hafta İçi Gece · HS/Tatil S-A)',
     shortBadge: 'Güvenlik · 09/18',
     desc: 'Hafta içi 18:00-09:00 gece; HS/Resmi tatilde geceden 48s sonra (uzun izinde 3 kişiyle 24s sonra) 09:00-18:00 gündüz; kısa izinde icapçı gelir, aynı anda en fazla 1 kişi izin alabilir',
     is24HourSystem: false,
@@ -46,64 +46,10 @@ export const SHIFT_PRESETS: ShiftPresetOption[] = [
     groupCycleMode: 'SECURITY_NWH',
   },
   {
-    id: '12_24_48_4G',
-    name: '12/24 - 12/48 (4 Grup)',
-    shortBadge: '12/24-48 · 4G',
-    desc: '08:00-20:00 Gündüz (24s izin) → 20:00-08:00 Gece (48s izin)',
-    is24HourSystem: false,
-    dayStart: '08:00',
-    dayEnd: '20:00',
-    nightStart: '20:00',
-    nightEnd: '08:00',
-    shift24Start: '08:00',
-    restHours: 48,
-    dayRestHours: 24,
-    nightRestHours: 48,
-    numGroups: 4,
-    shiftTransition: 'ALTERNATE',
-    groupCycleMode: 'SEQUENTIAL',
-  },
-  {
-    id: '12_36_3G',
-    name: '12 / 36 Dönüşümlü (3 Grup)',
-    shortBadge: '12/36 · 3G',
-    desc: '08:00-20:00 Gündüz (24s izin) → 20:00-08:00 Gece (24s izin)',
-    is24HourSystem: false,
-    dayStart: '08:00',
-    dayEnd: '20:00',
-    nightStart: '20:00',
-    nightEnd: '08:00',
-    shift24Start: '08:00',
-    restHours: 24,
-    dayRestHours: 24,
-    nightRestHours: 24,
-    numGroups: 3,
-    shiftTransition: 'ALTERNATE',
-    groupCycleMode: 'SEQUENTIAL',
-  },
-  {
-    id: '12_48_5G',
-    name: '12 / 48 Eşit Süreli (5 Grup)',
-    shortBadge: '12/48 · 5G',
-    desc: '08:00-20:00 Gündüz (48s izin) → 20:00-08:00 Gece (48s izin)',
-    is24HourSystem: false,
-    dayStart: '08:00',
-    dayEnd: '20:00',
-    nightStart: '20:00',
-    nightEnd: '08:00',
-    shift24Start: '08:00',
-    restHours: 48,
-    dayRestHours: 48,
-    nightRestHours: 48,
-    numGroups: 5,
-    shiftTransition: 'ALTERNATE',
-    groupCycleMode: 'SEQUENTIAL',
-  },
-  {
     id: 'CUSTOM',
-    name: 'Özel Vardiya Düzeni',
+    name: 'Özel 112 AÇM Vardiya Düzeni',
     shortBadge: 'Özel',
-    desc: 'Saatleri, grup sayısını ve dinlenme sürelerini kendiniz belirleyin',
+    desc: 'Saatleri, grup sayısını ve dinlenme sürelerini 112 AÇM biriminize göre belirleyin',
     is24HourSystem: false,
     dayStart: '09:00',
     dayEnd: '19:00',
@@ -142,7 +88,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultStartTab: 'home',
   weatherCity: 'İstanbul',
   reminderMinutesBefore: 30,
-  notificationSound: 'silent',
+  autoPhoneAlarmSync: true,
 };
 
 export const DEFAULT_REFS: RefRecord[] = [];
@@ -193,7 +139,10 @@ export const loadStoredSettings = (): AppSettings => {
       restHours: restH,
       dayRestHours: typeof parsed.dayRestHours === 'number' ? parsed.dayRestHours : restH,
       nightRestHours: typeof parsed.nightRestHours === 'number' ? parsed.nightRestHours : restH,
-      notificationSound: 'silent',
+      autoPhoneAlarmSync:
+        typeof parsed.autoPhoneAlarmSync === 'boolean'
+          ? parsed.autoPhoneAlarmSync
+          : (typeof parsed.reminderMinutesBefore === 'number' ? parsed.reminderMinutesBefore : 30) > 0,
       groupNames:
         Array.isArray(parsed.groupNames) && parsed.groupNames.length > 0
           ? parsed.groupNames

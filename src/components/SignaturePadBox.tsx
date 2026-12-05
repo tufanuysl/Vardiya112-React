@@ -2,8 +2,88 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Eraser, PenTool, RotateCcw, ShieldCheck } from 'lucide-react';
 
 const SAVED_SIG_STORAGE_KEY = 'vardiya112_saved_signature_v1';
+const SAVED_SIG_LIST_KEY = 'vardiya112_saved_signatures_v2';
+export const SIGNATURES_UPDATED_EVENT = 'vardiya112-signatures-updated';
+
+export interface SavedSignatureItem {
+  id: string;
+  name: string;
+  dataUrl: string;
+  createdAt: string;
+  isDefault: boolean;
+}
+
+function notifySignaturesUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(SIGNATURES_UPDATED_EVENT));
+  }
+}
+
+function persistSignatureList(list: SavedSignatureItem[]): SavedSignatureItem[] {
+  let normalized = list.filter((item) => Boolean(item && item.dataUrl));
+  if (normalized.length > 0 && !normalized.some((item) => item.isDefault)) {
+    normalized = normalized.map((item, idx) => ({ ...item, isDefault: idx === 0 }));
+  }
+  const defaultItem = normalized.find((item) => item.isDefault) || normalized[0];
+  try {
+    localStorage.setItem(SAVED_SIG_LIST_KEY, JSON.stringify(normalized));
+    if (defaultItem?.dataUrl) {
+      localStorage.setItem(SAVED_SIG_STORAGE_KEY, defaultItem.dataUrl);
+    } else {
+      localStorage.removeItem(SAVED_SIG_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  notifySignaturesUpdated();
+  return normalized;
+}
+
+export function getSavedSignaturesFromStorage(): SavedSignatureItem[] {
+  try {
+    const rawList = localStorage.getItem(SAVED_SIG_LIST_KEY);
+    if (rawList) {
+      const parsed = JSON.parse(rawList);
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter(
+          (item): item is SavedSignatureItem =>
+            Boolean(item && typeof item.id === 'string' && typeof item.dataUrl === 'string' && item.dataUrl)
+        );
+        if (valid.length > 0) {
+          if (!valid.some((item) => item.isDefault)) {
+            valid[0].isDefault = true;
+          }
+          return valid;
+        }
+        return [];
+      }
+    }
+
+    // Backwards-compatible migration from single v1 signature key
+    const legacySingle = localStorage.getItem(SAVED_SIG_STORAGE_KEY) || '';
+    if (legacySingle) {
+      const migrated: SavedSignatureItem[] = [
+        {
+          id: `sig_default_${Date.now()}`,
+          name: 'Varsayılan İmzam',
+          dataUrl: legacySingle,
+          createdAt: new Date().toISOString(),
+          isDefault: true,
+        },
+      ];
+      localStorage.setItem(SAVED_SIG_LIST_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
 
 export function getSavedSignatureFromStorage(): string {
+  const list = getSavedSignaturesFromStorage();
+  const def = list.find((item) => item.isDefault) || list[0];
+  if (def?.dataUrl) return def.dataUrl;
   try {
     return localStorage.getItem(SAVED_SIG_STORAGE_KEY) || '';
   } catch {
@@ -11,14 +91,63 @@ export function getSavedSignatureFromStorage(): string {
   }
 }
 
-export function saveSignatureToStorage(dataUrl: string): void {
-  try {
-    if (dataUrl) {
-      localStorage.setItem(SAVED_SIG_STORAGE_KEY, dataUrl);
-    }
-  } catch {
-    // ignore storage errors
+export function addSavedSignatureToStorage(
+  dataUrl: string,
+  name?: string,
+  setAsDefault = true
+): SavedSignatureItem[] {
+  const cleanUrl = (dataUrl || '').trim();
+  if (!cleanUrl) return getSavedSignaturesFromStorage();
+
+  const existing = getSavedSignaturesFromStorage();
+  const duplicate = existing.find((item) => item.dataUrl === cleanUrl);
+  if (duplicate) {
+    const updated = existing.map((item) => ({
+      ...item,
+      name: name?.trim() && item.id === duplicate.id ? name.trim() : item.name,
+      isDefault: setAsDefault ? item.id === duplicate.id : item.isDefault,
+    }));
+    return persistSignatureList(updated);
   }
+
+  const label =
+    name?.trim() || (existing.length === 0 ? 'Varsayılan İmzam' : `İmzam #${existing.length + 1}`);
+  const nextItem: SavedSignatureItem = {
+    id: `sig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: label,
+    dataUrl: cleanUrl,
+    createdAt: new Date().toISOString(),
+    isDefault: setAsDefault || existing.length === 0,
+  };
+
+  const nextList = [
+    nextItem,
+    ...existing.map((item) => ({
+      ...item,
+      isDefault: nextItem.isDefault ? false : item.isDefault,
+    })),
+  ].slice(0, 10);
+
+  return persistSignatureList(nextList);
+}
+
+export function setDefaultSavedSignatureInStorage(id: string): SavedSignatureItem[] {
+  const existing = getSavedSignaturesFromStorage();
+  const updated = existing.map((item) => ({
+    ...item,
+    isDefault: item.id === id,
+  }));
+  return persistSignatureList(updated);
+}
+
+export function deleteSavedSignatureFromStorage(id: string): SavedSignatureItem[] {
+  const existing = getSavedSignaturesFromStorage();
+  const filtered = existing.filter((item) => item.id !== id);
+  return persistSignatureList(filtered);
+}
+
+export function saveSignatureToStorage(dataUrl: string, name?: string): void {
+  addSavedSignatureToStorage(dataUrl, name, true);
 }
 
 interface SignaturePadBoxProps {
@@ -28,12 +157,13 @@ interface SignaturePadBoxProps {
   isLight: boolean;
   compact?: boolean;
   label?: string;
+  hideSaveButton?: boolean;
 }
 
 /**
  * Hybrid Digital Signature Capture Box:
- * - Touch & mouse smooth ink stroke canvas (260x84 compact PNG, < 10 KB)
- * - 1-tap "Kayıtlı İmzamı Kullan" recall from localStorage
+ * - Touch & mouse smooth ink stroke canvas (320x84/104 compact PNG, < 10 KB)
+ * - 1-tap recall from saved signatures list in localStorage
  * - Clear / E-Paraf fallback (if left blank, verified digital seal still proves identity + timestamp)
  */
 export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
@@ -43,15 +173,26 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
   isLight,
   compact = false,
   label = 'Dijital Islak İmza (İsteğe Bağlı — Çizmezseniz Doğrulanmış E-Paraf Basılır)',
+  hideSaveButton = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const hasStrokeRef = useRef(false);
-  const [savedSig, setSavedSig] = useState<string>(() => getSavedSignatureFromStorage());
+  const [savedList, setSavedList] = useState<SavedSignatureItem[]>(() =>
+    getSavedSignaturesFromStorage()
+  );
   const [justSavedLocal, setJustSavedLocal] = useState(false);
 
   const canvasWidth = 320;
   const canvasHeight = compact ? 84 : 104;
+
+  const defaultSavedSig = savedList.find((item) => item.isDefault) || savedList[0] || null;
+
+  useEffect(() => {
+    const refresh = () => setSavedList(getSavedSignaturesFromStorage());
+    window.addEventListener(SIGNATURES_UPDATED_EVENT, refresh);
+    return () => window.removeEventListener(SIGNATURES_UPDATED_EVENT, refresh);
+  }, []);
 
   // Draw existing value into canvas when external value is recalled
   useEffect(() => {
@@ -149,15 +290,16 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
 
   const handleSaveForReuse = () => {
     if (!value) return;
-    saveSignatureToStorage(value);
-    setSavedSig(value);
+    const nextList = addSavedSignatureToStorage(value, undefined, true);
+    setSavedList(nextList);
     setJustSavedLocal(true);
     window.setTimeout(() => setJustSavedLocal(false), 1800);
   };
 
-  const handleUseSaved = () => {
-    if (!savedSig) return;
-    onChange(savedSig);
+  const handleUseSaved = (sigUrl?: string) => {
+    const target = sigUrl || defaultSavedSig?.dataUrl;
+    if (!target) return;
+    onChange(target);
   };
 
   return (
@@ -176,17 +318,17 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
           <span>{label}</span>
         </span>
         <div className="flex items-center gap-1.5">
-          {savedSig && !value && (
+          {!hideSaveButton && defaultSavedSig && !value && (
             <button
               type="button"
-              onClick={handleUseSaved}
+              onClick={() => handleUseSaved(defaultSavedSig.dataUrl)}
               className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
               <span>Kayıtlı İmzam</span>
             </button>
           )}
-          {value && (
+          {!hideSaveButton && value && (
             <button
               type="button"
               onClick={handleSaveForReuse}
@@ -219,6 +361,34 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
           )}
         </div>
       </div>
+
+      {/* Quick switcher when multiple saved signatures exist */}
+      {!hideSaveButton && savedList.length > 1 && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className={`text-[10px] font-semibold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+            Kayıtlı imzalar:
+          </span>
+          {savedList.map((sig) => {
+            const active = value === sig.dataUrl;
+            return (
+              <button
+                key={sig.id}
+                type="button"
+                onClick={() => handleUseSaved(sig.dataUrl)}
+                className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold transition cursor-pointer ${
+                  active
+                    ? 'bg-sky-600 border-sky-500 text-white'
+                    : isLight
+                    ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {sig.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* White paper-like drawing surface so blue-black ink is always legible */}
       <div className="relative rounded-lg border border-slate-300 bg-white overflow-hidden select-none">

@@ -384,12 +384,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       );
 
     const matchGuvenlik = (u: InstitutionUnitDoc) =>
-      u.institutionType !== 'SAHIL_GUVENLIK' &&
-      (u.institutionType === 'GUVENLIK' ||
-        u.groupCycleMode === 'SECURITY_NWH' ||
-        /güvenlik|guvenlik|koruma/i.test(
-          `${u.name || ''} ${u.unitCode || ''} ${u.institutionType || ''}`
-        ));
+      u.institutionType === 'GUVENLIK' ||
+      u.groupCycleMode === 'SECURITY_NWH' ||
+      /güvenlik|guvenlik|koruma/i.test(
+        `${u.name || ''} ${u.unitCode || ''} ${u.institutionType || ''}`
+      );
 
     const teknikUnit = sameCityUnits.find(matchTeknik) || units.find(matchTeknik) || null;
     const guvenlikUnit = sameCityUnits.find(matchGuvenlik) || units.find(matchGuvenlik) || null;

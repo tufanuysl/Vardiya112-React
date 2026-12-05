@@ -311,9 +311,7 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
 
       const validPresetIds: ShiftPresetId[] = [
         '112_5G',
-        '12_24_48_4G',
-        '12_36_3G',
-        '12_48_5G',
+        'SECURITY_NWH_4G',
         'CUSTOM',
       ];
       const presetId: ShiftPresetId = validPresetIds.includes(sys.shiftPreset as ShiftPresetId)

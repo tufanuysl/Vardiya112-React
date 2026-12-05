@@ -1196,13 +1196,15 @@ export const querySingleDayForGroup = (
       return matchesActiveWorker;
     }
 
-    if (typeof it.targetGroupIdx === 'number' && it.targetGroupIdx !== actualGroupIdx) {
-      return false;
-    }
-
     if (notePerson) {
       const notePersonGroup = findWorkerGroupIdxInSettings(notePerson, settings);
-      if (notePersonGroup !== null && notePersonGroup !== actualGroupIdx) {
+      const effectiveNoteGroup =
+        notePersonGroup !== null
+          ? notePersonGroup
+          : typeof it.targetGroupIdx === 'number'
+          ? it.targetGroupIdx
+          : null;
+      if (effectiveNoteGroup !== null && effectiveNoteGroup !== actualGroupIdx) {
         return false;
       }
       // If activeWorker is not yet set, allow personal untargeted swaps (legacy/tests) or 1-person groups,
@@ -1211,6 +1213,10 @@ export const querySingleDayForGroup = (
         return true;
       }
       return groupMemberList.length <= 1;
+    }
+
+    if (typeof it.targetGroupIdx === 'number' && it.targetGroupIdx !== actualGroupIdx) {
+      return false;
     }
 
     return true;
@@ -2413,10 +2419,10 @@ export const runBuiltInTests = (): string[] => {
     'Gündüz nöbeti 10 saat, akşam nöbeti 14 saat sürmeli.'
   );
 
-  // Test: 12/24 - 12/48 (4 Grup) Vardiya Çeşidi Doğrulaması
-  const settings1224: AppSettings = {
+  // Test: Özel Asimetrik Dinlenme (4 Grup) Vardiya Çeşidi Doğrulaması
+  const settingsCustomAsymmetric: AppSettings = {
     ...testSettings,
-    shiftPreset: '12_24_48_4G',
+    shiftPreset: 'CUSTOM',
     dayStart: '08:00',
     dayEnd: '20:00',
     nightStart: '20:00',
@@ -2427,12 +2433,12 @@ export const runBuiltInTests = (): string[] => {
     numGroups: 4,
     groupNames: ['1. Grup', '2. Grup', '3. Grup', '4. Grup'],
   };
-  const k1 = querySingleDayForGroup('2026-03-01', 0, settings1224, [testRefs[0]], []);
-  const k2 = querySingleDayForGroup('2026-03-02', 0, settings1224, [testRefs[0]], []);
-  const k5 = querySingleDayForGroup('2026-03-05', 0, settings1224, [testRefs[0]], []);
+  const k1 = querySingleDayForGroup('2026-03-01', 0, settingsCustomAsymmetric, [testRefs[0]], []);
+  const k2 = querySingleDayForGroup('2026-03-02', 0, settingsCustomAsymmetric, [testRefs[0]], []);
+  const k5 = querySingleDayForGroup('2026-03-05', 0, settingsCustomAsymmetric, [testRefs[0]], []);
   assertCond(
     k1.dayShift !== null && k2.nightShift !== null && k5.dayShift !== null,
-    '12/24 - 12/48 (4 Grup) sisteminde 1. gün gündüz, 2. gün gece, 5. gün tekrar gündüz olmalı.'
+    'Özel asimetrik dinlenme (4 Grup) sisteminde 1. gün gündüz, 2. gün gece, 5. gün tekrar gündüz olmalı.'
   );
 
   // Test: Shift Swap (Becayiş) ve Personel Değişimi

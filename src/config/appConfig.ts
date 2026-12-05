@@ -18,6 +18,7 @@ export const API_TIMEOUTS = {
 
 export const API_ENDPOINTS = {
   HEALTH: '/api/health',
+  APP_VERSION: '/api/app-version',
   SHIFT_SCHEDULE_ANALYZE: '/api/shift-schedule/analyze',
   CALENDAR_ICS: '/api/calendar/ics',
   CALENDAR_IMAGE: '/api/calendar/image',

@@ -2,15 +2,22 @@ import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   browserPopupRedirectResolver,
+  createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   indexedDBLocalPersistence,
   initializeAuth,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithCredential,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
+  User,
   UserCredential,
 } from 'firebase/auth';
 import {
@@ -21,40 +28,58 @@ import {
   memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
+  persistentSingleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { getCapacitorPlugins, isCapacitorNative } from './utils/nativeBridge';
 
 const app = initializeApp(firebaseConfig);
 
-// Initialize Firestore with forced HTTP long-polling so connections succeed on attempt #1
-// across preview iframes, corporate proxies, mobile carriers, and Capacitor Android WebViews
-// (avoiding WebChannel stream stalls / code=unavailable). Falls back cleanly to memory cache
-// if IndexedDB is unavailable in sandboxed or private browsing contexts.
+const FIRESTORE_DATABASE_ID =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-vardiya112-e3878285-50e2-4944-bef0-118155920e06';
+
+// Initialize Firestore with auto-detected long polling so native streaming is used when
+// supported and long-polling activates only when a proxy requires it (avoiding forced
+// long-poll code=unavailable stalls in Firebase 13.x). Falls back cleanly from multi-tab
+// IndexedDB cache -> single-tab IndexedDB cache -> in-memory cache.
 export const db = (() => {
   try {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
       },
-      firebaseConfig.firestoreDatabaseId
+      FIRESTORE_DATABASE_ID
     );
   } catch {
     try {
       return initializeFirestore(
         app,
         {
-          experimentalForceLongPolling: true,
-          localCache: memoryLocalCache(),
+          experimentalAutoDetectLongPolling: true,
+          localCache: persistentLocalCache({
+            tabManager: persistentSingleTabManager({ forceOwnership: true }),
+          }),
         },
-        firebaseConfig.firestoreDatabaseId
+        FIRESTORE_DATABASE_ID
       );
     } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      try {
+        return initializeFirestore(
+          app,
+          {
+            experimentalAutoDetectLongPolling: true,
+            localCache: memoryLocalCache(),
+          },
+          FIRESTORE_DATABASE_ID
+        );
+      } catch {
+        return getFirestore(app, FIRESTORE_DATABASE_ID);
+      }
     }
   }
 })();
@@ -81,6 +106,73 @@ googleProvider.setCustomParameters({
   prompt: 'select_account',
   hl: 'tr',
 });
+
+export const GOOGLE_DRIVE_SCOPES = [
+  'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/drive.activity',
+  'https://www.googleapis.com/auth/drive.activity.readonly',
+  'https://www.googleapis.com/auth/drive.appdata',
+  'https://www.googleapis.com/auth/drive.apps.readonly',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.install',
+  'https://www.googleapis.com/auth/drive.meet.readonly',
+  'https://www.googleapis.com/auth/drive.metadata',
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/drive.photos.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive.scripts',
+] as const;
+
+export const googleDriveProvider = new GoogleAuthProvider();
+for (const scope of GOOGLE_DRIVE_SCOPES) {
+  googleDriveProvider.addScope(scope);
+}
+googleDriveProvider.setCustomParameters({
+  prompt: 'consent select_account',
+  hl: 'tr',
+});
+
+// Google Drive OAuth access token is strictly in-memory (never persisted to localStorage/sessionStorage)
+let cachedDriveAccessToken: string | null = null;
+let cachedDriveAccountEmail: string | null = null;
+
+onAuthStateChanged(auth, (currentUser) => {
+  if (!currentUser) {
+    cachedDriveAccessToken = null;
+    cachedDriveAccountEmail = null;
+  }
+});
+
+export function getDriveAccessToken(): string | null {
+  return cachedDriveAccessToken;
+}
+
+export function getDriveAccountEmail(): string | null {
+  return cachedDriveAccountEmail;
+}
+
+export function clearDriveAccessToken(): void {
+  cachedDriveAccessToken = null;
+  cachedDriveAccountEmail = null;
+}
+
+export async function connectGoogleDriveWithOAuth(): Promise<{
+  user: User;
+  accessToken: string;
+}> {
+  const result = await signInWithPopup(auth, googleDriveProvider, browserPopupRedirectResolver);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  saveLastGoogleIdToken(credential?.idToken);
+  const accessToken = credential?.accessToken;
+  if (!accessToken) {
+    throw new Error(
+      'Google Drive erişim anahtarı alınamadı. Lütfen açılan pencerede Drive izinlerini onaylayıp tekrar deneyin.'
+    );
+  }
+  cachedDriveAccessToken = accessToken;
+  cachedDriveAccountEmail = result.user.email || null;
+  return { user: result.user, accessToken };
+}
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const GOOGLE_OAUTH_CLIENT_ID = firebaseConfig.oAuthClientId || '';
@@ -195,7 +287,13 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  window.setTimeout(() => {
+    void testConnection();
+  }, 800);
+} else {
+  void testConnection();
+}
 
 /**
  * Direct Firebase authentication using a Google OAuth ID Token (from Google Identity Services
@@ -279,7 +377,150 @@ export async function signInBureauWithGoogle(): Promise<UserCredential | null> {
   }
 }
 
+export const SYNTHETIC_USERNAME_DOMAIN = 'vardiya112.app';
+
+export function normalizeLoginIdentifierToEmail(rawIdentifier: string): {
+  email: string;
+  isSyntheticUsername: boolean;
+  normalizedUsername: string;
+} {
+  const trimmed = rawIdentifier.trim().toLowerCase();
+  if (!trimmed) {
+    return { email: '', isSyntheticUsername: false, normalizedUsername: '' };
+  }
+  if (trimmed.includes('@')) {
+    return {
+      email: trimmed,
+      isSyntheticUsername: trimmed.endsWith(`@${SYNTHETIC_USERNAME_DOMAIN}`),
+      normalizedUsername: trimmed.split('@')[0] || '',
+    };
+  }
+  const trMap: Record<string, string> = {
+    ç: 'c',
+    ğ: 'g',
+    ı: 'i',
+    i: 'i',
+    ö: 'o',
+    ş: 's',
+    ü: 'u',
+  };
+  const slug = trimmed
+    .split('')
+    .map((ch) => trMap[ch] || ch)
+    .join('')
+    .replace(/\s+/g, '.')
+    .replace(/[^a-z0-9._-]/g, '')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+  if (!slug || slug.length < 3) {
+    return { email: '', isSyntheticUsername: true, normalizedUsername: slug };
+  }
+  return {
+    email: `${slug}@${SYNTHETIC_USERNAME_DOMAIN}`,
+    isSyntheticUsername: true,
+    normalizedUsername: slug,
+  };
+}
+
+export async function signInWithUsernamePassword(
+  identifier: string,
+  password: string
+): Promise<UserCredential> {
+  const { email } = normalizeLoginIdentifierToEmail(identifier);
+  if (!email) {
+    throw new Error('Lütfen geçerli bir kullanıcı adı (en az 3 karakter) veya e-posta adresi girin.');
+  }
+  if (!password || password.length < 6) {
+    throw new Error('Şifre en az 6 karakter olmalıdır.');
+  }
+  return await signInWithEmailAndPassword(auth, email, password);
+}
+
+export async function registerWithUsernamePassword(
+  identifier: string,
+  password: string,
+  fullName?: string
+): Promise<{ credential: UserCredential; verificationSent: boolean }> {
+  const { email, isSyntheticUsername } = normalizeLoginIdentifierToEmail(identifier);
+  if (!email) {
+    throw new Error('Lütfen geçerli bir kullanıcı adı (en az 3 karakter) veya e-posta adresi girin.');
+  }
+  if (!password || password.length < 6) {
+    throw new Error('Şifre en az 6 karakter olmalıdır.');
+  }
+  const cleanName = (fullName || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const credential = await createUserWithEmailAndPassword(auth, email, password);
+  if (cleanName) {
+    await updateProfile(credential.user, { displayName: cleanName });
+    try {
+      await credential.user.reload();
+    } catch {
+      // ignore reload network hiccup
+    }
+  }
+  let verificationSent = false;
+  if (!isSyntheticUsername) {
+    try {
+      await sendEmailVerification(credential.user);
+      verificationSent = true;
+    } catch {
+      // ignore verification email failure if provider throttles
+    }
+  }
+  return { credential, verificationSent };
+}
+
+export async function sendPasswordResetForUser(identifier: string): Promise<void> {
+  const { email, isSyntheticUsername } = normalizeLoginIdentifierToEmail(identifier);
+  if (!email || isSyntheticUsername) {
+    throw new Error(
+      'Şifre sıfırlama bağlantısı yalnızca gerçek bir e-posta adresi ile oluşturulan hesaplara gönderilebilir.'
+    );
+  }
+  await sendPasswordResetEmail(auth, email);
+}
+
+export function getTurkishAuthErrorMessage(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/operation-not-allowed') {
+    return 'Kullanıcı adı / Şifre ile giriş henüz Firebase Console üzerinden etkinleştirilmemiş. Lütfen Authentication → Sign-in method bölümünden "Email/Password" sağlayıcısını açın.';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return 'Kullanıcı adı / e-posta veya şifre hatalı. Henüz hesabınız yoksa "Yeni Hesap Oluştur" seçeneğini kullanın.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'Bu kullanıcı adı veya e-posta ile zaten bir hesap kayıtlı. "Giriş Yap" sekmesinden oturum açın.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Şifre çok zayıf. En az 6 karakter uzunluğunda daha güçlü bir şifre belirleyin.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Geçersiz kullanıcı adı veya e-posta formatı.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Çok fazla başarısız deneme yapıldı. Lütfen birkaç dakika bekleyip tekrar deneyin.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin.';
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Google giriş penceresi kapatıldı. Giriş yapmak için tekrar deneyin.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Tarayıcı açılır pencereyi engelledi. Açılır pencerelere izin verip tekrar deneyin.';
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return 'Giriş işlemi tamamlanamadı. Lütfen bilgilerinizi kontrol edip tekrar deneyin.';
+}
+
 export async function signOutBureau() {
+  clearDriveAccessToken();
   try {
     sessionStorage.removeItem(ANDROID_BRIDGE_TOKEN_KEY);
   } catch {
