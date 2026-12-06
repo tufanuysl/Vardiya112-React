@@ -13,6 +13,7 @@ import {
   addMinutes,
   trDateFormatter,
   isSecurityNwhMode,
+  isTechnicalTeamMode,
   isSamePersonNameTR,
   getDayShifts,
 } from '../shiftEngine';
@@ -450,7 +451,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         unitDoc = {
           ...unitDoc,
           groupCycleMode:
-            unitDoc.groupCycleMode === 'SECURITY_NWH' ? '112_CLASSIC' : unitDoc.groupCycleMode,
+            unitDoc.groupCycleMode === 'SECURITY_NWH'
+              ? unitDoc.institutionType === 'TEKNIK'
+                ? 'TECHNICAL_5_2'
+                : '112_CLASSIC'
+              : unitDoc.groupCycleMode,
           groupNames: cleanedGroupNames,
           groupMembers: cleanedMembers,
         };
@@ -471,7 +476,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       );
       const unitNotes =
         unitDoc.id === activeUnit?.id ? allNotes || notes : externalNotes;
-      const secNotes = isSecurityNwhMode(uSettings) ? unitNotes : [];
+      const secNotes =
+        isSecurityNwhMode(uSettings) || isTechnicalTeamMode(uSettings) ? unitNotes : [];
       const [uDayHours, uNightHours] = getShiftDurations(uSettings);
 
       const liveNames: string[] = [];

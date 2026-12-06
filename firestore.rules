@@ -223,7 +223,7 @@ service cloud.firestore {
       data.shiftTransition is string && data.shiftTransition.size() >= 4 && data.shiftTransition.size() <= 12 &&
       data.shiftTransition in ['ALTERNATE', 'SAME'] &&
       data.groupCycleMode is string && data.groupCycleMode.size() >= 10 && data.groupCycleMode.size() <= 20 &&
-      data.groupCycleMode in ['112_CLASSIC', 'SEQUENTIAL', 'SECURITY_NWH'] &&
+      data.groupCycleMode in ['112_CLASSIC', 'SEQUENTIAL', 'SECURITY_NWH', 'TECHNICAL_5_2'] &&
       data.groupNames is list && data.groupNames.size() >= 2 && data.groupNames.size() <= 10 &&
       data.groupNames[0] is string && data.groupNames[0].size() >= 1 && data.groupNames[0].size() <= 60 &&
       data.groupMembers is list && data.groupMembers.size() >= 2 && data.groupMembers.size() <= 10 &&

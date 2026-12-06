@@ -57,6 +57,7 @@ import {
   mapAdminSectionToWorkspaceView,
 } from './components/AdminWorkspaceShell';
 import { DocumentViewerModal, PreviewDocumentItem } from './components/DocumentViewerModal';
+import { NativeApkFileSheet } from './components/NativeApkFileSheet';
 import { FirstLaunchAuthScreen } from './components/FirstLaunchAuthScreen';
 import { ToastNotification, ToastMessage } from './components/ToastNotification';
 import { OfflineIndicator } from './components/PWAInstallButton';
@@ -65,7 +66,10 @@ import { useAppUpdate } from './hooks/useAppUpdate';
 import { getThemePreset, resolveEffectiveThemeId } from './themes';
 import { saveOrShareFile } from './services/files/fileService';
 import { syncSystemChrome } from './services/platform/platformService';
-import { syncNativeLocalNotificationsForShifts } from './services/notifications/shiftAlarmService';
+import {
+  syncNativeLocalNotificationsForShifts,
+  triggerShiftAlarmFeedback,
+} from './services/notifications/shiftAlarmService';
 import { useAndroidBackButton } from './hooks/useAppLifecycle';
 import {
   addUnitAnnouncementToCloud,
@@ -84,6 +88,7 @@ import {
   isKutahyaSecurityGuardName,
   isLeakedSecurityRosterOnNonSecurityUnit,
   isUserSuperAdmin,
+  parseAnnouncementMeta,
   rejectOrDeleteUnitLeaveRequestInCloud,
   resolveSlotPersonnelList,
   saveUserCloudProfileToCloud,
@@ -213,6 +218,7 @@ export const App: React.FC = () => {
   const [showBureauModal, setShowBureauModal] = useState<boolean>(false);
   const [bureauInitialSection, setBureauInitialSection] = useState<AdminSection>('overview');
   const [adminWorkspaceView, setAdminWorkspaceView] = useState<AdminWorkspaceView>('roster');
+  const [adminRosterUnitSelected, setAdminRosterUnitSelected] = useState<boolean>(false);
   const [showDesktopLivePanel, setShowDesktopLivePanel] = useState<boolean>(false);
   const [newUnitRequestNonce, setNewUnitRequestNonce] = useState<number>(0);
   const [isAdminWideViewport, setIsAdminWideViewport] = useState<boolean>(() =>
@@ -399,6 +405,9 @@ export const App: React.FC = () => {
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
       setActiveToast(newToast);
+      if (type === 'day-start' || type === 'night-start' || type === 'shift-end') {
+        triggerShiftAlarmFeedback(title, message);
+      }
     },
     []
   );
@@ -1193,7 +1202,11 @@ export const App: React.FC = () => {
             isKutahyaSecurityGuardName(gName) ? `${idx + 1}. Grup` : gName
           );
           const cleanedMode =
-            unitDoc.groupCycleMode === 'SECURITY_NWH' ? '112_CLASSIC' : unitDoc.groupCycleMode;
+            unitDoc.groupCycleMode === 'SECURITY_NWH'
+              ? unitDoc.institutionType === 'TEKNIK'
+                ? 'TECHNICAL_5_2'
+                : '112_CLASSIC'
+              : unitDoc.groupCycleMode;
           unitDoc = {
             ...unitDoc,
             groupCycleMode: cleanedMode,
@@ -1588,6 +1601,18 @@ export const App: React.FC = () => {
     settings.appRoleMode === 'admin' && Boolean(currentUser) && isAuthorizedAdmin;
   const effectiveIsAdmin = isAdminBureauMode && isAuthorizedAdmin;
   const effectiveIsSuperAdmin = isAdminBureauMode && isSuperAdmin;
+
+  // Greet the administrator on the Roster screen with the clean Admin Welcome View until a unit is selected from the top
+  const prevAdminEntryRef = React.useRef<boolean>(false);
+  useEffect(() => {
+    const isActiveAdminView = isAdminBureauMode && !showFirstLaunchAuth;
+    if (isActiveAdminView && !prevAdminEntryRef.current) {
+      setAdminWorkspaceView('roster');
+      setAdminRosterUnitSelected(false);
+      setBureauInitialSection('overview');
+    }
+    prevAdminEntryRef.current = isActiveAdminView;
+  }, [isAdminBureauMode, showFirstLaunchAuth]);
 
   const invalidateLocalLoginSession = useCallback(() => {
     const current = settingsRef.current;
@@ -2479,13 +2504,41 @@ export const App: React.FC = () => {
     [activeUnit?.announcement, settings.activeUnitAnnouncement]
   );
 
-  // Build unified list of general public announcements (excluding targeted personal group-change notifications)
+  const activePersonnelIdentity = useMemo(() => {
+    const w = (
+      effectiveWorkerName ||
+      settings.activeWorkerName ||
+      settings.personnelWorkerName ||
+      ''
+    ).trim();
+    if (w) return w;
+    if (activeProfile?.name && activeProfile.name.trim() !== 'Ana Profilim') {
+      return activeProfile.name.trim();
+    }
+    return '';
+  }, [
+    effectiveWorkerName,
+    settings.activeWorkerName,
+    settings.personnelWorkerName,
+    activeProfile?.name,
+  ]);
+
+  // Build unified list of general public announcements + individual (bireysel) announcements addressed to this personnel
   const unifiedAnnouncements = useMemo<UnitAnnouncementDoc[]>(() => {
-    const publicAnns = activeUnitAnnouncements.filter(
-      (a) => a.attachmentType !== 'GROUP_CHANGE_NOTIF'
-    );
-    if (publicAnns.length > 0) {
-      return publicAnns;
+    const visibleAnns = activeUnitAnnouncements.filter((a) => {
+      const meta = parseAnnouncementMeta(a);
+      if (meta.isGroupChange) return false;
+      if (meta.isPersonal) {
+        if (!meta.targetPersonName) return false;
+        if (activePersonnelIdentity) {
+          return isSamePersonNameTR(meta.targetPersonName, activePersonnelIdentity);
+        }
+        return isSuperAdmin || isAuthorizedAdmin;
+      }
+      return true;
+    });
+    if (visibleAnns.length > 0) {
+      return visibleAnns;
     }
     if (currentAnnouncement) {
       return [
@@ -2505,29 +2558,13 @@ export const App: React.FC = () => {
     return [];
   }, [
     activeUnitAnnouncements,
+    activePersonnelIdentity,
+    isSuperAdmin,
+    isAuthorizedAdmin,
     currentAnnouncement,
     activeUnitKeyForAnnouncement,
     activeUnit?.ownerName,
     activeUnit?.ownerUid,
-  ]);
-
-  const activePersonnelIdentity = useMemo(() => {
-    const w = (
-      effectiveWorkerName ||
-      settings.activeWorkerName ||
-      settings.personnelWorkerName ||
-      ''
-    ).trim();
-    if (w) return w;
-    if (activeProfile?.name && activeProfile.name.trim() !== 'Ana Profilim') {
-      return activeProfile.name.trim();
-    }
-    return '';
-  }, [
-    effectiveWorkerName,
-    settings.activeWorkerName,
-    settings.personnelWorkerName,
-    activeProfile?.name,
   ]);
 
   const personalInboxStorageKey = useMemo(() => {
@@ -3144,13 +3181,16 @@ export const App: React.FC = () => {
   const handleDownloadAnnouncementAttachment = useCallback(
     async (ann: UnitAnnouncementDoc) => {
       if (!ann.attachmentDataUrl) return;
+      const meta = parseAnnouncementMeta(ann);
+      const fileName = meta.cleanAttachmentName || 'resmi_yazi.pdf';
+      const mimeType = meta.cleanAttachmentType || 'application/pdf';
       const res = await saveOrShareFile({
-        fileName: ann.attachmentName || 'resmi_yazi.pdf',
-        mimeType: ann.attachmentType || 'application/pdf',
+        fileName,
+        mimeType,
         dataUrl: ann.attachmentDataUrl,
         mode: 'download',
         title: ann.title || 'Resmi Duyuru Eki',
-        text: ann.attachmentName || 'Resmi Belge',
+        text: fileName,
         dialogTitle: 'Duyuru Ekini Kaydet / Aç',
         preferFileOpener: true,
       });
@@ -3397,7 +3437,7 @@ export const App: React.FC = () => {
           {isAdminBureauMode ? (
             <AdminWorkspaceShell
               isLight={isLight}
-              activeView={isAdminWideViewport ? adminWorkspaceView : 'roster'}
+              activeView={adminWorkspaceView}
               onSelectView={(view) => {
                 setAdminWorkspaceView(view);
                 if (view !== 'roster') {
@@ -3406,7 +3446,10 @@ export const App: React.FC = () => {
               }}
               allUnits={accessibleAdminUnits}
               activeUnit={activeUnit}
-              onSelectUnit={(unit) => handleSelectActiveUnit(unit, unit?.refGroupIdx)}
+              onSelectUnit={(unit) => {
+                setAdminRosterUnitSelected(true);
+                handleSelectActiveUnit(unit, unit?.refGroupIdx);
+              }}
               onRequestNewUnit={() => {
                 setBureauInitialSection('identity');
                 setAdminWorkspaceView('shifts');
@@ -3430,7 +3473,7 @@ export const App: React.FC = () => {
               {/* Roster Table (kept mounted for instant tab switching & preserved scroll/zoom) */}
               <div
                 className={
-                  !isAdminWideViewport || adminWorkspaceView === 'roster'
+                  adminWorkspaceView === 'roster'
                     ? 'flex-1 w-full min-h-0 flex flex-col overflow-hidden'
                     : 'hidden'
                 }
@@ -3461,38 +3504,35 @@ export const App: React.FC = () => {
                   embeddedAsAdminHome={true}
                   desktopWorkspaceMode={isAdminWideViewport}
                   externalShowLivePanel={showDesktopLivePanel}
-                  isVisible={!isAdminWideViewport || adminWorkspaceView === 'roster'}
+                  isVisible={adminWorkspaceView === 'roster'}
+                  showAdminWelcome={!adminRosterUnitSelected}
+                  onDismissAdminWelcome={() => setAdminRosterUnitSelected(true)}
+                  adminDisplayName={currentUser?.displayName || 'Yetkili Yönetici'}
                   dutyQueryDate={dutyQueryDate}
                   dutyQueryTime={dutyQueryTime}
                   pendingLeaveRequestsCount={pendingLeaveRequestsCount}
                   activeAnnouncementsCount={
                     unifiedAnnouncements.length + adminGroupChangeNotifications.length
                   }
-                  onSelectUnit={(unit) => handleSelectActiveUnit(unit, unit?.refGroupIdx)}
+                  onSelectUnit={(unit) => {
+                    setAdminRosterUnitSelected(true);
+                    handleSelectActiveUnit(unit, unit?.refGroupIdx);
+                  }}
                   onOpenBureauModal={(section = 'overview') => {
                     setBureauInitialSection(section);
-                    if (isAdminWideViewport) {
-                      setAdminWorkspaceView(mapAdminSectionToWorkspaceView(section));
-                    } else {
-                      setShowBureauModal(true);
-                    }
+                    setAdminWorkspaceView(mapAdminSectionToWorkspaceView(section));
                   }}
                   onOpenAnnouncementModal={handleOpenAnnouncementModal}
                   onOpenSettings={() => {
-                    if (isAdminWideViewport) {
-                      setBureauInitialSection('app_settings');
-                      setAdminWorkspaceView('app_settings');
-                    } else {
-                      setSettingsInitialPage('main');
-                      setShowSettingsModal(true);
-                    }
+                    setBureauInitialSection('app_settings');
+                    setAdminWorkspaceView('app_settings');
                   }}
-                  onClose={() => {}}
+                  onClose={() => setAdminWorkspaceView('overview')}
                 />
               </div>
 
-              {/* Embedded Full-Viewport Management Console on Desktop & Tablet */}
-              {isAdminWideViewport && adminWorkspaceView !== 'roster' && (
+              {/* Embedded Full-Viewport Management Console across Desktop, Tablet, and Mobile */}
+              {adminWorkspaceView !== 'roster' && (
                 <BureauAdminModal
                   settings={effectiveSettings}
                   refHistory={refHistory}
@@ -3511,12 +3551,18 @@ export const App: React.FC = () => {
                     setBureauInitialSection(sec);
                     setAdminWorkspaceView(mapAdminSectionToWorkspaceView(sec));
                   }}
-                  onSelectActiveUnit={handleSelectActiveUnit}
+                  onSelectActiveUnit={(unit, grpIdx) => {
+                    setAdminRosterUnitSelected(true);
+                    handleSelectActiveUnit(unit, grpIdx);
+                  }}
                   onUpdateSettings={handleUpdateSettings}
                   onSaveNotes={handleSaveNotes}
                   onResetAll={handleResetAll}
                   onResyncFromServer={handleResyncFromServer}
-                  onOpenRosterTable={() => setAdminWorkspaceView('roster')}
+                  onOpenRosterTable={() => {
+                    setAdminRosterUnitSelected(true);
+                    setAdminWorkspaceView('roster');
+                  }}
                   onPreviewDocument={(doc) => setPreviewDocument(doc)}
                   onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
                   onOpenFirstLaunchScreen={() => {
@@ -5038,12 +5084,18 @@ export const App: React.FC = () => {
                         );
                       })}
 
-                      {/* GENERAL INSTITUTIONAL ANNOUNCEMENTS */}
-                      {personnelVisibleAnnouncements.map((ann) => (
+                      {/* GENERAL & INDIVIDUAL INSTITUTIONAL ANNOUNCEMENTS */}
+                      {personnelVisibleAnnouncements.map((ann) => {
+                        const annMeta = parseAnnouncementMeta(ann);
+                        return (
                         <div
                           key={ann.id}
                           className={`p-3.5 sm:p-4 rounded-2xl border space-y-2 transition ${
-                            isLight
+                            annMeta.isPersonal
+                              ? isLight
+                                ? 'bg-indigo-50/70 border-indigo-200 text-slate-900'
+                                : 'bg-indigo-950/35 border-indigo-500/40 text-slate-100'
+                              : isLight
                               ? 'bg-amber-50/60 border-amber-200 text-slate-900'
                               : 'bg-slate-900/70 border-slate-700/80 text-slate-100'
                           }`}
@@ -5052,15 +5104,19 @@ export const App: React.FC = () => {
                             <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
                               <span
                                 className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider shrink-0 ${
-                                  isLight
+                                  annMeta.isPersonal
+                                    ? isLight
+                                      ? 'bg-indigo-200/90 text-indigo-900'
+                                      : 'bg-indigo-500/25 text-indigo-200'
+                                    : isLight
                                     ? 'bg-amber-200/80 text-amber-900'
                                     : 'bg-amber-500/20 text-amber-300'
                                 }`}
                               >
-                                Kurum Duyurusu
+                                {annMeta.isPersonal ? 'Bireysel Duyuru · Size Özel' : 'Kurum Duyurusu'}
                               </span>
                               <span className="text-xs font-extrabold truncate">
-                                {ann.title || 'Resmi Kurum Duyurusu'}
+                                {ann.title || (annMeta.isPersonal ? 'Bireysel Duyuru' : 'Resmi Kurum Duyurusu')}
                               </span>
                             </div>
 
@@ -5084,15 +5140,15 @@ export const App: React.FC = () => {
                             {ann.content}
                           </div>
 
-                          {ann.attachmentDataUrl && (
+                          {annMeta.hasFileAttachment && ann.attachmentDataUrl && (
                             <div className="pt-1 flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() =>
                                   setPreviewDocument({
                                     title: ann.title || 'Resmi Kurum Duyurusu',
-                                    fileName: ann.attachmentName || 'resmi_yazi.pdf',
-                                    mimeType: ann.attachmentType,
+                                    fileName: annMeta.cleanAttachmentName || 'resmi_yazi.pdf',
+                                    mimeType: annMeta.cleanAttachmentType,
                                     dataUrl: ann.attachmentDataUrl!,
                                   })
                                 }
@@ -5104,7 +5160,7 @@ export const App: React.FC = () => {
                               >
                                 <Eye className="w-3.5 h-3.5 shrink-0" />
                                 <span className="truncate max-w-[200px]">
-                                  {ann.attachmentName || 'Resmi Yazı / PDF Dosyası'}
+                                  {annMeta.cleanAttachmentName || 'Resmi Yazı / PDF Dosyası'}
                                 </span>
                                 <span className="text-[10px] font-black uppercase tracking-wide opacity-90 shrink-0">
                                   Görüntüle
@@ -5126,7 +5182,8 @@ export const App: React.FC = () => {
                             </div>
                           )}
                         </div>
-                      ))}
+                        );
+                      })}
                     </>
                   ) : (
                     <div
@@ -5192,6 +5249,11 @@ export const App: React.FC = () => {
           onClose={() => setPreviewDocument(null)}
         />
       )}
+
+      <NativeApkFileSheet
+        isLight={isLight}
+        onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
+      />
 
       {selectedFormRequestModal && (
         <RequestApprovalDrawerModal

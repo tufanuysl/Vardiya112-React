@@ -1,8 +1,446 @@
 import { AppSettings, NoteItem, RefRecord, ShiftInstance, SingleDayQueryResult } from './types';
-import { isWeekendOrOfficialHoliday } from './utils/turkishHolidays';
+import {
+  getTurkishOfficialHolidayName,
+  isWeekendISO,
+  isWeekendOrOfficialHoliday,
+} from './utils/turkishHolidays';
 
 export const isSecurityNwhMode = (settings: AppSettings): boolean =>
   settings.groupCycleMode === 'SECURITY_NWH';
+
+export const isTechnicalTeamMode = (settings: AppSettings): boolean =>
+  settings.groupCycleMode === 'TECHNICAL_5_2';
+
+/**
+ * Teknik Ekip (TECHNICAL_5_2) düzeni 5 kişilik dönüşümlü 10/14 vardiya sistemidir.
+ * 5 kişilik vardiya sıralaması kronolojik olarak 4 → 3 → 1 → 5 → 2 şeklinde döner
+ * (0-tabanlı indeksler: [3, 2, 0, 4, 1]).
+ * Listede 5'ten fazla (idari / hafta içi mesai) satır varsa bunlar vardiyaya dahil edilmez.
+ */
+export const getTechnicalShiftGroupCount = (numGroups: number): number =>
+  Math.min(5, Math.max(1, numGroups || 5));
+
+export const isTechnicalWeekdaySlot = (groupIdx: number, settings: AppSettings): boolean =>
+  isTechnicalTeamMode(settings) && groupIdx >= getTechnicalShiftGroupCount(settings.numGroups);
+
+/**
+ * Kütahya 112 Teknik Ekip 5 kişilik kronolojik vardiya sırası (S → A → S → A → ...):
+ *   Mustafa Yıldırım → Suat Kinkav → Zülfü Geriş → Mehmet Ali Güder → Mustafa Esen → Mustafa Yıldırım
+ * (Mustafa Esen'den önce Mehmet Ali Güder, sonra Mustafa Yıldırım gelir.)
+ * Personeller hangi satır sırasında (groupMembers) kayıtlı olursa olsun 5 isim eşleştiğinde
+ * gerçek nöbet sırası otomatik olarak bu sıraya göre çözülür; diğer birimlerde varsayılan 4-3-1-5-2 ([3,2,0,4,1]) kullanılır.
+ */
+const KUTAHYA_TECH_CANONICAL_SHIFT_NAMES = [
+  'Mustafa Yıldırım',
+  'Suat Kinkav',
+  'Zülfü Geriş',
+  'Mehmet Ali Güder',
+  'Mustafa Esen',
+] as const;
+
+export const getTechnicalShiftQueue = (
+  shiftCount: number,
+  groupMembers?: string[],
+  groupNames?: string[]
+): number[] => {
+  const safeCount = Math.max(1, shiftCount || 5);
+  if (safeCount === 5) {
+    if ((groupMembers && groupMembers.length >= 5) || (groupNames && groupNames.length >= 5)) {
+      const resolved: number[] = [];
+      const used = new Set<number>();
+      for (const targetName of KUTAHYA_TECH_CANONICAL_SHIFT_NAMES) {
+        let matchedIdx = -1;
+        for (let g = 0; g < 5; g++) {
+          if (used.has(g)) continue;
+          const candidates = [
+            ...((groupMembers?.[g] || '').split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean)),
+            (groupNames?.[g] || '').trim(),
+          ].filter(Boolean);
+          if (candidates.some((c) => isSamePersonNameTR(c, targetName))) {
+            matchedIdx = g;
+            break;
+          }
+        }
+        if (matchedIdx !== -1) {
+          resolved.push(matchedIdx);
+          used.add(matchedIdx);
+        }
+      }
+      if (resolved.length === 5) {
+        return resolved;
+      }
+    }
+    return [3, 2, 0, 4, 1];
+  }
+  return Array.from({ length: safeCount }, (_, i) => i);
+};
+
+/**
+ * Ardışık günlerin Gündüz (S) sırası (her gün kuyrukta +2 ilerler):
+ * 5 kişide kuyruktaki [q0, q2, q4, q1, q3] sırasıdır.
+ */
+export const getTechnicalCycleOrder = (
+  shiftCount: number,
+  groupMembers?: string[],
+  groupNames?: string[]
+): number[] => {
+  const safeCount = Math.max(1, shiftCount || 5);
+  const queue = getTechnicalShiftQueue(safeCount, groupMembers, groupNames);
+  if (safeCount === 5) {
+    return Array.from({ length: 5 }, (_, d) => queue[(2 * d) % 5]);
+  }
+  return queue;
+};
+
+export interface TechnicalDayResolution {
+  isoDate: string;
+  isWeekend: boolean;
+  officialHolidayName: string | null;
+  shiftCount: number;
+  dayGroupIdx: number | null;
+  nightGroupIdx: number | null;
+  standbyGroupIdx: number | null;
+  weekdayActiveGroupIdxs: number[];
+  anyShiftWorkerOnLeave: boolean;
+  weekdaySupportCover: boolean;
+  dayCoveredByStandby: boolean;
+  nightCoveredByStandby: boolean;
+}
+
+const resolveTechnicalRefDayAnchor = (
+  refRecord: RefRecord,
+  shiftCount: number,
+  groupMembers?: string[],
+  groupNames?: string[]
+): { refDayNum: number; refDayGroupIdx: number } => {
+  const safeCount = Math.max(1, shiftCount || 5);
+  const queue = getTechnicalShiftQueue(safeCount, groupMembers, groupNames);
+  const rawIdx =
+    refRecord.myGroupIdx >= 0 && refRecord.myGroupIdx < safeCount
+      ? refRecord.myGroupIdx
+      : queue[0];
+  const refSlot = Math.max(0, queue.indexOf(rawIdx));
+  const refDayNum = isoToUtcDayNum(refRecord.refDate);
+
+  // Kronolojik vardiya sırasına göre aynı gün A (19:00-09:00) personeli, S (09:00-19:00) personelinden +1 sıradadır.
+  // Referans AKSAM verildiyse o günün S personeli kuyrukta -1 geridedir.
+  if (refRecord.refType === 'AKSAM') {
+    const daySlot = (((refSlot - 1) % safeCount) + safeCount) % safeCount;
+    return { refDayNum, refDayGroupIdx: queue[daySlot] };
+  }
+  return { refDayNum, refDayGroupIdx: rawIdx };
+};
+
+interface TechnicalLeaveSpan {
+  groupIdx: number;
+  startDayNum: number;
+  endDayNum: number;
+}
+
+const buildTechnicalLeaveSpans = (
+  notes: NoteItem[],
+  settings: AppSettings,
+  shiftCount: number,
+  numG: number
+): { spans: TechnicalLeaveSpan[]; byDayNum: Map<number, Set<number>> } => {
+  const byDayNum = new Map<number, Set<number>>();
+  const daysByGroup = new Map<number, number[]>();
+
+  if (notes && notes.length > 0) {
+    for (const n of notes) {
+      if (!n.date || !isSecurityLeaveNote(n)) continue;
+      let gIdx: number | null = null;
+      const person = (n.swapMyPerson || '').trim();
+      if (person) {
+        gIdx = findWorkerGroupIdxInSettings(person, settings);
+      }
+      if (
+        gIdx === null &&
+        typeof n.targetGroupIdx === 'number' &&
+        n.targetGroupIdx >= 0 &&
+        n.targetGroupIdx < numG
+      ) {
+        gIdx = n.targetGroupIdx;
+      }
+      if (gIdx === null || gIdx < 0 || gIdx >= shiftCount) continue;
+      const dn = isoToUtcDayNum(n.date);
+      let daySet = byDayNum.get(dn);
+      if (!daySet) {
+        daySet = new Set<number>();
+        byDayNum.set(dn, daySet);
+      }
+      daySet.add(gIdx);
+
+      let gDays = daysByGroup.get(gIdx);
+      if (!gDays) {
+        gDays = [];
+        daysByGroup.set(gIdx, gDays);
+      }
+      gDays.push(dn);
+    }
+  }
+
+  const spans: TechnicalLeaveSpan[] = [];
+  for (const [gIdx, rawDays] of daysByGroup.entries()) {
+    const uniq = Array.from(new Set(rawDays)).sort((a, b) => a - b);
+    let i = 0;
+    while (i < uniq.length) {
+      let j = i;
+      while (j + 1 < uniq.length && uniq[j + 1] === uniq[j] + 1) {
+        j++;
+      }
+      spans.push({ groupIdx: gIdx, startDayNum: uniq[i], endDayNum: uniq[j] });
+      i = j + 1;
+    }
+  }
+  spans.sort((a, b) => a.startDayNum - b.startDayNum || a.groupIdx - b.groupIdx);
+  return { spans, byDayNum };
+};
+
+export const resolveTechnicalDaySchedule = (
+  isoDateStr: string,
+  refRecord: RefRecord,
+  settings: AppSettings,
+  notes: NoteItem[] = []
+): TechnicalDayResolution => {
+  const numG = Math.max(1, settings.numGroups || 5);
+  const shiftCount = getTechnicalShiftGroupCount(numG);
+  const baseQueue = getTechnicalShiftQueue(shiftCount, settings.groupMembers, settings.groupNames);
+  const { refDayNum, refDayGroupIdx } = resolveTechnicalRefDayAnchor(
+    refRecord,
+    shiftCount,
+    settings.groupMembers,
+    settings.groupNames
+  );
+  const targetDayNum = isoToUtcDayNum(isoDateStr);
+
+  const mod = (n: number, m: number) => ((n % m) + m) % m;
+  const getQueuePlan = (
+    dn: number,
+    queue: number[],
+    anchorDay: number,
+    anchorSlot: number
+  ): { dayG: number; nightG: number; standbyG: number | null } => {
+    const n = queue.length;
+    const step = n === 5 ? 2 : 1;
+    const sSlot = mod(anchorSlot + step * (dn - anchorDay), n);
+    const aSlot = mod(sSlot + 1, n);
+    const ySlot = mod(sSlot + step, n);
+    return {
+      dayG: queue[sSlot],
+      nightG: queue[aSlot],
+      standbyG: n >= 5 ? queue[ySlot] : null,
+    };
+  };
+
+  const { spans, byDayNum } = buildTechnicalLeaveSpans(notes, settings, shiftCount, numG);
+  const targetOnLeave = byDayNum.get(targetDayNum) || new Set<number>();
+
+  let curQueue = [...baseQueue];
+  let curAnchorDay = refDayNum;
+  let curAnchorSlot = Math.max(0, curQueue.indexOf(refDayGroupIdx));
+
+  let resolvedDayG: number | null = null;
+  let resolvedNightG: number | null = null;
+  let resolvedStandbyG: number | null = null;
+  let weekdaySupportCover = false;
+  let dayCoveredByStandby = false;
+  let nightCoveredByStandby = false;
+  let matchedInsideSpan = false;
+
+  // 5 kişilik teknik vardiya sisteminde (4-3-1-5-2):
+  // - Hafta içi gündüz (S) personeli izin alırsa icaba kimse çağrılmaz; gündüzcü sabit personel olduğu için gündüzü sabit ekip üstlenir.
+  // - Akşam (A) personeli (veya hafta sonu/resmi tatil gündüz personeli) izin alırsa o günün icapçı (Sarı Yedek) personeli icaba gelir,
+  //   48s dinlenmiş boş personel yeni icapçı olur ve uzun izin sonunda 5'li döngü 48s dinlenme korunarak hizalanır.
+  if (shiftCount === 5 && spans.length > 0) {
+    for (const span of spans) {
+      if (span.startDayNum > targetDayNum) break;
+
+      const L = span.groupIdx;
+      const startPlan = getQueuePlan(span.startDayNum, curQueue, curAnchorDay, curAnchorSlot);
+      let prevNightWorker: number | null = getQueuePlan(
+        span.startDayNum - 1,
+        curQueue,
+        curAnchorDay,
+        curAnchorSlot
+      ).nightG;
+      let emergencyNightWorker: number | null = null;
+      let cycleRealigned = false;
+
+      const simEnd = Math.min(span.endDayNum, targetDayNum);
+      for (let dn = span.startDayNum; dn <= simEnd; dn++) {
+        const dayIso = utcDayNumToIso(dn);
+        const dayLeaveSet = byDayNum.get(dn) || new Set<number>();
+        const isWeekdayWorkday = !isWeekendISO(dayIso) && !getTurkishOfficialHolidayName(dayIso);
+        const sched = getQueuePlan(dn, curQueue, curAnchorDay, curAnchorSlot);
+
+        let dayG: number | null = sched.dayG;
+        let nightG: number | null = sched.nightG;
+        let standbyG: number | null = sched.standbyG;
+        let dayWeekdayCover = false;
+        let dayStandbyCover = false;
+        let nightStandbyCover = false;
+
+        const pickRestedStandby = (
+          excludedDay: number | null,
+          excludedNight: number | null,
+          prevNight: number | null
+        ): number | null => {
+          for (const candidate of curQueue) {
+            if (
+              candidate !== excludedDay &&
+              candidate !== excludedNight &&
+              candidate !== prevNight &&
+              !dayLeaveSet.has(candidate)
+            ) {
+              return candidate;
+            }
+          }
+          return null;
+        };
+
+        // 1. İzinli personel S nöbetindeyse: hafta içi icaba kimse gelmez (gündüzcü sabit personel var);
+        // hafta sonu veya resmi tatilde ise o günün icapçısı (Sarı Yedek) icaba gelir.
+        if (dayG !== null && dayLeaveSet.has(dayG)) {
+          if (isWeekdayWorkday) {
+            dayG = null;
+            dayWeekdayCover = true;
+          } else if (standbyG !== null && !dayLeaveSet.has(standbyG) && standbyG !== prevNightWorker) {
+            dayG = standbyG;
+            dayStandbyCover = true;
+            standbyG = pickRestedStandby(dayG, nightG, prevNightWorker);
+          } else {
+            const fallbackDay = pickRestedStandby(null, nightG, prevNightWorker);
+            dayG = fallbackDay;
+            dayStandbyCover = fallbackDay !== null;
+            standbyG = pickRestedStandby(dayG, nightG, prevNightWorker);
+          }
+        }
+
+        // 2. İzinli personel A (Akşam) nöbetindeyse: o günün icapçı personeli (Sarı Yedek) akşama icaba gelir,
+        // dinlenmiş boş personel yeni icapçı (Sarı Yedek) olur.
+        if (nightG !== null && dayLeaveSet.has(nightG)) {
+          const replacement: number | null =
+            standbyG !== null && !dayLeaveSet.has(standbyG) && standbyG !== dayG && standbyG !== prevNightWorker
+              ? standbyG
+              : pickRestedStandby(dayG, null, prevNightWorker);
+          nightG = replacement;
+          nightStandbyCover = replacement !== null;
+          if (replacement !== null) {
+            emergencyNightWorker = replacement;
+          }
+          standbyG = pickRestedStandby(dayG, nightG, prevNightWorker);
+        }
+
+        // 3. Dün akşam (A) icaba gelen kişi bugün 09:00'da çıktığı için bugün S tutamaz:
+        // hafta içi gündüzcü sabit personel olduğu için icaba kimse çağrılmaz; hafta sonu icapçı devralır.
+        if (dayG !== null && dayG === prevNightWorker) {
+          if (isWeekdayWorkday) {
+            dayG = null;
+            dayWeekdayCover = true;
+          } else if (standbyG !== null && !dayLeaveSet.has(standbyG) && standbyG !== prevNightWorker) {
+            dayG = standbyG;
+            dayStandbyCover = true;
+            standbyG = pickRestedStandby(dayG, nightG, prevNightWorker);
+          } else {
+            dayG = null;
+          }
+        }
+
+        // 4. 5 günlük iznin son iş gününde izinli personel Yedek (Y) konumundaysa ve daha önce
+        // akşam icap kaydırması yapıldıysa: hafta içi gündüzde sabit personel olduğu için icaba kimse gelmez,
+        // normalde S olacak kişi A'ya, 2 gün önce A tutmuş kişi Sarı Yedek'e geçer -> ertesi gün tüm 5'li döngü 48s dinlenmeyle hizalanır.
+        if (
+          standbyG !== null &&
+          dayLeaveSet.has(standbyG) &&
+          emergencyNightWorker !== null &&
+          isWeekdayWorkday &&
+          dayG !== null &&
+          !dayLeaveSet.has(dayG)
+        ) {
+          nightG = dayG;
+          dayG = null;
+          dayWeekdayCover = true;
+          standbyG =
+            !dayLeaveSet.has(emergencyNightWorker) &&
+            emergencyNightWorker !== nightG &&
+            emergencyNightWorker !== prevNightWorker
+              ? emergencyNightWorker
+              : pickRestedStandby(null, nightG, prevNightWorker);
+          cycleRealigned = true;
+        } else if (standbyG !== null && dayLeaveSet.has(standbyG)) {
+          standbyG = null;
+        }
+
+        if (dn === targetDayNum) {
+          resolvedDayG = dayG;
+          resolvedNightG = nightG;
+          resolvedStandbyG = standbyG;
+          weekdaySupportCover = dayWeekdayCover;
+          dayCoveredByStandby = dayStandbyCover;
+          nightCoveredByStandby = nightStandbyCover;
+          matchedInsideSpan = true;
+          break;
+        }
+
+        prevNightWorker = nightG;
+      }
+
+      if (matchedInsideSpan) break;
+
+      // İzin tamamlandı ve 5 günlük döngü hizalaması gerçekleştiyse yeni 5'li sırayla devam et:
+      // [q0, q1, q2, q3, q4] (4-3-1-5-2) -> [q0, q4, q2, q1, q3] (4-2-1-3-5)
+      if (targetDayNum > span.endDayNum && cycleRealigned) {
+        const lIdx = curQueue.indexOf(L);
+        if (lIdx !== -1 && curQueue.length === 5) {
+          const q0 = curQueue[lIdx];
+          const q1 = curQueue[(lIdx + 1) % 5];
+          const q2 = curQueue[(lIdx + 2) % 5];
+          const q3 = curQueue[(lIdx + 3) % 5];
+          const q4 = curQueue[(lIdx + 4) % 5];
+          curQueue = [q0, q4, q2, q1, q3];
+          const returnDay = span.endDayNum + 1;
+          curAnchorDay = returnDay;
+          curAnchorSlot = startPlan.dayG === L ? 0 : mod(2 * (returnDay - span.startDayNum), 5);
+        }
+      }
+    }
+  }
+
+  if (!matchedInsideSpan) {
+    const plan = getQueuePlan(targetDayNum, curQueue, curAnchorDay, curAnchorSlot);
+    resolvedDayG = plan.dayG;
+    resolvedNightG = plan.nightG;
+    resolvedStandbyG = plan.standbyG;
+    if (resolvedStandbyG !== null && targetOnLeave.has(resolvedStandbyG)) {
+      resolvedStandbyG = null;
+    }
+  }
+
+  const isWeekend = isWeekendISO(isoDateStr);
+  const officialHolidayName = getTurkishOfficialHolidayName(isoDateStr);
+  const weekdayActiveGroupIdxs: number[] = [];
+  if (!isWeekend && !officialHolidayName && numG > shiftCount) {
+    for (let g = shiftCount; g < numG; g++) {
+      weekdayActiveGroupIdxs.push(g);
+    }
+  }
+
+  return {
+    isoDate: isoDateStr,
+    isWeekend,
+    officialHolidayName,
+    shiftCount,
+    dayGroupIdx: resolvedDayG,
+    nightGroupIdx: resolvedNightG,
+    standbyGroupIdx: resolvedStandbyG,
+    weekdayActiveGroupIdxs,
+    anyShiftWorkerOnLeave: targetOnLeave.size > 0,
+    weekdaySupportCover,
+    dayCoveredByStandby,
+    nightCoveredByStandby,
+  };
+};
 
 const isoToUtcDayNum = (iso: string): number => {
   const [y, m, d] = (iso || '2026-01-01').split('-').map((v) => parseInt(v, 10));
@@ -156,21 +594,30 @@ export const getSecurityCycleOrder = (numG: number): number[] => {
 };
 
 const resolveSecurityRefNightAnchor = (
-  refRecord: RefRecord,
+  refRecord: RefRecord | null | undefined,
   numG: number
 ): { refDayNum: number; refNightGroupIdx: number } => {
   const safeNumG = Math.max(1, numG || 4);
   const cycleOrder = getSecurityCycleOrder(safeNumG);
-  const normalizedGroupIdx = ((refRecord.myGroupIdx % safeNumG) + safeNumG) % safeNumG;
+  const rawGroupIdx =
+    typeof refRecord?.myGroupIdx === 'number' && Number.isFinite(refRecord.myGroupIdx)
+      ? Math.round(refRecord.myGroupIdx)
+      : 0;
+  const normalizedGroupIdx = ((rawGroupIdx % safeNumG) + safeNumG) % safeNumG;
   const refPos = Math.max(0, cycleOrder.indexOf(normalizedGroupIdx));
-  const refDayNum = isoToUtcDayNum(refRecord.refDate);
-  const effType = normalizeSecuritySlotType(refRecord.refDate, refRecord.refType);
+  const safeRefDate =
+    typeof refRecord?.refDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(refRecord.refDate.trim())
+      ? refRecord.refDate.trim()
+      : '2026-11-01';
+  const parsedDayNum = isoToUtcDayNum(safeRefDate);
+  const refDayNum = Number.isFinite(parsedDayNum) ? parsedDayNum : isoToUtcDayNum('2026-11-01');
+  const effType = normalizeSecuritySlotType(safeRefDate, refRecord?.refType || 'GUNDUZ');
   if (effType === 'GUNDUZ') {
     // 4+ kişide S vardiyası geceden çıkıştan 48 saat sonra (= d-3 gece grubu);
     // 3 kişide 24 saat sonra (= d-2 gece grubu).
     const dayLag = safeNumG <= 3 ? Math.min(2, Math.max(1, safeNumG - 1)) : 3;
     const nightPos = (((refPos + dayLag) % safeNumG) + safeNumG) % safeNumG;
-    return { refDayNum, refNightGroupIdx: cycleOrder[nightPos] };
+    return { refDayNum, refNightGroupIdx: cycleOrder[nightPos] ?? 0 };
   }
   return {
     refDayNum,
@@ -186,10 +633,12 @@ const getSecurityBaseNightGroup = (
 ): number => {
   const safeNumG = Math.max(1, numG || 4);
   const cycleOrder = getSecurityCycleOrder(safeNumG);
-  const normalizedNightIdx = ((refNightGroupIdx % safeNumG) + safeNumG) % safeNumG;
+  const safeNightIdx = Number.isFinite(refNightGroupIdx) ? refNightGroupIdx : 0;
+  const normalizedNightIdx = ((safeNightIdx % safeNumG) + safeNumG) % safeNumG;
   const refPos = Math.max(0, cycleOrder.indexOf(normalizedNightIdx));
-  const targetPos = (((refPos + (dayNum - refDayNum)) % safeNumG) + safeNumG) % safeNumG;
-  return cycleOrder[targetPos];
+  const delta = Number.isFinite(dayNum - refDayNum) ? dayNum - refDayNum : 0;
+  const targetPos = (((refPos + delta) % safeNumG) + safeNumG) % safeNumG;
+  return cycleOrder[targetPos] ?? 0;
 };
 
 const extractSecurityLeaveSpans = (
@@ -340,7 +789,9 @@ export const resolveSecurityDaySchedule = (
         if (cand !== activeLL.groupIdx) activeGroups.push(cand);
       }
       const offset = dn - activeLL.startDayNum;
-      return activeGroups[offset % activeGroups.length];
+      if (activeGroups.length === 0) return 0;
+      const safeMod = ((offset % activeGroups.length) + activeGroups.length) % activeGroups.length;
+      return activeGroups[safeMod] ?? 0;
     }
 
     // Uzun izin bitişinden hemen sonraki geçiş penceresi (Kasım 25–27 referansı):
@@ -829,6 +1280,30 @@ export const getGroupAnchorDateTime = (
     return [createLocalDate(anchorIso, settings.nightStart), 'AKSAM'];
   }
 
+  if (isTechnicalTeamMode(settings)) {
+    const shiftCount = getTechnicalShiftGroupCount(numG);
+    const { refDayNum, refDayGroupIdx } = resolveTechnicalRefDayAnchor(
+      refRecord,
+      shiftCount,
+      settings.groupMembers,
+      settings.groupNames
+    );
+    if (groupIdx >= shiftCount) {
+      const anchorIso = utcDayNumToIso(refDayNum);
+      return [createLocalDate(anchorIso, settings.dayStart), 'GUNDUZ'];
+    }
+    const cycleOrder = getTechnicalCycleOrder(
+      shiftCount,
+      settings.groupMembers,
+      settings.groupNames
+    );
+    const refPos = Math.max(0, cycleOrder.indexOf(refDayGroupIdx));
+    const targetPos = Math.max(0, cycleOrder.indexOf(groupIdx));
+    const dayOffset = (((targetPos - refPos) % shiftCount) + shiftCount) % shiftCount;
+    const anchorIso = utcDayNumToIso(refDayNum + dayOffset);
+    return [createLocalDate(anchorIso, settings.dayStart), 'GUNDUZ'];
+  }
+
   const useClassic112Order =
     numG === 5 && (settings.groupCycleMode ?? '112_CLASSIC') === '112_CLASSIC';
   const cycleOrder = useClassic112Order
@@ -900,6 +1375,71 @@ export const generateGroupShiftsInWindow = (
             endDT,
             durationHours: totalHours,
           });
+        }
+        continue;
+      }
+
+      if (plan.dayGroupIdx === groupIdx) {
+        const startDT = createLocalDate(iso, settings.dayStart);
+        const endDT = addMinutes(startDT, dayDurMinutes);
+        if (endDT.getTime() >= winStartDT.getTime() && startDT.getTime() <= winEndDT.getTime()) {
+          shifts.push({
+            groupIdx,
+            groupName,
+            shiftType: 'GUNDUZ',
+            startDT,
+            endDT,
+            durationHours: dayHours,
+          });
+        }
+      }
+
+      if (plan.nightGroupIdx === groupIdx) {
+        const startDT = createLocalDate(iso, settings.nightStart);
+        const endDT = addMinutes(startDT, nightDurMinutes);
+        if (endDT.getTime() >= winStartDT.getTime() && startDT.getTime() <= winEndDT.getTime()) {
+          shifts.push({
+            groupIdx,
+            groupName,
+            shiftType: 'AKSAM',
+            startDT,
+            endDT,
+            durationHours: nightHours,
+          });
+        }
+      }
+    }
+    return shifts.sort((a, b) => a.startDT.getTime() - b.startDT.getTime());
+  }
+
+  // 112 AÇM Teknik Ekip Vardiya Sistemi (TECHNICAL_5_2):
+  // - İlk 5 personel (0..4): 09:00-19:00 (S) -> 48s izin -> 19:00-09:00 (A) -> 48s izin + Sarı Yedek.
+  // - 6. ve sonraki personel (5+): Hafta içi (Pzt-Cum, Resmi Tatil hariç) gündüz/mesai (S).
+  if (isTechnicalTeamMode(settings)) {
+    const startDayNum = isoToUtcDayNum(toISODate(addDays(winStartDT, -1)));
+    const endDayNum = isoToUtcDayNum(toISODate(addDays(winEndDT, 1)));
+    const dayDurMinutes = Math.round(dayHours * 60);
+    const nightDurMinutes = Math.round(nightHours * 60);
+    const shifts: ShiftInstance[] = [];
+
+    for (let dn = startDayNum; dn <= endDayNum; dn++) {
+      const iso = utcDayNumToIso(dn);
+      const plan = resolveTechnicalDaySchedule(iso, refRecord, settings, notes);
+
+      if (groupIdx >= plan.shiftCount) {
+        if (plan.weekdayActiveGroupIdxs.includes(groupIdx)) {
+          const startDT = createLocalDate(iso, settings.dayStart);
+          const endDT = addMinutes(startDT, dayDurMinutes);
+          if (endDT.getTime() >= winStartDT.getTime() && startDT.getTime() <= winEndDT.getTime()) {
+            shifts.push({
+              groupIdx,
+              groupName,
+              shiftType: 'GUNDUZ',
+              startDT,
+              endDT,
+              durationHours: dayHours,
+            });
+          }
         }
         continue;
       }
@@ -1036,8 +1576,11 @@ export const getDayShifts = (
   const isoDateStr = typeof dateOrIso === 'string' ? dateOrIso : toISODate(dateOrIso);
   let dayShift: ShiftInstance | null = null;
   let nightShift: ShiftInstance | null = null;
-  const secNotes = isSecurityNwhMode(settings) ? notes : [];
-  for (let g = 0; g < settings.numGroups; g++) {
+  const secNotes = isSecurityNwhMode(settings) || isTechnicalTeamMode(settings) ? notes : [];
+  const loopLimit = isTechnicalTeamMode(settings)
+    ? getTechnicalShiftGroupCount(settings.numGroups)
+    : settings.numGroups;
+  for (let g = 0; g < loopLimit; g++) {
     const info = querySingleDayForGroup(isoDateStr, g, settings, refHistory, secNotes);
     if (!dayShift && info.dayShift) {
       dayShift = info.dayShift;
@@ -1090,6 +1633,9 @@ export const querySingleDayForGroup = (
   const securityDayPlan = isSecurityNwhMode(settings)
     ? resolveSecurityDaySchedule(isoDateStr, ref, settings, notes)
     : null;
+  const technicalDayPlan = isTechnicalTeamMode(settings)
+    ? resolveTechnicalDaySchedule(isoDateStr, ref, settings, notes)
+    : null;
 
   const shifts = generateGroupShiftsInWindow(
     actualGroupIdx,
@@ -1097,7 +1643,7 @@ export const querySingleDayForGroup = (
     winEnd,
     ref,
     settings,
-    isSecurityNwhMode(settings) ? notes : []
+    isSecurityNwhMode(settings) || isTechnicalTeamMode(settings) ? notes : []
   );
 
   let morningCarryover: ShiftInstance | null = null;
@@ -1127,9 +1673,16 @@ export const querySingleDayForGroup = (
     if (dayShift) {
       if (securityDayPlan?.shift24GroupIdx === actualGroupIdx) {
         parts.push('24 Saat Kesintisiz Nöbet');
+      } else if (technicalDayPlan && actualGroupIdx >= technicalDayPlan.shiftCount) {
+        parts.push(
+          technicalDayPlan.anyShiftWorkerOnLeave
+            ? 'Hafta İçi Teknik Gündüz (S · Destek)'
+            : 'Hafta İçi Teknik Gündüz (S)'
+        );
       } else {
         parts.push(
-          securityDayPlan?.dayCoveredByStandby && securityDayPlan.dayGroupIdx === actualGroupIdx
+          (securityDayPlan?.dayCoveredByStandby && securityDayPlan.dayGroupIdx === actualGroupIdx) ||
+            (technicalDayPlan?.dayCoveredByStandby && technicalDayPlan.dayGroupIdx === actualGroupIdx)
             ? 'Gündüz Nöbeti (İcapçı Görevi)'
             : 'Gündüz Nöbeti'
         );
@@ -1137,7 +1690,8 @@ export const querySingleDayForGroup = (
     }
     if (nightShift) {
       parts.push(
-        securityDayPlan?.nightCoveredByStandby && securityDayPlan.nightGroupIdx === actualGroupIdx
+        (securityDayPlan?.nightCoveredByStandby && securityDayPlan.nightGroupIdx === actualGroupIdx) ||
+          (technicalDayPlan?.nightCoveredByStandby && technicalDayPlan.nightGroupIdx === actualGroupIdx)
           ? 'Akşam Nöbeti (İcapçı Görevi)'
           : 'Akşam Nöbeti'
       );
@@ -1146,6 +1700,14 @@ export const querySingleDayForGroup = (
   if (parts.length === 0) {
     if (securityDayPlan && securityDayPlan.standbyGroupIdx === actualGroupIdx) {
       parts.push('İcapçı (Yedek Personel)');
+    } else if (technicalDayPlan && technicalDayPlan.standbyGroupIdx === actualGroupIdx) {
+      parts.push('Yedek Personel (Eksiklik Durumunda Görevli)');
+    } else if (
+      technicalDayPlan &&
+      actualGroupIdx >= technicalDayPlan.shiftCount &&
+      technicalDayPlan.officialHolidayName
+    ) {
+      parts.push(`Resmi Tatil (RT · ${technicalDayPlan.officialHolidayName})`);
     } else {
       parts.push('Dinlenme (Tam Gün İzinli)');
     }
@@ -1629,14 +2191,20 @@ export const whoIsOnDutyAt = (
   const winEnd = addDays(targetDT, 1);
 
   const active: ShiftInstance[] = [];
-  for (let i = 0; i < settings.numGroups; i++) {
+  const loopLimit = isTechnicalTeamMode(settings)
+    ? getTechnicalShiftGroupCount(settings.numGroups)
+    : settings.numGroups;
+  const shiftNotes =
+    isSecurityNwhMode(settings) || isTechnicalTeamMode(settings) ? notes : [];
+
+  for (let i = 0; i < loopLimit; i++) {
     const shifts = generateGroupShiftsInWindow(
       i,
       winStart,
       winEnd,
       ref,
       settings,
-      isSecurityNwhMode(settings) ? notes : []
+      shiftNotes
     );
     for (const sh of shifts) {
       if (targetDT.getTime() >= sh.startDT.getTime() && targetDT.getTime() < sh.endDT.getTime()) {

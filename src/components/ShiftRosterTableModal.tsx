@@ -34,6 +34,11 @@ import {
   findSecurityConcurrentLeaveConflict,
   expandDateRangeISO,
   SecurityDayResolution,
+  isTechnicalTeamMode,
+  getTechnicalShiftQueue,
+  getTechnicalShiftGroupCount,
+  resolveTechnicalDaySchedule,
+  TechnicalDayResolution,
 } from '../shiftEngine';
 import {
   getTurkishOfficialHolidayName,
@@ -43,6 +48,7 @@ import {
   ArrowLeft,
   ArrowUp,
   ArrowDown,
+  ArrowUpDown,
   ArrowLeftRight,
   CalendarClock,
   ChevronLeft,
@@ -93,6 +99,7 @@ import {
   canvasToA4LandscapePdfBlob,
   getDefaultOfficialFooterNotes,
   getDefaultSecurityFooterNotes,
+  getDefaultTechnicalFooterNotes,
   OfficialFooterNoteItem,
 } from '../utils/rosterCanvasExport';
 import { VardiyaGoogleAuthCard } from './VardiyaGoogleAuthCard';
@@ -105,6 +112,9 @@ import {
   getInstitutionMeta,
   isGenericGroupLabel,
   isUserSuperAdmin,
+  KUTAHYA_TECHNICAL_DEC2026_LEAVE,
+  KUTAHYA_TECHNICAL_DEFAULT_REF,
+  KUTAHYA_TECHNICAL_DEFAULT_STAFF,
   rejectOrDeleteUnitLeaveRequestInCloud,
   resolveSlotPersonnelList,
   saveUnitTableMetaToCloud,
@@ -144,6 +154,9 @@ interface ShiftRosterTableModalProps {
   externalShowLivePanel?: boolean;
   embeddedInViewport?: boolean;
   isVisible?: boolean;
+  showAdminWelcome?: boolean;
+  onDismissAdminWelcome?: () => void;
+  adminDisplayName?: string;
   dutyQueryDate?: string;
   dutyQueryTime?: string;
   pendingLeaveRequestsCount?: number;
@@ -206,7 +219,7 @@ const OFFICIAL_DOC_META_STORAGE_KEY = 'vardiya112_official_doc_meta_v1';
 const OFFICIAL_DOC_META_UNIT_PREFIX = 'vardiya112_official_doc_meta_v2_';
 
 interface OfficialDocSignaturePrefs {
-  templateVariant: 'auto' | 'standard' | 'security';
+  templateVariant: 'auto' | 'standard' | 'security' | 'technical';
   provinceName: string;
   institutionTitle: string;
   unitSubtitle: string;
@@ -216,18 +229,26 @@ interface OfficialDocSignaturePrefs {
   preparerTitle: string;
   securityPreparerName: string;
   securityPreparerTitle: string;
+  technicalPreparerName: string;
+  technicalPreparerTitle: string;
   reviewerHeading: string;
   reviewerDate: string;
   reviewerName: string;
   reviewerTitle: string;
+  technicalReviewerName: string;
+  technicalReviewerTitle: string;
   approverHeading: string;
   approverDate: string;
   approverName: string;
   approverTitle: string;
   securityApproverTitle: string;
+  technicalApproverTitle: string;
+  technicalMesaiHours: string;
   footerNotes: OfficialFooterNoteItem[] | null;
   securityFooterNotes: OfficialFooterNoteItem[] | null;
+  technicalFooterNotes: OfficialFooterNoteItem[] | null;
   personnelIds: Record<string, string>;
+  customRowOrder: string[];
 }
 
 const DEFAULT_OFFICIAL_DOC_META: OfficialDocSignaturePrefs = {
@@ -241,32 +262,41 @@ const DEFAULT_OFFICIAL_DOC_META: OfficialDocSignaturePrefs = {
   preparerTitle: 'VHKİ',
   securityPreparerName: 'Talha GÖKDAŞ',
   securityPreparerTitle: 'Koruma ve Güvenlik Görevlisi',
+  technicalPreparerName: 'Samet TAŞ',
+  technicalPreparerTitle: 'Tekniker',
   reviewerHeading: 'KONTROL EDEN',
   reviewerDate: '',
   reviewerName: 'Ebru TURGUT',
   reviewerTitle: 'Veri Hazırlama ve Kontrol İşletmeni',
+  technicalReviewerName: 'Özgür CEYRAN',
+  technicalReviewerTitle: 'Mühendis',
   approverHeading: 'ONAYLAYAN',
   approverDate: '',
   approverName: 'Tamer YİĞİT',
   approverTitle: 'İl 112 Acil Çağrı ve\nKoordinasyon Müdürü',
   securityApproverTitle: '112 Acil Çağrı Merkezi Müdürü',
+  technicalApproverTitle: '112 AÇM Müdürü',
+  technicalMesaiHours: '08:30-17:30',
   footerNotes: null,
   securityFooterNotes: null,
+  technicalFooterNotes: null,
   personnelIds: {
     'ahmet peynirci': '28184163014',
     'fatma akturk': '48943471112',
     'talha gokdas': '37228863278',
     'mustafa kaynak': '23891313370',
   },
+  customRowOrder: [],
 };
 
 const FOOTER_BG_PRESETS: Array<{ value: string; label: string; swatch: string }> = [
-  { value: '', label: 'Düz Satır', swatch: 'transparent' },
+  { value: '', label: 'Düz Satır (*)', swatch: 'transparent' },
+  { value: '#FFC000', label: 'Sarı (Yedek)', swatch: '#FFC000' },
+  { value: 'RT', label: 'RT (Resmi Tatil)', swatch: '#C00000' },
   { value: '#00B0F0', label: 'Mavi (Y.İzin)', swatch: '#00B0F0' },
   { value: '#F4B400', label: 'Turuncu (İcap)', swatch: '#F4B400' },
   { value: '#FF0000', label: 'Kırmızı', swatch: '#FF0000' },
   { value: '#4472C4', label: 'Lacivert', swatch: '#4472C4' },
-  { value: '#FFC000', label: 'Sarı', swatch: '#FFC000' },
   { value: '#FED7AA', label: 'Açık Turuncu', swatch: '#FED7AA' },
   { value: '#BBF7D0', label: 'Yeşil', swatch: '#BBF7D0' },
 ];
@@ -309,8 +339,10 @@ const sanitizeOfficialDocMeta = (
     }
   }
   const rawVariant = raw.templateVariant;
-  const templateVariant: 'auto' | 'standard' | 'security' =
-    rawVariant === 'standard' || rawVariant === 'security' ? rawVariant : 'auto';
+  const templateVariant: 'auto' | 'standard' | 'security' | 'technical' =
+    rawVariant === 'standard' || rawVariant === 'security' || rawVariant === 'technical'
+      ? rawVariant
+      : 'auto';
   return {
     templateVariant,
     provinceName: typeof raw.provinceName === 'string' ? raw.provinceName.slice(0, 80) : '',
@@ -343,6 +375,14 @@ const sanitizeOfficialDocMeta = (
       typeof raw.securityPreparerTitle === 'string'
         ? raw.securityPreparerTitle.slice(0, 140)
         : DEFAULT_OFFICIAL_DOC_META.securityPreparerTitle,
+    technicalPreparerName:
+      typeof raw.technicalPreparerName === 'string'
+        ? raw.technicalPreparerName.slice(0, 80)
+        : DEFAULT_OFFICIAL_DOC_META.technicalPreparerName,
+    technicalPreparerTitle:
+      typeof raw.technicalPreparerTitle === 'string'
+        ? raw.technicalPreparerTitle.slice(0, 140)
+        : DEFAULT_OFFICIAL_DOC_META.technicalPreparerTitle,
     reviewerHeading:
       typeof raw.reviewerHeading === 'string'
         ? raw.reviewerHeading.slice(0, 50)
@@ -356,6 +396,14 @@ const sanitizeOfficialDocMeta = (
       typeof raw.reviewerTitle === 'string'
         ? raw.reviewerTitle.slice(0, 140)
         : DEFAULT_OFFICIAL_DOC_META.reviewerTitle,
+    technicalReviewerName:
+      typeof raw.technicalReviewerName === 'string'
+        ? raw.technicalReviewerName.slice(0, 80)
+        : DEFAULT_OFFICIAL_DOC_META.technicalReviewerName,
+    technicalReviewerTitle:
+      typeof raw.technicalReviewerTitle === 'string'
+        ? raw.technicalReviewerTitle.slice(0, 140)
+        : DEFAULT_OFFICIAL_DOC_META.technicalReviewerTitle,
     approverHeading:
       typeof raw.approverHeading === 'string'
         ? raw.approverHeading.slice(0, 50)
@@ -373,9 +421,28 @@ const sanitizeOfficialDocMeta = (
       typeof raw.securityApproverTitle === 'string'
         ? raw.securityApproverTitle.slice(0, 140)
         : DEFAULT_OFFICIAL_DOC_META.securityApproverTitle,
+    technicalApproverTitle:
+      typeof raw.technicalApproverTitle === 'string'
+        ? raw.technicalApproverTitle.slice(0, 140)
+        : DEFAULT_OFFICIAL_DOC_META.technicalApproverTitle,
+    technicalMesaiHours:
+      typeof raw.technicalMesaiHours === 'string'
+        ? raw.technicalMesaiHours.slice(0, 40)
+        : DEFAULT_OFFICIAL_DOC_META.technicalMesaiHours,
     footerNotes: sanitizeFooterNotesArray(raw.footerNotes),
     securityFooterNotes: sanitizeFooterNotesArray(raw.securityFooterNotes),
+    technicalFooterNotes: sanitizeFooterNotesArray(raw.technicalFooterNotes),
     personnelIds: cleanPersonnelIds,
+    customRowOrder: Array.isArray(raw.customRowOrder)
+      ? Array.from(
+          new Set(
+            raw.customRowOrder
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.trim().slice(0, 40))
+              .filter(Boolean)
+          )
+        ).slice(0, 120)
+      : [],
   };
 };
 
@@ -461,9 +528,11 @@ interface RosterRow {
 }
 
 interface CellState {
-  code: string; // 'S' | 'A' | '24' | 'İZİNLİ' | ''
+  code: string; // 'S' | 'A' | '24' | 'RT' | 'İZİNLİ' | ''
   variant: 'normal' | 'swap-in' | 'swap-out' | 'leave' | 'note' | 'cleared' | 'extra' | 'shift24';
   detailLabel: string;
+  boldText?: boolean;
+  isOfficialHoliday?: boolean;
 }
 
 const normalizeTR = (value: string): string =>
@@ -540,6 +609,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   externalShowLivePanel = false,
   embeddedInViewport = false,
   isVisible = true,
+  showAdminWelcome = false,
+  onDismissAdminWelcome,
+  adminDisplayName,
   dutyQueryDate,
   dutyQueryTime,
   pendingLeaveRequestsCount = 0,
@@ -589,10 +661,14 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     loadCellHighlights()
   );
 
-  // Direct Reference Setting Modal (Güvenlik & Tüm Vardiya Sistemleri için Referans Ver)
+  // Direct Reference Setting Modal (Güvenlik, Teknik 5 Kişilik & Tüm Vardiya Sistemleri için Referans Ver)
   const isSecurityMode = activeUnit
     ? activeUnit.institutionType === 'GUVENLIK' || activeUnit.groupCycleMode === 'SECURITY_NWH'
     : isSecurityNwhMode(settings);
+  const isTechnicalMode = activeUnit
+    ? activeUnit.groupCycleMode === 'TECHNICAL_5_2' ||
+      (activeUnit.institutionType === 'TEKNIK' && (activeUnit.numGroups || 5) >= 5)
+    : isTechnicalTeamMode(settings);
   const canEditReference = Boolean(onSaveReference) && (isAdminBureauMode || !activeUnit);
   const [showReferenceModal, setShowReferenceModal] = useState<boolean>(false);
   const [refDraftGroupIdx, setRefDraftGroupIdx] = useState<number>(0);
@@ -609,10 +685,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       const slotMembers = resolveSlotPersonnelList(namesArr[gIdx], membersArr[gIdx]);
       const gName = namesArr[gIdx] || `${gIdx + 1}. Grup`;
       if (slotMembers.length === 1) return slotMembers[0];
-      if (isSecurityMode && slotMembers[0]) return slotMembers[0];
+      if ((isSecurityMode || isTechnicalMode) && slotMembers[0]) return slotMembers[0];
       return gName;
     },
-    [isSecurityMode]
+    [isSecurityMode, isTechnicalMode]
   );
 
   const openReferenceModal = useCallback(
@@ -702,7 +778,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     };
     const names = draftSettings.groupNames;
     const members = draftSettings.groupMembers;
-    const dayCount = isSecurityMode ? 10 : 7;
+    const dayCount = isSecurityMode || isTechnicalMode ? 10 : 7;
     const shortDays = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
 
     return Array.from({ length: dayCount }, (_, offset) => {
@@ -727,6 +803,21 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           if (plan.nightGroupIdx !== null) {
             nightGroups.push(getDraftSecurityPersonLabel(plan.nightGroupIdx, names, members));
           }
+        }
+        if (plan.standbyGroupIdx !== null) {
+          standbyLabel = getDraftSecurityPersonLabel(plan.standbyGroupIdx, names, members);
+        }
+      } else if (isTechnicalMode) {
+        const plan = resolveTechnicalDaySchedule(iso, draftRef, draftSettings, notes);
+        if (plan.dayGroupIdx !== null) {
+          const dayLbl = getDraftSecurityPersonLabel(plan.dayGroupIdx, names, members);
+          dayGroups.push(plan.dayCoveredByStandby ? `${dayLbl} (İcap)` : dayLbl);
+        } else if (plan.weekdaySupportCover) {
+          dayGroups.push('Sabit Gündüz Personeli (İcap Yok)');
+        }
+        if (plan.nightGroupIdx !== null) {
+          const nightLbl = getDraftSecurityPersonLabel(plan.nightGroupIdx, names, members);
+          nightGroups.push(plan.nightCoveredByStandby ? `${nightLbl} (İcap)` : nightLbl);
         }
         if (plan.standbyGroupIdx !== null) {
           standbyLabel = getDraftSecurityPersonLabel(plan.standbyGroupIdx, names, members);
@@ -763,6 +854,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     refDraftGroupMembers,
     calendarYear,
     isSecurityMode,
+    isTechnicalMode,
     notes,
     getDraftSecurityPersonLabel,
   ]);
@@ -894,6 +986,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
   // Pro Table Editing State (Inline Row Reorder / Swap / Rename + Group & Personnel Studio Modal)
   const [isTableEditMode, setIsTableEditMode] = useState<boolean>(false);
+  const [isRowOrderMode, setIsRowOrderMode] = useState<boolean>(false);
+  const [draftRowOrder, setDraftRowOrder] = useState<string[] | null>(null);
+  const [savingRowOrder, setSavingRowOrder] = useState<boolean>(false);
   const [swapSourceSlot, setSwapSourceSlot] = useState<{
     groupIdx: number;
     memberIdx: number;
@@ -963,6 +1058,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     tablePrefsRef.current = nextTablePrefs;
     setOfficialDocMeta(nextDocMeta);
     setTablePrefs(nextTablePrefs);
+    setDraftRowOrder(null);
+    setIsRowOrderMode(false);
   }, [activeUnit?.id]);
 
   useEffect(() => {
@@ -1230,6 +1327,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (!isAdminBureauMode) {
       setEntryRoleMode('user');
       setIsTableEditMode(false);
+      setIsRowOrderMode(false);
+      setDraftRowOrder(null);
       setShowStructureStudio(false);
       return;
     }
@@ -1294,7 +1393,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   handlePrevMonthRef.current = handlePrevMonth;
   handleNextMonthRef.current = handleNextMonth;
   multiSelectModeRef.current = multiSelectMode;
-  isTableEditModeRef.current = isTableEditMode;
+  isTableEditModeRef.current = isTableEditMode || isRowOrderMode;
 
   const prevMonthLabel =
     calendarMonth === 1
@@ -1481,7 +1580,51 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         });
       }
     }
-    return result;
+    const customOrder = draftRowOrder !== null ? draftRowOrder : officialDocMeta.customRowOrder;
+    let ordered = result;
+    if (customOrder && customOrder.length > 0 && result.length > 1) {
+      const orderIndexMap = new Map<string, number>();
+      customOrder.forEach((key, idx) => orderIndexMap.set(key, idx));
+      ordered = result
+        .map((row, naturalIdx) => ({ row, naturalIdx }))
+        .sort((a, b) => {
+          const idxA = orderIndexMap.has(a.row.rowKey)
+            ? (orderIndexMap.get(a.row.rowKey) as number)
+            : Number.MAX_SAFE_INTEGER;
+          const idxB = orderIndexMap.has(b.row.rowKey)
+            ? (orderIndexMap.get(b.row.rowKey) as number)
+            : Number.MAX_SAFE_INTEGER;
+          if (idxA !== idxB) return idxA - idxB;
+          return a.naturalIdx - b.naturalIdx;
+        })
+        .map((item) => item.row);
+    }
+
+    // Recompute sequential Sıra No and contiguous group rowSpan runs so HTML table & PDF never break
+    const finalized: RosterRow[] = ordered.map((r) => ({ ...r }));
+    let runStart = 0;
+    while (runStart < finalized.length) {
+      let runEnd = runStart;
+      while (
+        runEnd + 1 < finalized.length &&
+        finalized[runEnd + 1].groupIdx === finalized[runStart].groupIdx
+      ) {
+        runEnd++;
+      }
+      const span = runEnd - runStart + 1;
+      for (let k = runStart; k <= runEnd; k++) {
+        finalized[k] = {
+          ...finalized[k],
+          siraNo: k + 1,
+          isFirstInGroup: k === runStart,
+          groupRowSpan: k === runStart ? span : 0,
+          isLastInGroup: k === runEnd,
+        };
+      }
+      runStart = runEnd + 1;
+    }
+
+    return finalized;
   }, [
     settings.numGroups,
     settings.groupNames,
@@ -1490,6 +1633,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     myGroupIdx,
     cleanActiveProfile,
     isAdminBureauMode,
+    officialDocMeta.customRowOrder,
+    draftRowOrder,
   ]);
 
   // Keep entryPersonName initialized (preferring the active profile's personnel record)
@@ -1512,7 +1657,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
   // Precompute Security daily plans (48h normal / 24h long-leave 3-person / short-leave icapçı coverage & standby)
   const securityDayPlans = useMemo<Array<SecurityDayResolution | null>>(() => {
-    if (!isConfigured || !isSecurityNwhMode(settings)) {
+    if (!isConfigured || !isSecurityMode) {
       return days.map(() => null);
     }
     return days.map((day) => {
@@ -1520,12 +1665,25 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       if (!ref) return null;
       return resolveSecurityDaySchedule(day.isoDate, ref, settings, notes);
     });
-  }, [days, settings, refHistory, isConfigured, notes]);
+  }, [days, settings, refHistory, isConfigured, notes, isSecurityMode]);
+
+  // Precompute Technical Team daily plans (5 rotating S/A + yellow standby + 2 weekday S/RT)
+  const technicalDayPlans = useMemo<Array<TechnicalDayResolution | null>>(() => {
+    if (!isConfigured || !isTechnicalMode) {
+      return days.map(() => null);
+    }
+    return days.map((day) => {
+      const ref = getActiveReferenceForDate(day.isoDate, refHistory);
+      if (!ref) return null;
+      return resolveTechnicalDaySchedule(day.isoDate, ref, settings, notes);
+    });
+  }, [days, settings, refHistory, isConfigured, notes, isTechnicalMode]);
 
   // Precompute base shift matrix [groupIdx][dayIdx] -> 'S' | 'A' | '24' | ''
   const baseGroupMatrix = useMemo(() => {
     const matrix: Array<Array<'S' | 'A' | '24' | ''>> = [];
-    const securityMode = isSecurityNwhMode(settings);
+    const securityMode = isSecurityMode;
+    const technicalMode = isTechnicalMode;
     for (let g = 0; g < settings.numGroups; g++) {
       const groupRow: Array<'S' | 'A' | '24' | ''> = [];
       for (let dIdx = 0; dIdx < days.length; dIdx++) {
@@ -1549,6 +1707,21 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           }
           continue;
         }
+        if (technicalMode) {
+          const plan = technicalDayPlans[dIdx];
+          if (!plan) {
+            groupRow.push('');
+          } else if (plan.dayGroupIdx === g) {
+            groupRow.push('S');
+          } else if (plan.nightGroupIdx === g) {
+            groupRow.push('A');
+          } else if (plan.weekdayActiveGroupIdxs.includes(g)) {
+            groupRow.push('S');
+          } else {
+            groupRow.push('');
+          }
+          continue;
+        }
         const info = querySingleDayForGroup(day.isoDate, g, settings, refHistory, []);
         if (settings.is24HourSystem) {
           groupRow.push(info.dayShift || info.nightShift ? '24' : '');
@@ -1562,8 +1735,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       }
       matrix.push(groupRow);
     }
-    return matrix;
-  }, [days, settings, refHistory, isConfigured, securityDayPlans]);
+      return matrix;
+  }, [days, settings, refHistory, isConfigured, securityDayPlans, technicalDayPlans, isSecurityMode, isTechnicalMode]);
 
   // Precompute resolved cell matrix for every row & day in a single memoized pass (O(1) lookup on render & PNG export)
   const cellMatrixByRow = useMemo<Record<string, CellState[]>>(() => {
@@ -1574,7 +1747,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       return 'İstirahat';
     };
 
-    const securityMode = isSecurityNwhMode(settings);
+    const securityMode = isSecurityMode;
+    const technicalMode = isTechnicalMode;
     const buildDefaultCell = (groupIdx: number, dayIdx: number, baseCode: string): CellState => {
       if (securityMode) {
         const plan = securityDayPlans[dayIdx];
@@ -1605,6 +1779,59 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               code: '',
               variant: 'note',
               detailLabel: '🟨 İcapçı (Personel eksikliğinde Sabah/Akşam göreve gelecek yedek)',
+            };
+          }
+        }
+      }
+      if (technicalMode) {
+        const plan = technicalDayPlans[dayIdx];
+        if (plan) {
+          if (groupIdx >= plan.shiftCount) {
+            if (plan.officialHolidayName && !plan.isWeekend) {
+              return {
+                code: 'RT',
+                variant: 'normal',
+                boldText: true,
+                isOfficialHoliday: true,
+                detailLabel: `Resmi Tatil (${plan.officialHolidayName})`,
+              };
+            }
+            if (baseCode === 'S') {
+              return {
+                code: 'S',
+                variant: 'normal',
+                boldText: plan.weekdaySupportCover || plan.anyShiftWorkerOnLeave,
+                detailLabel:
+                  plan.weekdaySupportCover || plan.anyShiftWorkerOnLeave
+                    ? `Hafta İçi Gündüz / Destek (${settings.dayStart} - ${settings.dayEnd})`
+                    : `Hafta İçi Gündüz / Mesai (${settings.dayStart} - ${settings.dayEnd})`,
+              };
+            }
+            return {
+              code: '',
+              variant: 'normal',
+              detailLabel: 'Hafta Sonu İstirahati',
+            };
+          }
+          if (plan.dayCoveredByStandby && plan.dayGroupIdx === groupIdx) {
+            return {
+              code: 'S',
+              variant: 'normal',
+              detailLabel: `Sabah / Gündüz Nöbeti (${settings.dayStart} - ${settings.dayEnd}) · İcapçı Görevi`,
+            };
+          }
+          if (plan.nightCoveredByStandby && plan.nightGroupIdx === groupIdx) {
+            return {
+              code: 'A',
+              variant: 'normal',
+              detailLabel: `Akşam / Gece Nöbeti (${settings.nightStart} - ${settings.nightEnd}) · İcapçı Görevi`,
+            };
+          }
+          if (!baseCode && plan.standbyGroupIdx === groupIdx) {
+            return {
+              code: '',
+              variant: 'note',
+              detailLabel: '🟨 İcapçı / Sarı Yedek (Akşam veya hafta sonu personel izinli olduğunda icaba gelecek kişi)',
             };
           }
         }
@@ -1911,12 +2138,15 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     days,
     baseGroupMatrix,
     securityDayPlans,
+    technicalDayPlans,
     notes,
     rosterMode,
     myGroupIdx,
     cleanActiveProfile,
     settings,
     refHistory,
+    isSecurityMode,
+    isTechnicalMode,
   ]);
 
   const showGroupColumn = rosterMode === 'personnel';
@@ -2029,10 +2259,14 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   }, [zoom, showGroupColumn, tablePrefs.rowDensity, tablePrefs.fontScale]);
 
   const minTableWidthPx = useMemo(() => {
-    const effectiveNamePx = isTableEditMode ? Math.max(sizeConfig.namePx, 236) : sizeConfig.namePx;
+    const effectiveNamePx = isTableEditMode
+      ? Math.max(sizeConfig.namePx, 236)
+      : isRowOrderMode
+      ? Math.max(sizeConfig.namePx, 192)
+      : sizeConfig.namePx;
     const totalsPx = tablePrefs.showTotalsColumn ? 56 : 0;
     return sizeConfig.grupPx + sizeConfig.siraPx + effectiveNamePx + days.length * sizeConfig.dayMinPx + totalsPx;
-  }, [sizeConfig, isTableEditMode, tablePrefs.showTotalsColumn, days.length]);
+  }, [sizeConfig, isTableEditMode, isRowOrderMode, tablePrefs.showTotalsColumn, days.length]);
 
   // Measure viewport and untransformed table sheet dimensions so 'overview' fills width cleanly & adapts on rotation
   useLayoutEffect(() => {
@@ -2095,6 +2329,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     tablePrefs.showTotalsColumn,
     tablePrefs.showLegend,
     isTableEditMode,
+    isRowOrderMode,
     showCustomizePanel,
     showAdminLivePanel,
     externalShowLivePanel,
@@ -2103,6 +2338,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     renderedBottomMode,
     isDragSelecting,
     embeddedAsAdminHome,
+    showAdminWelcome,
   ]);
 
   const overviewMetrics = useMemo(() => {
@@ -2322,7 +2558,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     vp.addEventListener('scroll', onScroll, { passive: true });
     syncPinnedTableAxes();
     return () => vp.removeEventListener('scroll', onScroll);
-  }, [syncPinnedTableAxes]);
+  }, [syncPinnedTableAxes, showAdminWelcome]);
 
   // Native two-finger pinch-to-zoom & Ctrl/trackpad wheel zoom (unrestricted upper zoom with viewport-anchored math)
   useEffect(() => {
@@ -2472,7 +2708,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       vp.removeEventListener('touchcancel', handleTouchEnd);
       vp.removeEventListener('wheel', handleWheel);
     };
-  }, [zoom, getZoomSheetGeometry, MIN_ZOOM_MULT, MAX_ZOOM_MULT]);
+  }, [zoom, getZoomSheetGeometry, MIN_ZOOM_MULT, MAX_ZOOM_MULT, showAdminWelcome]);
 
   // Horizontal swipe on the roster sheet switches to previous / next month
   // (Works freely at 1.0x fit view, and as clean edge-pull when zoomed in so panning stays natural)
@@ -2638,7 +2874,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       vp.removeEventListener('touchend', onSwipeEnd);
       vp.removeEventListener('touchcancel', onSwipeEnd);
     };
-  }, []);
+  }, [showAdminWelcome]);
 
   // Monthly shift count & total hours per row (for optional Totals column & PNG export)
   const rowTotalsMap = useMemo(() => {
@@ -2813,7 +3049,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       window.removeEventListener('touchcancel', handleTouchEndOrCancel);
       vp?.removeEventListener('scroll', handleViewportScrollGuard);
     };
-  }, [buildRectSelectionSet, clearHoldTimer]);
+  }, [buildRectSelectionSet, clearHoldTimer, showAdminWelcome]);
 
   const handleCellPointerDown = (
     e: React.PointerEvent<HTMLTableCellElement>,
@@ -3476,6 +3712,220 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     setShowStructureStudio(true);
   };
 
+  const hasUnsavedRowOrder = useMemo(() => {
+    if (draftRowOrder === null) return false;
+    const saved = officialDocMeta.customRowOrder;
+    if (draftRowOrder.length !== saved.length) return true;
+    return draftRowOrder.some((k, idx) => k !== saved[idx]);
+  }, [draftRowOrder, officialDocMeta.customRowOrder]);
+
+  const effectiveCustomRowOrder =
+    draftRowOrder !== null ? draftRowOrder : officialDocMeta.customRowOrder;
+
+  const handleMoveDisplayRow = useCallback(
+    (rowIndex: number, dir: -1 | 1) => {
+      const targetIndex = rowIndex + dir;
+      if (targetIndex < 0 || targetIndex >= rows.length) return;
+      const nextOrder = rows.map((r) => r.rowKey);
+      [nextOrder[rowIndex], nextOrder[targetIndex]] = [
+        nextOrder[targetIndex],
+        nextOrder[rowIndex],
+      ];
+      setDraftRowOrder(nextOrder);
+      triggerHaptic('light');
+    },
+    [rows]
+  );
+
+  const handleResetDisplayRowOrder = useCallback(() => {
+    setDraftRowOrder([]);
+    triggerHaptic('light');
+  }, []);
+
+  const handleSaveDisplayRowOrder = useCallback(
+    async (closeAfterSave = true) => {
+      if (savingRowOrder) return;
+      const orderToSave =
+        draftRowOrder !== null ? draftRowOrder : officialDocMetaRef.current.customRowOrder;
+      const nextMeta: OfficialDocSignaturePrefs = sanitizeOfficialDocMeta({
+        ...officialDocMetaRef.current,
+        customRowOrder: orderToSave,
+      });
+
+      setSavingRowOrder(true);
+      try {
+        officialDocMetaRef.current = nextMeta;
+        setOfficialDocMeta(nextMeta);
+        try {
+          const scopedKey = `${OFFICIAL_DOC_META_UNIT_PREFIX}${activeUnit?.id || 'local'}`;
+          window.localStorage.setItem(scopedKey, JSON.stringify(nextMeta));
+        } catch {
+          // ignore storage quota errors
+        }
+
+        if (activeUnit?.id && isAuthorizedAdmin) {
+          if (tableMetaSyncTimerRef.current !== null) {
+            window.clearTimeout(tableMetaSyncTimerRef.current);
+            tableMetaSyncTimerRef.current = null;
+          }
+          const scopePrefix = `${activeUnit.id}::`;
+          const unitRelativeHighlights: Record<string, string> = {};
+          for (const [k, v] of Object.entries(cellHighlightsRef.current)) {
+            if (k.startsWith(scopePrefix) && typeof v === 'string' && v.trim()) {
+              const relKey = k.slice(scopePrefix.length);
+              if (relKey) unitRelativeHighlights[relKey] = v;
+            }
+          }
+          const rawJson = JSON.stringify(nextMeta);
+          const serializedPdfMeta = rawJson.length <= 4000 ? rawJson : undefined;
+          const curPrefs = tablePrefsRef.current;
+          await saveUnitTableMetaToCloud({
+            unitId: activeUnit.id,
+            tableTheme: curPrefs.tableTheme,
+            fontSize: curPrefs.fontScale,
+            rowDensity: curPrefs.rowDensity,
+            highlightWeekends: curPrefs.highlightWeekends,
+            zebraGroups: curPrefs.zebraGroups,
+            colorizeShiftCodes: curPrefs.colorizeShiftCodes,
+            showTotalsColumn: curPrefs.showTotalsColumn,
+            highlightToday: curPrefs.highlightToday,
+            boldGroupDividers: curPrefs.boldGroupDividers,
+            showLegend: curPrefs.showLegend,
+            customTitle: curPrefs.customTitle,
+            cellHighlights: unitRelativeHighlights,
+            pdfDocMetaJson: serializedPdfMeta,
+          });
+        }
+
+        setDraftRowOrder(null);
+        if (closeAfterSave) {
+          setIsRowOrderMode(false);
+        }
+        triggerHaptic('medium');
+        onTriggerToast?.(
+          'Sıralama Kaydedildi',
+          orderToSave.length === 0
+            ? 'Varsayılan personel sıralaması kaydedildi (vardiyalar değişmedi).'
+            : 'Yeni personel görünüm sırası kaydedildi (vardiyalar değişmedi).'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || 'Sıralama kaydedilemedi.');
+        onTriggerToast?.('Sıralama Kayıt Hatası', msg);
+      } finally {
+        setSavingRowOrder(false);
+      }
+    },
+    [activeUnit?.id, draftRowOrder, isAuthorizedAdmin, onTriggerToast, savingRowOrder]
+  );
+
+  const handleCancelDisplayRowOrder = useCallback(() => {
+    setDraftRowOrder(null);
+    setIsRowOrderMode(false);
+  }, []);
+
+  const handleApplyDec2026TechnicalRoster = useCallback(
+    async () => {
+      if (!onSaveReference || refSaving) return;
+      setRefSaving(true);
+      setRefError('');
+      try {
+        const staff = [...KUTAHYA_TECHNICAL_DEFAULT_STAFF];
+        const staffCount = staff.length;
+        const groupNames = Array.from({ length: staffCount }, (_, i) => `${i + 1}. Grup`);
+        const nextSettings: AppSettings = {
+          ...settings,
+          is24HourSystem: false,
+          dayStart: '09:00',
+          dayEnd: '19:00',
+          nightStart: '19:00',
+          nightEnd: '09:00',
+          shift24Start: '08:30',
+          restHours: 48,
+          dayRestHours: 48,
+          nightRestHours: 48,
+          shiftTransition: 'ALTERNATE',
+          groupCycleMode: 'TECHNICAL_5_2',
+          numGroups: staffCount,
+          groupNames,
+          groupMembers: [...staff],
+        };
+        const nextRef: RefRecord = {
+          validFrom: '1970-01-01',
+          myGroupIdx: KUTAHYA_TECHNICAL_DEFAULT_REF.refGroupIdx,
+          refDate: KUTAHYA_TECHNICAL_DEFAULT_REF.refDate,
+          refType: KUTAHYA_TECHNICAL_DEFAULT_REF.refType,
+        };
+        await onSaveReference(nextRef, nextSettings);
+
+        // Ensure Mustafa Yıldırım's Dec 11-15 İZİNLİ span exists so Dec 11-31 matches the official PDF 100%
+        const leaveDates = expandDateRangeISO(
+          KUTAHYA_TECHNICAL_DEC2026_LEAVE.startDate,
+          KUTAHYA_TECHNICAL_DEC2026_LEAVE.endDate
+        );
+        const missingLeaveDates = leaveDates.filter(
+          (iso) =>
+            !notes.some(
+              (n) =>
+                n.date === iso &&
+                (isSamePersonTR(n.swapMyPerson || '', KUTAHYA_TECHNICAL_DEC2026_LEAVE.personName) ||
+                  n.targetGroupIdx === KUTAHYA_TECHNICAL_DEC2026_LEAVE.groupIdx) &&
+                `${n.type} ${n.desc}`.toLocaleLowerCase('tr-TR').includes('izin')
+            )
+        );
+        if (missingLeaveDates.length > 0) {
+          if (activeUnit?.id && isAuthorizedAdmin) {
+            await addUnitRosterNoteRangeToCloud({
+              unitId: activeUnit.id,
+              startDate: missingLeaveDates[0],
+              endDate: missingLeaveDates[missingLeaveDates.length - 1],
+              type: KUTAHYA_TECHNICAL_DEC2026_LEAVE.type,
+              personName: KUTAHYA_TECHNICAL_DEC2026_LEAVE.personName,
+              groupIdx: KUTAHYA_TECHNICAL_DEC2026_LEAVE.groupIdx,
+              desc: KUTAHYA_TECHNICAL_DEC2026_LEAVE.desc,
+            });
+          } else if (onSaveLocalNotes) {
+            const baseId = Date.now();
+            const created: NoteItem[] = missingLeaveDates.map((iso, idx) => ({
+              id: baseId + idx,
+              date: iso,
+              type: KUTAHYA_TECHNICAL_DEC2026_LEAVE.type,
+              desc: KUTAHYA_TECHNICAL_DEC2026_LEAVE.desc,
+              isNewRef: false,
+              targetGroupIdx: KUTAHYA_TECHNICAL_DEC2026_LEAVE.groupIdx,
+              swapMyPerson: KUTAHYA_TECHNICAL_DEC2026_LEAVE.personName,
+            }));
+            onSaveLocalNotes([...notes, ...created]);
+          }
+        }
+
+        setShowReferenceModal(false);
+        onMonthChange(2026, 12);
+        triggerHaptic('medium');
+        onTriggerToast?.(
+          'Aralık 2026 Teknik Listesi Uygulandı',
+          '5 kişilik (4→3→1→5→2) Teknik vardiya döngüsü ve 11–15 Aralık izin kaydı Aralık 2026 çizelgesine entegre edildi.'
+        );
+      } catch (err) {
+        setRefError(
+          err instanceof Error ? err.message : 'Aralık 2026 teknik listesi uygulanırken hata oluştu.'
+        );
+      } finally {
+        setRefSaving(false);
+      }
+    },
+    [
+      activeUnit?.id,
+      isAuthorizedAdmin,
+      notes,
+      onMonthChange,
+      onSaveLocalNotes,
+      onSaveReference,
+      onTriggerToast,
+      refSaving,
+      settings,
+    ]
+  );
+
   const handleInlineMoveMember = async (groupIdx: number, memberIdx: number, dir: -1 | 1) => {
     const matrix = parseMembersMatrix();
     const list = [...(matrix[groupIdx] || [])];
@@ -4092,13 +4542,27 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     return localNameLower.includes('güvenlik') || localNameLower.includes('koruma');
   }, [activeUnit, settings.groupCycleMode, settings.activeUnitName]);
 
+  const isTechnicalUnit = useMemo(() => {
+    if (activeUnit) {
+      if (activeUnit.institutionType === 'TEKNIK') return true;
+      if (activeUnit.groupCycleMode === 'TECHNICAL_5_2') return true;
+      const unitNameLower = (activeUnit.name || '').toLocaleLowerCase('tr-TR');
+      return unitNameLower.includes('teknik') || unitNameLower.includes('bilişim');
+    }
+    if (settings.groupCycleMode === 'TECHNICAL_5_2') return true;
+    const localNameLower = (settings.activeUnitName || '').toLocaleLowerCase('tr-TR');
+    return localNameLower.includes('teknik') || localNameLower.includes('bilişim');
+  }, [activeUnit, settings.groupCycleMode, settings.activeUnitName]);
+
   const resolveEffectiveExportTemplate = useCallback(
-    (docMeta: OfficialDocSignaturePrefs): 'standard' | 'security' => {
+    (docMeta: OfficialDocSignaturePrefs): 'standard' | 'security' | 'technical' => {
+      if (docMeta.templateVariant === 'technical') return 'technical';
       if (docMeta.templateVariant === 'security') return 'security';
       if (docMeta.templateVariant === 'standard') return 'standard';
+      if (isTechnicalUnit) return 'technical';
       return isSecurityUnit ? 'security' : 'standard';
     },
-    [isSecurityUnit]
+    [isSecurityUnit, isTechnicalUnit]
   );
 
   const activeExportTemplate = resolveEffectiveExportTemplate(officialDocMeta);
@@ -4125,6 +4589,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const docMeta = metaOverride || officialDocMeta;
     const effectiveTemplate = resolveEffectiveExportTemplate(docMeta);
     const isSecExport = effectiveTemplate === 'security';
+    const isTechExport = effectiveTemplate === 'technical';
     const title = effectiveSheetTitle;
     const subtitle = settings.is24HourSystem
       ? `24 Saat Sistemi (${settings.shift24Start})`
@@ -4146,6 +4611,17 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       : `S(${settings.dayStart}-${settings.dayEnd}) - A(${settings.nightStart}-${settings.nightEnd})`;
 
     const canvasRows = rows.map((r) => {
+      if (isTechExport) {
+        const cleanTechName = (r.personName || r.tableNameLabel || r.displayLabel)
+          .replace(/^\([^)]+\)\s*/, '')
+          .trim()
+          .toLocaleUpperCase('tr-TR');
+        return {
+          ...r,
+          displayLabel: cleanTechName,
+          subLabel: undefined,
+        };
+      }
       if (!isSecExport) return r;
       const parsed = parseSecurityPersonLabel(
         r.personName || r.tableNameLabel,
@@ -4159,6 +4635,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     });
 
     const secPreparerName = docMeta.securityPreparerName.trim() || 'Talha GÖKDAŞ';
+    const techMesaiHours = docMeta.technicalMesaiHours?.trim() || '08:30-17:30';
 
     return renderRosterToCanvasAsync({
       title,
@@ -4172,7 +4649,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           ? cellHighlights[getCellHighlightKey(row.rowKey, isoDate)]
           : undefined;
         return st
-          ? { code: st.code, variant: st.variant, customBg }
+          ? {
+              code: st.code,
+              variant: st.variant,
+              customBg,
+              boldText: st.boldText,
+              isOfficialHoliday: st.isOfficialHoliday,
+            }
           : { code: '', variant: 'normal', customBg };
       },
       getRowTotals: (row) => rowTotalsMap[row.rowKey] || { shifts: 0, hours: 0 },
@@ -4200,26 +4683,56 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         month: calendarMonth,
         customScheduleTitle: tablePrefs.customTitle.trim() || undefined,
         shiftHoursNote,
-        preparerHeading: docMeta.preparerHeading.trim() || 'HAZIRLAYAN',
-        preparerDate: docMeta.preparerDate.trim() || undefined,
-        preparerName: isSecExport
+        mesaiHoursLabel: `M: ${techMesaiHours}`,
+        morningHoursLabel: `S: ${settings.dayStart || '09:00'}-${settings.dayEnd || '19:00'}`,
+        nightHoursLabel: `A: ${settings.nightStart || '19:00'}-${settings.nightEnd || '09:00'}`,
+        preparerHeading: isTechExport
+          ? docMeta.preparerHeading === 'HAZIRLAYAN' || !docMeta.preparerHeading.trim()
+            ? 'Hazırlayan'
+            : docMeta.preparerHeading.trim()
+          : docMeta.preparerHeading.trim() || 'HAZIRLAYAN',
+        preparerDate: isTechExport
+          ? docMeta.preparerDate.trim()
+          : docMeta.preparerDate.trim() || undefined,
+        preparerName: isTechExport
+          ? docMeta.technicalPreparerName.trim() || 'Samet TAŞ'
+          : isSecExport
           ? secPreparerName
           : docMeta.preparerName.trim() || 'Ebru TURGUT',
-        preparerTitle: isSecExport
+        preparerTitle: isTechExport
+          ? docMeta.technicalPreparerTitle.trim() || 'Tekniker'
+          : isSecExport
           ? docMeta.securityPreparerTitle.trim() || 'Koruma ve Güvenlik Görevlisi'
           : docMeta.preparerTitle.trim() || 'VHKİ',
-        reviewerHeading: docMeta.reviewerHeading.trim() || 'KONTROL EDEN',
-        reviewerDate: docMeta.reviewerDate.trim() || undefined,
-        reviewerName: docMeta.reviewerName.trim() || 'Ebru TURGUT',
-        reviewerTitle:
-          docMeta.reviewerTitle.trim() || 'Veri Hazırlama ve Kontrol İşletmeni',
-        approverHeading: docMeta.approverHeading.trim() || 'ONAYLAYAN',
+        reviewerHeading: isTechExport
+          ? docMeta.reviewerHeading === 'KONTROL EDEN' || !docMeta.reviewerHeading.trim()
+            ? 'Kontrol Eden'
+            : docMeta.reviewerHeading.trim()
+          : docMeta.reviewerHeading.trim() || 'KONTROL EDEN',
+        reviewerDate: isTechExport
+          ? docMeta.reviewerDate.trim()
+          : docMeta.reviewerDate.trim() || undefined,
+        reviewerName: isTechExport
+          ? docMeta.technicalReviewerName.trim() || 'Özgür CEYRAN'
+          : docMeta.reviewerName.trim() || 'Ebru TURGUT',
+        reviewerTitle: isTechExport
+          ? docMeta.technicalReviewerTitle.trim() || 'Mühendis'
+          : docMeta.reviewerTitle.trim() || 'Veri Hazırlama ve Kontrol İşletmeni',
+        approverHeading: isTechExport
+          ? docMeta.approverHeading === 'ONAYLAYAN' || !docMeta.approverHeading.trim()
+            ? 'Onaylayan'
+            : docMeta.approverHeading.trim()
+          : docMeta.approverHeading.trim() || 'ONAYLAYAN',
         approverDate: docMeta.approverDate.trim() || undefined,
         approverName: docMeta.approverName.trim() || 'Tamer YİĞİT',
-        approverTitle: isSecExport
+        approverTitle: isTechExport
+          ? docMeta.technicalApproverTitle.trim() || '112 AÇM Müdürü'
+          : isSecExport
           ? docMeta.securityApproverTitle.trim() || '112 Acil Çağrı Merkezi Müdürü'
           : docMeta.approverTitle.trim() || 'İl 112 Acil Çağrı ve\nKoordinasyon Müdürü',
-        footerNotes: isSecExport
+        footerNotes: isTechExport
+          ? docMeta.technicalFooterNotes ?? undefined
+          : isSecExport
           ? docMeta.securityFooterNotes ?? undefined
           : docMeta.footerNotes ?? undefined,
       },
@@ -4233,7 +4746,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     }
     const canvas = await buildRosterCanvasAsync();
     const dataUrl = canvas.toDataURL('image/png');
-    const prefix = activeExportTemplate === 'security' ? 'koruma-guvenlik-cizelge' : 'nobet-cizelgesi';
+    const prefix =
+      activeExportTemplate === 'technical'
+        ? 'teknik-ekip-nobet-cizelgesi'
+        : activeExportTemplate === 'security'
+        ? 'koruma-guvenlik-cizelge'
+        : 'nobet-cizelgesi';
     const fileName = `${prefix}-${calendarYear}-${String(calendarMonth).padStart(2, '0')}.png`;
     setPreviewPng({ dataUrl, fileName, canvas });
   };
@@ -4244,7 +4762,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const canvas = await buildRosterCanvasAsync(nextMeta);
     const dataUrl = canvas.toDataURL('image/png');
     const effTpl = resolveEffectiveExportTemplate(nextMeta);
-    const prefix = effTpl === 'security' ? 'koruma-guvenlik-cizelge' : 'nobet-cizelgesi';
+    const prefix =
+      effTpl === 'technical'
+        ? 'teknik-ekip-nobet-cizelgesi'
+        : effTpl === 'security'
+        ? 'koruma-guvenlik-cizelge'
+        : 'nobet-cizelgesi';
     const fileName = `${prefix}-${calendarYear}-${String(calendarMonth).padStart(2, '0')}.png`;
     setPreviewPng({ dataUrl, fileName, canvas });
   };
@@ -4418,12 +4941,36 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
   const isOverviewFitted = zoom === 'overview' && pinchMultiplier <= 1.02;
 
+  const handleToggleRowOrderMode = () => {
+    if (activeUnit && !isAuthorizedAdmin) {
+      setEntryRoleMode('admin');
+      setShowTableEntryModal(true);
+      return;
+    }
+    setIsTableEditMode(false);
+    setSwapSourceSlot(null);
+    setInlineRenameSlot(null);
+    setMultiSelectMode(false);
+    setSelectedCellKeys(new Set());
+    setIsRowOrderMode((prev) => {
+      const next = !prev;
+      if (!next) {
+        setDraftRowOrder(null);
+      } else if (overviewScale < 0.72 && pinchMultiplierRef.current < 1.32) {
+        applyProportionalZoom(1.32);
+      }
+      return next;
+    });
+  };
+
   const handleToggleInlineEditMode = () => {
     if (activeUnit && !isAuthorizedAdmin) {
       setEntryRoleMode('admin');
       setShowTableEntryModal(true);
       return;
     }
+    setIsRowOrderMode(false);
+    setDraftRowOrder(null);
     setRosterMode('personnel');
     setSwapSourceSlot(null);
     setInlineRenameSlot(null);
@@ -4504,7 +5051,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       <div
         className={`px-2 sm:px-4 py-1.5 border-b flex-shrink-0 space-y-1.5 ${chromeToolbarBgClass}`}
       >
-        {/* Dedicated Full-Width Institution Selector Row for Mobile Admin View (Sidebar already provides this on md+) */}
+        {/* Dedicated Full-Width Institution Selector Row for Admin View */}
         {isAdminBureauMode && (
           <button
             type="button"
@@ -4514,9 +5061,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               setShowQuickUnitPickerSheet(true);
             }}
             className={`w-full rounded-xl border px-2.5 py-2 flex items-center justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer ${
-              desktopWorkspaceMode && embeddedAsAdminHome ? 'md:hidden' : ''
-            } ${
-              isLight
+              showAdminWelcome
+                ? isLight
+                  ? 'bg-orange-50/90 hover:bg-orange-100/80 border-orange-300 text-slate-900'
+                  : 'bg-orange-500/12 hover:bg-orange-500/18 border-orange-500/45 text-white'
+                : isLight
                 ? 'bg-slate-100/90 hover:bg-slate-200/75 border-slate-200/90 text-slate-900'
                 : 'bg-slate-900/85 hover:bg-slate-900 border-slate-800 text-slate-100'
             }`}
@@ -4531,44 +5080,74 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               </div>
 
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 overflow-hidden">
-                  <span
-                    className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
-                      isLight
-                        ? 'bg-orange-100 text-orange-800 border border-orange-200'
-                        : 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
-                    }`}
-                  >
-                    {activeUnit
-                      ? getInstitutionMeta(activeUnit.institutionType).shortLabel
-                      : 'Kurum'}
-                  </span>
-                  {activeUnit?.city && (
-                    <span className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${chromeMutedTextClass}`}>
-                      {activeUnit.city}
-                    </span>
-                  )}
-                  <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
-                    ·{' '}
-                    {isMultiPersonGroupBasedUnit
-                      ? `${activeUnit?.numGroups || settings.numGroups} Grup`
-                      : `${allTablePersonnel.length || activeUnit?.numGroups || settings.numGroups} Personel`}
-                  </span>
-                </div>
+                {showAdminWelcome ? (
+                  <>
+                    <div className="flex items-center gap-1.5 overflow-hidden">
+                      <span
+                        className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
+                          isLight
+                            ? 'bg-orange-200/80 text-orange-900'
+                            : 'bg-orange-500/25 text-orange-200'
+                        }`}
+                      >
+                        KURUM SEÇİMİ
+                      </span>
+                      <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
+                        · {allUnits.length} Kayıtlı Birim
+                      </span>
+                    </div>
+                    <div
+                      className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
+                        isLight ? 'text-slate-900' : 'text-white'
+                      }`}
+                    >
+                      Çizelgeyi açmak için üstten kurum seçiniz
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1.5 overflow-hidden">
+                      <span
+                        className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
+                          isLight
+                            ? 'bg-orange-100 text-orange-800 border border-orange-200'
+                            : 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
+                        }`}
+                      >
+                        {activeUnit
+                          ? getInstitutionMeta(activeUnit.institutionType).shortLabel
+                          : 'Kurum'}
+                      </span>
+                      {activeUnit?.city && (
+                        <span className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${chromeMutedTextClass}`}>
+                          {activeUnit.city}
+                        </span>
+                      )}
+                      <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
+                        ·{' '}
+                        {isMultiPersonGroupBasedUnit
+                          ? `${activeUnit?.numGroups || settings.numGroups} Grup`
+                          : `${allTablePersonnel.length || activeUnit?.numGroups || settings.numGroups} Personel`}
+                      </span>
+                    </div>
 
-                <div
-                  className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
-                    isLight ? 'text-slate-900' : 'text-white'
-                  }`}
-                >
-                  {activeUnit?.name || allUnits[0]?.name || 'Kayıtlı Kurum Seçin'}
-                </div>
+                    <div
+                      className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
+                        isLight ? 'text-slate-900' : 'text-white'
+                      }`}
+                    >
+                      {activeUnit?.name || allUnits[0]?.name || 'Kayıtlı Kurum Seçin'}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
             <span
               className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap ${
-                isLight
+                showAdminWelcome
+                  ? 'bg-orange-600 border-orange-500 text-white'
+                  : isLight
                   ? 'bg-white border-slate-300 text-slate-800 shadow-2xs'
                   : 'bg-slate-800 border-slate-700 text-slate-100'
               }`}
@@ -4579,6 +5158,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           </button>
         )}
 
+        {!(isAdminBureauMode && showAdminWelcome) && (
         <div className="w-full flex items-center justify-between gap-x-2 gap-y-1.5 flex-wrap">
           {/* Left: Desktop Merged Month Switcher + Quick View Toggle (Admin) OR Personnel Identity (User) */}
           {isAdminBureauMode ? (
@@ -4813,6 +5393,26 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
             {isAdminBureauMode && (
               <>
+                <button
+                  type="button"
+                  onClick={handleToggleRowOrderMode}
+                  className={`relative h-8 px-2.5 rounded-xl border text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
+                    isRowOrderMode
+                      ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
+                      : chromeSubtleBtnClass
+                  }`}
+                  title="Vardiya günleri değişmeden personel sıralamasını yukarı/aşağı düzenle"
+                  aria-label="Personel Sıralaması"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">{isRowOrderMode ? 'Sıralama Açık' : 'Sırala'}</span>
+                  {officialDocMeta.customRowOrder.length > 0 && !isRowOrderMode && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                      title="Özel personel sıralaması aktif"
+                    />
+                  )}
+                </button>
                 <span className={`hidden 2xl:block w-px h-5 shrink-0 ${chromeDividerClass}`} aria-hidden="true" />
                 <button
                   type="button"
@@ -4822,7 +5422,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-xs'
                       : chromeSubtleBtnClass
                   }`}
-                  title="Tablo üzerinde doğrudan isim, sıra ve yer değiştirme modunu aç/kapat"
+                  title="Tablo üzerinde doğrudan isim, görünüm sırası ve vardiya grubu yer değiştirme modunu aç/kapat"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
                   <span>{isTableEditMode ? 'Düzenleme Açık' : 'Sıra / Yer'}</span>
@@ -4912,6 +5512,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             </button>
           </div>
         </div>
+        )}
       </div>
 
       {/* DESKTOP & TABLET COLLAPSIBLE WIDESCREEN LIVE DUTY STRIP (Controlled by Top Bar "Canlı Nöbet" button) */}
@@ -5099,6 +5700,30 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                         type="button"
                         onClick={() => {
                           setShowToolsSheet(false);
+                          handleToggleRowOrderMode();
+                        }}
+                        className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <ArrowUpDown className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold">
+                              {isRowOrderMode ? 'Personel Sıralamasını Kapat' : 'Personel Sıralaması (↑↓)'}
+                            </div>
+                            <div className={`text-[11px] truncate ${chromeMutedTextClass}`}>
+                              Vardiya listesi değişmeden satırları yukarı/aşağı taşı
+                            </div>
+                          </div>
+                        </div>
+                        <span className={`text-[11px] font-semibold shrink-0 ${isRowOrderMode ? 'text-emerald-500' : chromeMutedTextClass}`}>
+                          {isRowOrderMode ? 'Açık' : officialDocMeta.customRowOrder.length > 0 ? 'Özel' : 'Kapalı'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsSheet(false);
                           handleToggleInlineEditMode();
                         }}
                         className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer"
@@ -5110,7 +5735,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                               {isTableEditMode ? 'Satır Düzenlemeyi Kapat' : 'Satır Sırası / Yer Değiştir'}
                             </div>
                             <div className={`text-[11px] truncate ${chromeMutedTextClass}`}>
-                              Tablo üzerinde isim, sorumlu sırası ve yer değişimi yap
+                              Tablo üzerinde isim, görünüm sırası ve grup yer değişimi yap
                             </div>
                           </div>
                         </div>
@@ -5418,6 +6043,64 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         </div>
       )}
 
+      {/* DISPLAY-ONLY ROW REORDER BANNER (Shifts Never Change) */}
+      {isRowOrderMode && (
+        <div
+          className={`px-3 sm:px-4 py-2 border-b text-xs font-medium flex items-center justify-between gap-2 flex-wrap flex-shrink-0 ${
+            isLight
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+              : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-100'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <ArrowUpDown className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">
+              {hasUnsavedRowOrder
+                ? 'Sıralama değiştirildi — kalıcı olması için "Sıralamayı Kaydet" butonuna basın (vardiyalar değişmez).'
+                : 'Vardiya günleri değişmeden personeli ↑ / ↓ ile sıralayın, ardından "Sıralamayı Kaydet" butonuna basın.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            {effectiveCustomRowOrder.length > 0 && (
+              <button
+                type="button"
+                disabled={savingRowOrder}
+                onClick={handleResetDisplayRowOrder}
+                className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50 ${
+                  isLight
+                    ? 'bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-slate-900/80 border-emerald-400/40 text-emerald-200 hover:bg-slate-800'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Varsayılan Sıra</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={savingRowOrder}
+              onClick={handleCancelDisplayRowOrder}
+              className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg border text-xs font-semibold cursor-pointer transition disabled:opacity-50 ${
+                isLight
+                  ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                  : 'bg-slate-900/70 border-white/15 text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              İptal
+            </button>
+            <button
+              type="button"
+              disabled={savingRowOrder}
+              onClick={() => void handleSaveDisplayRowOrder(true)}
+              className="min-h-[34px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+            >
+              <Save className="w-3.5 h-3.5 shrink-0" />
+              <span>{savingRowOrder ? 'Kaydediliyor...' : 'Sıralamayı Kaydet'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* INLINE EDIT MODE STATUS BANNER */}
       {isTableEditMode && (
         <div
@@ -5431,11 +6114,39 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             <ArrowLeftRight className="w-4 h-4 text-amber-500 shrink-0" />
             <span className="truncate">
               {swapSourceSlot
-                ? `Yer değiştirme seçili: "${swapSourceSlot.personName}" — hedef kişinin yer değiştirme butonuna dokunun.`
-                : 'Satır düzenleme açık: Yukarı/aşağı sıra, yer değiştirme ve hızlı isim düzenleme aktif.'}
+                ? `Vardiya grubu yer değiştirme seçili: "${swapSourceSlot.personName}" — hedef kişinin ⇄ butonuna dokunun.`
+                : hasUnsavedRowOrder
+                ? 'Sıralama değiştirildi — kaydetmek için "Sıralamayı Kaydet" butonuna basın.'
+                : 'Satır düzenleme açık: ↑/↓ görünüm sırasını (vardiya değişmez), ⇄ vardiya grubunu değiştirir, ✎ ismi düzenler.'}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            {hasUnsavedRowOrder && (
+              <button
+                type="button"
+                disabled={savingRowOrder}
+                onClick={() => void handleSaveDisplayRowOrder(false)}
+                className="min-h-[34px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+              >
+                <Save className="w-3.5 h-3.5 shrink-0" />
+                <span>{savingRowOrder ? 'Kaydediliyor...' : 'Sıralamayı Kaydet'}</span>
+              </button>
+            )}
+            {effectiveCustomRowOrder.length > 0 && (
+              <button
+                type="button"
+                disabled={savingRowOrder}
+                onClick={handleResetDisplayRowOrder}
+                className={`min-h-[34px] px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50 ${
+                  isLight
+                    ? 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100'
+                    : 'bg-slate-900/80 border-amber-400/40 text-amber-200 hover:bg-slate-800'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Varsayılan Sıra</span>
+              </button>
+            )}
             {swapSourceSlot && (
               <button
                 type="button"
@@ -5448,13 +6159,14 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             <button
               type="button"
               onClick={() => {
+                setDraftRowOrder(null);
                 setIsTableEditMode(false);
                 setSwapSourceSlot(null);
                 setInlineRenameSlot(null);
               }}
               className="min-h-[34px] px-3 rounded-lg bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
             >
-              Bitir
+              {hasUnsavedRowOrder ? 'Vazgeç' : 'Bitir'}
             </button>
           </div>
         </div>
@@ -5585,12 +6297,106 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             }
           : undefined;
         const effectiveEditNameW = 'w-[202px] sm:w-[234px]';
+        const effectiveRowOrderNameW = 'w-[172px] sm:w-[202px]';
         const stickyNameShadow =
           useStickyHeaders || isPinchZoomed
             ? isDarkSheet
               ? 'shadow-[4px_0_10px_-2px_rgba(0,0,0,0.55)]'
               : 'shadow-[4px_0_10px_-3px_rgba(15,23,42,0.18)]'
             : '';
+
+        if (isAdminBureauMode && showAdminWelcome) {
+          return (
+            <div
+              style={{ backgroundColor: outerViewportBgColor }}
+              className="relative flex-1 min-h-0 overflow-hidden flex items-center justify-center p-4 sm:p-6 select-none"
+            >
+              <div
+                className={`w-full max-w-md rounded-3xl border p-6 sm:p-7 text-center space-y-4 ${
+                  isLight
+                    ? 'bg-white/95 border-slate-200/90 text-slate-900 shadow-lg'
+                    : 'bg-[#0e1526]/95 border-slate-800 text-slate-100 shadow-2xl'
+                }`}
+              >
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 text-white font-display font-black text-sm flex items-center justify-center mx-auto shadow-sm">
+                  112
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-orange-500">
+                    Hoş Geldiniz, {adminDisplayName || 'Yönetici'}
+                  </div>
+                  <h2 className="font-display text-lg sm:text-xl font-black tracking-tight">
+                    Yönetici Nöbet ve Vardiya Paneli
+                  </h2>
+                  <p
+                    className={`text-xs sm:text-[13px] leading-relaxed ${
+                      isLight ? 'text-slate-600' : 'text-slate-400'
+                    }`}
+                  >
+                    Aylık vardiya çizelgelerini görüntülemek, personel sıralamasını düzenlemek ve
+                    izin işlemlerini yönetmek için üst kısımdan kurum seçiniz.
+                  </p>
+                </div>
+
+                <div className="pt-1 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setQuickUnitSearchQuery('');
+                      setShowQuickUnitPickerSheet(true);
+                    }}
+                    className="w-full h-11 px-4 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Building2 className="w-4 h-4 shrink-0" />
+                    <span>Üstten Kurum Seç ({allUnits.length})</span>
+                  </button>
+
+                  {activeUnit && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        onDismissAdminWelcome?.();
+                      }}
+                      className={`w-full h-10 px-4 rounded-2xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer truncate ${
+                        isLight
+                          ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                          : 'bg-slate-900/90 hover:bg-slate-800 border-slate-800 text-slate-200'
+                      }`}
+                    >
+                      <span className="truncate">{activeUnit.name} Çizelgesini Aç</span>
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  className={`pt-2 border-t text-[11px] font-mono tabular-nums flex items-center justify-center gap-2 ${
+                    isLight
+                      ? 'border-slate-200/80 text-slate-500'
+                      : 'border-slate-800/80 text-slate-400'
+                  }`}
+                >
+                  <span>
+                    {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{allUnits.length} Kurum</span>
+                  {pendingLeaveRequestsCount > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-orange-500 font-bold">
+                        {pendingLeaveRequestsCount} Bekleyen Talep
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        }
 
         return (
           <div className="relative flex-1 min-h-0 flex flex-col">
@@ -5783,7 +6589,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     <col className={sizeConfig.siraW} />
                     <col
                       className={
-                        isTableEditMode ? effectiveEditNameW : sizeConfig.nameW
+                        isTableEditMode
+                          ? effectiveEditNameW
+                          : isRowOrderMode
+                          ? effectiveRowOrderNameW
+                          : sizeConfig.nameW
                       }
                     />
                     {days.map((d) => (
@@ -5834,7 +6644,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                         className={`${
                           useStickyHeaders ? `sticky top-0 ${sizeConfig.nameLeft} z-30` : 'relative z-40'
                         } border-t border-r-[2px] border-b-[2px] ${cellBorderColor} ${strongBorderRight} ${strongBorderBottom} ${stickyNameShadow} ${headerBaseBg} text-left font-bold leading-tight align-middle px-2 overflow-hidden ${
-                          isTableEditMode ? effectiveEditNameW : sizeConfig.nameW
+                          isTableEditMode
+                            ? effectiveEditNameW
+                            : isRowOrderMode
+                            ? effectiveRowOrderNameW
+                            : sizeConfig.nameW
                         } ${sizeConfig.dayNumText}`}
                       >
                         <div className="flex flex-col items-start justify-center leading-tight truncate">
@@ -6101,7 +6915,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                           <td
                             style={stickyLeftTransformStyle}
                             onClick={() => {
-                              if (!isTableEditMode && (multiSelectMode || selectedCellsList.length > 0)) {
+                              if (
+                                !isTableEditMode &&
+                                !isRowOrderMode &&
+                                (multiSelectMode || selectedCellsList.length > 0)
+                              ) {
                                 handleSelectEntireRow(row);
                               }
                             }}
@@ -6110,6 +6928,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                             } border-r-[2px] ${strongBorderRight} ${stickyNameShadow} ${groupBorderClass} text-left px-1.5 sm:px-2 overflow-hidden ${
                               isTableEditMode
                                 ? effectiveEditNameW
+                                : isRowOrderMode
+                                ? effectiveRowOrderNameW
                                 : `${sizeConfig.nameW} truncate`
                             } ${sizeConfig.nameText} ${nameColorClass} ${
                               swapSourceSlot?.groupIdx === row.groupIdx &&
@@ -6117,15 +6937,52 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 ? 'bg-amber-200 text-slate-950'
                                 : pinnedNameBg
                             } ${
-                              !isTableEditMode && multiSelectMode
+                              !isTableEditMode && !isRowOrderMode && multiSelectMode
                                 ? 'cursor-pointer hover:bg-indigo-500/20'
                                 : ''
                             }`}
                             title={row.displayLabel}
                           >
-                            {isTableEditMode && row.memberIdx >= 0 ? (
+                            {isRowOrderMode ? (
                               <div className="flex items-center justify-between gap-1 w-full">
-                                {inlineRenameSlot &&
+                                <span className="truncate flex-1 min-w-0">{row.tableNameLabel}</span>
+                                {isAdminBureauMode && rowTotalsMap[row.rowKey] && (
+                                  <span
+                                    className={`text-[9px] font-mono font-semibold tabular-nums shrink-0 ${
+                                      isDarkSheet ? 'text-slate-400' : 'text-slate-500'
+                                    }`}
+                                    title={`Aylık çalışma saati: ${rowTotalsMap[row.rowKey].hours} saat (${rowTotalsMap[row.rowKey].shifts} vardiya)`}
+                                  >
+                                    {rowTotalsMap[row.rowKey].hours}s
+                                  </span>
+                                )}
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={rIdx <= 0}
+                                    onClick={() => handleMoveDisplayRow(rIdx, -1)}
+                                    className="p-1 rounded bg-emerald-100 hover:bg-emerald-200 active:scale-95 disabled:opacity-25 text-emerald-950 cursor-pointer transition"
+                                    title="Satırı Yukarı Al (Vardiya Değişmez)"
+                                    aria-label={`${row.tableNameLabel} yukarı al`}
+                                  >
+                                    <ArrowUp className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={rIdx >= rows.length - 1}
+                                    onClick={() => handleMoveDisplayRow(rIdx, 1)}
+                                    className="p-1 rounded bg-emerald-100 hover:bg-emerald-200 active:scale-95 disabled:opacity-25 text-emerald-950 cursor-pointer transition"
+                                    title="Satırı Aşağı Al (Vardiya Değişmez)"
+                                    aria-label={`${row.tableNameLabel} aşağı al`}
+                                  >
+                                    <ArrowDown className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ) : isTableEditMode ? (
+                              <div className="flex items-center justify-between gap-1 w-full">
+                                {row.memberIdx >= 0 &&
+                                inlineRenameSlot &&
                                 inlineRenameSlot.groupIdx === row.groupIdx &&
                                 inlineRenameSlot.memberIdx === row.memberIdx ? (
                                   <div className="flex items-center gap-0.5 flex-1 min-w-0">
@@ -6155,7 +7012,19 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                     </button>
                                   </div>
                                 ) : (
-                                  <span className="truncate flex-1 min-w-0">{row.tableNameLabel}</span>
+                                  <div className="flex items-center justify-between gap-1 flex-1 min-w-0">
+                                    <span className="truncate min-w-0">{row.tableNameLabel}</span>
+                                    {isAdminBureauMode && rowTotalsMap[row.rowKey] && (
+                                      <span
+                                        className={`text-[9px] font-mono font-semibold tabular-nums shrink-0 ${
+                                          isDarkSheet ? 'text-slate-400' : 'text-slate-500'
+                                        }`}
+                                        title={`Aylık çalışma saati: ${rowTotalsMap[row.rowKey].hours} saat (${rowTotalsMap[row.rowKey].shifts} vardiya)`}
+                                      >
+                                        {rowTotalsMap[row.rowKey].hours}s
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
 
                                 {(!inlineRenameSlot ||
@@ -6164,67 +7033,77 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                   <div className="flex items-center gap-0.5 shrink-0">
                                     <button
                                       type="button"
-                                      disabled={structureSaving || row.memberIdx <= 0}
-                                      onClick={() =>
-                                        void handleInlineMoveMember(row.groupIdx, row.memberIdx, -1)
-                                      }
+                                      disabled={rIdx <= 0}
+                                      onClick={() => handleMoveDisplayRow(rIdx, -1)}
                                       className="p-1 rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-30 text-slate-900 cursor-pointer"
-                                      title="Yukarı Taşı"
+                                      title="Satırı Yukarı Al (Vardiya Değişmez)"
                                     >
                                       <ArrowUp className="w-2.5 h-2.5" />
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={
-                                        structureSaving || row.memberIdx >= row.groupMemberCount - 1
-                                      }
-                                      onClick={() =>
-                                        void handleInlineMoveMember(row.groupIdx, row.memberIdx, 1)
-                                      }
+                                      disabled={rIdx >= rows.length - 1}
+                                      onClick={() => handleMoveDisplayRow(rIdx, 1)}
                                       className="p-1 rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-30 text-slate-900 cursor-pointer"
-                                      title="Aşağı Taşı"
+                                      title="Satırı Aşağı Al (Vardiya Değişmez)"
                                     >
                                       <ArrowDown className="w-2.5 h-2.5" />
                                     </button>
-                                    <button
-                                      type="button"
-                                      disabled={structureSaving}
-                                      onClick={() =>
-                                        void handleInlineSwapClick(
-                                          row.groupIdx,
-                                          row.memberIdx,
-                                          row.personName
-                                        )
-                                      }
-                                      className={`p-1 rounded cursor-pointer ${
-                                        swapSourceSlot?.groupIdx === row.groupIdx &&
-                                        swapSourceSlot?.memberIdx === row.memberIdx
-                                          ? 'bg-amber-500 text-slate-950'
-                                          : swapSourceSlot
-                                          ? 'bg-sky-600 text-white'
-                                          : 'bg-sky-100 hover:bg-sky-200 text-sky-900'
-                                      }`}
-                                      title="Başka Kişiyle Yer Değiştir"
-                                    >
-                                      <ArrowLeftRight className="w-2.5 h-2.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={structureSaving}
-                                      onClick={() =>
-                                        setInlineRenameSlot({
-                                          groupIdx: row.groupIdx,
-                                          memberIdx: row.memberIdx,
-                                          value: row.personName,
-                                        })
-                                      }
-                                      className="p-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 cursor-pointer"
-                                      title="İsmi Düzenle"
-                                    >
-                                      <Pencil className="w-2.5 h-2.5" />
-                                    </button>
+                                    {row.memberIdx >= 0 && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={structureSaving}
+                                          onClick={() =>
+                                            void handleInlineSwapClick(
+                                              row.groupIdx,
+                                              row.memberIdx,
+                                              row.personName
+                                            )
+                                          }
+                                          className={`p-1 rounded cursor-pointer ${
+                                            swapSourceSlot?.groupIdx === row.groupIdx &&
+                                            swapSourceSlot?.memberIdx === row.memberIdx
+                                              ? 'bg-amber-500 text-slate-950'
+                                              : swapSourceSlot
+                                              ? 'bg-sky-600 text-white'
+                                              : 'bg-sky-100 hover:bg-sky-200 text-sky-900'
+                                          }`}
+                                          title="Vardiya Grubu Yer Değiştir"
+                                        >
+                                          <ArrowLeftRight className="w-2.5 h-2.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={structureSaving}
+                                          onClick={() =>
+                                            setInlineRenameSlot({
+                                              groupIdx: row.groupIdx,
+                                              memberIdx: row.memberIdx,
+                                              value: row.personName,
+                                            })
+                                          }
+                                          className="p-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 cursor-pointer"
+                                          title="İsmi Düzenle"
+                                        >
+                                          <Pencil className="w-2.5 h-2.5" />
+                                        </button>
+                                      </>
+                                    )}
                                   </div>
                                 )}
+                              </div>
+                            ) : isAdminBureauMode && rowTotalsMap[row.rowKey] ? (
+                              <div className="flex items-center justify-between gap-1 w-full">
+                                <span className="truncate min-w-0">{row.tableNameLabel}</span>
+                                <span
+                                  className={`text-[9px] font-mono font-semibold tabular-nums shrink-0 ${
+                                    isDarkSheet ? 'text-slate-400' : 'text-slate-500'
+                                  }`}
+                                  title={`Aylık çalışma saati: ${rowTotalsMap[row.rowKey].hours} saat (${rowTotalsMap[row.rowKey].shifts} vardiya)`}
+                                >
+                                  {rowTotalsMap[row.rowKey].hours}s
+                                </span>
                               </div>
                             ) : (
                               row.tableNameLabel
@@ -6260,10 +7139,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 : rowSurfaceBg;
 
                             let textClass = isDarkSheet
-                              ? 'text-slate-100 font-semibold'
+                              ? cell.boldText
+                                ? 'text-white font-extrabold'
+                                : 'text-slate-100 font-semibold'
+                              : cell.boldText
+                              ? 'text-slate-950 font-extrabold'
                               : 'text-slate-900 font-semibold';
 
-                            if (tablePrefs.colorizeShiftCodes && cell.variant === 'normal') {
+                            if (cell.isOfficialHoliday || cell.code === 'RT') {
+                              textClass = isDarkSheet
+                                ? 'text-rose-400 font-extrabold'
+                                : 'text-red-700 font-extrabold';
+                            } else if (tablePrefs.colorizeShiftCodes && cell.variant === 'normal') {
                               if (cell.code === 'S') {
                                 textClass = isDarkSheet
                                   ? 'text-amber-300 font-bold'
@@ -6813,7 +7700,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           } ${chromeToolbarBgClass}`}
         >
           {/* Collapsible Live Status Card Area (Auto-yields space while inspecting/editing cells) */}
-          {renderedBottomMode === 'idle' && (
+          {!showAdminWelcome && renderedBottomMode === 'idle' && (
               <div className="px-2.5 sm:px-4 pt-1 pb-1.5 flex flex-col gap-1.5">
                 <div className="w-full max-w-5xl mx-auto flex items-center justify-center">
                   <button
@@ -8220,6 +9107,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       {/* OFFICIAL ROSTER PRINT / EXPORT SCREEN, SIGNATURE & SECURITY TEMPLATE EDITOR */}
       {previewPng && (() => {
         const isSecExport = activeExportTemplate === 'security';
+        const isTechExport = activeExportTemplate === 'technical';
         const canEditOfficialMeta = isAdminBureauMode || !activeUnit;
         const currentShiftHoursNote = settings.is24HourSystem
           ? `24 Saat (${settings.shift24Start})`
@@ -8227,38 +9115,61 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           ? `Hafta İçi A(${settings.nightStart}-${settings.nightEnd}) · HS/Tatil S(${settings.dayStart}-${settings.dayEnd})-A(${settings.nightStart}-${settings.nightEnd})`
           : `S(${settings.dayStart}-${settings.dayEnd}) - A(${settings.nightStart}-${settings.nightEnd})`;
         const securityShiftHoursLine = `SABAH giriş ${settings.dayStart} çıkış ${settings.dayEnd} AKŞAM giriş ${settings.nightStart} çıkış ${settings.nightEnd}`;
-        const editableFooterNotes: OfficialFooterNoteItem[] = isSecExport
+        const editableFooterNotes: OfficialFooterNoteItem[] = isTechExport
+          ? officialDocMeta.technicalFooterNotes ?? getDefaultTechnicalFooterNotes()
+          : isSecExport
           ? officialDocMeta.securityFooterNotes ??
             getDefaultSecurityFooterNotes(
               officialDocMeta.securityPreparerName,
               securityShiftHoursLine
             )
           : officialDocMeta.footerNotes ?? getDefaultOfficialFooterNotes(currentShiftHoursNote);
+        const updateActiveFooterNotes = (nextNotes: OfficialFooterNoteItem[] | null) =>
+          void handleRefreshPreviewWithMeta(
+            isTechExport
+              ? { ...officialDocMeta, technicalFooterNotes: nextNotes }
+              : isSecExport
+              ? { ...officialDocMeta, securityFooterNotes: nextNotes }
+              : { ...officialDocMeta, footerNotes: nextNotes }
+          );
 
         return (
           <div
             onClick={() => setPreviewPng(null)}
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-hidden"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-5xl max-h-[92vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+              className="w-full max-w-5xl max-h-[94dvh] sm:max-h-[92vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-800 flex-shrink-0">
-                <div className="min-w-0">
-                  <h2 className="text-sm font-extrabold text-white truncate">
-                    {isSecExport
-                      ? 'Koruma ve Güvenlik Çıktı Alma Ekranı'
-                      : 'Resmi Nöbet Çizelgesi Çıktı Alma Ekranı'}
-                  </h2>
-                  <p className="text-[11px] text-slate-400 truncate">
-                    A4 yatay resmi formatta yazdırabilir, PDF/PNG indirebilir veya paylaşabilirsiniz.
-                  </p>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-slate-800 flex-shrink-0">
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <h2 className="text-xs sm:text-sm font-extrabold text-white truncate">
+                      {isTechExport
+                        ? 'Teknik Ekip Nöbet Çizelgesi Çıktı Ekranı'
+                        : isSecExport
+                        ? 'Koruma ve Güvenlik Çıktı Alma Ekranı'
+                        : 'Resmi Nöbet Çizelgesi Çıktı Alma Ekranı'}
+                    </h2>
+                    <p className="hidden sm:block text-[11px] text-slate-400 truncate">
+                      A4 yatay resmi formatta yazdırabilir, PDF/PNG indirebilir veya paylaşabilirsiniz.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPng(null)}
+                    className="sm:hidden w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition cursor-pointer shrink-0"
+                    aria-label="Kapat"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <div className="flex items-center justify-between sm:justify-end gap-1.5 max-w-full overflow-x-auto no-scrollbar shrink-0">
                   {/* Export Template Switcher */}
-                  <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-700/80">
+                  <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-700/80 shrink-0">
                     <button
                       type="button"
                       onClick={() =>
@@ -8267,8 +9178,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                           templateVariant: 'standard',
                         })
                       }
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
-                        !isSecExport
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[10.5px] sm:text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                        !isSecExport && !isTechExport
                           ? 'bg-sky-600 text-white'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
@@ -8280,47 +9191,65 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       onClick={() =>
                         void handleRefreshPreviewWithMeta({
                           ...officialDocMeta,
+                          templateVariant: 'technical',
+                        })
+                      }
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[10.5px] sm:text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                        isTechExport
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Teknik Ekip
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleRefreshPreviewWithMeta({
+                          ...officialDocMeta,
                           templateVariant: 'security',
                         })
                       }
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[10.5px] sm:text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
                         isSecExport
                           ? 'bg-amber-500 text-slate-950'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      Koruma ve Güvenlik
+                      Güvenlik
                     </button>
                   </div>
 
-                  {canEditOfficialMeta && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {canEditOfficialMeta && (
+                      <button
+                        type="button"
+                        onClick={() => setShowOfficialMetaEditor((v) => !v)}
+                        className={`h-8 px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
+                          showOfficialMetaEditor
+                            ? 'bg-indigo-600 border-indigo-500 text-white'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        <Pencil className="w-3.5 h-3.5 shrink-0" />
+                        <span>İçerik & İmzalar</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={() => setShowOfficialMetaEditor((v) => !v)}
-                      className={`h-8 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
-                        showOfficialMetaEditor
-                          ? 'bg-indigo-600 border-indigo-500 text-white'
-                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                      }`}
+                      onClick={() => setPreviewPng(null)}
+                      className="hidden sm:flex w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 items-center justify-center transition cursor-pointer shrink-0"
+                      aria-label="Kapat"
                     >
-                      <Pencil className="w-3.5 h-3.5 shrink-0" />
-                      <span>İçerik & İmzalar</span>
+                      <X className="w-4 h-4" />
                     </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setPreviewPng(null)}
-                    className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition cursor-pointer shrink-0"
-                    aria-label="Kapat"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  </div>
                 </div>
               </div>
 
               {canEditOfficialMeta && showOfficialMetaEditor && (
-                <div className="px-4 py-3 bg-slate-950/90 border-b border-slate-800 flex-shrink-0 text-xs max-h-[46vh] overflow-y-auto space-y-3">
+                <div className="px-3 sm:px-4 py-2.5 bg-slate-950/90 border-b border-slate-800 flex-shrink-0 text-xs max-h-[38vh] sm:max-h-[44vh] overflow-y-auto overflow-x-hidden space-y-2.5">
                   {/* Section Tabs */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="inline-flex flex-wrap items-center p-0.5 rounded-xl bg-slate-900 border border-slate-800">
@@ -8381,14 +9310,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 const nextNotes = editableFooterNotes.map((n, i) =>
                                   i === idx ? { ...n, bg: e.target.value || null } : n
                                 );
-                                void handleRefreshPreviewWithMeta(
-                                  isSecExport
-                                    ? { ...officialDocMeta, securityFooterNotes: nextNotes }
-                                    : { ...officialDocMeta, footerNotes: nextNotes }
-                                );
+                                updateActiveFooterNotes(nextNotes);
                               }}
-                              className="h-8 px-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-[10.5px] font-bold outline-none shrink-0 w-[108px]"
-                              title="Satır Vurgu Rengi"
+                              className="h-8 px-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-[10.5px] font-bold outline-none shrink-0 w-[114px]"
+                              title="Satır Vurgu Rengi / İşareti"
                             >
                               {FOOTER_BG_PRESETS.map((preset) => (
                                 <option key={preset.label} value={preset.value}>
@@ -8405,11 +9330,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 const nextNotes = editableFooterNotes.map((n, i) =>
                                   i === idx ? { ...n, text: e.target.value } : n
                                 );
-                                void handleRefreshPreviewWithMeta(
-                                  isSecExport
-                                    ? { ...officialDocMeta, securityFooterNotes: nextNotes }
-                                    : { ...officialDocMeta, footerNotes: nextNotes }
-                                );
+                                updateActiveFooterNotes(nextNotes);
                               }}
                               className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-[11px] font-medium leading-snug outline-none focus:border-indigo-500 resize-none"
                             />
@@ -8418,11 +9339,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                               type="button"
                               onClick={() => {
                                 const nextNotes = editableFooterNotes.filter((_, i) => i !== idx);
-                                void handleRefreshPreviewWithMeta(
-                                  isSecExport
-                                    ? { ...officialDocMeta, securityFooterNotes: nextNotes }
-                                    : { ...officialDocMeta, footerNotes: nextNotes }
-                                );
+                                updateActiveFooterNotes(nextNotes);
                               }}
                               className="w-8 h-8 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 text-rose-300 flex items-center justify-center shrink-0 cursor-pointer transition"
                               title="Bu açıklama satırını sil"
@@ -8443,11 +9360,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                               ...editableFooterNotes,
                               { bg: null, text: '' },
                             ];
-                            void handleRefreshPreviewWithMeta(
-                              isSecExport
-                                ? { ...officialDocMeta, securityFooterNotes: nextNotes }
-                                : { ...officialDocMeta, footerNotes: nextNotes }
-                            );
+                            updateActiveFooterNotes(nextNotes);
                           }}
                           disabled={editableFooterNotes.length >= 14}
                           className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer transition"
@@ -8458,13 +9371,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
                         <button
                           type="button"
-                          onClick={() =>
-                            void handleRefreshPreviewWithMeta(
-                              isSecExport
-                                ? { ...officialDocMeta, securityFooterNotes: null }
-                                : { ...officialDocMeta, footerNotes: null }
-                            )
-                          }
+                          onClick={() => updateActiveFooterNotes(null)}
                           className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
@@ -8519,6 +9426,184 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                             </div>
                           );
                         })}
+                      </div>
+                    </div>
+                  ) : isTechExport ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                            İl / Valilik
+                          </label>
+                          <input
+                            type="text"
+                            value={officialDocMeta.provinceName}
+                            placeholder={activeUnit?.city || settings.weatherCity || 'KÜTAHYA'}
+                            onChange={(e) =>
+                              void handleRefreshPreviewWithMeta({
+                                ...officialDocMeta,
+                                provinceName: e.target.value,
+                              })
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                            Kurum / Müdürlük Adı
+                          </label>
+                          <input
+                            type="text"
+                            value={officialDocMeta.institutionTitle}
+                            onChange={(e) =>
+                              void handleRefreshPreviewWithMeta({
+                                ...officialDocMeta,
+                                institutionTitle: e.target.value,
+                              })
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                            Mesai Saati Kutusu (M)
+                          </label>
+                          <input
+                            type="text"
+                            value={officialDocMeta.technicalMesaiHours}
+                            placeholder="08:30-17:30"
+                            onChange={(e) =>
+                              void handleRefreshPreviewWithMeta({
+                                ...officialDocMeta,
+                                technicalMesaiHours: e.target.value,
+                              })
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 3-Column Technical Signatures: Hazırlayan (Left) · Kontrol Eden (Center) · Onaylayan (Right) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-slate-800/90">
+                        <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Hazırlayan Ad Soyad
+                          </label>
+                          <input
+                            type="text"
+                            value={officialDocMeta.technicalPreparerName}
+                            placeholder="Samet TAŞ"
+                            onChange={(e) =>
+                              void handleRefreshPreviewWithMeta({
+                                ...officialDocMeta,
+                                technicalPreparerName: e.target.value,
+                              })
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                          />
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
+                            Hazırlayan Unvan
+                          </label>
+                          <input
+                            type="text"
+                            value={officialDocMeta.technicalPreparerTitle}
+                            placeholder="Tekniker"
+                            onChange={(e) =>
+                              void handleRefreshPreviewWithMeta({
+                                ...officialDocMeta,
+                                technicalPreparerTitle: e.target.value,
+                              })
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                          />
+                        </div>
+
+                        <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Kontrol Eden Ad Soyad
+                          </label>
+                          <input
+                            type="text"
+                            value={officialDocMeta.technicalReviewerName}
+                            placeholder="Özgür CEYRAN"
+                            onChange={(e) =>
+                              void handleRefreshPreviewWithMeta({
+                                ...officialDocMeta,
+                                technicalReviewerName: e.target.value,
+                              })
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                          />
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
+                            Kontrol Eden Unvan
+                          </label>
+                          <input
+                            type="text"
+                            value={officialDocMeta.technicalReviewerTitle}
+                            placeholder="Mühendis"
+                            onChange={(e) =>
+                              void handleRefreshPreviewWithMeta({
+                                ...officialDocMeta,
+                                technicalReviewerTitle: e.target.value,
+                              })
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                          />
+                        </div>
+
+                        <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Onaylayan Ad Soyad
+                              </label>
+                              <input
+                                type="text"
+                                value={officialDocMeta.approverName}
+                                placeholder="Tamer YİĞİT"
+                                onChange={(e) =>
+                                  void handleRefreshPreviewWithMeta({
+                                    ...officialDocMeta,
+                                    approverName: e.target.value,
+                                  })
+                                }
+                                className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Onay Tarihi
+                              </label>
+                              <input
+                                type="text"
+                                value={officialDocMeta.approverDate}
+                                placeholder="..../11/2026"
+                                onChange={(e) =>
+                                  void handleRefreshPreviewWithMeta({
+                                    ...officialDocMeta,
+                                    approverDate: e.target.value,
+                                  })
+                                }
+                                className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                              />
+                            </div>
+                          </div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
+                            Onaylayan Unvan
+                          </label>
+                          <input
+                            type="text"
+                            value={officialDocMeta.technicalApproverTitle}
+                            placeholder="112 AÇM Müdürü"
+                            onChange={(e) =>
+                              void handleRefreshPreviewWithMeta({
+                                ...officialDocMeta,
+                                technicalApproverTitle: e.target.value,
+                              })
+                            }
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                          />
+                        </div>
                       </div>
                     </div>
                   ) : isSecExport ? (
@@ -8960,23 +10045,23 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 </div>
               )}
 
-              <div className="flex-1 overflow-auto bg-slate-950/70 p-3 flex items-center justify-center">
+              <div className="flex-1 min-h-0 overflow-auto bg-slate-950/80 p-2 sm:p-3 flex items-center justify-center">
                 <img
                   src={previewPng.dataUrl}
                   alt={previewPng.fileName}
-                  className="max-w-full max-h-[65vh] object-contain rounded-lg border border-slate-700 bg-white shadow-xl select-auto"
+                  className="max-w-full max-h-full w-auto h-auto object-contain rounded-lg border border-slate-700 bg-white shadow-xl select-auto"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 border-t border-slate-800 bg-slate-900 flex-shrink-0">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-end gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 border-t border-slate-800 bg-slate-900 flex-shrink-0">
                 <button
                   type="button"
                   onClick={() =>
                     handlePrintPreviewCanvas(previewPng.dataUrl, previewPng.fileName)
                   }
-                  className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                  className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                 >
-                  <Printer className="w-4 h-4" />
+                  <Printer className="w-4 h-4 shrink-0" />
                   <span>Yazdır (A4)</span>
                 </button>
 
@@ -8987,16 +10072,16 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       canvas: previewPng.canvas,
                     })
                   }
-                  className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  className={`h-9 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                     pdfDownloadDone
                       ? 'bg-emerald-600 text-white'
                       : 'bg-indigo-600 hover:bg-indigo-500 text-white'
                   }`}
                 >
                   {pdfDownloadDone ? (
-                    <Check className="w-4 h-4" />
+                    <Check className="w-4 h-4 shrink-0" />
                   ) : (
-                    <FileText className="w-4 h-4" />
+                    <FileText className="w-4 h-4 shrink-0" />
                   )}
                   <span>{pdfDownloadDone ? 'PDF İndirildi' : 'PDF İndir (A4)'}</span>
                 </button>
@@ -9009,13 +10094,17 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       fileName: previewPng.fileName,
                     })
                   }
-                  className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  className={`h-9 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                     downloadDone
                       ? 'bg-emerald-600 text-white'
                       : 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white'
                   }`}
                 >
-                  {downloadDone ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+                  {downloadDone ? (
+                    <Check className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <Download className="w-4 h-4 shrink-0" />
+                  )}
                   <span>{downloadDone ? 'İndirildi' : 'PNG İndir'}</span>
                 </button>
 
@@ -9027,13 +10116,17 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       fileName: previewPng.fileName,
                     })
                   }
-                  className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                  className={`h-9 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                     shareDone
                       ? 'bg-emerald-600 text-white'
                       : 'bg-rose-600 hover:bg-rose-500 text-white'
                   }`}
                 >
-                  {shareDone ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
+                  {shareDone ? (
+                    <Check className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <Share2 className="w-4 h-4 shrink-0" />
+                  )}
                   <span>{shareDone ? 'Hazır' : 'Paylaş'}</span>
                 </button>
               </div>
@@ -9138,15 +10231,53 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 </div>
               )}
 
+              {(isTechnicalMode || isTechnicalUnit) && (
+                <div
+                  className={`p-3.5 rounded-2xl border text-xs space-y-2.5 ${
+                    isLight
+                      ? 'bg-emerald-50/85 border-emerald-200 text-emerald-950'
+                      : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-100'
+                  }`}
+                >
+                  <div className="font-bold">
+                    5 Kişilik Teknik Ekip Vardiya Sistemi (4 → 3 → 1 → 5 → 2 · Aralık 2026)
+                  </div>
+                  <p className="text-[11px] leading-relaxed opacity-90">
+                    Vardiya sırası <strong>4 → 3 → 1 → 5 → 2</strong> (Mustafa Yıldırım → Suat → Zülfü → Mehmet Ali → Mustafa Esen) şeklinde döner.{' '}
+                    <strong>Hafta içi gündüz (S)</strong> izin alınırsa sabit gündüzcü personel olduğu için icaba kimse gelmez;{' '}
+                    <strong>akşama (A)</strong> izin alınırsa o günün <strong>icapçı (Sarı Yedek)</strong> personeli icaba gelir ve 5&apos;li döngü 48s dinlenmeyle hizalanır.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={refSaving}
+                      onClick={() => void handleApplyDec2026TechnicalRoster()}
+                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Aralık 2026 · 5 Kişilik Vardiya Yükle</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* 1. Personel / Grup Seçimi */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold">
                   {isSecurityMode
                     ? '1. Referans Nöbetçi Güvenlik Personeli'
+                    : isTechnicalMode
+                    ? '1. Referans Nöbetçi Teknik Personel (5 Kişilik Vardiya)'
                     : '1. Referans Nöbetçi Grup / Personel'}
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {Array.from({ length: Math.max(1, settings.numGroups) }, (_, i) => {
+                  {Array.from(
+                    {
+                      length: isTechnicalMode
+                        ? getTechnicalShiftGroupCount(settings.numGroups)
+                        : Math.max(1, settings.numGroups),
+                    },
+                    (_, i) => {
                     const isSelected = refDraftGroupIdx === i;
                     const slotMembers = resolveSlotPersonnelList(
                       refDraftGroupNames[i],
@@ -9418,6 +10549,125 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 </div>
               )}
 
+              {/* Teknik Ekip 5 Kişilik Vardiya Döngü Sırası (Inline Reorder) */}
+              {isTechnicalMode && getTechnicalShiftGroupCount(settings.numGroups) > 1 && (
+                <div
+                  className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-slate-950/60 border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold">
+                      5 Kişilik Teknik Vardiya Sırası (4 → 3 → 1 → 5 → 2 · S → A → S → A)
+                    </span>
+                    <span className={`text-[10.5px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                      Sırayı oklarla ayarlayın
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(() => {
+                      const techQueue = getTechnicalShiftQueue(
+                        getTechnicalShiftGroupCount(settings.numGroups),
+                        refDraftGroupMembers,
+                        refDraftGroupNames
+                      );
+                      return techQueue.map((gIdx, pos) => {
+                        const label = getDraftSecurityPersonLabel(
+                          gIdx,
+                          refDraftGroupNames,
+                          refDraftGroupMembers
+                        );
+                        const isRefRow = refDraftGroupIdx === gIdx;
+                        const turnTag = pos % 2 === 0 ? 'S' : 'A';
+                        return (
+                          <div
+                            key={`tech-order-${pos}-${gIdx}`}
+                            className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                              isRefRow
+                                ? isLight
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                  : 'bg-emerald-950/40 border-emerald-500/40 text-emerald-100'
+                                : isLight
+                                ? 'bg-white border-slate-200 text-slate-800'
+                                : 'bg-slate-900 border-slate-800 text-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-5 h-5 rounded-md text-[10px] font-black flex items-center justify-center shrink-0 ${
+                                  isRefRow
+                                    ? 'bg-emerald-600 text-white'
+                                    : isLight
+                                    ? 'bg-slate-200 text-slate-700'
+                                    : 'bg-slate-800 text-slate-300'
+                                }`}
+                              >
+                                {gIdx + 1}
+                              </span>
+                              <span className="font-bold truncate">{label}</span>
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                  turnTag === 'S'
+                                    ? isLight
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-amber-500/20 text-amber-300'
+                                    : isLight
+                                    ? 'bg-indigo-100 text-indigo-800'
+                                    : 'bg-indigo-500/20 text-indigo-300'
+                                }`}
+                              >
+                                {pos + 1}. Nöbet ({turnTag})
+                              </span>
+                              {isRefRow && (
+                                <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-600/20 text-emerald-500 shrink-0">
+                                  Referans
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={pos === 0}
+                                onClick={() =>
+                                  handleSwapRefDraftGroups(gIdx, techQueue[pos - 1])
+                                }
+                                className={`w-7 h-7 rounded-lg border flex items-center justify-center transition cursor-pointer disabled:opacity-30 ${
+                                  isLight
+                                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                }`}
+                                title="Yukarı Taşı"
+                                aria-label="Yukarı Taşı"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pos === techQueue.length - 1}
+                                onClick={() =>
+                                  handleSwapRefDraftGroups(gIdx, techQueue[pos + 1])
+                                }
+                                className={`w-7 h-7 rounded-lg border flex items-center justify-center transition cursor-pointer disabled:opacity-30 ${
+                                  isLight
+                                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                }`}
+                                title="Aşağı Taşı"
+                                aria-label="Aşağı Taşı"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                </div>
+              )}
+
               {/* Canlı 10 Günlük Önizleme */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -9437,7 +10687,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 >
                   <div
                     className={`grid ${
-                      isSecurityMode ? 'grid-cols-12' : 'grid-cols-10'
+                      isSecurityMode || isTechnicalMode ? 'grid-cols-12' : 'grid-cols-10'
                     } px-3 py-2 text-[10px] font-black uppercase tracking-wider ${
                       isLight ? 'bg-slate-50 text-slate-500' : 'bg-slate-900/90 text-slate-400'
                     }`}
@@ -9445,13 +10695,17 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     <span className="col-span-4">Tarih</span>
                     <span className="col-span-3">Sabah (S)</span>
                     <span className="col-span-3">Akşam (A)</span>
-                    {isSecurityMode && <span className="col-span-2 text-right">İcapçı</span>}
+                    {(isSecurityMode || isTechnicalMode) && (
+                      <span className="col-span-2 text-right">
+                        {isTechnicalMode ? 'Sarı Yedek' : 'İcapçı'}
+                      </span>
+                    )}
                   </div>
                   {referenceModalPreview.map((row) => (
                     <div
                       key={`ref-prev-${row.iso}`}
                       className={`grid ${
-                        isSecurityMode ? 'grid-cols-12' : 'grid-cols-10'
+                        isSecurityMode || isTechnicalMode ? 'grid-cols-12' : 'grid-cols-10'
                       } px-3 py-2 items-center gap-1 ${
                         row.isRefDay
                           ? isLight
@@ -9485,7 +10739,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       >
                         {row.nightLabel}
                       </div>
-                      {isSecurityMode && (
+                      {(isSecurityMode || isTechnicalMode) && (
                         <div className="col-span-2 text-right font-semibold text-[11px] truncate text-orange-400">
                           {row.standbyLabel}
                         </div>
@@ -9651,6 +10905,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       onClick={() => {
                         triggerHaptic('light');
                         onSelectUnit?.(unit);
+                        onDismissAdminWelcome?.();
                         setShowQuickUnitPickerSheet(false);
                         onTriggerToast?.(
                           'Kurum Seçildi',

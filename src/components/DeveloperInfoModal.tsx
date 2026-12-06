@@ -2,7 +2,7 @@ import React from 'react';
 import { X } from 'lucide-react';
 import { AppSettings } from '../types';
 
-export const APP_VERSION_LABEL = 'v3.6';
+export const APP_VERSION_LABEL = 'v3.7';
 
 export interface AppReleaseBullet {
   lead?: string;
@@ -18,9 +18,27 @@ export interface AppReleaseNote {
 
 export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
   {
+    version: 'v3.7',
+    title: 'Android APK İndirme, Paylaşma, Konum (GPS) ve Alarm Sistemi İyileştirmeleri',
+    isLatest: true,
+    items: [
+      {
+        lead: 'APK Dosya İndirme ve Paylaşım Ekranı:',
+        text: 'Personel ve yönetici sayfalarındaki PDF, PNG, form ve yedek indirme/paylaşma düğmeleri Android APK içinde tam önizleme, WhatsApp/sistem paylaşımı ve Google Drive indirme desteğiyle yenilendi.',
+      },
+      {
+        lead: 'Otomatik Konum (GPS) Desteği:',
+        text: 'Android APK içinde GPS izni olmayan cihazlarda otomatik konum tespiti ile il, hava durumu ve güneş saati hesabı kesintisiz hale getirildi.',
+      },
+      {
+        lead: 'Nöbet Alarmı ve Hatırlatıcı Sistemi:',
+        text: 'Telefon alarmı kurma doğrudan Google Takvim hatırlatıcısına bağlandı; titreşimli bildirim desteği ve tek dokunuşla hatırlatıcı testi eklendi.',
+      },
+    ],
+  },
+  {
     version: 'v3.6',
     title: 'Personel Giriş Güvenliği, Hızlı Açılış, 60 FPS & Tam Ekran Kaydırma',
-    isLatest: true,
     items: [
       {
         lead: 'Kayıtlı Personel Doğrulaması:',

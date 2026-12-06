@@ -4,8 +4,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-const APP_VERSION_LABEL = 'v3.6'
-const APP_RELEASE_TITLE = 'Personel Giriş Güvenliği, Hızlı Açılış, 60 FPS & Tam Ekran Kaydırma'
+const APP_VERSION_LABEL = 'v3.7'
+const APP_RELEASE_TITLE = 'Android APK İndirme, Paylaşma, Konum (GPS) ve Alarm Sistemi İyileştirmeleri'
 
 function createBuildStamp(): { buildId: string; builtAt: string } {
   const now = new Date()

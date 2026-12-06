@@ -23,6 +23,8 @@ export interface CanvasRosterCell {
   code: string;
   variant: 'normal' | 'swap-in' | 'swap-out' | 'leave' | 'note' | 'cleared' | 'extra' | 'shift24';
   customBg?: string;
+  boldText?: boolean;
+  isOfficialHoliday?: boolean;
 }
 
 export interface OfficialFooterNoteItem {
@@ -99,6 +101,31 @@ export function getDefaultSecurityFooterNotes(
   ];
 }
 
+export function getDefaultTechnicalFooterNotes(): OfficialFooterNoteItem[] {
+  return [
+    {
+      bg: null,
+      text: 'Personel giriş saatlerine riayet edecektir.',
+    },
+    {
+      bg: null,
+      text: 'Personel vardiya devir-teslim etmeden görevi bırakmayacaktır.',
+    },
+    {
+      bg: null,
+      text: 'İzin alan ya da herhangi bir nedenle gelemeyen personelin yerine vardiyalar idarece yeniden düzenlenir.',
+    },
+    {
+      bg: '#FFC000',
+      text: 'Personel eksikliği durumunda göreve gelecek kişiyi ifade eder.',
+    },
+    {
+      bg: 'RT',
+      text: 'Resmi Tatil.',
+    },
+  ];
+}
+
 export interface CanvasRosterStyleOptions {
   tableTheme?: 'classic' | 'modern' | 'dark' | 'contrast';
   highlightWeekends?: boolean;
@@ -112,7 +139,7 @@ export interface CanvasRosterStyleOptions {
 }
 
 export interface OfficialExportMeta {
-  templateVariant?: 'standard' | 'security';
+  templateVariant?: 'standard' | 'security' | 'technical';
   provinceName: string; // e.g. "KÜTAHYA" -> renders "KÜTAHYA VALİLİĞİ"
   institutionTitle: string; // e.g. "112 ACİL ÇAĞRI MERKEZİ MÜDÜRLÜĞÜ"
   unitSubtitle?: string; // e.g. "KORUMA VE GÜVENLİK GÖREVLİSİ"
@@ -121,18 +148,21 @@ export interface OfficialExportMeta {
   month: number; // 1-12
   customScheduleTitle?: string; // optional override for schedule title line
   shiftHoursNote: string; // e.g. "S(09:00-19:00) - A(19:00-09:00)"
-  preparerHeading?: string; // e.g. "HAZIRLAYAN"
+  mesaiHoursLabel?: string; // e.g. "M: 08:30-17:30" (used in technical template)
+  morningHoursLabel?: string; // e.g. "S: 09:00-19:00" (used in technical template)
+  nightHoursLabel?: string; // e.g. "A: 19:00-09:00" (used in technical template)
+  preparerHeading?: string; // e.g. "HAZIRLAYAN" or "Hazırlayan"
   preparerDate?: string; // e.g. "..../11/2026"
-  preparerName: string; // e.g. "Ebru TURGUT" or "Talha GÖKDAŞ"
-  preparerTitle: string; // e.g. "VHKİ" or "Koruma ve Güvenlik Görevlisi"
-  reviewerHeading?: string; // e.g. "KONTROL EDEN" (used in 3-col security template)
+  preparerName: string; // e.g. "Ebru TURGUT", "Talha GÖKDAŞ", or "Samet TAŞ"
+  preparerTitle: string; // e.g. "VHKİ", "Koruma ve Güvenlik Görevlisi", or "Tekniker"
+  reviewerHeading?: string; // e.g. "KONTROL EDEN" or "Kontrol Eden"
   reviewerDate?: string; // e.g. "....../11/2026"
-  reviewerName?: string; // e.g. "Ebru TURGUT"
-  reviewerTitle?: string; // e.g. "Veri Hazırlama ve Kontrol İşletmeni"
-  approverHeading?: string; // e.g. "ONAYLAYAN"
+  reviewerName?: string; // e.g. "Ebru TURGUT" or "Özgür CEYRAN"
+  reviewerTitle?: string; // e.g. "Veri Hazırlama ve Kontrol İşletmeni" or "Mühendis"
+  approverHeading?: string; // e.g. "ONAYLAYAN" or "Onaylayan"
   approverDate?: string; // e.g. "..../11/2026"
   approverName: string; // e.g. "Tamer YİĞİT"
-  approverTitle: string; // e.g. "İl 112 Acil Çağrı ve\nKoordinasyon Müdürü" or "112 Acil Çağrı Merkezi Müdürü"
+  approverTitle: string; // e.g. "İl 112 Acil Çağrı ve\nKoordinasyon Müdürü" or "112 AÇM Müdürü"
   footerNotes?: OfficialFooterNoteItem[]; // custom below-table explanation/rule lines
 }
 
@@ -231,6 +261,46 @@ function computeDefaultSignatureDate(year: number, month: number, dots = '....')
     prevY = year - 1;
   }
   return `${dots}/${String(prevM).padStart(2, '0')}/${prevY}`;
+}
+
+function toTurkishTitleCaseWeekday(upper: string): string {
+  const map: Record<string, string> = {
+    PAZARTESİ: 'Pazartesi',
+    PAZARTESI: 'Pazartesi',
+    SALI: 'Salı',
+    ÇARŞAMBA: 'Çarşamba',
+    CARSAMBA: 'Çarşamba',
+    PERŞEMBE: 'Perşembe',
+    PERSEMBE: 'Perşembe',
+    CUMA: 'Cuma',
+    CUMARTESİ: 'Cumartesi',
+    CUMARTESI: 'Cumartesi',
+    PAZAR: 'Pazar',
+  };
+  const key = (upper || '').trim().toLocaleUpperCase('tr-TR');
+  if (map[key]) return map[key];
+  if (!key) return '';
+  return key.charAt(0) + key.slice(1).toLocaleLowerCase('tr-TR');
+}
+
+function drawUnderlinedCenteredText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  cy: number,
+  underlineOffset = 8,
+  lineWidth = 1.2
+) {
+  ctx.fillText(text, cx, cy);
+  const w = ctx.measureText(text).width;
+  ctx.save();
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(cx - w / 2, cy + underlineOffset);
+  ctx.lineTo(cx + w / 2, cy + underlineOffset);
+  ctx.stroke();
+  ctx.restore();
 }
 
 /**
@@ -506,6 +576,7 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
 
   const fontFamily = 'Arial, "Helvetica Neue", Helvetica, "Segoe UI", sans-serif';
   const isSecurityTemplate = officialMeta?.templateVariant === 'security';
+  const isTechnicalTemplate = officialMeta?.templateVariant === 'technical';
 
   const showTotalsColumn = Boolean(styleOptions?.showTotalsColumn);
   const showLegend = styleOptions?.showLegend ?? true;
@@ -531,43 +602,79 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
       ? `${effMonthUpper} (${effYear}) NÖBET ÇİZELGESİ`
       : params.title.toLocaleUpperCase('tr-TR');
 
+  const techMonthLine = effMonthUpper ? `${effMonthUpper} (${effYear})` : `${effYear}`;
+  const techScheduleLine = officialMeta?.customScheduleTitle?.trim()
+    ? officialMeta.customScheduleTitle.trim().toLocaleUpperCase('tr-TR')
+    : 'NÖBET ÇİZELGESİ';
+
   const shiftHoursNote =
     officialMeta?.shiftHoursNote?.trim() || 'S(09:00-19:00) - A(19:00-09:00)';
+  const mesaiHoursLabel = (officialMeta?.mesaiHoursLabel || 'M: 08:30-17:30').trim();
+  const morningHoursLabel = (officialMeta?.morningHoursLabel || 'S: 09:00-19:00').trim();
+  const nightHoursLabel = (officialMeta?.nightHoursLabel || 'A: 19:00-09:00').trim();
 
   const defaultSigDate = computeDefaultSignatureDate(
     effYear,
     effMonth,
     isSecurityTemplate ? '......' : '....'
   );
-  const preparerDate = (officialMeta?.preparerDate || defaultSigDate).trim();
-  const preparerHeading = (officialMeta?.preparerHeading || 'HAZIRLAYAN').trim();
+  const preparerDate = (
+    officialMeta?.preparerDate !== undefined
+      ? officialMeta.preparerDate
+      : isTechnicalTemplate
+      ? ''
+      : defaultSigDate
+  ).trim();
+  const preparerHeading = (
+    officialMeta?.preparerHeading || (isTechnicalTemplate ? 'Hazırlayan' : 'HAZIRLAYAN')
+  ).trim();
   const preparerName = (
-    officialMeta?.preparerName || (isSecurityTemplate ? 'Talha GÖKDAŞ' : 'Ebru TURGUT')
+    officialMeta?.preparerName ||
+    (isTechnicalTemplate ? 'Samet TAŞ' : isSecurityTemplate ? 'Talha GÖKDAŞ' : 'Ebru TURGUT')
   ).trim();
   const preparerTitleLines = (
     officialMeta?.preparerTitle ||
-    (isSecurityTemplate ? 'Koruma ve Güvenlik Görevlisi' : 'VHKİ')
+    (isTechnicalTemplate
+      ? 'Tekniker'
+      : isSecurityTemplate
+      ? 'Koruma ve Güvenlik Görevlisi'
+      : 'VHKİ')
   )
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const reviewerHeading = (officialMeta?.reviewerHeading || 'KONTROL EDEN').trim();
-  const reviewerDate = (officialMeta?.reviewerDate || defaultSigDate).trim();
-  const reviewerName = (officialMeta?.reviewerName || 'Ebru TURGUT').trim();
+  const reviewerHeading = (
+    officialMeta?.reviewerHeading || (isTechnicalTemplate ? 'Kontrol Eden' : 'KONTROL EDEN')
+  ).trim();
+  const reviewerDate = (
+    officialMeta?.reviewerDate !== undefined
+      ? officialMeta.reviewerDate
+      : isTechnicalTemplate
+      ? ''
+      : defaultSigDate
+  ).trim();
+  const reviewerName = (
+    officialMeta?.reviewerName || (isTechnicalTemplate ? 'Özgür CEYRAN' : 'Ebru TURGUT')
+  ).trim();
   const reviewerTitleLines = (
-    officialMeta?.reviewerTitle || 'Veri Hazırlama ve Kontrol İşletmeni'
+    officialMeta?.reviewerTitle ||
+    (isTechnicalTemplate ? 'Mühendis' : 'Veri Hazırlama ve Kontrol İşletmeni')
   )
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const approverHeading = (officialMeta?.approverHeading || 'ONAYLAYAN').trim();
+  const approverHeading = (
+    officialMeta?.approverHeading || (isTechnicalTemplate ? 'Onaylayan' : 'ONAYLAYAN')
+  ).trim();
   const approverDate = (officialMeta?.approverDate || defaultSigDate).trim();
   const approverName = (officialMeta?.approverName || 'Tamer YİĞİT').trim();
   const approverTitleLines = (
     officialMeta?.approverTitle ||
-    (isSecurityTemplate
+    (isTechnicalTemplate
+      ? '112 AÇM Müdürü'
+      : isSecurityTemplate
       ? '112 Acil Çağrı Merkezi Müdürü'
       : 'İl 112 Acil Çağrı ve\nKoordinasyon Müdürü')
   )
@@ -577,24 +684,32 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
 
   // Page layout geometry (A4 Landscape logical canvas: 1684 x 1191 baseline)
   const pageW = 1684;
-  const marginX = isSecurityTemplate ? 86 : 118;
-  const marginTop = isSecurityTemplate ? 42 : 52;
+  const marginX = isTechnicalTemplate ? 90 : isSecurityTemplate ? 86 : 118;
+  const marginTop = isTechnicalTemplate ? 46 : isSecurityTemplate ? 42 : 52;
   const marginBottom = 42;
   const tableW = pageW - marginX * 2;
 
-  const headerBannerH = isSecurityTemplate ? 132 : 104;
-  const siraColW = isSecurityTemplate ? 44 : 36;
-  const nameColW = isSecurityTemplate ? 212 : 248;
+  const headerBannerH = isTechnicalTemplate ? 132 : isSecurityTemplate ? 132 : 104;
+  const siraColW = isTechnicalTemplate ? 48 : isSecurityTemplate ? 44 : 36;
+  const nameColW = isTechnicalTemplate ? 216 : isSecurityTemplate ? 212 : 248;
   const totalColW = showTotalsColumn ? 62 : 0;
   const dayAreaW = tableW - siraColW - nameColW - totalColW;
   const dayColW = dayAreaW / Math.max(1, days.length);
 
-  const numHeaderH = 22;
-  const weekdayHeaderH = isSecurityTemplate ? 92 : 78;
+  const numHeaderH = isTechnicalTemplate ? 26 : 22;
+  const weekdayHeaderH = isTechnicalTemplate ? 98 : isSecurityTemplate ? 92 : 78;
   const tableHeaderH = numHeaderH + weekdayHeaderH;
 
-  // Row height: taller two-line rows for Security staff, compact official 30-row density for 112
-  const rowH = isSecurityTemplate
+  // Row height: clean airy single-line rows for Technical Team, taller two-line for Security, compact for 112
+  const rowH = isTechnicalTemplate
+    ? rows.length <= 8
+      ? 38
+      : rows.length <= 14
+      ? 30
+      : rows.length <= 22
+      ? 24
+      : 20
+    : isSecurityTemplate
     ? rows.length <= 8
       ? 38
       : rows.length <= 14
@@ -621,44 +736,71 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
           text: String(it.text || '').trim(),
         }))
         .filter((it) => it.text.length > 0)
+    : isTechnicalTemplate
+    ? getDefaultTechnicalFooterNotes()
     : isSecurityTemplate
     ? getDefaultSecurityFooterNotes(preparerName)
     : getDefaultOfficialFooterNotes(shiftHoursNote);
 
   const legendBarW = dayAreaW + totalColW;
-  const legendFontSize = isSecurityTemplate ? 11.5 : 11;
-  const legendLineH = isSecurityTemplate ? 16 : 14.5;
-  const legendRowGap = isSecurityTemplate ? 11 : 0;
+  const legendFontSize = isTechnicalTemplate ? 12.5 : isSecurityTemplate ? 11.5 : 11;
+  const legendLineH = isTechnicalTemplate ? 19 : isSecurityTemplate ? 16 : 14.5;
+  const legendRowGap = isTechnicalTemplate ? 8 : isSecurityTemplate ? 11 : 0;
   const measuredLegendRows = legendItems.map((item) => {
     let lines = [item.text];
     if (scratch) {
-      scratch.font = `700 ${legendFontSize}px ${fontFamily}`;
+      scratch.font = `${isTechnicalTemplate ? '600' : '700'} ${legendFontSize}px ${fontFamily}`;
       lines = wrapTextLines(scratch, item.text, legendBarW - 14);
     }
-    const padV = item.bg ? (isSecurityTemplate ? 7 : 5) : isSecurityTemplate ? 4 : 2.5;
+    const padV = isTechnicalTemplate
+      ? 3
+      : item.bg
+      ? isSecurityTemplate
+        ? 7
+        : 5
+      : isSecurityTemplate
+      ? 4
+      : 2.5;
     const h = Math.max(
-      item.bg ? (isSecurityTemplate ? 27 : 21) : isSecurityTemplate ? 21 : 17,
+      isTechnicalTemplate
+        ? 23
+        : item.bg
+        ? isSecurityTemplate
+          ? 27
+          : 21
+        : isSecurityTemplate
+        ? 21
+        : 17,
       lines.length * legendLineH + padV * 2
     );
     return { ...item, lines, h, padV };
   });
 
+  const techHoursStripH = isTechnicalTemplate ? 64 : 0;
   const legendTotalH =
     showLegend && measuredLegendRows.length > 0
       ? measuredLegendRows.reduce((sum, r) => sum + r.h, 0) +
         Math.max(0, measuredLegendRows.length - 1) * legendRowGap +
-        (isSecurityTemplate ? 20 : 6)
+        (isTechnicalTemplate ? 18 : isSecurityTemplate ? 20 : 6)
       : 0;
 
   const maxTitleLines = Math.max(
     preparerTitleLines.length,
-    isSecurityTemplate ? reviewerTitleLines.length : 0,
+    isSecurityTemplate || isTechnicalTemplate ? reviewerTitleLines.length : 0,
     approverTitleLines.length,
     2
   );
-  const signatureBlockH = (isSecurityTemplate ? 148 : 114) + maxTitleLines * 18;
+  const signatureBlockH =
+    (isTechnicalTemplate ? 160 : isSecurityTemplate ? 178 : 162) + maxTitleLines * 20;
   const contentNeededH =
-    marginTop + headerBannerH + tableH + legendTotalH + 26 + signatureBlockH + marginBottom;
+    marginTop +
+    headerBannerH +
+    tableH +
+    techHoursStripH +
+    legendTotalH +
+    28 +
+    signatureBlockH +
+    marginBottom;
   const pageH = Math.max(1191, Math.ceil(contentNeededH));
 
   // Crisp 2x DPI (up to 4096px max canvas dimension)
@@ -681,9 +823,24 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
 
   const tableX = marginX;
   const tableY = marginTop + headerBannerH;
+  const headerCenterMaxW = Math.max(320, tableW - 230);
 
   // 2. Top Official Header Banner (Left Valilik Logo · Center Heading · Right 112 Badge)
-  if (isSecurityTemplate) {
+  if (isTechnicalTemplate) {
+    drawOfficialValilikLogo(ctx, tableX + 24, marginTop + 10, 74, 84, provinceUpper, fontFamily);
+    drawOfficial112Badge(ctx, tableX + tableW - 102, marginTop + 14, 76, fontFamily);
+
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    const centerX = tableX + tableW / 2;
+    ctx.font = `700 17px ${fontFamily}`;
+    ctx.fillText('T.C.', centerX, marginTop + 18);
+    ctx.fillText(fitText(ctx, `${provinceUpper} VALİLİĞİ`, headerCenterMaxW), centerX, marginTop + 42);
+    ctx.fillText(fitText(ctx, institutionUpper, headerCenterMaxW), centerX, marginTop + 66);
+    ctx.font = `700 16.5px ${fontFamily}`;
+    ctx.fillText(fitText(ctx, techMonthLine, headerCenterMaxW), centerX, marginTop + 92);
+    ctx.fillText(fitText(ctx, techScheduleLine, headerCenterMaxW), centerX, marginTop + 114);
+  } else if (isSecurityTemplate) {
     drawOfficialValilikLogo(ctx, tableX + 18, marginTop + 8, 72, 82, provinceUpper, fontFamily);
     drawOfficial112Badge(ctx, tableX + tableW - 98, marginTop + 12, 74, fontFamily);
 
@@ -692,11 +849,11 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
     const centerX = tableX + tableW / 2;
     ctx.font = `700 16.5px ${fontFamily}`;
     ctx.fillText('T.C.', centerX, marginTop + 18);
-    ctx.fillText(`${provinceUpper} VALİLİĞİ`, centerX, marginTop + 40);
-    ctx.fillText(institutionUpper, centerX, marginTop + 62);
+    ctx.fillText(fitText(ctx, `${provinceUpper} VALİLİĞİ`, headerCenterMaxW), centerX, marginTop + 40);
+    ctx.fillText(fitText(ctx, institutionUpper, headerCenterMaxW), centerX, marginTop + 62);
     ctx.font = `700 16px ${fontFamily}`;
-    ctx.fillText(unitSubtitleUpper, centerX, marginTop + 94);
-    ctx.fillText(scheduleLine, centerX, marginTop + 116);
+    ctx.fillText(fitText(ctx, unitSubtitleUpper, headerCenterMaxW), centerX, marginTop + 94);
+    ctx.fillText(fitText(ctx, scheduleLine, headerCenterMaxW), centerX, marginTop + 116);
   } else {
     drawOfficialValilikLogo(ctx, tableX + 20, marginTop + 14, 62, 70, provinceUpper, fontFamily);
     drawOfficial112Badge(ctx, tableX + tableW - 96, marginTop + 16, 64, fontFamily);
@@ -706,26 +863,36 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
     ctx.font = `700 16px ${fontFamily}`;
     const centerX = tableX + tableW / 2;
     ctx.fillText('T.C.', centerX, marginTop + 20);
-    ctx.fillText(`${provinceUpper} VALİLİĞİ`, centerX, marginTop + 42);
-    ctx.fillText(institutionUpper, centerX, marginTop + 64);
-    ctx.fillText(scheduleLine, centerX, marginTop + 86);
+    ctx.fillText(fitText(ctx, `${provinceUpper} VALİLİĞİ`, headerCenterMaxW), centerX, marginTop + 42);
+    ctx.fillText(fitText(ctx, institutionUpper, headerCenterMaxW), centerX, marginTop + 64);
+    ctx.fillText(fitText(ctx, scheduleLine, headerCenterMaxW), centerX, marginTop + 86);
   }
 
-  // 3. Table Header Row (SIRA NO | PERSONEL ADI SOYADI | 1..31 + Vertical Uppercase Weekdays)
+  // 3. Table Header Row
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(tableX, tableY, tableW, tableHeaderH);
 
-  // SIRA NO
+  // SIRA NO / Sıra No.
   ctx.fillStyle = '#000000';
-  ctx.font = `700 ${isSecurityTemplate ? '11.5px' : '11px'} ${fontFamily}`;
+  ctx.font = `700 ${isTechnicalTemplate ? '12.5px' : isSecurityTemplate ? '11.5px' : '11px'} ${fontFamily}`;
   ctx.textAlign = 'center';
-  ctx.fillText('SIRA', tableX + siraColW / 2, tableY + tableHeaderH / 2 - 8);
-  ctx.fillText('NO', tableX + siraColW / 2, tableY + tableHeaderH / 2 + 8);
+  if (isTechnicalTemplate) {
+    ctx.fillText('Sıra', tableX + siraColW / 2, tableY + tableHeaderH / 2 - 9);
+    ctx.fillText('No.', tableX + siraColW / 2, tableY + tableHeaderH / 2 + 9);
+  } else {
+    ctx.fillText('SIRA', tableX + siraColW / 2, tableY + tableHeaderH / 2 - 8);
+    ctx.fillText('NO', tableX + siraColW / 2, tableY + tableHeaderH / 2 + 8);
+  }
 
-  // PERSONEL ADI SOYADI
-  ctx.font = `700 12px ${fontFamily}`;
-  ctx.fillText('PERSONEL', tableX + siraColW + nameColW / 2, tableY + tableHeaderH / 2 - 9);
-  ctx.fillText('ADI SOYADI', tableX + siraColW + nameColW / 2, tableY + tableHeaderH / 2 + 9);
+  // PERSONEL ADI SOYADI / Personel İsmi
+  if (isTechnicalTemplate) {
+    ctx.font = `700 13px ${fontFamily}`;
+    ctx.fillText('Personel İsmi', tableX + siraColW + nameColW / 2, tableY + tableHeaderH / 2);
+  } else {
+    ctx.font = `700 12px ${fontFamily}`;
+    ctx.fillText('PERSONEL', tableX + siraColW + nameColW / 2, tableY + tableHeaderH / 2 - 9);
+    ctx.fillText('ADI SOYADI', tableX + siraColW + nameColW / 2, tableY + tableHeaderH / 2 + 9);
+  }
 
   // Day Columns Header
   const daysStartX = tableX + siraColW + nameColW;
@@ -734,21 +901,22 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
 
     // Day Number
     ctx.fillStyle = '#000000';
-    ctx.font = `700 11.5px ${fontFamily}`;
+    ctx.font = `700 ${isTechnicalTemplate ? '12.5px' : '11.5px'} ${fontFamily}`;
     ctx.textAlign = 'center';
     ctx.fillText(String(d.dayNum), cx + dayColW / 2, tableY + numHeaderH / 2 + 0.5);
 
-    // Vertical Weekday Name (bottom-to-top; red on weekends & official holidays in Security template)
+    // Vertical Weekday Name (bottom-to-top)
     ctx.save();
     ctx.translate(cx + dayColW / 2, tableY + numHeaderH + weekdayHeaderH / 2);
     ctx.rotate(-Math.PI / 2);
-    ctx.fillStyle =
-      isSecurityTemplate && (d.isWeekend || isWeekendOrOfficialHoliday(d.isoDate))
-        ? '#C00000'
-        : '#000000';
-    ctx.font = `700 ${isSecurityTemplate ? '11px' : '10.5px'} ${fontFamily}`;
+    const isRedDayHeader = isTechnicalTemplate
+      ? d.isWeekend
+      : isSecurityTemplate && (d.isWeekend || isWeekendOrOfficialHoliday(d.isoDate));
+    ctx.fillStyle = isRedDayHeader ? '#C00000' : '#000000';
+    ctx.font = `700 ${isTechnicalTemplate ? '12px' : isSecurityTemplate ? '11px' : '10.5px'} ${fontFamily}`;
     ctx.textAlign = 'center';
-    ctx.fillText(d.weekdayUpper, 0, 0.5);
+    const dayLabel = isTechnicalTemplate ? toTurkishTitleCaseWeekday(d.weekdayUpper) : d.weekdayUpper;
+    ctx.fillText(fitText(ctx, dayLabel, weekdayHeaderH - 8), 0, 0.5);
     ctx.restore();
   });
 
@@ -773,13 +941,21 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
 
     // SIRA NO (centered bold black)
     ctx.fillStyle = '#000000';
-    ctx.font = `700 ${isSecurityTemplate ? '11.5px' : '10.5px'} ${fontFamily}`;
+    ctx.font = `700 ${isTechnicalTemplate ? '12.5px' : isSecurityTemplate ? '11.5px' : '10.5px'} ${fontFamily}`;
     ctx.textAlign = 'center';
     ctx.fillText(String(row.siraNo), tableX + siraColW / 2, ry + rowH / 2 + 0.5);
 
     // PERSONEL ADI SOYADI
     ctx.textAlign = 'left';
-    if (isSecurityTemplate) {
+    if (isTechnicalTemplate) {
+      ctx.fillStyle = '#000000';
+      ctx.font = `600 12.5px ${fontFamily}`;
+      ctx.fillText(
+        fitText(ctx, row.displayLabel.trim(), nameColW - 14),
+        tableX + siraColW + 8,
+        ry + rowH / 2 + 0.5
+      );
+    } else if (isSecurityTemplate) {
       const cleanName = row.displayLabel.trim();
       const subText = (row.subLabel || '').trim();
       ctx.fillStyle = '#000000';
@@ -827,7 +1003,21 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
       const rx = daysStartX + run.startIdx * dayColW;
       const rw = (run.endIdx - run.startIdx + 1) * dayColW;
 
-      if (!isSecurityTemplate && (run.kind === 'leave-purple' || run.kind === 'leave-navy')) {
+      if (isTechnicalTemplate && (run.kind === 'leave-purple' || run.kind === 'leave-navy')) {
+        // Technical PDF style: merged pure WHITE cell with crisp RED BOLD "İZİNLİ" / "RAPORLU"
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(rx, ry, rw, rowH);
+
+        ctx.fillStyle = '#C00000';
+        const span = run.endIdx - run.startIdx + 1;
+        const leaveFontSize = span === 1 ? 8.5 : 12.5;
+        ctx.font = `700 ${leaveFontSize}px ${fontFamily}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(fitText(ctx, run.label, rw - 4), rx + rw / 2, ry + rowH / 2 + 0.5);
+        continue;
+      }
+
+      if (!isSecurityTemplate && !isTechnicalTemplate && (run.kind === 'leave-purple' || run.kind === 'leave-navy')) {
         ctx.fillStyle = run.kind === 'leave-navy' ? '#002060' : '#7030A0';
         ctx.fillRect(rx, ry, rw, rowH);
 
@@ -843,10 +1033,18 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
       const cell = run.cell;
       let bg = '#FFFFFF';
       let fg = '#000000';
-      let font = `${isSecurityTemplate ? '600 11.5px' : '500 11px'} ${fontFamily}`;
+      let font = isTechnicalTemplate
+        ? `${cell.boldText ? '700' : '500'} 13px ${fontFamily}`
+        : `${isSecurityTemplate ? '600 11.5px' : '500 11px'} ${fontFamily}`;
       let displayCode = cell.code;
 
-      if (isSecurityTemplate && cell.variant === 'leave') {
+      if (isTechnicalTemplate && (cell.isOfficialHoliday || cell.code === 'RT')) {
+        // Official holiday on Technical weekday staff: pure white with bold red RT
+        bg = '#FFFFFF';
+        fg = '#C00000';
+        font = `700 12.5px ${fontFamily}`;
+        displayCode = 'RT';
+      } else if (isSecurityTemplate && cell.variant === 'leave') {
         // Security official annual leave cell: vibrant Sky Blue (#00B0F0) with crisp Y.İZİN
         bg = '#00B0F0';
         fg = '#002060';
@@ -862,22 +1060,22 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
           displayCode = 'Y.İZİN';
         }
       } else if (cell.variant === 'note' || cell.variant === 'swap-out') {
-        // Official golden-amber standby highlight (#F4B400 in security, #FFC000 in standard)
+        // Official golden-amber standby highlight (#F4B400 in security, #FFC000 in standard & technical)
         bg = isSecurityTemplate ? '#F4B400' : '#FFC000';
         fg = '#000000';
-        font = `700 11px ${fontFamily}`;
+        font = `700 ${isTechnicalTemplate ? '12.5px' : '11px'} ${fontFamily}`;
       } else if (cell.variant === 'swap-in') {
         bg = '#BAE6FD';
         fg = '#000000';
-        font = `700 11px ${fontFamily}`;
+        font = `700 ${isTechnicalTemplate ? '12.5px' : '11px'} ${fontFamily}`;
       } else if (cell.variant === 'extra') {
         bg = '#BBF7D0';
         fg = '#000000';
-        font = `700 11px ${fontFamily}`;
+        font = `700 ${isTechnicalTemplate ? '12.5px' : '11px'} ${fontFamily}`;
       } else if (cell.variant === 'shift24') {
         bg = '#FED7AA';
         fg = '#000000';
-        font = `700 11px ${fontFamily}`;
+        font = `700 ${isTechnicalTemplate ? '12.5px' : '11px'} ${fontFamily}`;
       } else if (cell.variant === 'cleared') {
         bg = '#FFFFFF';
         fg = '#64748B';
@@ -954,7 +1152,7 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
     ctx.stroke();
   }
 
-  // Vertical day borders in the BODY (skipping internal borders of merged leave spans in standard mode)
+  // Vertical day borders in the BODY (skipping internal borders of merged leave spans in standard & technical modes)
   rows.forEach((_, rIdx) => {
     const ry = tableY + tableHeaderH + rIdx * rowH;
     const runs = rowRunsCache[rIdx] || [];
@@ -977,34 +1175,107 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
     ctx.stroke();
   }
 
-  // Horizontal row lines (uniform 1px in Security template; thick 2.2px group dividers in Standard 112)
+  // Horizontal row lines
   rows.forEach((row, rIdx) => {
     const by = tableY + tableHeaderH + (rIdx + 1) * rowH;
-    const isGroupEnd = !isSecurityTemplate && row.isLastInGroup;
+    const isTechSectionBreak =
+      isTechnicalTemplate &&
+      rows.length > 5 &&
+      (row.groupIdx ?? 0) < 5 &&
+      (rows[rIdx + 1]?.groupIdx ?? 0) >= 5;
+    const isGroupEnd = !isSecurityTemplate && !isTechnicalTemplate && row.isLastInGroup;
     ctx.beginPath();
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = isGroupEnd ? 2.2 : 1;
-    ctx.moveTo(tableX, isGroupEnd ? by : Math.round(by) + 0.5);
-    ctx.lineTo(tableX + tableW, isGroupEnd ? by : Math.round(by) + 0.5);
+    ctx.lineWidth = isGroupEnd ? 2.2 : isTechSectionBreak ? 1.8 : 1;
+    ctx.moveTo(tableX, isGroupEnd || isTechSectionBreak ? by : Math.round(by) + 0.5);
+    ctx.lineTo(tableX + tableW, isGroupEnd || isTechSectionBreak ? by : Math.round(by) + 0.5);
     ctx.stroke();
   });
 
   // Thick horizontal divider beneath table header
   ctx.strokeStyle = '#000000';
-  ctx.lineWidth = 2.4;
+  ctx.lineWidth = isTechnicalTemplate ? 2 : 2.4;
   ctx.beginPath();
   ctx.moveTo(tableX, tableY + tableHeaderH);
   ctx.lineTo(tableX + tableW, tableY + tableHeaderH);
   ctx.stroke();
 
   // Thick outer frame around entire table
-  ctx.lineWidth = 2.4;
+  ctx.lineWidth = isTechnicalTemplate ? 2 : 2.4;
   ctx.strokeRect(tableX, tableY, tableW, tableH);
 
-  // 6. Official Color-Coded Legend & Rules Block (Aligned with Day Columns, '*' markers on left)
-  let cursorY = tableY + tableH + (isSecurityTemplate ? 18 : 2);
+  // 6. Below-Table Section
+  let cursorY = tableY + tableH + (isTechnicalTemplate ? 26 : isSecurityTemplate ? 18 : 2);
 
-  if (showLegend) {
+  if (isTechnicalTemplate) {
+    // 3 Framed Red-Bold Hours Boxes Centered Below the Table:
+    // [ M: 08:30-17:30 ]   [ S: 09:00-19:00 ]   [ A: 19:00-09:00 ]
+    const boxes = [mesaiHoursLabel, morningHoursLabel, nightHoursLabel].filter(Boolean);
+    const boxW = 216;
+    const boxH = 34;
+    const boxGap = 36;
+    const totalBoxesW = boxes.length * boxW + Math.max(0, boxes.length - 1) * boxGap;
+    const startBoxesX = tableX + (tableW - totalBoxesW) / 2;
+
+    boxes.forEach((label, idx) => {
+      const bx = startBoxesX + idx * (boxW + boxGap);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(bx, cursorY, boxW, boxH);
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(bx, cursorY, boxW, boxH);
+
+      ctx.fillStyle = '#C00000';
+      ctx.font = `700 13.5px ${fontFamily}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(fitText(ctx, label, boxW - 12), bx + boxW / 2, cursorY + boxH / 2 + 0.5);
+    });
+
+    cursorY += boxH + 26;
+
+    // 5 Footnote Lines (*, **, ***, yellow swatch, red RT)
+    if (showLegend) {
+      let starCount = 0;
+      measuredLegendRows.forEach((item, idx) => {
+        const rowCenterY = cursorY + item.padV + legendLineH * 0.5;
+        const markerRightX = daysStartX - 16;
+
+        if (item.bg && item.bg.toUpperCase() === 'RT') {
+          ctx.fillStyle = '#C00000';
+          ctx.font = `700 13px ${fontFamily}`;
+          ctx.textAlign = 'right';
+          ctx.fillText('RT', markerRightX, rowCenterY);
+        } else if (item.bg && item.bg.startsWith('#')) {
+          const swW = 36;
+          const swH = 18;
+          const swX = markerRightX - swW;
+          const swY = rowCenterY - swH / 2;
+          ctx.fillStyle = item.bg;
+          ctx.fillRect(swX, swY, swW, swH);
+          ctx.strokeStyle = '#000000';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(swX, swY, swW, swH);
+        } else {
+          starCount += 1;
+          const stars = '*'.repeat(Math.min(starCount, 3));
+          ctx.fillStyle = '#000000';
+          ctx.font = `700 13.5px ${fontFamily}`;
+          ctx.textAlign = 'right';
+          ctx.fillText(stars, markerRightX, rowCenterY + 1);
+        }
+
+        ctx.fillStyle = '#000000';
+        ctx.font = `600 ${legendFontSize}px ${fontFamily}`;
+        ctx.textAlign = 'left';
+        item.lines.forEach((line, lIdx) => {
+          const ly = cursorY + item.padV + lIdx * legendLineH + legendLineH * 0.5;
+          ctx.fillText(fitText(ctx, line, legendBarW - 12), daysStartX + 4, ly);
+        });
+
+        cursorY += item.h + (idx < measuredLegendRows.length - 1 ? legendRowGap : 0);
+      });
+    }
+  } else if (showLegend) {
     measuredLegendRows.forEach((item, idx) => {
       if (item.bg) {
         ctx.fillStyle = item.bg;
@@ -1023,7 +1294,7 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
       ctx.textAlign = 'left';
       item.lines.forEach((line, lIdx) => {
         const ly = cursorY + item.padV + lIdx * legendLineH + legendLineH * 0.5;
-        ctx.fillText(line, daysStartX + 6, ly);
+        ctx.fillText(fitText(ctx, line, legendBarW - 12), daysStartX + 6, ly);
       });
 
       cursorY += item.h + (idx < measuredLegendRows.length - 1 ? legendRowGap : 0);
@@ -1031,12 +1302,50 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
   }
 
   // 7. Official Bottom Signature Block
-  if (isSecurityTemplate) {
+  if (isTechnicalTemplate) {
+    // 3-Column Technical Signature Block: Hazırlayan (Left) · Kontrol Eden (Center) · Onaylayan (Right)
+    const sigTopY = Math.max(cursorY + 34, pageH - signatureBlockH - marginBottom + 8);
+    const col1X = tableX + tableW * 0.17;
+    const col2X = tableX + tableW * 0.5;
+    const col3X = tableX + tableW * 0.83;
+    const sigColMaxW = Math.floor(tableW * 0.3);
+
+    const drawTechnicalSigCol = (
+      cx: number,
+      heading: string,
+      dateText: string,
+      nameText: string,
+      titleLines: string[]
+    ) => {
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'center';
+      ctx.font = `700 14px ${fontFamily}`;
+      if (heading) {
+        drawUnderlinedCenteredText(ctx, fitText(ctx, heading, sigColMaxW), cx, sigTopY, 8, 1.2);
+      }
+
+      const bottomStart = sigTopY + 84;
+      ctx.font = `700 13.5px ${fontFamily}`;
+      if (dateText) {
+        ctx.fillText(fitText(ctx, dateText, sigColMaxW), cx, bottomStart - 20);
+      }
+      ctx.fillText(fitText(ctx, nameText, sigColMaxW), cx, bottomStart);
+      ctx.font = `600 13px ${fontFamily}`;
+      titleLines.forEach((line, idx) => {
+        ctx.fillText(fitText(ctx, line, sigColMaxW), cx, bottomStart + 20 + idx * 18);
+      });
+    };
+
+    drawTechnicalSigCol(col1X, preparerHeading, preparerDate, preparerName, preparerTitleLines);
+    drawTechnicalSigCol(col2X, reviewerHeading, reviewerDate, reviewerName, reviewerTitleLines);
+    drawTechnicalSigCol(col3X, approverHeading, approverDate, approverName, approverTitleLines);
+  } else if (isSecurityTemplate) {
     // 3-Column Official Security Signature Block: ONAYLAYAN (Left) · KONTROL EDEN (Center) · HAZIRLAYAN (Right)
-    const sigTopY = Math.max(cursorY + 42, pageH - signatureBlockH - marginBottom + 10);
+    const sigTopY = Math.max(cursorY + 30, pageH - signatureBlockH - marginBottom + 8);
     const col1X = tableX + tableW * 0.16;
     const col2X = tableX + tableW * 0.5;
     const col3X = tableX + tableW * 0.84;
+    const sigColMaxW = Math.floor(tableW * 0.3);
 
     const drawSignatureCol = (
       cx: number,
@@ -1050,25 +1359,28 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
       ctx.textAlign = 'center';
       ctx.font = `700 13.5px ${fontFamily}`;
       if (heading) {
-        ctx.fillText(heading, cx, sigTopY + headingOffsetY);
+        ctx.fillText(fitText(ctx, heading, sigColMaxW), cx, sigTopY + headingOffsetY);
       }
-      const bottomStart = sigTopY + 96 + headingOffsetY;
+      const bottomStart = sigTopY + 88 + headingOffsetY;
       ctx.font = `700 13px ${fontFamily}`;
-      ctx.fillText(dateText, cx, bottomStart);
-      ctx.fillText(nameText, cx, bottomStart + 20);
+      if (dateText) {
+        ctx.fillText(fitText(ctx, dateText, sigColMaxW), cx, bottomStart);
+      }
+      ctx.fillText(fitText(ctx, nameText, sigColMaxW), cx, bottomStart + 20);
       titleLines.forEach((line, idx) => {
-        ctx.fillText(line, cx, bottomStart + 40 + idx * 18);
+        ctx.fillText(fitText(ctx, line, sigColMaxW), cx, bottomStart + 40 + idx * 18);
       });
     };
 
     drawSignatureCol(col1X, approverHeading, approverDate, approverName, approverTitleLines, 0);
-    drawSignatureCol(col2X, reviewerHeading, reviewerDate, reviewerName, reviewerTitleLines, 8);
-    drawSignatureCol(col3X, preparerHeading, preparerDate, preparerName, preparerTitleLines, 16);
+    drawSignatureCol(col2X, reviewerHeading, reviewerDate, reviewerName, reviewerTitleLines, 6);
+    drawSignatureCol(col3X, preparerHeading, preparerDate, preparerName, preparerTitleLines, 12);
   } else {
     // Standard 2-Column Signature Block (HAZIRLAYAN on Left, ONAYLAYAN on Right)
-    const sigTopY = cursorY + 24;
+    const sigTopY = Math.max(cursorY + 24, pageH - signatureBlockH - marginBottom + 8);
     const leftSigX = tableX + siraColW + nameColW * 0.72;
     const rightSigX = daysStartX + legendBarW * 0.68;
+    const sigColMaxW = Math.floor(tableW * 0.42);
 
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
@@ -1076,29 +1388,33 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
     // Left: HAZIRLAYAN
     ctx.font = `700 13px ${fontFamily}`;
     if (preparerHeading) {
-      ctx.fillText(preparerHeading, leftSigX, sigTopY + 8);
+      ctx.fillText(fitText(ctx, preparerHeading, sigColMaxW), leftSigX, sigTopY + 6);
     }
 
-    const leftBottomStart = sigTopY + 94;
+    const leftBottomStart = sigTopY + 86;
     ctx.font = `700 12.5px ${fontFamily}`;
-    ctx.fillText(preparerDate, leftSigX, leftBottomStart);
-    ctx.fillText(preparerName, leftSigX, leftBottomStart + 18);
+    if (preparerDate) {
+      ctx.fillText(fitText(ctx, preparerDate, sigColMaxW), leftSigX, leftBottomStart);
+    }
+    ctx.fillText(fitText(ctx, preparerName, sigColMaxW), leftSigX, leftBottomStart + 18);
     preparerTitleLines.forEach((line, idx) => {
-      ctx.fillText(line, leftSigX, leftBottomStart + 36 + idx * 17);
+      ctx.fillText(fitText(ctx, line, sigColMaxW), leftSigX, leftBottomStart + 36 + idx * 17);
     });
 
     // Right: ONAYLAYAN
     ctx.font = `700 13px ${fontFamily}`;
     if (approverHeading) {
-      ctx.fillText(approverHeading, rightSigX, sigTopY);
+      ctx.fillText(fitText(ctx, approverHeading, sigColMaxW), rightSigX, sigTopY);
     }
 
-    const rightBottomStart = sigTopY + 86;
+    const rightBottomStart = sigTopY + 80;
     ctx.font = `700 12.5px ${fontFamily}`;
-    ctx.fillText(approverDate, rightSigX, rightBottomStart);
-    ctx.fillText(approverName, rightSigX, rightBottomStart + 18);
+    if (approverDate) {
+      ctx.fillText(fitText(ctx, approverDate, sigColMaxW), rightSigX, rightBottomStart);
+    }
+    ctx.fillText(fitText(ctx, approverName, sigColMaxW), rightSigX, rightBottomStart + 18);
     approverTitleLines.forEach((line, idx) => {
-      ctx.fillText(line, rightSigX, rightBottomStart + 36 + idx * 17);
+      ctx.fillText(fitText(ctx, line, sigColMaxW), rightSigX, rightBottomStart + 36 + idx * 17);
     });
   }
 

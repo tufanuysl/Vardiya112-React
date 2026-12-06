@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, signOutBureau } from '../firebase';
 import {
@@ -17,6 +17,15 @@ import {
 } from '../types';
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
 import { RequestApprovalDrawerModal } from './RequestApprovalDrawerModal';
+import {
+  downloadOfficialPaperHtml,
+  downloadOfficialPaperPng,
+  OfficialLeavePetitionPaper,
+  OfficialShiftSwapPaper,
+  printOfficialPaperElement,
+} from './OfficialLeaveSwapForms';
+import { saveOrShareFile } from '../services/files/fileService';
+import { isCapacitorNative } from '../services/platform/platformService';
 import {
   canUserSignCurrentStage,
   getRequestStageMeta,
@@ -43,6 +52,9 @@ import {
   isGenericGroupLabel,
   isRemovedExternalInstitutionType,
   isUserSuperAdmin,
+  KUTAHYA_TECHNICAL_DEFAULT_REF,
+  KUTAHYA_TECHNICAL_DEFAULT_STAFF,
+  parseAnnouncementMeta,
   PersonnelGroupChangeItem,
   rejectOrDeleteUnitLeaveRequestInCloud,
   removeAuthorizedAdminFromCloud,
@@ -66,10 +78,12 @@ import {
   findSecurityConcurrentLeaveConflict,
   getSecurityCycleOrder,
   getShiftDurations,
+  getTechnicalShiftGroupCount,
   groupConsecutiveRecords,
   isSamePersonNameTR,
   querySingleDayForGroup,
   resolveSecurityDaySchedule,
+  resolveTechnicalDaySchedule,
   toISODate,
   trDateFormatter,
 } from '../shiftEngine';
@@ -83,6 +97,9 @@ import {
   formatTimeHHMM,
   getDayShifts,
   getEffectiveGroupMembersForShift,
+  isSecurityNwhMode,
+  isTechnicalTeamMode,
+  parseHM,
   whoIsOnDutyAt,
 } from '../shiftEngine';
 import { AdminConfirmDialog, ConfirmDialogState } from './AdminConfirmDialog';
@@ -121,10 +138,12 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  Share2,
   ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -437,10 +456,19 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [unitCode, setUnitCode] = useState<string>(activeUnit?.unitCode || 'MANISA-112-CKM');
   const [announcement, setAnnouncement] = useState<string>('');
   const [announcementTitle, setAnnouncementTitle] = useState<string>('');
+  const [announcementScope, setAnnouncementScope] = useState<'all' | 'individual'>('all');
+  const [announcementTargetPerson, setAnnouncementTargetPerson] = useState<string>('');
   const [announcementAttachmentName, setAnnouncementAttachmentName] = useState<string>('');
   const [announcementAttachmentType, setAnnouncementAttachmentType] = useState<string>('');
   const [announcementAttachmentDataUrl, setAnnouncementAttachmentDataUrl] = useState<string>('');
   const [publishingAnnouncement, setPublishingAnnouncement] = useState<boolean>(false);
+
+  // Admin "Yeni Kayıt Ekle" live official leave & shift-swap paper printout state
+  const adminDraftPaperRef = useRef<HTMLDivElement | null>(null);
+  const [showAdminDraftPaperPreview, setShowAdminDraftPaperPreview] = useState<boolean>(true);
+  const [adminPaperBusy, setAdminPaperBusy] = useState<'print' | 'png' | 'share' | 'html' | null>(
+    null
+  );
 
   // Shift configuration in Admin Form
   const [numGroups, setNumGroups] = useState<number>(
@@ -592,6 +620,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     setUnitCode(editingUnitDoc.unitCode);
     setAnnouncement('');
     setAnnouncementTitle('');
+    setAnnouncementScope('all');
+    setAnnouncementTargetPerson('');
     setAnnouncementAttachmentName('');
     setAnnouncementAttachmentType('');
     setAnnouncementAttachmentDataUrl('');
@@ -706,7 +736,28 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         if (!isWeekendOrOfficialHoliday(refDate)) {
           setRefType('AKSAM');
         }
-      } else if (groupCycleMode === 'SECURITY_NWH') {
+      } else if (nextClean === 'TEKNIK') {
+        setIs24Hour(false);
+        setDayStart('09:00');
+        setDayEnd('19:00');
+        setNightStart('19:00');
+        setNightEnd('09:00');
+        setShift24Start('08:30');
+        setRestHours(48);
+        setDayRestHours(48);
+        setNightRestHours(48);
+        setShiftTransition('ALTERNATE');
+        setGroupCycleMode('TECHNICAL_5_2');
+        if (!hasAnyEnteredPersonnel) {
+          setNumGroups(5);
+          setGroupNames(['1. Grup', '2. Grup', '3. Grup', '4. Grup', '5. Grup']);
+          setGroupMembers(['', '', '', '', '']);
+          setRefGroupIdx(0);
+        } else if (refGroupIdx >= 5) {
+          setRefGroupIdx(0);
+        }
+        setRefType('GUNDUZ');
+      } else if (groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2') {
         setIs24Hour(false);
         setDayStart('09:00');
         setDayEnd('19:00');
@@ -726,6 +777,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         setRefType('GUNDUZ');
       }
     } else if (nextClean !== 'GUVENLIK' && groupCycleMode === 'SECURITY_NWH') {
+      setGroupCycleMode('112_CLASSIC');
+    } else if (nextClean !== 'TEKNIK' && groupCycleMode === 'TECHNICAL_5_2') {
       setGroupCycleMode('112_CLASSIC');
     }
   };
@@ -1000,6 +1053,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     }
   };
 
+  const effectiveDraftCycleMode = useMemo<GroupCycleMode>(() => {
+    if (unitType === 'GUVENLIK' || groupCycleMode === 'SECURITY_NWH') return 'SECURITY_NWH';
+    if (unitType === 'TEKNIK' || groupCycleMode === 'TECHNICAL_5_2') return 'TECHNICAL_5_2';
+    return groupCycleMode || '112_CLASSIC';
+  }, [unitType, groupCycleMode]);
+
   // Draft settings object for live 7-day shift & reference verification preview
   const draftPreviewSettings = useMemo<AppSettings>(
     () => ({
@@ -1015,7 +1074,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
       dayRestHours,
       nightRestHours,
       shiftTransition,
-      groupCycleMode,
+      groupCycleMode: effectiveDraftCycleMode,
       groupNames: Array.from({ length: numGroups }, (_, i) => groupNames[i] || `${i + 1}. Grup`),
       groupMembers: Array.from({ length: numGroups }, (_, i) => groupMembers[i] || ''),
     }),
@@ -1032,7 +1091,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
       dayRestHours,
       nightRestHours,
       shiftTransition,
-      groupCycleMode,
+      effectiveDraftCycleMode,
       groupNames,
       groupMembers,
     ]
@@ -1042,6 +1101,177 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     const [dayHours, nightHours] = getShiftDurations(draftPreviewSettings);
     return { dayHours, nightHours };
   }, [draftPreviewSettings]);
+
+  // Compute each person's monthly working hours (and shift count) for the active/current month
+  const monthlyPersonnelHoursMap = useMemo(() => {
+    const now = new Date();
+    let targetY = now.getFullYear();
+    let targetM = now.getMonth() + 1;
+    if (refDate) {
+      const [ry, rm] = refDate.split('-').map(Number);
+      if (ry && rm && (ry !== targetY || rm !== targetM)) {
+        targetY = ry;
+        targetM = rm;
+      }
+    }
+    const daysInMonth = new Date(targetY, targetM, 0).getDate();
+    const { dayHours, nightHours } = shiftDurationInfo;
+    const tempRef: RefRecord[] = [
+      {
+        validFrom: '1970-01-01',
+        myGroupIdx: Math.max(0, Math.min(numGroups - 1, refGroupIdx)),
+        refDate: refDate || toISODate(now),
+        refType,
+      },
+    ];
+    const allNotes = notes || [];
+
+    // 1. Precompute base daily shifts per group
+    const groupDailyCodes: Array<Array<'S' | 'A' | '24' | ''>> = Array.from(
+      { length: numGroups },
+      () => []
+    );
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${targetY}-${String(targetM).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      if (groupCycleMode === 'SECURITY_NWH') {
+        const plan = resolveSecurityDaySchedule(iso, tempRef[0], draftPreviewSettings, allNotes);
+        for (let g = 0; g < numGroups; g++) {
+          if (plan.shift24GroupIdx === g) groupDailyCodes[g].push('24');
+          else if (plan.dayGroupIdx === g) groupDailyCodes[g].push('S');
+          else if (plan.nightGroupIdx === g) groupDailyCodes[g].push('A');
+          else groupDailyCodes[g].push('');
+        }
+      } else if (groupCycleMode === 'TECHNICAL_5_2') {
+        const plan = resolveTechnicalDaySchedule(iso, tempRef[0], draftPreviewSettings, allNotes);
+        for (let g = 0; g < numGroups; g++) {
+          if (plan.dayGroupIdx === g) groupDailyCodes[g].push('S');
+          else if (plan.nightGroupIdx === g) groupDailyCodes[g].push('A');
+          else if (plan.weekdayActiveGroupIdxs.includes(g)) groupDailyCodes[g].push('S');
+          else groupDailyCodes[g].push('');
+        }
+      } else {
+        for (let g = 0; g < numGroups; g++) {
+          const res = querySingleDayForGroup(iso, g, draftPreviewSettings, tempRef, []);
+          if (draftPreviewSettings.is24HourSystem) {
+            groupDailyCodes[g].push(res.dayShift || res.nightShift ? '24' : '');
+          } else if (res.dayShift) {
+            groupDailyCodes[g].push('S');
+          } else if (res.nightShift) {
+            groupDailyCodes[g].push('A');
+          } else {
+            groupDailyCodes[g].push('');
+          }
+        }
+      }
+    }
+
+    // 2. Compute per-person totals accounting for individual leave/swap/extra notes
+    const result: Record<string, { hours: number; shifts: number; monthLabel: string }> = {};
+    const monthNames = [
+      'Ocak',
+      'Şubat',
+      'Mart',
+      'Nisan',
+      'Mayıs',
+      'Haziran',
+      'Temmuz',
+      'Ağustos',
+      'Eylül',
+      'Ekim',
+      'Kasım',
+      'Aralık',
+    ];
+    const monthLabel = `${monthNames[(targetM - 1) % 12]} ${targetY}`;
+
+    for (let g = 0; g < numGroups; g++) {
+      const members = resolveSlotPersonnelList(groupNames[g], groupMembers[g]);
+      for (let mIdx = 0; mIdx < members.length; mIdx++) {
+        const person = members[mIdx];
+        let hours = 0;
+        let shifts = 0;
+        for (let d = 1; d <= daysInMonth; d++) {
+          const iso = `${targetY}-${String(targetM).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          let code: 'S' | 'A' | '24' | '' = groupDailyCodes[g][d - 1] || '';
+
+          for (const n of allNotes) {
+            const matchesPerson =
+              Boolean(n.swapMyPerson?.trim()) && isSamePersonNameTR(n.swapMyPerson || '', person);
+            const matchesPartner =
+              Boolean(n.swapWithPerson?.trim()) && isSamePersonNameTR(n.swapWithPerson || '', person);
+            const matchesGroupOnly =
+              !n.swapMyPerson?.trim() && n.targetGroupIdx === g;
+
+            if (n.date === iso && (matchesPerson || matchesGroupOnly)) {
+              const tLower = `${n.type} ${n.desc}`.toLocaleLowerCase('tr-TR');
+              if (
+                n.type === 'İzin / Rapor' ||
+                tLower.includes('izin') ||
+                tLower.includes('rapor') ||
+                n.type === 'Nöbet Sil (Boşalt)'
+              ) {
+                code = '';
+                break;
+              }
+              if (n.type === 'Ek Nöbet (Sabah)' || n.type === 'İcap (Sabah)') {
+                code = 'S';
+                break;
+              }
+              if (n.type === 'Ek Nöbet (Akşam)' || n.type === 'İcap (Akşam)') {
+                code = 'A';
+                break;
+              }
+              if (n.type === '24 Saat Nöbet') {
+                code = '24';
+                break;
+              }
+              if (n.type === 'Nöbet Değişimi') {
+                code = '';
+                break;
+              }
+            }
+            if (n.type === 'Nöbet Değişimi') {
+              const targetIso = n.swapTargetDate?.trim() || n.date;
+              if (
+                (n.date === iso && matchesPartner) ||
+                (targetIso === iso && targetIso !== n.date && matchesPerson)
+              ) {
+                code = n.swapShiftType === 'AKSAM' ? 'A' : 'S';
+                break;
+              }
+            }
+          }
+
+          if (code === '24') {
+            shifts += 1;
+            hours += 24;
+          } else if (code === 'S') {
+            shifts += 1;
+            hours += dayHours;
+          } else if (code === 'A') {
+            shifts += 1;
+            hours += nightHours;
+          }
+        }
+        result[`${g}-${mIdx}`] = {
+          hours: Math.round(hours),
+          shifts,
+          monthLabel,
+        };
+      }
+    }
+    return result;
+  }, [
+    refDate,
+    refGroupIdx,
+    refType,
+    numGroups,
+    groupCycleMode,
+    draftPreviewSettings,
+    shiftDurationInfo,
+    groupNames,
+    groupMembers,
+    notes,
+  ]);
 
   const sevenDayPreview = useMemo(() => {
     const baseISO = refDate || toISODate(new Date());
@@ -1055,7 +1285,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         refType,
       },
     ];
-    const previewDaysCount = groupCycleMode === 'SECURITY_NWH' ? 10 : 7;
+    const previewDaysCount =
+      groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2' ? 10 : 7;
 
     return Array.from({ length: previewDaysCount }, (_, offset) => {
       const dt = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate() + offset);
@@ -1067,7 +1298,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         const slotMembers = resolveSlotPersonnelList(groupNames[gIdx], groupMembers[gIdx]);
         const gLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
         if (slotMembers.length === 1) return slotMembers[0];
-        if (groupCycleMode === 'SECURITY_NWH' && slotMembers[0]) return slotMembers[0];
+        if ((groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2') && slotMembers[0]) {
+          return slotMembers[0];
+        }
         return gLabel;
       };
       if (groupCycleMode === 'SECURITY_NWH') {
@@ -1086,6 +1319,24 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         }
         if (secPlan.standbyGroupIdx !== null) {
           standbyLabel = getSlotDisplayLabel(secPlan.standbyGroupIdx);
+        }
+      } else if (groupCycleMode === 'TECHNICAL_5_2') {
+        const techPlan = resolveTechnicalDaySchedule(iso, tempRef[0], draftPreviewSettings, notes || []);
+        if (techPlan.dayGroupIdx !== null) {
+          const dayLbl = getSlotDisplayLabel(techPlan.dayGroupIdx);
+          dayGroups.push(techPlan.dayCoveredByStandby ? `${dayLbl} (İcap)` : dayLbl);
+        } else if (techPlan.weekdaySupportCover) {
+          dayGroups.push('Sabit Gündüz (İcap Yok)');
+        }
+        if (techPlan.weekdayActiveGroupIdxs.length > 0) {
+          dayGroups.push(`+${techPlan.weekdayActiveGroupIdxs.length} Mesai`);
+        }
+        if (techPlan.nightGroupIdx !== null) {
+          const nightLbl = getSlotDisplayLabel(techPlan.nightGroupIdx);
+          nightGroups.push(techPlan.nightCoveredByStandby ? `${nightLbl} (İcap)` : nightLbl);
+        }
+        if (techPlan.standbyGroupIdx !== null) {
+          standbyLabel = getSlotDisplayLabel(techPlan.standbyGroupIdx);
         }
       } else {
         for (let g = 0; g < numGroups; g++) {
@@ -1112,7 +1363,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         standbyLabel,
       };
     });
-  }, [refDate, refGroupIdx, refType, numGroups, draftPreviewSettings, groupNames, groupCycleMode, notes]);
+  }, [refDate, refGroupIdx, refType, numGroups, draftPreviewSettings, groupNames, groupMembers, groupCycleMode, notes]);
 
   const canEditSelectedUnit = Boolean(currentUser && isAuthorizedAdmin);
 
@@ -1336,6 +1587,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
       setAuthError('Lütfen yayınlanacak duyuru metnini yazın.');
       return;
     }
+    const isIndividual = announcementScope === 'individual';
+    const targetPerson = isIndividual ? announcementTargetPerson.trim() : '';
+    if (isIndividual && !targetPerson) {
+      setAuthError('Lütfen bireysel duyuru gönderilecek personeli seçin.');
+      return;
+    }
     setPublishingAnnouncement(true);
     setAuthError('');
     try {
@@ -1350,21 +1607,27 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
       await addUnitAnnouncementToCloud({
         unitId: targetUnitId,
-        title: announcementTitle.trim() || 'Resmi Kurum Duyurusu',
+        title:
+          announcementTitle.trim() ||
+          (isIndividual ? 'Bireysel Yönetici Duyurusu' : 'Resmi Kurum Duyurusu'),
         content: cleanText,
         attachmentName: announcementAttachmentName,
         attachmentType: announcementAttachmentType,
         attachmentDataUrl: announcementAttachmentDataUrl,
+        targetPersonName: isIndividual ? targetPerson : undefined,
       });
 
       setAnnouncement('');
       setAnnouncementTitle('');
+      setAnnouncementTargetPerson('');
       setAnnouncementAttachmentName('');
       setAnnouncementAttachmentType('');
       setAnnouncementAttachmentDataUrl('');
       onTriggerToast(
-        'Resmi Duyuru Yayınlandı',
-        'Duyuru ve ekli belge sunucuya kaydedildi, personel ekranına gönderildi.'
+        isIndividual ? 'Bireysel Duyuru Gönderildi' : 'Resmi Duyuru Yayınlandı',
+        isIndividual
+          ? `${targetPerson} personeline özel duyuru başarıyla gönderildi.`
+          : 'Duyuru ve ekli belge sunucuya kaydedildi, personel ekranına gönderildi.'
       );
     } catch (err) {
       setAuthError(formatFriendlyError(err, 'Duyuru yayınlanırken hata oluştu.'));
@@ -1385,17 +1648,110 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     }
   };
 
-  const handleOpenOrDownloadAttachment = (ann: {
+  const handleOpenOrDownloadAttachment = async (ann: {
     attachmentName: string;
+    attachmentType?: string;
     attachmentDataUrl: string;
   }) => {
     if (!ann.attachmentDataUrl) return;
-    const link = document.createElement('a');
-    link.href = ann.attachmentDataUrl;
-    link.download = ann.attachmentName || 'resmi_yazi.pdf';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const meta = parseAnnouncementMeta({
+      attachmentName: ann.attachmentName,
+      attachmentType: ann.attachmentType || '',
+      attachmentDataUrl: ann.attachmentDataUrl,
+    });
+    const fileName = meta.cleanAttachmentName || 'resmi_yazi.pdf';
+    const mimeMatch = ann.attachmentDataUrl.match(/^data:([^;]+);/i);
+    const mimeType =
+      mimeMatch?.[1] ||
+      meta.cleanAttachmentType ||
+      (fileName.toLowerCase().endsWith('.png')
+        ? 'image/png'
+        : /\.(jpe?g)$/i.test(fileName)
+        ? 'image/jpeg'
+        : 'application/pdf');
+    await saveOrShareFile({
+      fileName,
+      mimeType,
+      dataUrl: ann.attachmentDataUrl,
+      mode: 'download',
+      title: fileName,
+      text: 'Kurum Resmi Duyuru Eki',
+      dialogTitle: 'Resmi Yazıyı İndir / Paylaş',
+    });
+  };
+
+  const getAdminDraftPaperMeta = () => {
+    const isSwap = noteType === 'Nöbet Değişimi';
+    const safePerson = (notePersonName.trim() || 'personel')
+      .replace(/\s+/g, '_')
+      .toLocaleLowerCase('tr-TR');
+    const safeDate = noteDate || toISODate(new Date());
+    return {
+      isSwap,
+      docTitle: isSwap ? 'Nöbet Değişikliği Talep Formu' : 'Resmi İzin Dilekçesi',
+      orientation: (isSwap ? 'landscape' : 'portrait') as 'landscape' | 'portrait',
+      safeFileBase: `${isSwap ? 'nobet_degisim_formu' : 'izin_dilekcesi'}_${safePerson}_${safeDate}`,
+    };
+  };
+
+  const handleAdminDraftPaperAction = async (mode: 'print' | 'share' | 'png' | 'html') => {
+    const el = adminDraftPaperRef.current;
+    if (!el) {
+      onTriggerToast('Form Hazır Değil', 'Lütfen önce personel ve tarih bilgilerini kontrol edin.');
+      return;
+    }
+    const { docTitle, orientation, safeFileBase } = getAdminDraftPaperMeta();
+    setAdminPaperBusy(mode);
+    try {
+      if (mode === 'print') {
+        if (isCapacitorNative()) {
+          const res = await downloadOfficialPaperHtml(el, safeFileBase, docTitle, orientation);
+          if (res.ok) {
+            onTriggerToast(
+              'Yazdırma Belgesi Hazır',
+              'APK yazdırma / paylaşım paneli açıldı; buradan yazdırabilir veya kaydedebilirsiniz.'
+            );
+          } else {
+            onTriggerToast('Hazırlanamadı', res.error || 'Yazdırma belgesi oluşturulamadı.');
+          }
+          return;
+        }
+        const ok = printOfficialPaperElement(el, docTitle, orientation);
+        if (!ok) {
+          onTriggerToast('Yazdırma Başlatılamadı', 'Tarayıcı yazdırma penceresi açılamadı.');
+        }
+        return;
+      }
+
+      if (mode === 'share') {
+        const res = await downloadOfficialPaperPng(el, safeFileBase, 'share');
+        if (res.ok) {
+          onTriggerToast('Paylaşıma Hazır', `${docTitle} paylaşım ekranı açıldı.`);
+        } else {
+          onTriggerToast('Paylaşılamadı', res.error || 'Form görseli paylaşılamadı.');
+        }
+        return;
+      }
+
+      if (mode === 'png') {
+        const res = await downloadOfficialPaperPng(el, safeFileBase, 'download');
+        if (res.ok) {
+          onTriggerToast('Görsel İndirildi', `${safeFileBase}.png kaydedildi.`);
+        } else {
+          onTriggerToast('İndirilemedi', res.error || 'Form görseli oluşturulamadı.');
+        }
+        return;
+      }
+
+      const res = await downloadOfficialPaperHtml(el, safeFileBase, docTitle, orientation);
+      if (res.ok) {
+        onTriggerToast('Belge İndirildi', `${safeFileBase}.html kaydedildi.`);
+      } else {
+        onTriggerToast('İndirilemedi', res.error || 'A4 belgesi oluşturulamadı.');
+      }
+    } finally {
+      setAdminPaperBusy(null);
+    }
   };
 
   const handleAddOfficialRosterRecord = async () => {
@@ -1762,44 +2118,158 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     ];
     const activeShifts = whoIsOnDutyAt(now, draftPreviewSettings, tempRef, notes);
     const dayShifts = getDayShifts(now, draftPreviewSettings, tempRef, notes);
-    const primaryShift =
-      (activeShifts[0] && toISODate(activeShifts[0].startDT) === todayISO
-        ? activeShifts[0]
-        : null) ||
-      dayShifts.dayShift ||
-      dayShifts.nightShift ||
-      activeShifts[0] ||
-      null;
+    const liveShift = activeShifts[0] || null;
 
-    if (!primaryShift) {
+    const [dayStartH] = parseHM(dayStart);
+    const [nightStartH] = parseHM(nightStart);
+    const curH = now.getHours();
+    const isNightHour = curH >= nightStartH || curH < dayStartH;
+    const isTechMode = isTechnicalTeamMode(draftPreviewSettings);
+    const isSecMode = isSecurityNwhMode(draftPreviewSettings);
+
+    if (liveShift) {
+      const shiftDateISO = toISODate(liveShift.startDT);
+      const eff = getEffectiveGroupMembersForShift(
+        shiftDateISO,
+        liveShift.groupIdx,
+        is24Hour ? 'GUNDUZ' : liveShift.shiftType,
+        draftPreviewSettings,
+        tempRef,
+        notes
+      );
+
+      let standbySuffix = '';
+      if (isSecMode) {
+        const secPlan = resolveSecurityDaySchedule(
+          shiftDateISO,
+          tempRef[0],
+          draftPreviewSettings,
+          notes
+        );
+        if (secPlan.standbyGroupIdx !== null && secPlan.standbyGroupIdx >= 0) {
+          const standbyNames = resolveSlotPersonnelList(
+            draftPreviewSettings.groupNames[secPlan.standbyGroupIdx],
+            draftPreviewSettings.groupMembers[secPlan.standbyGroupIdx]
+          );
+          if (standbyNames.length > 0) {
+            standbySuffix = ` · İcapçı: ${standbyNames.join(', ')}`;
+          }
+        }
+      }
+
+      const isSinglePersonSlot = eff.memberItems.length === 1;
+      const primaryHeadline = isSinglePersonSlot
+        ? eff.memberItems[0].name
+        : liveShift.groupName;
+      const secondaryMembers = isSinglePersonSlot
+        ? liveShift.groupName !== eff.memberItems[0].name
+          ? `${liveShift.groupName}${standbySuffix}`
+          : standbySuffix.replace(/^\s*·\s*/, '')
+        : `${eff.membersText}${standbySuffix}`;
+
+      return {
+        groupName: primaryHeadline,
+        shiftLabel: is24Hour
+          ? '24 Saat Nöbet'
+          : liveShift.shiftType === 'GUNDUZ'
+          ? 'Gündüz Vardiyası'
+          : 'Gece Vardiyası',
+        timeRange: `${formatTimeHHMM(liveShift.startDT)}–${formatTimeHHMM(liveShift.endDT)}`,
+        isActive: true,
+        onDutyMembers: secondaryMembers,
+      };
+    }
+
+    // Technical Team weekday daytime when rotating S person took leave: covered by fixed daytime staff
+    if (isTechMode && !isNightHour) {
+      const techPlan = resolveTechnicalDaySchedule(
+        todayISO,
+        tempRef[0],
+        draftPreviewSettings,
+        notes
+      );
+      if (techPlan.weekdaySupportCover) {
+        let nightLabel = '';
+        if (dayShifts.nightShift) {
+          const nightEff = getEffectiveGroupMembersForShift(
+            todayISO,
+            dayShifts.nightShift.groupIdx,
+            'AKSAM',
+            draftPreviewSettings,
+            tempRef,
+            notes
+          );
+          nightLabel = nightEff.membersText || dayShifts.nightShift.groupName;
+        }
+        return {
+          groupName: 'Sabit Gündüz Personeli',
+          shiftLabel: 'Hafta İçi Gündüz Mesaisi',
+          timeRange: `${dayStart}–${dayEnd}`,
+          isActive: true,
+          onDutyMembers: nightLabel ? `Bu Akşam (${nightStart}): ${nightLabel}` : '',
+        };
+      }
+    }
+
+    // Security weekday daytime: no daytime guard, shift starts at nightStart (18:00)
+    if (isSecMode && !isNightHour) {
+      let nightGuardLabel = '';
+      if (dayShifts.nightShift) {
+        const nightEff = getEffectiveGroupMembersForShift(
+          todayISO,
+          dayShifts.nightShift.groupIdx,
+          'AKSAM',
+          draftPreviewSettings,
+          tempRef,
+          notes
+        );
+        nightGuardLabel = nightEff.membersText || dayShifts.nightShift.groupName;
+      }
+      return {
+        groupName: 'Gündüz Nöbeti Yok',
+        shiftLabel: 'Hafta İçi Gündüz',
+        timeRange: `Akşam ${nightStart}–${nightEnd}`,
+        isActive: false,
+        onDutyMembers: nightGuardLabel ? `Bu Akşam (${nightStart}): ${nightGuardLabel}` : '',
+      };
+    }
+
+    // Fallback for standard units if current time falls in a transition gap
+    const fallbackShift = isNightHour
+      ? dayShifts.nightShift || dayShifts.dayShift
+      : dayShifts.dayShift || dayShifts.nightShift;
+
+    if (!fallbackShift) {
       return {
         groupName: 'Nöbet Dışı / Boş',
-        shiftLabel: groupCycleMode === 'SECURITY_NWH' ? 'Hafta İçi Gündüz' : 'Tanımsız',
-        timeRange: is24Hour ? `${shift24Start}` : `${nightStart}–${nightEnd}`,
+        shiftLabel: isSecMode ? 'Hafta İçi Gündüz' : 'Tanımsız',
+        timeRange: is24Hour ? `${shift24Start}` : `${dayStart}–${dayEnd}`,
         isActive: false,
         onDutyMembers: '',
       };
     }
 
-    const effMembers = getEffectiveGroupMembersForShift(
-      todayISO,
-      primaryShift.groupIdx,
-      primaryShift.shiftType,
+    const fallbackDateISO = toISODate(fallbackShift.startDT);
+    const fallbackEff = getEffectiveGroupMembersForShift(
+      fallbackDateISO,
+      fallbackShift.groupIdx,
+      is24Hour ? 'GUNDUZ' : fallbackShift.shiftType,
       draftPreviewSettings,
       tempRef,
       notes
-    ).membersText;
+    );
+    const isSingleFallback = fallbackEff.memberItems.length === 1;
 
     return {
-      groupName: primaryShift.groupName,
+      groupName: isSingleFallback ? fallbackEff.memberItems[0].name : fallbackShift.groupName,
       shiftLabel: is24Hour
         ? '24 Saat Nöbet'
-        : primaryShift.shiftType === 'GUNDUZ'
+        : fallbackShift.shiftType === 'GUNDUZ'
         ? 'Gündüz Vardiyası'
         : 'Gece Vardiyası',
-      timeRange: `${formatTimeHHMM(primaryShift.startDT)}–${formatTimeHHMM(primaryShift.endDT)}`,
+      timeRange: `${formatTimeHHMM(fallbackShift.startDT)}–${formatTimeHHMM(fallbackShift.endDT)}`,
       isActive: true,
-      onDutyMembers: effMembers,
+      onDutyMembers: isSingleFallback ? fallbackShift.groupName : fallbackEff.membersText,
     };
   }, [
     numGroups,
@@ -1807,8 +2277,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     refDate,
     refType,
     draftPreviewSettings,
-    groupCycleMode,
     is24Hour,
+    dayStart,
+    dayEnd,
     shift24Start,
     nightStart,
     nightEnd,
@@ -2394,20 +2865,19 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               </header>
               )}
 
-              {/* MOBILE-ONLY INSTITUTION SELECTOR BAR (< 768px) */}
-              {!embeddedInWorkspace && (
+              {/* MOBILE-ONLY UNIFIED TOP COMMAND & INSTITUTION BAR (< 768px) */}
               <div
-                className={`md:hidden px-3 py-2 border-b flex items-center gap-2 shrink-0 ${
+                className={`md:hidden px-2.5 py-1.5 border-b flex items-center gap-1.5 shrink-0 ${
                   isLight ? 'bg-slate-100/90 border-slate-200/90' : 'bg-[#0a101d] border-slate-800/85'
                 }`}
               >
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <Building2 className="w-4 h-4 text-orange-500 shrink-0" />
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <Building2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                   <select
                     aria-label="Aktif Kurum Seçimi"
                     value={editingUnitId || '__NEW__'}
                     onChange={(e) => handleRequestSwitchUnit(e.target.value)}
-                    className={`w-full h-9 px-2.5 rounded-xl border text-xs font-extrabold outline-none truncate cursor-pointer transition ${
+                    className={`w-full h-8 px-2 rounded-lg border text-xs font-extrabold outline-none truncate cursor-pointer transition ${
                       isLight
                         ? 'bg-white border-slate-300 text-slate-900 focus:border-orange-500'
                         : 'bg-slate-900 border-slate-700 text-slate-100 focus:border-orange-500/60'
@@ -2426,22 +2896,53 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     })}
                   </select>
                 </div>
+
                 <button
                   type="button"
                   onClick={() => handleRequestSwitchUnit('__NEW__')}
-                  className="h-9 px-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
+                  className="h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
                   title="Yeni Kurum Oluştur"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Yeni</span>
                 </button>
-              </div>
-              )}
 
-              {/* MOBILE-ONLY COMPACT 7-CATEGORY GRID (< 768px) */}
-              {!embeddedInWorkspace && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasUnsavedUnitChanges) {
+                      handleRequestClose();
+                    } else {
+                      if (!embeddedInWorkspace) {
+                        onClose();
+                      }
+                      onOpenRosterTable();
+                    }
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                  <span>Çizelge</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void signOutBureau()}
+                  className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    isLight
+                      ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
+                      : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
+                  }`}
+                  title="Oturumu Kapat"
+                  aria-label="Oturumu Kapat"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* MOBILE-ONLY SINGLE-ROW COMPACT CATEGORY BAR (< 768px) */}
               <div
-                className={`md:hidden px-2.5 py-2 border-b grid grid-cols-4 sm:grid-cols-7 gap-1 shrink-0 ${
+                className={`md:hidden px-2 py-1 border-b flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0 ${
                   isLight ? 'bg-slate-50/90 border-slate-200/90' : 'bg-[#090e1a] border-slate-800/85'
                 }`}
               >
@@ -2452,15 +2953,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       key={`mob-${item.id}`}
                       type="button"
                       onClick={() => handleSelectSection(item.id)}
-                      className={`h-8 px-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 border transition cursor-pointer truncate ${
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 border transition cursor-pointer whitespace-nowrap shrink-0 ${
                         isActive
-                          ? 'bg-gradient-to-r from-orange-500 to-amber-500 border-orange-400/70 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.65)]'
+                          ? 'bg-gradient-to-r from-orange-500 to-amber-500 border-orange-400/70 text-white'
                           : isLight
                           ? 'bg-white border-slate-200 text-slate-700'
                           : 'bg-slate-900/85 border-slate-800 text-slate-300'
                       }`}
                     >
-                      <span className="truncate">{item.shortLabel}</span>
+                      <span>{item.shortLabel}</span>
                       {item.highlight && typeof item.count === 'number' && (
                         <span
                           className={`text-[9.5px] font-mono font-bold px-1 rounded shrink-0 ${
@@ -2474,14 +2975,16 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   );
                 })}
               </div>
-              )}
 
-              {/* MAIN SCROLLABLE CONTENT PANEL */}
-              <div role="tabpanel" className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 xl:px-8 xl:py-6">
-                <div className="w-full max-w-[1320px] mx-auto space-y-5">
+              {/* MAIN CONTENT PANEL (Compact low-scroll layout across all sections) */}
+              <div
+                role="tabpanel"
+                className="flex-1 min-h-0 overflow-y-auto p-2.5 sm:p-5 xl:px-8 xl:py-5"
+              >
+                <div className="w-full max-w-[1320px] mx-auto space-y-3 sm:space-y-4">
                 {/* Inline Validation / Error Banner */}
                 {authError && (
-                  <div className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-400 text-xs font-semibold flex items-center justify-between gap-2">
+                  <div className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-400 text-xs font-semibold flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
                       <span className="leading-snug">{authError}</span>
@@ -2499,7 +3002,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* NEW INSTITUTION GUIDED STEPPER (Only shown while creating a new draft) */}
                 {isDraftMode && isUnitConfigSection && (
                   <div
-                    className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                    className={`p-3 rounded-2xl border space-y-2 ${
                       isLight
                         ? 'bg-orange-50/75 border-orange-200'
                         : 'bg-orange-950/20 border-orange-500/30'
@@ -2549,9 +3052,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           key={st.key}
                           type="button"
                           onClick={() => navigateToSection(st.key)}
-                          className={`h-9 px-2 rounded-xl text-xs font-semibold transition cursor-pointer truncate ${
+                          className={`h-8 px-2 rounded-xl text-xs font-semibold transition cursor-pointer truncate ${
                             st.active
-                              ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-[0_0_14px_-4px_rgba(249,115,22,0.6)]'
+                              ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white'
                               : isLight
                               ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
                               : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
@@ -2576,11 +3079,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setStaffSubTab('personnel')}
-                      className={`h-10 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                      className={`h-8 sm:h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                         staffSubTab === 'personnel'
                           ? isLight
                             ? 'bg-white text-orange-700 shadow-xs'
-                            : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                            : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
                           : `${mutedText} hover:text-slate-200`
                       }`}
                     >
@@ -2593,11 +3096,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setStaffSubTab('groups')}
-                      className={`h-10 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                      className={`h-8 sm:h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                         staffSubTab === 'groups'
                           ? isLight
                             ? 'bg-white text-orange-700 shadow-xs'
-                            : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                            : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
                           : `${mutedText} hover:text-slate-200`
                       }`}
                     >
@@ -2612,7 +3115,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                 {/* CATEGORY C INTERNAL SEGMENTED BAR: VARDİYA SİSTEMİ */}
                 {adminSection === 'shifts' && (
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <div
                       className={`p-1 rounded-xl border grid grid-cols-3 gap-1 max-w-2xl ${
                         isLight
@@ -2623,11 +3126,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setShiftsSubTab('rules')}
-                        className={`h-10 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
+                        className={`h-8 sm:h-9 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
                           shiftsSubTab === 'rules'
                             ? isLight
                               ? 'bg-white text-orange-700 shadow-xs'
-                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
                             : `${mutedText} hover:text-slate-200`
                         }`}
                       >
@@ -2636,11 +3139,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setShiftsSubTab('reference')}
-                        className={`h-10 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
+                        className={`h-8 sm:h-9 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
                           shiftsSubTab === 'reference'
                             ? isLight
                               ? 'bg-white text-orange-700 shadow-xs'
-                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
                             : `${mutedText} hover:text-slate-200`
                         }`}
                       >
@@ -2649,11 +3152,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setShiftsSubTab('institution')}
-                        className={`h-10 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
+                        className={`h-8 sm:h-9 px-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap truncate ${
                           shiftsSubTab === 'institution'
                             ? isLight
                               ? 'bg-white text-orange-700 shadow-xs'
-                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35 shadow-[0_0_16px_-5px_rgba(249,115,22,0.5)]'
+                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
                             : `${mutedText} hover:text-slate-200`
                         }`}
                       >
@@ -2709,6 +3212,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     unitName={unitName}
                     unitCity={unitCity}
                     unitCode={unitCode}
+                    allUnits={allUnits}
                     allUnitsCount={allUnits.length}
                     numGroups={numGroups}
                     emptyGroupsCount={emptyGroupsCount}
@@ -2722,6 +3226,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     pendingLeaveRequests={pendingLeaveRequests}
                     recentCloudNotes={activeUnitCloudNotes}
                     recentAnnouncements={activeUnitAnnouncements}
+                    onSelectUnit={(unitId) => handleRequestSwitchUnit(unitId)}
+                    onOpenRosterTable={() => {
+                      if (hasUnsavedUnitChanges) {
+                        handleRequestClose();
+                      } else {
+                        if (!embeddedInWorkspace) {
+                          onClose();
+                        }
+                        onOpenRosterTable();
+                      }
+                    }}
                     onNavigate={(target: OverviewTargetSection, subTab?: string) =>
                       navigateToSection(target, subTab)
                     }
@@ -3319,11 +3834,96 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               <span>Yeni Duyuru / Acil Bildirim Yayınla</span>
                             </h4>
                             <span className={`text-xs ${mutedText}`}>
-                              Hedef: <strong className={isLight ? 'text-slate-800' : 'text-slate-200'}>{editingUnitDoc.name}</strong>
+                              Hedef:{' '}
+                              <strong className={isLight ? 'text-slate-800' : 'text-slate-200'}>
+                                {announcementScope === 'individual'
+                                  ? announcementTargetPerson.trim() || 'Bireysel Personel'
+                                  : editingUnitDoc.name}
+                              </strong>
                             </span>
                           </div>
 
                           <div className="space-y-3">
+                            {/* Scope selector: All Unit vs Individual Person */}
+                            <div>
+                              <label className={labelClass}>Gönderim Hedefi</label>
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAnnouncementScope('all');
+                                    setAnnouncementTargetPerson('');
+                                  }}
+                                  className={`h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                    announcementScope === 'all'
+                                      ? 'bg-orange-600 border-orange-500 text-white shadow-xs'
+                                      : isLight
+                                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <Users className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Tüm Birim (Genel)</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setAnnouncementScope('individual')}
+                                  className={`h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                    announcementScope === 'individual'
+                                      ? 'bg-indigo-600 border-indigo-500 text-white shadow-xs'
+                                      : isLight
+                                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Bireysel Personel</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {announcementScope === 'individual' && (
+                              <div
+                                className={`p-3 rounded-xl border space-y-2 ${
+                                  isLight
+                                    ? 'bg-indigo-50/70 border-indigo-200'
+                                    : 'bg-indigo-950/30 border-indigo-500/35'
+                                }`}
+                              >
+                                <label className={labelClass}>Alıcı Personel</label>
+                                {flatPersonnelList.length > 0 ? (
+                                  <select
+                                    value={announcementTargetPerson}
+                                    onChange={(e) => setAnnouncementTargetPerson(e.target.value)}
+                                    className={inputClass}
+                                  >
+                                    <option value="">Duyuru gönderilecek personeli seçin...</option>
+                                    {flatPersonnelList.map((p, idx) => (
+                                      <option key={`ann-person-${p.name}-${idx}`} value={p.name}>
+                                        {p.name} ({p.groupName})
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <input
+                                    type="text"
+                                    value={announcementTargetPerson}
+                                    onChange={(e) => setAnnouncementTargetPerson(e.target.value)}
+                                    placeholder="Personel Ad Soyad yazın..."
+                                    className={inputClass}
+                                  />
+                                )}
+                                <p
+                                  className={`text-[11px] leading-snug ${
+                                    isLight ? 'text-indigo-800' : 'text-indigo-200/90'
+                                  }`}
+                                >
+                                  Bu duyuru yalnızca seçilen personelin gelen kutusunda &ldquo;Size
+                                  Özel&rdquo; olarak görünür; genel birim duyuru bandını değiştirmez.
+                                </p>
+                              </div>
+                            )}
+
                             <div>
                               <label className={labelClass}>Duyuru Başlığı (İsteğe Bağlı)</label>
                               <input
@@ -3331,7 +3931,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 value={announcementTitle}
                                 onChange={(e) => setAnnouncementTitle(e.target.value)}
                                 maxLength={140}
-                                placeholder="Örn: Aralık Ayı Nöbet Çizelgesi ve Resmi Yazı"
+                                placeholder={
+                                  announcementScope === 'individual'
+                                    ? 'Örn: Kişisel Evrak / Nöbet Hatırlatması'
+                                    : 'Örn: Aralık Ayı Nöbet Çizelgesi ve Resmi Yazı'
+                                }
                                 className={inputClass}
                               />
                             </div>
@@ -3343,7 +3947,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 value={announcement}
                                 onChange={(e) => setAnnouncement(e.target.value)}
                                 maxLength={1800}
-                                placeholder="Personellere iletmek istediğiniz açıklamayı veya acil durum notunu yazın..."
+                                placeholder={
+                                  announcementScope === 'individual'
+                                    ? 'Seçili personele iletmek istediğiniz özel duyuru veya bilgilendirme notunu yazın...'
+                                    : 'Personellere iletmek istediğiniz açıklamayı veya acil durum notunu yazın...'
+                                }
                                 className={`w-full p-3 rounded-xl border text-sm font-medium outline-none transition resize-y ${
                                   isLight
                                     ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15'
@@ -3419,14 +4027,29 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                               <button
                                 type="button"
-                                disabled={publishingAnnouncement || !announcement.trim()}
+                                disabled={
+                                  publishingAnnouncement ||
+                                  !announcement.trim() ||
+                                  (announcementScope === 'individual' &&
+                                    !announcementTargetPerson.trim())
+                                }
                                 onClick={() => void handlePublishAnnouncementToCloud()}
-                                className="h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                                className={`h-10 px-4 rounded-xl disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                                  announcementScope === 'individual'
+                                    ? 'bg-indigo-600 hover:bg-indigo-500'
+                                    : 'bg-orange-600 hover:bg-orange-500'
+                                }`}
                               >
-                                <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                                {announcementScope === 'individual' ? (
+                                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                                )}
                                 <span>
                                   {publishingAnnouncement
-                                    ? 'Yayınlanıyor...'
+                                    ? 'Gönderiliyor...'
+                                    : announcementScope === 'individual'
+                                    ? 'Bireysel Duyuru Gönder'
                                     : 'Duyuruyu Yayınla'}
                                 </span>
                               </button>
@@ -3456,93 +4079,140 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   : 'divide-slate-800 bg-slate-900/40'
                               }`}
                             >
-                              {activeUnitAnnouncements.map((ann) => (
-                                <div key={ann.id} className="p-4 flex flex-col gap-2">
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div className="min-w-0">
-                                      <div className="text-sm font-bold truncate">
-                                        {ann.title || 'Resmi Kurum Duyurusu'}
+                              {activeUnitAnnouncements.map((ann) => {
+                                const annMeta = parseAnnouncementMeta(ann);
+                                return (
+                                  <div key={ann.id} className="p-4 flex flex-col gap-2">
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="min-w-0 space-y-1">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <div className="text-sm font-bold truncate">
+                                            {ann.title ||
+                                              (annMeta.isPersonal
+                                                ? 'Bireysel Yönetici Duyurusu'
+                                                : 'Resmi Kurum Duyurusu')}
+                                          </div>
+                                          {annMeta.isPersonal ? (
+                                            <span
+                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-bold ${
+                                                isLight
+                                                  ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                                                  : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-200'
+                                              }`}
+                                            >
+                                              <UserCheck className="w-3 h-3 shrink-0" />
+                                              <span>Bireysel · {annMeta.targetPersonName}</span>
+                                            </span>
+                                          ) : annMeta.isGroupChange ? (
+                                            <span
+                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-bold ${
+                                                isLight
+                                                  ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                                  : 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                                              }`}
+                                            >
+                                              <span>
+                                                Grup Değişikliği · {annMeta.targetPersonName}
+                                              </span>
+                                            </span>
+                                          ) : (
+                                            <span
+                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-semibold ${
+                                                isLight
+                                                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                              }`}
+                                            >
+                                              <Users className="w-3 h-3 shrink-0" />
+                                              <span>Tüm Birim</span>
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className={`text-xs ${mutedText}`}>
+                                          {ann.authorName || 'Yönetici'}
+                                        </div>
                                       </div>
-                                      <div className={`text-xs ${mutedText}`}>
-                                        {ann.authorName || 'Yönetici'}
-                                      </div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setConfirmDialog({
-                                          title: 'Duyuruyu Sil',
-                                          description: `"${ann.title || 'Resmi Kurum Duyurusu'}" duyurusu tüm personellerin ekranından kalıcı olarak kaldırılacak.`,
-                                          confirmLabel: 'Evet, Sil',
-                                          variant: 'danger',
-                                          onConfirm: async () => {
-                                            setConfirmBusy(true);
-                                            try {
-                                              await handleDeleteAnnouncementFromCloud(ann.id);
-                                              setConfirmDialog(null);
-                                            } finally {
-                                              setConfirmBusy(false);
-                                            }
-                                          },
-                                        })
-                                      }
-                                      className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                                        isLight
-                                          ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
-                                          : 'bg-slate-900 hover:bg-rose-950/60 border-slate-800 text-rose-400'
-                                      }`}
-                                      title="Duyuruyu Sil"
-                                      aria-label="Duyuruyu Sil"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  </div>
-
-                                  <p className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
-                                    {ann.content}
-                                  </p>
-
-                                  {ann.attachmentDataUrl && (
-                                    <div className="pt-1 flex items-center gap-2 flex-wrap">
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          openDocumentPreview({
-                                            title: ann.title || 'Resmi Kurum Duyurusu',
-                                            fileName: ann.attachmentName || 'resmi_yazi.pdf',
-                                            mimeType: ann.attachmentType,
-                                            dataUrl: ann.attachmentDataUrl,
+                                          setConfirmDialog({
+                                            title: 'Duyuruyu Sil',
+                                            description: annMeta.isPersonal
+                                              ? `"${ann.title || 'Bireysel Duyuru'}" duyurusu ${annMeta.targetPersonName} personelinin ekranından kalıcı olarak kaldırılacak.`
+                                              : `"${ann.title || 'Resmi Kurum Duyurusu'}" duyurusu tüm personellerin ekranından kalıcı olarak kaldırılacak.`,
+                                            confirmLabel: 'Evet, Sil',
+                                            variant: 'danger',
+                                            onConfirm: async () => {
+                                              setConfirmBusy(true);
+                                              try {
+                                                await handleDeleteAnnouncementFromCloud(ann.id);
+                                                setConfirmDialog(null);
+                                              } finally {
+                                                setConfirmBusy(false);
+                                              }
+                                            },
                                           })
                                         }
-                                        className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                        className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                                           isLight
-                                            ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-900'
-                                            : 'bg-amber-950/40 hover:bg-amber-900/50 border-amber-500/40 text-amber-200'
+                                            ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
+                                            : 'bg-slate-900 hover:bg-rose-950/60 border-slate-800 text-rose-400'
                                         }`}
-                                        title="İndirmeden Uygulama İçinde Görüntüle"
+                                        title="Duyuruyu Sil"
+                                        aria-label="Duyuruyu Sil"
                                       >
-                                        <Eye className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                                        <span className="truncate max-w-[210px]">
-                                          {ann.attachmentName || 'Resmi Yazı / PDF Görüntüle'}
-                                        </span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenOrDownloadAttachment(ann)}
-                                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
-                                          isLight
-                                            ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
-                                        }`}
-                                        title="Cihaza İndir"
-                                      >
-                                        <Download className="w-3.5 h-3.5 shrink-0" />
-                                        <span>İndir</span>
+                                        <Trash2 className="w-4 h-4" />
                                       </button>
                                     </div>
-                                  )}
-                                </div>
-                              ))}
+
+                                    <p className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
+                                      {ann.content}
+                                    </p>
+
+                                    {annMeta.hasFileAttachment && ann.attachmentDataUrl && (
+                                      <div className="pt-1 flex items-center gap-2 flex-wrap">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openDocumentPreview({
+                                              title: ann.title || 'Resmi Kurum Duyurusu',
+                                              fileName:
+                                                annMeta.cleanAttachmentName || 'resmi_yazi.pdf',
+                                              mimeType: annMeta.cleanAttachmentType,
+                                              dataUrl: ann.attachmentDataUrl,
+                                            })
+                                          }
+                                          className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                            isLight
+                                              ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-900'
+                                              : 'bg-amber-950/40 hover:bg-amber-900/50 border-amber-500/40 text-amber-200'
+                                          }`}
+                                          title="İndirmeden Uygulama İçinde Görüntüle"
+                                        >
+                                          <Eye className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                          <span className="truncate max-w-[210px]">
+                                            {annMeta.cleanAttachmentName ||
+                                              'Resmi Yazı / PDF Görüntüle'}
+                                          </span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleOpenOrDownloadAttachment(ann)}
+                                          className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                                            isLight
+                                              ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                                          }`}
+                                          title="Cihaza İndir"
+                                        >
+                                          <Download className="w-3.5 h-3.5 shrink-0" />
+                                          <span>İndir</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                         </section>
@@ -3649,6 +4319,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 ) {
                                   setRefType('AKSAM');
                                 }
+                                if (targetMode === 'TECHNICAL_5_2') {
+                                  const maxShift = getTechnicalShiftGroupCount(preset.numGroups);
+                                  if (refGroupIdx >= maxShift) setRefGroupIdx(0);
+                                  setRefType('GUNDUZ');
+                                }
                               }}
                               className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex items-start justify-between gap-2.5 ${
                                 isPresetActive
@@ -3685,6 +4360,75 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           );
                         })}
                       </div>
+
+                      {groupCycleMode === 'TECHNICAL_5_2' && (
+                        <div
+                          className={`p-3.5 rounded-xl border text-xs space-y-2.5 ${
+                            isLight
+                              ? 'bg-emerald-50/85 border-emerald-200 text-emerald-950'
+                              : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-100'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="font-bold">112 AÇM Teknik Ekip Vardiya Düzeni (5 Kişilik · 4-3-1-5-2) Aktif</div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUnitType('TEKNIK');
+                                  setIs24Hour(false);
+                                  setDayStart('09:00');
+                                  setDayEnd('19:00');
+                                  setNightStart('19:00');
+                                  setNightEnd('09:00');
+                                  setShift24Start('08:30');
+                                  setRestHours(48);
+                                  setDayRestHours(48);
+                                  setNightRestHours(48);
+                                  setShiftTransition('ALTERNATE');
+                                  setGroupCycleMode('TECHNICAL_5_2');
+                                  setNumGroups(5);
+                                  setGroupNames([
+                                    '1. Grup',
+                                    '2. Grup',
+                                    '3. Grup',
+                                    '4. Grup',
+                                    '5. Grup',
+                                  ]);
+                                  setGroupMembers([...KUTAHYA_TECHNICAL_DEFAULT_STAFF]);
+                                  setRefDate(KUTAHYA_TECHNICAL_DEFAULT_REF.refDate);
+                                  setRefGroupIdx(KUTAHYA_TECHNICAL_DEFAULT_REF.refGroupIdx);
+                                  setRefType(KUTAHYA_TECHNICAL_DEFAULT_REF.refType);
+                                  onTriggerToast(
+                                    '5 Kişilik Teknik Vardiya Yüklendi',
+                                    '5 kişilik (4→3→1→5→2) Aralık 2026 vardiya listesi ve başlangıç referansı dolduruldu. Kaydet ile yayınlayabilirsiniz.'
+                                  );
+                                }}
+                                className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Aralık 2026 · 5 Kişilik Vardiya Yükle</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShiftsSubTab('reference')}
+                                className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                              >
+                                <CalendarClock className="w-3.5 h-3.5" />
+                                <span>Referans Önizle →</span>
+                              </button>
+                            </div>
+                          </div>
+                          <p className="text-[11px] leading-relaxed opacity-90">
+                            <strong>5 Kişilik Vardiyalı Sistem (4 → 3 → 1 → 5 → 2):</strong> Gündüz{' '}
+                            <strong>S ({dayStart}–{dayEnd})</strong> ve Akşam{' '}
+                            <strong>A ({nightStart}–{nightEnd})</strong> nöbetleri{' '}
+                            <strong>4 → 3 → 1 → 5 → 2</strong> (Mustafa Yıldırım → Suat → Zülfü → Mehmet Ali → Mustafa Esen) sırasıyla döner.{' '}
+                            <strong>Hafta içi gündüz (S)</strong> izin alınırsa sabit gündüzcü personel olduğu için icaba kimse gelmez;{' '}
+                            <strong>akşama (A)</strong> izin alınırsa o günün <strong>icapçı (Sarı Yedek)</strong> personeli icaba gelir ve 5&apos;li döngü 48s dinlenme korunarak otomatik hizalanır.
+                          </p>
+                        </div>
+                      )}
 
                       {groupCycleMode === 'SECURITY_NWH' && (
                         <div
@@ -3860,6 +4604,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             Gelişmiş Döngü ve Dinlenme Kuralları (
                             {groupCycleMode === 'SECURITY_NWH'
                               ? 'Güvenlik Modu'
+                              : groupCycleMode === 'TECHNICAL_5_2'
+                              ? 'Teknik Ekip (5 Kişilik · 4-3-1-5-2)'
                               : is24Hour
                               ? `24s · ${restHours}s İzin`
                               : `${groupCycleMode === 'SEQUENTIAL' ? 'Sıralı' : '112 Klasik'} · ${dayRestHours}s / ${nightRestHours}s İzin`}
@@ -3884,6 +4630,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     const nextMode: GroupCycleMode =
                                       val === 'SECURITY_NWH'
                                         ? 'SECURITY_NWH'
+                                        : val === 'TECHNICAL_5_2'
+                                        ? 'TECHNICAL_5_2'
                                         : val === 'SEQUENTIAL'
                                         ? 'SEQUENTIAL'
                                         : '112_CLASSIC';
@@ -3893,12 +4641,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       if (refDate && !isWeekendOrOfficialHoliday(refDate)) {
                                         setRefType('AKSAM');
                                       }
+                                    } else if (nextMode === 'TECHNICAL_5_2') {
+                                      setIs24Hour(false);
+                                      setRestHours(48);
+                                      setDayRestHours(48);
+                                      setNightRestHours(48);
+                                      const maxShift = getTechnicalShiftGroupCount(numGroups);
+                                      if (refGroupIdx >= maxShift) setRefGroupIdx(0);
                                     }
                                   }}
                                   className={inputClass}
                                 >
                                   <option value="112_CLASSIC">112 Klasik Döngü</option>
                                   <option value="SEQUENTIAL">Sıralı Döngü (1 → 2 → 3...)</option>
+                                  <option value="TECHNICAL_5_2">
+                                    Teknik Ekip Modu (5 Kişilik · 4-3-1-5-2 · Sarı Yedek)
+                                  </option>
                                   <option value="SECURITY_NWH">
                                     Güvenlik Modu (Hafta İçi Gece · HS/Tatil S/A)
                                   </option>
@@ -4369,6 +5127,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             <label className={labelClass}>
                               {groupCycleMode === 'SECURITY_NWH'
                                 ? 'Referans Nöbetçi Güvenlik Personeli / Grubu'
+                                : groupCycleMode === 'TECHNICAL_5_2'
+                                ? 'Referans Nöbetçi Teknik Personel (5 Kişilik Vardiya)'
                                 : 'Referans Nöbetçi Grup / Personel'}
                             </label>
                             <div
@@ -4377,7 +5137,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               } gap-2`}
                             >
                               {Array.from({ length: numGroups }, (_, i) => {
-                                const isSelected = refGroupIdx === i;
+                                const isTechWeekday =
+                                  groupCycleMode === 'TECHNICAL_5_2' &&
+                                  i >= getTechnicalShiftGroupCount(numGroups);
+                                const isSelected = refGroupIdx === i && !isTechWeekday;
                                 const slotMembers = resolveSlotPersonnelList(
                                   groupNames[i],
                                   groupMembers[i]
@@ -4385,7 +5148,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 const singlePersonName =
                                   slotMembers.length === 1
                                     ? slotMembers[0]
-                                    : groupCycleMode === 'SECURITY_NWH'
+                                    : groupCycleMode === 'SECURITY_NWH' ||
+                                      groupCycleMode === 'TECHNICAL_5_2'
                                     ? slotMembers[0]
                                     : undefined;
                                 const gLabel = groupNames[i] || `${i + 1}. Grup`;
@@ -4394,13 +5158,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   <button
                                     key={i}
                                     type="button"
-                                    onClick={() => setRefGroupIdx(i)}
-                                    className={`min-h-[42px] py-1.5 px-2.5 rounded-xl border text-xs font-bold transition cursor-pointer flex flex-col justify-center ${
+                                    disabled={isTechWeekday}
+                                    onClick={() => {
+                                      if (!isTechWeekday) setRefGroupIdx(i);
+                                    }}
+                                    className={`min-h-[42px] py-1.5 px-2.5 rounded-xl border text-xs font-bold transition flex flex-col justify-center ${
+                                      isTechWeekday
+                                        ? 'opacity-50 cursor-not-allowed'
+                                        : 'cursor-pointer'
+                                    } ${
                                       showPersonPrimary ? 'text-left' : 'items-center text-center'
                                     } ${
                                       isSelected
                                         ? groupCycleMode === 'SECURITY_NWH'
                                           ? 'bg-teal-600 border-teal-500 text-white shadow-xs'
+                                          : groupCycleMode === 'TECHNICAL_5_2'
+                                          ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
                                           : 'bg-orange-600 border-orange-500 text-white shadow-xs'
                                         : isLight
                                         ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
@@ -4416,7 +5189,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                           isSelected ? 'text-white/85' : mutedText
                                         }`}
                                       >
-                                        {isGenericGroupLabel(gLabel)
+                                        {isTechWeekday
+                                          ? 'Hafta İçi Gündüz / Mesai'
+                                          : isGenericGroupLabel(gLabel)
                                           ? `${i + 1}. Sıra · ${gLabel}`
                                           : `${i + 1}. Vardiya Personeli`}
                                       </span>
@@ -4667,7 +5442,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           >
                             <div
                               className={`grid ${
-                                groupCycleMode === 'SECURITY_NWH' ? 'grid-cols-4' : 'grid-cols-3'
+                                groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2'
+                                  ? 'grid-cols-4'
+                                  : 'grid-cols-3'
                               } px-3.5 py-2 text-[11px] font-bold border-b ${borderHairline} ${
                                 isLight ? 'bg-slate-100 text-slate-600' : 'bg-slate-900 text-slate-400'
                               }`}
@@ -4675,8 +5452,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               <span>Tarih / Gün</span>
                               <span>Sabah ({dayStart}–{dayEnd})</span>
                               <span>Akşam ({nightStart}–{nightEnd})</span>
-                              {groupCycleMode === 'SECURITY_NWH' && (
-                                <span className="text-amber-500">İcapçı</span>
+                              {(groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2') && (
+                                <span className="text-amber-500">
+                                  {groupCycleMode === 'TECHNICAL_5_2' ? 'Sarı Yedek' : 'İcapçı'}
+                                </span>
                               )}
                             </div>
                             <div className={`divide-y ${isLight ? 'divide-slate-200' : 'divide-slate-800'}`}>
@@ -4684,7 +5463,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 <div
                                   key={row.iso}
                                   className={`grid ${
-                                    groupCycleMode === 'SECURITY_NWH' ? 'grid-cols-4' : 'grid-cols-3'
+                                    groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2'
+                                      ? 'grid-cols-4'
+                                      : 'grid-cols-3'
                                   } px-3.5 py-2 text-xs items-center gap-2 ${
                                     row.isRefDay
                                       ? isLight
@@ -4735,7 +5516,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   <span className="font-semibold text-indigo-400 truncate">
                                     {row.nightLabel}
                                   </span>
-                                  {groupCycleMode === 'SECURITY_NWH' && (
+                                  {(groupCycleMode === 'SECURITY_NWH' ||
+                                    groupCycleMode === 'TECHNICAL_5_2') && (
                                     <span className="font-semibold text-amber-500 truncate">
                                       {row.standbyLabel}
                                     </span>
@@ -5062,6 +5844,18 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             <span className={`text-[11px] shrink-0 ${roleColorClass}`}>
                                               · {roleTag}
                                             </span>
+                                            {monthlyPersonnelHoursMap[rowKey] && (
+                                              <span
+                                                className={`ml-auto text-[10px] font-mono font-semibold tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
+                                                  isLight
+                                                    ? 'bg-slate-100 text-slate-600'
+                                                    : 'bg-slate-800/85 text-slate-300'
+                                                }`}
+                                                title={`${monthlyPersonnelHoursMap[rowKey].monthLabel}: ${monthlyPersonnelHoursMap[rowKey].hours} saat (${monthlyPersonnelHoursMap[rowKey].shifts} vardiya)`}
+                                              >
+                                                {monthlyPersonnelHoursMap[rowKey].hours} saat
+                                              </span>
+                                            )}
                                           </>
                                         )}
                                       </div>
@@ -5192,11 +5986,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     CATEGORY D: NÖBET İŞLEMLERİ (İCAP, İZİN, NÖBET DEĞİŞİMİ & BECAYİŞ)
                    ========================================================= */}
                 {adminSection === 'operations' && (
-                  <div className="space-y-5 animate-fade-in">
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-3 sm:space-y-4 animate-fade-in">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
                       <div>
-                        <h3 className="text-base font-bold">Nöbet İşlemleri</h3>
-                        <p className={`text-xs mt-0.5 ${mutedText}`}>
+                        <h3 className="text-sm sm:text-base font-bold">Nöbet İşlemleri</h3>
+                        <p className={`hidden sm:block text-xs mt-0.5 ${mutedText}`}>
                           İcap, nöbet değişimi, becayiş, izin ve ek nöbet taleplerini onaylayın veya yeni kayıt ekleyin.
                         </p>
                       </div>
@@ -5212,7 +6006,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('pending')}
-                        className={`h-9 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap truncate ${
+                        className={`h-8 sm:h-9 px-2 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap truncate ${
                           recordsSubView === 'pending'
                             ? isLight
                               ? 'bg-white text-slate-900 shadow-xs'
@@ -5225,7 +6019,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('create')}
-                        className={`h-9 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap truncate ${
+                        className={`h-8 sm:h-9 px-2 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap truncate ${
                           recordsSubView === 'create'
                             ? isLight
                               ? 'bg-white text-slate-900 shadow-xs'
@@ -5238,7 +6032,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('history')}
-                        className={`h-9 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap truncate ${
+                        className={`h-8 sm:h-9 px-2 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap truncate ${
                           recordsSubView === 'history'
                             ? isLight
                               ? 'bg-white text-slate-900 shadow-xs'
@@ -5900,6 +6694,170 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           />
                         </div>
 
+                        {/* Live Printable / Shareable Official Leave & Shift Swap Form Output */}
+                        {(noteType === 'İzin / Rapor' || noteType === 'Nöbet Değişimi') && (() => {
+                          const isSwapPaper = noteType === 'Nöbet Değişimi';
+                          const partnerMatch = isSwapPaper && noteSwapWithPerson
+                            ? flatPersonnelList.find((p) =>
+                                isSamePersonNameTR(p.name, noteSwapWithPerson)
+                              )
+                            : undefined;
+                          const effectiveEndDate =
+                            noteEndDate && noteEndDate >= noteDate ? noteEndDate : noteDate;
+                          const previewUnit = editingUnitDoc || activeUnit;
+                          return (
+                            <div
+                              className={`rounded-2xl border p-3.5 sm:p-4 space-y-3 ${
+                                isLight
+                                  ? 'bg-slate-50/90 border-slate-200'
+                                  : 'bg-slate-950/60 border-slate-800'
+                              }`}
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                <div className="min-w-0">
+                                  <div className="text-xs sm:text-sm font-extrabold flex items-center gap-1.5">
+                                    <FileText className="w-4 h-4 text-sky-500 shrink-0" />
+                                    <span>
+                                      {isSwapPaper
+                                        ? 'Nöbet Değişim Kağıdı Çıktısı'
+                                        : 'İzin Kağıdı / Resmi Dilekçe Çıktısı'}
+                                    </span>
+                                  </div>
+                                  <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                                    Yukarıda girdiğiniz personel ve tarih bilgileri anlık olarak resmi
+                                    forma işlenir. Kaydetmeden önce veya sonra yazdırabilir ya da
+                                    paylaşabilirsiniz.
+                                  </p>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => setShowAdminDraftPaperPreview((prev) => !prev)}
+                                  className={`h-8 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 self-start sm:self-center ${
+                                    isLight
+                                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                  }`}
+                                >
+                                  <Eye className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                  <span>
+                                    {showAdminDraftPaperPreview
+                                      ? 'Önizlemeyi Gizle'
+                                      : 'Çıktıyı Göster'}
+                                  </span>
+                                </button>
+                              </div>
+
+                              {/* Print / Share / Download Action Bar */}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={adminPaperBusy !== null}
+                                  onClick={() => void handleAdminDraftPaperAction('print')}
+                                  className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                                >
+                                  <Printer className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {adminPaperBusy === 'print' ? 'Hazırlanıyor...' : 'Yazdır'}
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={adminPaperBusy !== null}
+                                  onClick={() => void handleAdminDraftPaperAction('share')}
+                                  className="h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                                >
+                                  <Share2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {adminPaperBusy === 'share' ? 'Hazırlanıyor...' : 'Paylaş'}
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={adminPaperBusy !== null}
+                                  onClick={() => void handleAdminDraftPaperAction('png')}
+                                  className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
+                                    isLight
+                                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                                  }`}
+                                >
+                                  <Download className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                  <span>
+                                    {adminPaperBusy === 'png' ? 'İndiriliyor...' : 'Görsel (PNG)'}
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={adminPaperBusy !== null}
+                                  onClick={() => void handleAdminDraftPaperAction('html')}
+                                  className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
+                                    isLight
+                                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                                  }`}
+                                >
+                                  <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                  <span>
+                                    {adminPaperBusy === 'html' ? 'İndiriliyor...' : 'Belge (A4)'}
+                                  </span>
+                                </button>
+                              </div>
+
+                              {/* Live Paper Container (kept mounted off-screen when collapsed so print/share always works) */}
+                              <div
+                                className={
+                                  showAdminDraftPaperPreview
+                                    ? 'overflow-x-auto rounded-xl border border-slate-300/80 bg-slate-200/70 p-2 sm:p-3'
+                                    : 'fixed -left-[9999px] top-0 pointer-events-none opacity-0'
+                                }
+                              >
+                                <div className="min-w-[680px] max-w-[920px] mx-auto shadow-md rounded-md overflow-hidden bg-white">
+                                  {isSwapPaper ? (
+                                    <OfficialShiftSwapPaper
+                                      ref={adminDraftPaperRef}
+                                      data={{
+                                        personName: notePersonName.trim() || '........................',
+                                        groupIdx: noteGroupIdx,
+                                        startDate: noteDate,
+                                        swapTargetDate: noteSwapTargetDate || noteDate,
+                                        swapWithPerson:
+                                          noteSwapWithPerson.trim() || '........................',
+                                        partnerGroupIdx: partnerMatch?.groupIdx,
+                                        swapShiftType: noteSwapShiftType,
+                                        desc: noteDesc.trim(),
+                                        status: 'APPROVED',
+                                      }}
+                                      unit={previewUnit}
+                                      authorizedAdmins={allAuthorizedAdmins}
+                                      showDigitalSignatures={false}
+                                    />
+                                  ) : (
+                                    <OfficialLeavePetitionPaper
+                                      ref={adminDraftPaperRef}
+                                      data={{
+                                        personName: notePersonName.trim() || '........................',
+                                        startDate: noteDate,
+                                        endDate: effectiveEndDate,
+                                        leaveKindLabel: adminLeaveSubType,
+                                        groupIdx: noteGroupIdx,
+                                        desc: noteDesc.trim(),
+                                        status: 'APPROVED',
+                                      }}
+                                      unit={previewUnit}
+                                      authorizedAdmins={allAuthorizedAdmins}
+                                      showDigitalSignatures={false}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                         <div className="flex justify-end pt-1">
                           <button
                             type="button"
@@ -6034,7 +6992,56 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     )}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                  {(grp.type === 'İzin / Rapor' ||
+                                    grp.type === 'Nöbet Değişimi') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const firstItem = grp.items[0];
+                                        const personMatch = flatPersonnelList.find((p) =>
+                                          isSamePersonNameTR(p.name, grp.personName)
+                                        );
+                                        const partnerMatch = grp.swapWithPerson
+                                          ? flatPersonnelList.find((p) =>
+                                              isSamePersonNameTR(p.name, grp.swapWithPerson!)
+                                            )
+                                          : undefined;
+                                        setReviewingLeaveRequest({
+                                          id: `saved_${grp.key}`,
+                                          unitId:
+                                            firstItem?.unitId ||
+                                            editingUnitDoc?.id ||
+                                            activeUnit?.id ||
+                                            '',
+                                          personName: grp.personName,
+                                          groupIdx:
+                                            typeof firstItem?.groupIdx === 'number'
+                                              ? firstItem.groupIdx
+                                              : personMatch?.groupIdx ?? 0,
+                                          type: grp.type as RosterRecordType,
+                                          startDate: grp.startDate,
+                                          endDate: grp.endDate,
+                                          swapWithPerson: grp.swapWithPerson || '',
+                                          swapTargetDate: grp.swapTargetDate || '',
+                                          swapShiftType: grp.swapShiftType || 'GUNDUZ',
+                                          partnerGroupIdx: partnerMatch?.groupIdx,
+                                          desc: grp.desc || '',
+                                          status: 'APPROVED',
+                                        });
+                                      }}
+                                      className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                                        isLight
+                                          ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
+                                          : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-200'
+                                      }`}
+                                      title="Resmi Çıktıyı Görüntüle, Yazdır veya Paylaş"
+                                    >
+                                      <Printer className="w-3.5 h-3.5 shrink-0" />
+                                      <span className="hidden sm:inline">Form / Yazdır</span>
+                                      <span className="sm:hidden">Form</span>
+                                    </button>
+                                  )}
                                   {attachedNote?.attachmentDataUrl && (
                                     <button
                                       type="button"
@@ -6201,45 +7208,46 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               {/* CONTEXTUAL STICKY SAVE / DISCARD FOOTER */}
               {showSaveFooter && (
                 <footer
-                  className={`px-4 sm:px-6 xl:px-8 py-3 border-t shrink-0 ${
+                  className={`px-3 sm:px-6 xl:px-8 py-2 sm:py-3 border-t shrink-0 ${
                     isLight
                       ? 'bg-white border-slate-200'
                       : 'bg-[#0c1220]/95 backdrop-blur-md border-slate-800/85'
                   }`}
                 >
-                  <div className="w-full max-w-[1320px] mx-auto flex items-center justify-between gap-2.5 flex-wrap">
-                  <div className={`text-xs truncate min-w-0 flex items-center gap-2 ${mutedText}`}>
+                  <div className="w-full max-w-[1320px] mx-auto flex items-center justify-between gap-2">
+                  <div className={`text-[11px] sm:text-xs truncate min-w-0 flex items-center gap-1.5 ${mutedText}`}>
                     {hasUnsavedUnitChanges && (
                       <span className="w-2 h-2 rounded-full bg-orange-500 shrink-0" />
                     )}
                     <span className="truncate">
                       {editingUnitDoc ? (
                         <>
-                          Düzenlenen:{' '}
+                          <span className="hidden sm:inline">Düzenlenen: </span>
                           <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>
                             {unitName}
                           </strong>
                         </>
                       ) : (
-                        <>Yeni kurum taslağı · {totalPersonnelCount} personel</>
+                        <>Yeni taslak · {totalPersonnelCount} kişi</>
                       )}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 justify-end">
                     {hasUnsavedUnitChanges && editingUnitDoc && (
                       <button
                         type="button"
                         onClick={handleDiscardChanges}
                         disabled={savingUnit}
-                        className={`h-10 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                        className={`h-8 sm:h-10 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                             : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>İptal / Geri Al</span>
+                        <span className="hidden sm:inline">İptal / Geri Al</span>
+                        <span className="sm:hidden">Geri Al</span>
                       </button>
                     )}
 
@@ -6250,39 +7258,39 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <button
                           type="button"
                           onClick={() => navigateToSection('shift_system')}
-                          className={`h-10 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          className={`h-8 sm:h-10 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl border text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                             isLight
                               ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                               : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                           }`}
                         >
-                          Vardiya Sistemi →
+                          Vardiya →
                         </button>
                       )}
                     {isDraftMode && adminSection === 'shifts' && shiftsSubTab === 'rules' && (
                       <button
                         type="button"
                         onClick={() => navigateToSection('reference')}
-                        className={`h-10 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        className={`h-8 sm:h-10 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl border text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                             : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
-                        Referans &amp; Döngü →
+                        Referans →
                       </button>
                     )}
                     {isDraftMode && adminSection === 'shifts' && shiftsSubTab === 'reference' && (
                       <button
                         type="button"
                         onClick={() => navigateToSection('personnel')}
-                        className={`h-10 px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        className={`h-8 sm:h-10 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl border text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                             : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
-                        Personel Ekle →
+                        Personel →
                       </button>
                     )}
 
@@ -6290,19 +7298,19 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       type="button"
                       onClick={handleRequestPublishUnit}
                       disabled={savingUnit || !canEditSelectedUnit}
-                      className={`h-10 px-5 rounded-xl disabled:opacity-40 text-white text-xs font-bold flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      className={`h-8 sm:h-10 px-3 sm:px-5 rounded-lg sm:rounded-xl disabled:opacity-40 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
                         hasUnsavedUnitChanges || isDraftMode
                           ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 shadow-[0_0_20px_-4px_rgba(249,115,22,0.6)]'
                           : 'bg-emerald-600 hover:bg-emerald-500'
                       }`}
                     >
-                      <RefreshCw className={`w-4 h-4 ${savingUnit ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${savingUnit ? 'animate-spin' : ''}`} />
                       <span>
                         {savingUnit
                           ? 'Kaydediliyor...'
                           : editingUnitDoc
-                          ? 'Değişiklikleri Kaydet'
-                          : 'Kurumu Yayınla'}
+                          ? 'Kaydet'
+                          : 'Yayınla'}
                       </span>
                     </button>
                   </div>

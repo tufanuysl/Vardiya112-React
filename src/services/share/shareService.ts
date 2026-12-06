@@ -3,11 +3,30 @@
 import { saveOrShareFile, type FileDeliveryOptions, type FileDeliveryResult } from '../files/fileService';
 import { getNativePlugin } from '../platform/platformService';
 
+interface VardiyaBridgeWindow extends Window {
+  VardiyaNativeBridge?: {
+    shareText?: (title: string, text: string, url: string) => void;
+    copyToClipboard?: (text: string) => void;
+  };
+}
+
 export async function shareTextOrCopy(options: {
   title?: string;
   text: string;
   url?: string;
 }): Promise<{ ok: boolean; method: 'capacitor-share' | 'web-share' | 'clipboard' | 'failed' }> {
+  if (typeof window !== 'undefined') {
+    const bridge = (window as VardiyaBridgeWindow).VardiyaNativeBridge;
+    if (bridge && typeof bridge.shareText === 'function') {
+      try {
+        bridge.shareText(options.title || 'Vardiya 112', options.text || '', options.url || '');
+        return { ok: true, method: 'capacitor-share' };
+      } catch {
+        // fall through
+      }
+    }
+  }
+
   const Share = getNativePlugin('Share');
   if (Share && typeof Share.share === 'function') {
     try {
@@ -47,6 +66,18 @@ export async function shareTextOrCopy(options: {
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof window !== 'undefined') {
+    const bridge = (window as VardiyaBridgeWindow).VardiyaNativeBridge;
+    if (bridge && typeof bridge.copyToClipboard === 'function') {
+      try {
+        bridge.copyToClipboard(text);
+        return true;
+      } catch {
+        // fall through
+      }
+    }
+  }
+
   const CapClipboard = getNativePlugin('Clipboard');
   if (CapClipboard && typeof CapClipboard.write === 'function') {
     try {

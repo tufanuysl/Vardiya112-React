@@ -12,7 +12,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
-const FIREBASE_PROJECT_ID = 'intrepid-league-2bcxw';
+const FIREBASE_PROJECT_ID = 'vardiya112';
 
 // Hide Express fingerprint and trust reverse proxy (Cloud Run / AI Studio proxy)
 app.disable('x-powered-by');
@@ -104,9 +104,10 @@ const STATIC_TRUSTED_ORIGINS = new Set<string>([
   'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
   'https://ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
   'https://ais-mob-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
+  'https://vardiya112-210334845324.europe-west1.run.app',
   'https://vardiya112-695298772500.europe-west1.run.app',
-  'https://intrepid-league-2bcxw.firebaseapp.com',
-  'https://intrepid-league-2bcxw.web.app',
+  'https://vardiya112.firebaseapp.com',
+  'https://vardiya112.web.app',
   'capacitor://localhost',
   'ionic://localhost',
   'http://localhost',
@@ -1440,12 +1441,12 @@ function readServerAppVersionManifest(): {
         }>;
         if (parsed.buildId && parsed.version) {
           return {
-            version: sanitizePlainText(parsed.version, 24) || 'v3.6',
+            version: sanitizePlainText(parsed.version, 24) || 'v3.7',
             buildId: sanitizePlainText(parsed.buildId, 48),
             builtAt: sanitizePlainText(parsed.builtAt, 40) || SERVER_BOOT_ISO,
             releaseTitle:
               sanitizePlainText(parsed.releaseTitle, 140) ||
-              'Personel Giriş Güvenliği, Hızlı Açılış, 60 FPS & Tam Ekran Kaydırma',
+              'Android APK İndirme, Paylaşma, Konum (GPS) ve Alarm Sistemi İyileştirmeleri',
           };
         }
       }
@@ -1454,10 +1455,10 @@ function readServerAppVersionManifest(): {
     }
   }
   return {
-    version: 'v3.6',
+    version: 'v3.7',
     buildId: IS_PRODUCTION ? `prod-${SERVER_BOOT_ISO.slice(0, 19).replace(/[^0-9]/g, '')}` : 'dev-live',
     builtAt: SERVER_BOOT_ISO,
-    releaseTitle: 'Personel Giriş Güvenliği, Hızlı Açılış, 60 FPS & Tam Ekran Kaydırma',
+    releaseTitle: 'Android APK İndirme, Paylaşma, Konum (GPS) ve Alarm Sistemi İyileştirmeleri',
   };
 }
 

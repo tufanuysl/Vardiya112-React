@@ -919,7 +919,8 @@ export function printOfficialPaperElement(
  */
 export async function downloadOfficialPaperPng(
   element: HTMLElement | null,
-  fileName: string
+  fileName: string,
+  mode: 'download' | 'share' = 'download'
 ): Promise<{ ok: boolean; error?: string }> {
   if (!element) return { ok: false, error: 'Form öğesi bulunamadı.' };
   try {
@@ -946,10 +947,10 @@ export async function downloadOfficialPaperPng(
       fileName: fileName.endsWith('.png') ? fileName : `${fileName}.png`,
       mimeType: 'image/png',
       dataUrl,
-      mode: 'download',
+      mode,
       title: fileName,
       text: 'Resmi Onaylı Form Çıktısı',
-      dialogTitle: 'Resmi Formu Kaydet / Paylaş',
+      dialogTitle: mode === 'share' ? 'Resmi Formu Paylaş' : 'Resmi Formu Kaydet / Paylaş',
     });
     return { ok: res.ok, error: res.error };
   } catch (err) {

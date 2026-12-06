@@ -318,3 +318,120 @@ export async function uploadCurrentServerApkToDrive(
     webViewLink: uploaded.webViewLink,
   };
 }
+
+export const DRIVE_DOCS_FOLDER_NAME = 'Vardiya 112 Belgeler';
+
+async function ensureDriveDocumentsFolder(accessToken: string): Promise<string> {
+  const escapedName = DRIVE_DOCS_FOLDER_NAME.replace(/'/g, "\\'");
+  const params = new URLSearchParams({
+    q: `trashed = false and mimeType = '${DRIVE_FOLDER_MIME}' and name = '${escapedName}'`,
+    pageSize: '1',
+    fields: 'files(id,name)',
+  });
+
+  const existing = await driveJsonRequest<{ files?: RawDriveFile[] }>(
+    `${DRIVE_API_BASE}/files?${params.toString()}`,
+    accessToken
+  );
+
+  if (existing.files && existing.files[0]?.id) {
+    return existing.files[0].id;
+  }
+
+  const created = await driveJsonRequest<RawDriveFile>(
+    `${DRIVE_API_BASE}/files?fields=id,name`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body: JSON.stringify({
+        name: DRIVE_DOCS_FOLDER_NAME,
+        mimeType: DRIVE_FOLDER_MIME,
+        description: 'Vardiya 112 dışa aktarılan nöbet çizelgeleri, formlar ve yedekler',
+      }),
+    }
+  );
+
+  if (!created.id) {
+    throw new Error('Google Drive belge klasörü oluşturulamadı.');
+  }
+  return created.id;
+}
+
+export interface DriveDocumentUploadResult {
+  fileId: string;
+  fileName: string;
+  directDownloadUrl: string;
+  webViewLink: string;
+}
+
+/**
+ * Uploads any generated document (PDF, PNG, HTML, JSON, ICS) to the user's own
+ * Google Drive ("Vardiya 112 Belgeler") and returns a direct Chrome download URL.
+ */
+export async function uploadDocumentToUserDrive(
+  accessToken: string,
+  options: {
+    blob: Blob;
+    fileName: string;
+    mimeType: string;
+    makePublic?: boolean;
+  }
+): Promise<DriveDocumentUploadResult> {
+  const folderId = await ensureDriveDocumentsFolder(accessToken);
+  const safeName = options.fileName.replace(/[/\\?%*:|"<>]/g, '_') || 'vardiya112-belge';
+  const cleanMime = (options.mimeType || 'application/octet-stream').split(';')[0].trim();
+
+  const metadata: Record<string, unknown> = {
+    name: safeName,
+    mimeType: cleanMime,
+    parents: [folderId],
+    description: 'Vardiya 112 mobil uygulaması üzerinden oluşturulan belge',
+  };
+
+  const boundary = `vardiya112_doc_${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+
+  const part1 =
+    `--${boundary}\r\n` +
+    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: ${cleanMime}\r\n\r\n`;
+  const part2 = `\r\n--${boundary}--`;
+
+  const multipartBody = new Blob([part1, options.blob, part2], {
+    type: `multipart/related; boundary=${boundary}`,
+  });
+
+  const uploaded = await driveJsonRequest<RawDriveFile>(
+    `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,webViewLink,webContentLink`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    }
+  );
+
+  if (!uploaded.id) {
+    throw new Error('Belge Google Drive üzerine yüklenemedi.');
+  }
+
+  if (options.makePublic !== false) {
+    await ensureDriveFilePublicReadable(accessToken, uploaded.id);
+  }
+
+  return {
+    fileId: uploaded.id,
+    fileName: uploaded.name || safeName,
+    directDownloadUrl: buildDirectGoogleDriveDownloadUrl(uploaded.id),
+    webViewLink: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
+  };
+}
+

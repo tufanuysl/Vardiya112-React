@@ -41,7 +41,7 @@
     },
     "GoogleAuth": {
       "scopes": ["profile", "email"],
-      "serverClientId": "695298772500-1kckkrdr5ds07rjdq3bnr7kieoca9v6s.apps.googleusercontent.com",
+      "serverClientId": "",
       "forceCodeForRefreshToken": true
     },
     "FirebaseAuthentication": {

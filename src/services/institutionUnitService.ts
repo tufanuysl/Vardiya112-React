@@ -45,13 +45,103 @@ import {
 import {
   advanceSecuritySlot,
   getSecurityCycleOrder,
+  getTechnicalCycleOrder,
+  getTechnicalShiftGroupCount,
   isSamePersonNameTR,
   verifyGoogleAccountMatchesPerson,
 } from '../shiftEngine';
 
-export function normalizeGroupCycleMode(mode?: string | null): GroupCycleMode {
+export const KUTAHYA_TECHNICAL_DEFAULT_STAFF = [
+  'Zülfü Geriş',
+  'Mustafa Esen',
+  'Suat Kinkav',
+  'Mustafa Yıldırım',
+  'Mehmet Ali Güder',
+] as const;
+
+export const KUTAHYA_TECHNICAL_DEFAULT_REF = {
+  refDate: '2026-12-01',
+  refGroupIdx: 3,
+  refType: 'GUNDUZ' as const,
+};
+
+export const KUTAHYA_TECHNICAL_DEC2026_LEAVE = {
+  personName: 'Mustafa Yıldırım',
+  groupIdx: 3,
+  startDate: '2026-12-11',
+  endDate: '2026-12-15',
+  type: 'İzin / Rapor' as const,
+  desc: 'Yıllık İzin (Aralık 2026)',
+};
+
+export function normalizeGroupCycleMode(
+  mode?: string | null,
+  institutionType?: string | null,
+  numGroups?: number | null
+): GroupCycleMode {
+  if (mode === 'TECHNICAL_5_2') return 'TECHNICAL_5_2';
+  if (mode === 'SECURITY_NWH' || institutionType === 'GUVENLIK') return 'SECURITY_NWH';
+  if (institutionType === 'TEKNIK' && (typeof numGroups !== 'number' || numGroups >= 5)) {
+    return 'TECHNICAL_5_2';
+  }
+  if (mode === 'SEQUENTIAL') {
+    return 'SEQUENTIAL';
+  }
+  return '112_CLASSIC';
+}
+
+export function normalizeInstitutionUnitDoc(
+  data: Omit<InstitutionUnitDoc, 'id'>,
+  id: string
+): InstitutionUnitDoc {
+  const defaultNumG = data.institutionType === 'GUVENLIK' ? 4 : 5;
+  const rawNumG = typeof data.numGroups === 'number' && Number.isFinite(data.numGroups) ? data.numGroups : defaultNumG;
+  const numGroups = Math.max(2, Math.min(10, Math.round(rawNumG)));
+  const rawNames = Array.isArray(data.groupNames) ? data.groupNames : [];
+  const rawMembers = Array.isArray(data.groupMembers) ? data.groupMembers : [];
+  const groupNames = Array.from({ length: numGroups }, (_, idx) => {
+    const val = typeof rawNames[idx] === 'string' ? rawNames[idx].trim() : '';
+    return val || `${idx + 1}. Grup`;
+  });
+  const groupMembers = Array.from({ length: numGroups }, (_, idx) =>
+    typeof rawMembers[idx] === 'string' ? rawMembers[idx] : ''
+  );
+  const rawRefDate = typeof data.refDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.refDate.trim())
+    ? data.refDate.trim()
+    : '2026-11-01';
+  const rawRefIdx = typeof data.refGroupIdx === 'number' && Number.isFinite(data.refGroupIdx)
+    ? Math.round(data.refGroupIdx)
+    : 0;
+  const refGroupIdx = ((rawRefIdx % numGroups) + numGroups) % numGroups;
+  const refType: 'GUNDUZ' | 'AKSAM' = data.refType === 'AKSAM' ? 'AKSAM' : 'GUNDUZ';
+
+  return {
+    ...data,
+    id,
+    numGroups,
+    groupNames,
+    groupMembers,
+    refDate: rawRefDate,
+    refGroupIdx,
+    refType,
+    groupCycleMode: normalizeGroupCycleMode(
+      data.groupCycleMode,
+      data.institutionType,
+      numGroups
+    ),
+  };
+}
+
+/**
+ * Firestore security rules allow ['112_CLASSIC', 'SEQUENTIAL', 'SECURITY_NWH'] on existing live deployments.
+ * For TECHNICAL_5_2 units (institutionType === 'TEKNIK', numGroups >= 5), persist as 'SEQUENTIAL' and
+ * transparently hydrate back to 'TECHNICAL_5_2' on read so existing rules never reject writes.
+ */
+export function encodeGroupCycleModeForFirestore(
+  mode?: string | null
+): '112_CLASSIC' | 'SEQUENTIAL' | 'SECURITY_NWH' {
   if (mode === 'SECURITY_NWH') return 'SECURITY_NWH';
-  if (mode === 'SEQUENTIAL') return 'SEQUENTIAL';
+  if (mode === 'TECHNICAL_5_2' || mode === 'SEQUENTIAL') return 'SEQUENTIAL';
   return '112_CLASSIC';
 }
 
@@ -434,16 +524,17 @@ export function subscribeToAllUnits(
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as Omit<InstitutionUnitDoc, 'id'>;
         if (isRemovedExternalInstitutionType(data.institutionType)) return;
-        list.push({
-          ...data,
-          id: docSnap.id,
-        });
+        list.push(normalizeInstitutionUnitDoc(data, docSnap.id));
       });
       onUnits(list);
     },
     (error) => {
       if (onError) onError(error);
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Prevent uncaught synchronous snapshot error from crashing React
+      }
     }
   );
 }
@@ -465,10 +556,7 @@ export async function fetchAllUnitsFromServer(): Promise<InstitutionUnitDoc[]> {
     snapshot.forEach((docSnap) => {
       const data = docSnap.data() as Omit<InstitutionUnitDoc, 'id'>;
       if (isRemovedExternalInstitutionType(data.institutionType)) return;
-      list.push({
-        ...data,
-        id: docSnap.id,
-      });
+      list.push(normalizeInstitutionUnitDoc(data, docSnap.id));
     });
     return list;
   } catch (error) {
@@ -502,7 +590,12 @@ export function subscribeToUnitRosterNotes(
       onNotesChange(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, notesPath);
+      try {
+        handleFirestoreError(error, OperationType.LIST, notesPath);
+      } catch {
+        // Non-fatal fallback
+      }
+      onNotesChange([]);
     }
   );
 }
@@ -532,10 +625,14 @@ export function subscribeToActiveUnit(
         return;
       }
       const data = snap.data() as Omit<InstitutionUnitDoc, 'id'>;
-      onUnitChange({ ...data, id: snap.id });
+      onUnitChange(normalizeInstitutionUnitDoc(data, snap.id));
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, unitPath);
+      try {
+        handleFirestoreError(error, OperationType.GET, unitPath);
+      } catch {
+        // Non-fatal fallback
+      }
     }
   );
 
@@ -555,7 +652,12 @@ export function subscribeToActiveUnit(
       onNotesChange(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, notesPath);
+      try {
+        handleFirestoreError(error, OperationType.LIST, notesPath);
+      } catch {
+        // Non-fatal fallback
+      }
+      onNotesChange([]);
     }
   );
 
@@ -576,7 +678,12 @@ export function subscribeToActiveUnit(
         onLeaveRequestsChange(list);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, reqsPath);
+        try {
+          handleFirestoreError(error, OperationType.LIST, reqsPath);
+        } catch {
+          // Non-fatal fallback
+        }
+        onLeaveRequestsChange([]);
       }
     );
   }
@@ -598,7 +705,12 @@ export function subscribeToActiveUnit(
         onProfileLocksChange(list);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, locksPath);
+        try {
+          handleFirestoreError(error, OperationType.LIST, locksPath);
+        } catch {
+          // Non-fatal fallback
+        }
+        onProfileLocksChange([]);
       }
     );
   }
@@ -682,7 +794,12 @@ export function subscribeToActiveUnit(
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, annsPath);
+        try {
+          handleFirestoreError(error, OperationType.LIST, annsPath);
+        } catch {
+          // Non-fatal fallback
+        }
+        onAnnouncementsChange([]);
       }
     );
   }
@@ -1069,7 +1186,7 @@ export async function saveInstitutionUnitToCloud(params: {
       ),
       shiftTransition:
         params.settings.shiftTransition === 'SAME' ? ('SAME' as const) : ('ALTERNATE' as const),
-      groupCycleMode: normalizeGroupCycleMode(params.settings.groupCycleMode),
+      groupCycleMode: encodeGroupCycleModeForFirestore(params.settings.groupCycleMode),
       groupNames,
       groupMembers,
       refDate: ensureISODate(params.refDate, '2026-11-01'),
@@ -1116,7 +1233,7 @@ export async function saveInstitutionUnitToCloud(params: {
       ),
       shiftTransition:
         params.settings.shiftTransition === 'SAME' ? ('SAME' as const) : ('ALTERNATE' as const),
-      groupCycleMode: normalizeGroupCycleMode(params.settings.groupCycleMode),
+      groupCycleMode: encodeGroupCycleModeForFirestore(params.settings.groupCycleMode),
       groupNames,
       groupMembers,
       refDate: ensureISODate(params.refDate, '2026-11-01'),
@@ -1234,7 +1351,7 @@ export async function syncUnitSettingsToCloud(params: {
     nightRestHours,
     shiftTransition:
       params.settings.shiftTransition === 'SAME' ? ('SAME' as const) : ('ALTERNATE' as const),
-    groupCycleMode: normalizeGroupCycleMode(params.settings.groupCycleMode),
+    groupCycleMode: encodeGroupCycleModeForFirestore(params.settings.groupCycleMode),
     groupNames: cleanGroupNames,
     groupMembers: cleanGroupMembers,
     updatedAt: serverTimestamp(),
@@ -1287,7 +1404,11 @@ export function subscribeToUnitTableMeta(
     (error) => {
       // Non-fatal fallback if offline or not yet initialized
       if (error instanceof Error && error.message.includes('Missing or insufficient permissions')) {
-        handleFirestoreError(error, OperationType.GET, path);
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch {
+          // Non-fatal fallback
+        }
       }
       onMeta(null);
     }
@@ -1612,14 +1733,96 @@ const SINGLE_DOC_DATA_URL_THRESHOLD = 750_000;
 const ANNOUNCEMENT_CHUNK_SIZE = 700_000;
 const announcementChunkDataCache = new Map<string, string>();
 
+export const PERSONAL_ANNOUNCEMENT_TYPE = 'PERSONAL_ANNOUNCEMENT';
+export const PERSONAL_ANNOUNCEMENT_FILE_PREFIX = 'PERSONAL|';
+
+export interface ParsedAnnouncementMeta {
+  isGroupChange: boolean;
+  isPersonal: boolean;
+  targetPersonName: string;
+  cleanAttachmentName: string;
+  cleanAttachmentType: string;
+  hasFileAttachment: boolean;
+}
+
 /**
- * Publishes an official general announcement (with optional attached official letter / PDF / image up to 5 MB)
- * to `/units/{unitId}/announcements/{annId}` and also updates the summary announcement text on `/units/{unitId}`.
+ * Decodes general vs. individual (bireysel) vs. group-change announcement metadata
+ * while staying 100% within the strict Firestore rules schema for `/units/{unitId}/announcements`.
+ */
+export function parseAnnouncementMeta(
+  ann: Pick<UnitAnnouncementDoc, 'attachmentName' | 'attachmentType' | 'attachmentDataUrl'>
+): ParsedAnnouncementMeta {
+  const rawType = (ann.attachmentType || '').trim();
+  const rawName = (ann.attachmentName || '').trim();
+  const hasData = Boolean((ann.attachmentDataUrl || '').trim());
+
+  if (rawType === 'GROUP_CHANGE_NOTIF') {
+    return {
+      isGroupChange: true,
+      isPersonal: false,
+      targetPersonName: rawName,
+      cleanAttachmentName: '',
+      cleanAttachmentType: '',
+      hasFileAttachment: false,
+    };
+  }
+
+  if (rawType === PERSONAL_ANNOUNCEMENT_TYPE) {
+    return {
+      isGroupChange: false,
+      isPersonal: true,
+      targetPersonName: rawName,
+      cleanAttachmentName: '',
+      cleanAttachmentType: '',
+      hasFileAttachment: false,
+    };
+  }
+
+  if (rawType.startsWith(PERSONAL_ANNOUNCEMENT_FILE_PREFIX)) {
+    const cleanMime = rawType.slice(PERSONAL_ANNOUNCEMENT_FILE_PREFIX.length).trim() || 'application/pdf';
+    let targetPersonName = '';
+    let cleanFileName = rawName;
+    if (rawName.startsWith('@')) {
+      const sepIdx = rawName.indexOf('|');
+      if (sepIdx > 1) {
+        targetPersonName = rawName.slice(1, sepIdx).trim();
+        cleanFileName = rawName.slice(sepIdx + 1).trim();
+      } else {
+        targetPersonName = rawName.slice(1).trim();
+        cleanFileName = 'resmi_belge';
+      }
+    }
+    return {
+      isGroupChange: false,
+      isPersonal: true,
+      targetPersonName,
+      cleanAttachmentName: cleanFileName || 'resmi_belge',
+      cleanAttachmentType: cleanMime,
+      hasFileAttachment: hasData,
+    };
+  }
+
+  return {
+    isGroupChange: false,
+    isPersonal: false,
+    targetPersonName: '',
+    cleanAttachmentName: rawName,
+    cleanAttachmentType: rawType,
+    hasFileAttachment: hasData,
+  };
+}
+
+/**
+ * Publishes an official general or individual (bireysel) announcement (with optional attached
+ * official letter / PDF / image up to 5 MB) to `/units/{unitId}/announcements/{annId}`.
+ * General announcements also update the summary announcement text on `/units/{unitId}`;
+ * individual announcements never overwrite the public unit banner.
  */
 export async function addUnitAnnouncementToCloud(params: {
   unitId: string;
   title?: string;
   content: string;
+  targetPersonName?: string;
   attachmentName?: string;
   attachmentType?: string;
   attachmentDataUrl?: string;
@@ -1634,8 +1837,14 @@ export async function addUnitAnnouncementToCloud(params: {
     throw new Error('Lütfen duyuru metnini yazın.');
   }
 
-  const cleanTitle = clampString(params.title, 140, 'Resmi Kurum Duyurusu');
-  const safeTitle = cleanTitle.length >= 1 ? cleanTitle : 'Resmi Kurum Duyurusu';
+  const cleanTargetPerson = clampString(params.targetPersonName, 75, '');
+  const isIndividual = Boolean(cleanTargetPerson);
+
+  const defaultTitle = isIndividual
+    ? `Bireysel Duyuru (${cleanTargetPerson})`
+    : 'Resmi Kurum Duyurusu';
+  const cleanTitle = clampString(params.title, 140, defaultTitle);
+  const safeTitle = cleanTitle.length >= 1 ? cleanTitle : defaultTitle;
   const authorName = clampString(
     user.displayName || user.email || 'Kurum Yöneticisi',
     100,
@@ -1684,14 +1893,36 @@ export async function addUnitAnnouncementToCloud(params: {
     storedAttachmentDataUrl = `__CHUNKED__:${chunks.length}`;
   }
 
+  let storedAttachmentName = rawDataUrl ? safeAttachmentName : '';
+  let storedAttachmentType = rawDataUrl ? safeAttachmentType : '';
+
+  if (isIndividual) {
+    if (rawDataUrl) {
+      const realMime = safeAttachmentType || 'application/pdf';
+      storedAttachmentType = clampString(
+        `${PERSONAL_ANNOUNCEMENT_FILE_PREFIX}${realMime}`,
+        80,
+        `${PERSONAL_ANNOUNCEMENT_FILE_PREFIX}application/pdf`
+      );
+      storedAttachmentName = clampString(
+        `@${cleanTargetPerson}|${safeAttachmentName || 'resmi_belge'}`,
+        160,
+        `@${cleanTargetPerson}|resmi_belge`
+      );
+    } else {
+      storedAttachmentType = PERSONAL_ANNOUNCEMENT_TYPE;
+      storedAttachmentName = clampString(cleanTargetPerson, 160, '');
+    }
+  }
+
   const payload = {
     unitId: params.unitId,
     title: safeTitle,
     content: cleanContent,
     authorName: safeAuthorName,
     authorUid: user.uid,
-    attachmentName: rawDataUrl ? safeAttachmentName : '',
-    attachmentType: rawDataUrl ? safeAttachmentType : '',
+    attachmentName: storedAttachmentName,
+    attachmentType: storedAttachmentType,
     attachmentDataUrl: storedAttachmentDataUrl,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1703,14 +1934,16 @@ export async function addUnitAnnouncementToCloud(params: {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  // Also sync latest announcement summary onto the parent unit document
-  try {
-    await updateDoc(doc(db, 'units', params.unitId), {
-      announcement: clampString(cleanContent, 400, ''),
-      updatedAt: serverTimestamp(),
-    });
-  } catch {
-    // Non-fatal if parent summary update fails
+  // Only general announcements sync onto the public parent unit summary banner
+  if (!isIndividual) {
+    try {
+      await updateDoc(doc(db, 'units', params.unitId), {
+        announcement: clampString(cleanContent, 400, ''),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal if parent summary update fails
+    }
   }
 
   return annId;
@@ -2420,6 +2653,12 @@ export function applyUnitDocToLocalState(
   preferredMyGroupIdx?: number,
   preferredWorkerName?: string
 ): { nextSettings: AppSettings; nextRefs: RefRecord[] } {
+  const effectiveCycleMode = normalizeGroupCycleMode(
+    unit.groupCycleMode,
+    unit.institutionType,
+    unit.numGroups
+  );
+
   const nextSettings: AppSettings = {
     ...currentSettings,
     numGroups: unit.numGroups,
@@ -2433,7 +2672,7 @@ export function applyUnitDocToLocalState(
     dayRestHours: unit.dayRestHours,
     nightRestHours: unit.nightRestHours,
     shiftTransition: unit.shiftTransition,
-    groupCycleMode: unit.groupCycleMode,
+    groupCycleMode: effectiveCycleMode,
     groupNames: unit.groupNames,
     groupMembers: unit.groupMembers,
     weatherCity: unit.city || currentSettings.weatherCity,
@@ -2448,9 +2687,6 @@ export function applyUnitDocToLocalState(
 
   // Calculate the worker's own reference record aligned with the unit's official reference anchor!
   // In the unit doc, `unit.refGroupIdx` works `unit.refType` on `unit.refDate`.
-  // If we store a reference record where `myGroupIdx === unit.refGroupIdx`, let's keep the worker's own group index
-  // by computing the date when the worker's group has `unit.refType` or simply storing unit's reference anchor!
-  // Wait: how does shiftEngine use `RefRecord`? Let's make sure every group `0..numGroups-1` resolves identically!
   const resolvedWorkerName =
     preferredWorkerName !== undefined ? preferredWorkerName : currentSettings.activeWorkerName;
 
@@ -2481,7 +2717,7 @@ export function applyUnitDocToLocalState(
   let adjustedRefDate = unit.refDate;
   let adjustedRefType: 'GUNDUZ' | 'AKSAM' = unit.refType;
 
-  if (unit.groupCycleMode === 'SECURITY_NWH') {
+  if (effectiveCycleMode === 'SECURITY_NWH') {
     const secOrder = getSecurityCycleOrder(unit.numGroups);
     const unitAnchorPos = Math.max(0, secOrder.indexOf(unit.refGroupIdx));
     const myPos = Math.max(0, secOrder.indexOf(myGroup));
@@ -2489,9 +2725,33 @@ export function applyUnitDocToLocalState(
     const shifted = advanceSecuritySlot(unit.refDate, unit.refType, slotOffset, unit.numGroups);
     adjustedRefDate = shifted.date;
     adjustedRefType = shifted.type;
+  } else if (effectiveCycleMode === 'TECHNICAL_5_2') {
+    const shiftCount = getTechnicalShiftGroupCount(unit.numGroups);
+    const techOrder = getTechnicalCycleOrder(shiftCount, unit.groupMembers, unit.groupNames);
+    const safeUnitRefIdx =
+      unit.refGroupIdx >= 0 && unit.refGroupIdx < shiftCount ? unit.refGroupIdx : 0;
+    const rawAnchorPos = Math.max(0, techOrder.indexOf(safeUnitRefIdx));
+    const unitDayPos =
+      unit.refType === 'AKSAM'
+        ? (((rawAnchorPos + 2) % shiftCount) + shiftCount) % shiftCount
+        : rawAnchorPos;
+    // For rotating shift staff (0..shiftCount-1), anchor to their own GUNDUZ date;
+    // for weekday-only staff (shiftCount..numGroups-1), anchor to Group 0's GUNDUZ date
+    // while keeping myGroupIdx = myGroup so personal calendar & 5-person rotation stay 100% aligned.
+    const targetAnchorGroup = myGroup < shiftCount ? myGroup : 0;
+    const targetPos = Math.max(0, techOrder.indexOf(targetAnchorGroup));
+    const dayOffset = (((targetPos - unitDayPos) % shiftCount) + shiftCount) % shiftCount;
+
+    const [y, m, d] = unit.refDate.split('-').map((v) => parseInt(v, 10));
+    const dt = new Date(y, m - 1, d);
+    dt.setDate(dt.getDate() + dayOffset);
+    adjustedRefDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+      dt.getDate()
+    ).padStart(2, '0')}`;
+    adjustedRefType = 'GUNDUZ';
   } else {
     const useClassic112Order =
-      unit.numGroups === 5 && (unit.groupCycleMode ?? '112_CLASSIC') === '112_CLASSIC';
+      unit.numGroups === 5 && (effectiveCycleMode ?? '112_CLASSIC') === '112_CLASSIC';
     const cycleOrder = useClassic112Order
       ? [0, 4, 2, 3, 1]
       : Array.from({ length: unit.numGroups }, (_, i) => i);

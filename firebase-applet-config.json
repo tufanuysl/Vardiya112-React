@@ -1,12 +1,12 @@
 {
-  "projectId": "intrepid-league-2bcxw",
-  "appId": "1:695298772500:web:3d8e7ac2ea9050dfbda101",
-  "apiKey": "AIzaSyBhrMpAP69BfrUezAeVRwEG5zIagz5vik4",
-  "authDomain": "intrepid-league-2bcxw.firebaseapp.com",
-  "storageBucket": "intrepid-league-2bcxw.firebasestorage.app",
-  "messagingSenderId": "695298772500",
+  "projectId": "vardiya112",
+  "appId": "1:210334845324:web:d1300978258724cee3aea9",
+  "apiKey": "AIzaSyAEr0I8WlxYoPaba8zhJLCTh4fJ3hA8BrM",
+  "authDomain": "vardiya112.firebaseapp.com",
+  "storageBucket": "vardiya112.firebasestorage.app",
+  "messagingSenderId": "210334845324",
   "measurementId": "",
-  "oAuthClientId": "695298772500-1kckkrdr5ds07rjdq3bnr7kieoca9v6s.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": "",
-  "firestoreDatabaseId": "ai-studio-vardiya112-e3878285-50e2-4944-bef0-118155920e06"
+  "firestoreDatabaseId": "(default)"
 }

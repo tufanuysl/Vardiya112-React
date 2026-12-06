@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   browserPopupRedirectResolver,
@@ -8,6 +8,7 @@ import {
   GoogleAuthProvider,
   indexedDBLocalPersistence,
   initializeAuth,
+  inMemoryPersistence,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -37,7 +38,9 @@ const app = initializeApp(firebaseConfig);
 
 const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
-  'ai-studio-vardiya112-e3878285-50e2-4944-bef0-118155920e06';
+  (firebaseConfig.projectId === 'intrepid-league-2bcxw'
+    ? 'ai-studio-vardiya112-e3878285-50e2-4944-bef0-118155920e06'
+    : '(default)');
 
 // Initialize Firestore with auto-detected long polling so native streaming is used when
 // supported and long-polling activates only when a proxy requires it (avoiding forced
@@ -156,22 +159,53 @@ export function clearDriveAccessToken(): void {
   cachedDriveAccountEmail = null;
 }
 
+// Isolated memory-only Firebase Auth instance dedicated strictly to Google Drive OAuth.
+// This allows connecting any Google Drive account (e.g. a dedicated storage account like
+// hatucompany@gmail.com) WITHOUT replacing or signing out the logged-in admin/personnel session.
+const DRIVE_OAUTH_APP_NAME = 'vardiya112-drive-oauth';
+const driveOAuthApp =
+  getApps().find((a) => a.name === DRIVE_OAUTH_APP_NAME) ||
+  initializeApp(firebaseConfig, DRIVE_OAUTH_APP_NAME);
+
+const driveOAuthAuth = (() => {
+  try {
+    const instance = initializeAuth(driveOAuthApp, {
+      persistence: inMemoryPersistence,
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+    instance.languageCode = 'tr';
+    return instance;
+  } catch {
+    const instance = getAuth(driveOAuthApp);
+    instance.languageCode = 'tr';
+    return instance;
+  }
+})();
+
 export async function connectGoogleDriveWithOAuth(): Promise<{
   user: User;
   accessToken: string;
 }> {
-  const result = await signInWithPopup(auth, googleDriveProvider, browserPopupRedirectResolver);
+  const result = await signInWithPopup(
+    driveOAuthAuth,
+    googleDriveProvider,
+    browserPopupRedirectResolver
+  );
   const credential = GoogleAuthProvider.credentialFromResult(result);
-  saveLastGoogleIdToken(credential?.idToken);
   const accessToken = credential?.accessToken;
+  const driveUser = result.user;
+
+  // Clear the ephemeral memory-only Drive auth user immediately; only keep the in-memory OAuth token.
+  void signOut(driveOAuthAuth).catch(() => {});
+
   if (!accessToken) {
     throw new Error(
       'Google Drive erişim anahtarı alınamadı. Lütfen açılan pencerede Drive izinlerini onaylayıp tekrar deneyin.'
     );
   }
   cachedDriveAccessToken = accessToken;
-  cachedDriveAccountEmail = result.user.email || null;
-  return { user: result.user, accessToken };
+  cachedDriveAccountEmail = driveUser.email || null;
+  return { user: driveUser, accessToken };
 }
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;

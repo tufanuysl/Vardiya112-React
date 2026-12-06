@@ -1,6 +1,11 @@
 import { AppSettings, NoteItem, RefRecord } from '../../types';
 import { querySingleDayForGroup, toISODate } from '../../shiftEngine';
-import { getNativePlugin } from '../platform/platformService';
+import {
+  getNativePlugin,
+  isCapacitorNative,
+  openExternalSystemUrl,
+} from '../platform/platformService';
+import { saveOrShareFile } from '../files/fileService';
 
 export interface UpcomingShiftAlarmInfo {
   isoDate: string;
@@ -25,7 +30,7 @@ export interface PhoneAlarmSyncState {
   lastClockSignature?: string;
   lastClockAlarmHHMM?: string;
   lastClockShiftDate?: string;
-  lastClockMethod?: 'android_intent' | 'ios_ics';
+  lastClockMethod?: 'android_intent' | 'google_calendar' | 'ios_ics';
   lastClockSyncedAt?: string;
 }
 
@@ -56,6 +61,69 @@ function parseHHMM(hhmm: string): { h: number; m: number } | null {
 export function isAndroidDevice(): boolean {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   return /Android/i.test(ua);
+}
+
+export function hasVardiyaNativeBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  const bridge = (
+    window as unknown as {
+      VardiyaNativeBridge?: { openExternalUrl?: (url: string) => void };
+    }
+  ).VardiyaNativeBridge;
+  return Boolean(bridge && typeof bridge.openExternalUrl === 'function');
+}
+
+/**
+ * Triggers native Android hardware vibration (permitted via VIBRATE in APK manifest)
+ * and system browser Notification when permitted.
+ */
+export function triggerShiftAlarmFeedback(title: string, message: string): void {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate([280, 130, 280, 130, 420]);
+    } catch {
+      // ignore vibration restrictions
+    }
+  }
+
+  if (
+    typeof window !== 'undefined' &&
+    'Notification' in window &&
+    Notification.permission === 'granted'
+  ) {
+    try {
+      new Notification(title, {
+        body: message,
+        tag: `vardiya112-shift-${Date.now()}`,
+      });
+    } catch {
+      // ignore notification constructor errors in restricted WebViews
+    }
+  }
+}
+
+/**
+ * Builds a Google Calendar event template URL that opens natively in the Android
+ * Google Calendar app via Intent.ACTION_VIEW with pre-filled shift time & alarm note.
+ */
+export function buildGoogleCalendarShiftUrl(alarmInfo: UpcomingShiftAlarmInfo): string {
+  const durationHours = alarmInfo.shiftType === '24' ? 24 : 12;
+  const endDT = new Date(alarmInfo.shiftStartDT.getTime() + durationHours * 60 * 60 * 1000);
+  const startLocal = formatICSDateLocal(alarmInfo.shiftStartDT);
+  const endLocal = formatICSDateLocal(endDT);
+  const title = `Vardiya 112: ${alarmInfo.shiftLabel} (${alarmInfo.groupName})`;
+  const details =
+    `${alarmInfo.displayDate} — ${alarmInfo.shiftLabel} (${alarmInfo.shiftStartHHMM} - ${alarmInfo.shiftEndHHMM}).\n` +
+    `Önerilen Hatırlatıcı / Alarm: ${alarmInfo.alarmHHMM} (${alarmInfo.leadMinutes} dk önce).`;
+
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: title,
+    dates: `${startLocal}/${endLocal}`,
+    details,
+    ctz: 'Europe/Istanbul',
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
 export function formatTurkishReadableDate(isoDate: string): string {
@@ -391,11 +459,29 @@ export async function syncNativeLocalNotificationsForShifts(
  *   so the device's native Calendar/Alarm system alerts automatically even offline or closed.
  */
 export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
-  method: 'android_intent' | 'ios_ics';
+  method: 'android_intent' | 'google_calendar' | 'ios_ics';
   alarmHHMM: string;
 } {
   const message = `Vardiya 112: ${alarmInfo.shiftLabel} (${alarmInfo.shiftStartHHMM})`;
   const signature = getShiftAlarmSignature(alarmInfo);
+  const googleCalUrl = buildGoogleCalendarShiftUrl(alarmInfo);
+
+  // Inside our Android WebView APK shell, `intent://` links are not parsed by MainActivity
+  // (it uses Uri.parse + ACTION_VIEW), whereas HTTPS Google Calendar opens the real native
+  // Calendar app immediately so the user can save a real OS alarm/reminder in 1 tap.
+  if (hasVardiyaNativeBridge() || (isCapacitorNative() && isAndroidDevice())) {
+    void openExternalSystemUrl(googleCalUrl);
+
+    savePhoneAlarmSyncState({
+      lastClockSignature: signature,
+      lastClockAlarmHHMM: alarmInfo.alarmHHMM,
+      lastClockShiftDate: alarmInfo.isoDate,
+      lastClockMethod: 'google_calendar',
+      lastClockSyncedAt: new Date().toISOString(),
+    });
+
+    return { method: 'google_calendar', alarmHHMM: alarmInfo.alarmHHMM };
+  }
 
   if (isAndroidDevice()) {
     const intentUrl =
@@ -462,7 +548,11 @@ export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
     'END:VCALENDAR',
   ];
 
-  downloadICSFile(icsLines.join('\r\n'), `nobet_alarm_${alarmInfo.isoDate}.ics`);
+  downloadICSFile(icsLines.join('\r\n'), `nobet_alarm_${alarmInfo.isoDate}.ics`, {
+    title: `${alarmInfo.displayDate} Nöbet Alarmı`,
+    summaryText: message,
+    googleCalendarUrl: googleCalUrl,
+  });
 
   savePhoneAlarmSyncState({
     lastClockSignature: signature,
@@ -494,7 +584,30 @@ function formatICSDateLocal(date: Date): string {
   return `${y}${m}${d}T${h}${min}00`;
 }
 
-function downloadICSFile(icsContent: string, filename: string): void {
+function downloadICSFile(
+  icsContent: string,
+  filename: string,
+  meta?: {
+    title?: string;
+    summaryText?: string;
+    googleCalendarUrl?: string;
+  }
+): void {
+  if (isCapacitorNative()) {
+    void saveOrShareFile({
+      fileName: filename,
+      mimeType: 'text/calendar',
+      textContent: icsContent,
+      mode: 'download',
+      title: meta?.title || 'Aylık Nöbet Takvimi ve Alarmı (.ICS)',
+      text: meta?.summaryText || 'Telefon takvimine aktarılabilir nöbet alarm dosyası',
+      dialogTitle: 'Nöbet Takvimini Kaydet / Paylaş',
+      externalActionUrl: meta?.googleCalendarUrl,
+      externalActionLabel: 'Sıradaki Nöbeti Google Takvimde Aç',
+    });
+    return;
+  }
+
   const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -606,7 +719,12 @@ export function exportMonthlyShiftsWithNativeAlarmICS(params: {
   lines.push('END:VCALENDAR');
 
   if (eventCount > 0) {
-    downloadICSFile(lines.join('\r\n'), `nobet_alarm_takvimi_${year}_${format2(month + 1)}.ics`);
+    const nextUpcoming = findNextUpcomingShiftForUser(settings, refHistory, notes);
+    downloadICSFile(lines.join('\r\n'), `nobet_alarm_takvimi_${year}_${format2(month + 1)}.ics`, {
+      title: `${monthLabel} Nöbet Takvimi (${eventCount} Nöbet)`,
+      summaryText: `${monthLabel} dönemine ait ${eventCount} nöbet (${leadMinutes} dk önce hatırlatıcılı).`,
+      googleCalendarUrl: nextUpcoming ? buildGoogleCalendarShiftUrl(nextUpcoming) : undefined,
+    });
   }
 
   return { eventCount, leadMinutes, monthLabel };

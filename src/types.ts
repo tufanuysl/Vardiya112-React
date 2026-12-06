@@ -1,6 +1,6 @@
-export type ShiftPresetId = '112_5G' | 'SECURITY_NWH_4G' | 'CUSTOM';
+export type ShiftPresetId = '112_5G' | 'SECURITY_NWH_4G' | 'TECHNICAL_5_2' | 'CUSTOM';
 
-export type GroupCycleMode = '112_CLASSIC' | 'SEQUENTIAL' | 'SECURITY_NWH';
+export type GroupCycleMode = '112_CLASSIC' | 'SEQUENTIAL' | 'SECURITY_NWH' | 'TECHNICAL_5_2';
 
 export interface ShiftPresetOption {
   id: ShiftPresetId;

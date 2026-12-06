@@ -12,9 +12,11 @@ import {
   getShiftDurations,
   isSamePersonNameTR,
   isSecurityNwhMode,
+  isTechnicalTeamMode,
   parseHM,
   querySingleDayForGroup,
   resolveSecurityDaySchedule,
+  resolveTechnicalDaySchedule,
   toISODate,
   whoIsOnDutyAt,
 } from '../shiftEngine';
@@ -47,7 +49,11 @@ const sanitizeNonSecurityUnit = (rawUnit: InstitutionUnitDoc): InstitutionUnitDo
   return {
     ...rawUnit,
     groupCycleMode:
-      rawUnit.groupCycleMode === 'SECURITY_NWH' ? '112_CLASSIC' : rawUnit.groupCycleMode,
+      rawUnit.groupCycleMode === 'SECURITY_NWH'
+        ? rawUnit.institutionType === 'TEKNIK'
+          ? 'TECHNICAL_5_2'
+          : '112_CLASSIC'
+        : rawUnit.groupCycleMode,
     groupNames: cleanedGroupNames,
     groupMembers: cleanedMembers,
   };
@@ -92,8 +98,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
     }
   }, [activeUnit?.id, allNotes]);
 
-  // Unified Province 112 Units: ALWAYS anchored to 112 Çağrı Alıcı + Teknik + Güvenlik
-  // so the Admin status card stays 100% identical regardless of which institution is selected in the table.
+  // Core Province 112 Units for the support status row (112 Çağrı Alıcı, Teknik, Güvenlik)
   const provinceCoreUnits = useMemo(() => {
     const units = allUnits || [];
     const sameCityUnits = units.filter((u) =>
@@ -235,18 +240,19 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
     return () => unsub();
   }, [provinceCoreUnits.guvenlikUnit, activeUnit?.id, allNotes]);
 
-  // Primary unit powering the top/main section of the Admin status card is ALWAYS the province's 112 Çağrı Alıcı unit (if registered)
+  // Primary unit powering the top section of the Admin status card reflects the currently selected activeUnit
+  // (falling back to the province's 112 Çağrı Alıcı unit only if no unit is active).
   const { panelSettings, panelRefs, panelNotes, panelUnit } = useMemo(() => {
+    if (activeUnit) {
+      return {
+        panelSettings: settings,
+        panelRefs: refHistory,
+        panelNotes: allNotes,
+        panelUnit: activeUnit,
+      };
+    }
     const cUnit = provinceCoreUnits.cagriUnit;
     if (cUnit) {
-      if (cUnit.id === activeUnit?.id) {
-        return {
-          panelSettings: settings,
-          panelRefs: refHistory,
-          panelNotes: allNotes,
-          panelUnit: cUnit,
-        };
-      }
       const cleanCagri = sanitizeNonSecurityUnit(cUnit);
       const { nextSettings, nextRefs } = applyUnitDocToLocalState(
         cleanCagri,
@@ -273,8 +279,9 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
   const isConfigured = panelRefs && panelRefs.length > 0;
 
   const isPanelUnitTeknik = useMemo(() => {
-    if (!panelUnit) return false;
+    if (!panelUnit) return isTechnicalTeamMode(panelSettings);
     return (
+      isTechnicalTeamMode(panelSettings) ||
       panelUnit.institutionType === 'TEKNIK' ||
       (Boolean(provinceCoreUnits.teknikUnit?.id) &&
         panelUnit.id === provinceCoreUnits.teknikUnit?.id) ||
@@ -282,7 +289,12 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         `${panelUnit.name || ''} ${panelUnit.unitCode || ''} ${panelUnit.institutionType || ''}`
       )
     );
-  }, [panelUnit, provinceCoreUnits.teknikUnit?.id]);
+  }, [panelUnit, panelSettings, provinceCoreUnits.teknikUnit?.id]);
+
+  const isPanelSecurity = useMemo(
+    () => isSecurityNwhMode(panelSettings) || panelUnit?.institutionType === 'GUVENLIK',
+    [panelSettings, panelUnit?.institutionType]
+  );
 
   const [h, m] = parseHM(dutyQueryTime);
 
@@ -316,23 +328,19 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
   const isNightHour = h >= nightStartH || h < dayStartH;
 
   // Always prioritize the live on-duty shift at queryDT (including overnight 00:00–09:00 carryover from yesterday).
-  // Only fall back to dutyQueryDate's scheduled shift when no shift is actively running.
+  // Only fall back to dutyQueryDate's scheduled shift when no shift is actively running and not in Security/Teknik special off-shift modes.
   const effectiveSh = useMemo(() => {
     if (currentSh) {
       return currentSh;
     }
-    if (
-      isPanelUnitTeknik ||
-      isSecurityNwhMode(panelSettings) ||
-      panelUnit?.institutionType === 'GUVENLIK'
-    ) {
+    if (isPanelUnitTeknik || isPanelSecurity) {
       return null;
     }
     if (isNightHour) {
       return dayShifts.nightShift || dayShifts.dayShift || null;
     }
     return dayShifts.dayShift || dayShifts.nightShift || null;
-  }, [currentSh, isNightHour, dayShifts, isPanelUnitTeknik, panelSettings, panelUnit?.institutionType]);
+  }, [currentSh, isNightHour, dayShifts, isPanelUnitTeknik, isPanelSecurity]);
 
   const curIsNight = effectiveSh ? effectiveSh.shiftType === 'AKSAM' : isNightHour;
 
@@ -348,6 +356,18 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
             : `${panelSettings.dayStart}–${panelSettings.dayEnd}`,
         };
       }
+      if (isPanelSecurity && !isNightHour) {
+        return {
+          progressFrac: 0,
+          remainText: `Akşam ${panelSettings.nightStart}–${panelSettings.nightEnd}`,
+        };
+      }
+      if (isPanelUnitTeknik && !isNightHour) {
+        return {
+          progressFrac: 0,
+          remainText: `Gündüz ${panelSettings.dayStart}–${panelSettings.dayEnd}`,
+        };
+      }
       return { progressFrac: 0, remainText: '' };
     }
     const totalMs = Math.max(1, currentSh.endDT.getTime() - currentSh.startDT.getTime());
@@ -360,7 +380,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       progressFrac: frac,
       remainText: `${remH} sa ${remM} dk kaldı`,
     };
-  }, [currentSh, effectiveSh, queryDT, panelSettings]);
+  }, [currentSh, effectiveSh, queryDT, panelSettings, isPanelSecurity, isPanelUnitTeknik, isNightHour]);
 
   const activeGroupMemberItems = useMemo<EffectiveGroupMemberItem[]>(() => {
     const items: EffectiveGroupMemberItem[] = [];
@@ -379,7 +399,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       const primaryItems = getEffectiveGroupMembersForShift(
         effectiveShiftDateISO,
         effectiveSh.groupIdx,
-        effectiveSh.shiftType,
+        panelSettings.is24HourSystem ? 'GUNDUZ' : effectiveSh.shiftType,
         panelSettings,
         panelRefs,
         panelNotes,
@@ -388,43 +408,44 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       primaryItems.forEach(pushUnique);
     }
 
-    // If this is a 1-person-per-shift unit and both Gündüz and Gece shifts exist on effectiveShiftDateISO, include the other shift's person too
-    const isSameDayAsQuery = effectiveShiftDateISO === dutyQueryDate;
-    const secondarySh =
-      isSameDayAsQuery &&
-      !panelSettings.is24HourSystem &&
-      dayShifts.dayShift &&
-      dayShifts.nightShift &&
-      dayShifts.dayShift.groupIdx !== dayShifts.nightShift.groupIdx
-        ? effectiveSh?.groupIdx === dayShifts.dayShift.groupIdx
-          ? dayShifts.nightShift
-          : dayShifts.dayShift
-        : null;
+    // Technical Team weekday daytime when rotating S person took leave: covered by fixed daytime staff
+    if (isConfigured && isPanelUnitTeknik && !effectiveSh && !isNightHour) {
+      const ref = getActiveReferenceForDate(dutyQueryDate, panelRefs);
+      if (ref) {
+        const techPlan = resolveTechnicalDaySchedule(
+          dutyQueryDate,
+          ref,
+          panelSettings,
+          panelNotes
+        );
+        if (techPlan.weekdaySupportCover) {
+          pushUnique({
+            name: 'Sabit Gündüz Personeli (Hafta İçi Mesai)',
+          });
+        }
+      }
+    }
 
-    if (secondarySh && items.length <= 2) {
-      const secItems = getEffectiveGroupMembersForShift(
-        effectiveShiftDateISO,
-        secondarySh.groupIdx,
-        secondarySh.shiftType,
+    // Security mode weekday daytime (before 18:00): no daytime guard, show tonight's scheduled guard clearly
+    if (isConfigured && isPanelSecurity && !effectiveSh && !isNightHour && dayShifts.nightShift) {
+      const nightItems = getEffectiveGroupMembersForShift(
+        dutyQueryDate,
+        dayShifts.nightShift.groupIdx,
+        'AKSAM',
         panelSettings,
         panelRefs,
         panelNotes,
         activeProfileName
       ).memberItems;
-      if (secItems.length > 0 && secItems.length <= 2) {
-        const tag = secondarySh.shiftType === 'AKSAM' ? 'Gece' : 'Gündüz';
-        secItems.forEach((it) =>
-          pushUnique({
-            ...it,
-            name: `${it.name} (${tag})`,
-          })
-        );
-      }
+      nightItems.forEach((it) =>
+        pushUnique({
+          ...it,
+          name: `Gündüz Nöbeti Yok · Akşam (${panelSettings.nightStart}): ${it.name}`,
+        })
+      );
     }
 
     // In SECURITY_NWH mode, also show that shift day's standby (İcapçı) guard if an active shift exists
-    const isPanelSecurity =
-      isSecurityNwhMode(panelSettings) || panelUnit?.institutionType === 'GUVENLIK';
     if (isConfigured && isSecurityNwhMode(panelSettings) && (effectiveSh || curIsNight)) {
       const ref = getActiveReferenceForDate(effectiveShiftDateISO, panelRefs);
       if (ref) {
@@ -460,7 +481,9 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
           g,
           panelSettings,
           panelRefs,
-          isSecurityNwhMode(panelSettings) ? panelNotes : []
+          isSecurityNwhMode(panelSettings) || isTechnicalTeamMode(panelSettings)
+            ? panelNotes
+            : []
         );
         if (gInfo.dayShift || gInfo.nightShift) {
           const st = gInfo.dayShift ? 'GUNDUZ' : 'AKSAM';
@@ -489,8 +512,9 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
     dayShifts,
     isConfigured,
     curIsNight,
+    isNightHour,
     isPanelUnitTeknik,
-    panelUnit?.institutionType,
+    isPanelSecurity,
   ]);
 
   const resolveSupportUnitDutyNames = useCallback(
@@ -516,7 +540,8 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         ''
       );
       const unitNotes = unitDoc.id === activeUnit?.id ? allNotes : externalNotes;
-      const secNotes = isSecurityNwhMode(uSettings) ? unitNotes : [];
+      const secNotes =
+        isSecurityNwhMode(uSettings) || isTechnicalTeamMode(uSettings) ? unitNotes : [];
       const [uDayHours, uNightHours] = getShiftDurations(uSettings);
 
       const liveNames: string[] = [];
@@ -556,6 +581,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
           const isOff =
             n.type === 'İzin / Rapor' ||
             n.type === 'Nöbet Boşa Çıkarma' ||
+            n.type === 'Nöbet Sil (Boşalt)' ||
             lower.includes('izin') ||
             lower.includes('rapor') ||
             lower.includes('yıllık') ||
@@ -567,7 +593,15 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       for (const n of unitNotes) {
         if (!n.swapMyPerson) continue;
         if (n.date !== queryTodayISO && n.date !== queryYesterdayISO) continue;
-        if (n.type !== '24 Saat Nöbet' && n.type !== 'Ek Nöbet' && n.type !== 'İcap Nöbeti') {
+        const isManualDutyNote =
+          n.type === '24 Saat Nöbet' ||
+          n.type === 'Ek Nöbet' ||
+          n.type === 'Ek Nöbet (Sabah)' ||
+          n.type === 'Ek Nöbet (Akşam)' ||
+          n.type === 'İcap Nöbeti' ||
+          n.type === 'İcap (Sabah)' ||
+          n.type === 'İcap (Akşam)';
+        if (!isManualDutyNote) {
           continue;
         }
 
@@ -582,7 +616,10 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
           );
           durHours = 24;
         } else {
-          const isNightNote = n.swapShiftType === 'AKSAM';
+          const isNightNote =
+            n.swapShiftType === 'AKSAM' ||
+            n.type === 'Ek Nöbet (Akşam)' ||
+            n.type === 'İcap (Akşam)';
           startDT = createLocalDate(
             n.date,
             isNightNote ? uSettings.nightStart || '19:00' : uSettings.dayStart || '09:00'
@@ -599,9 +636,20 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         }
       }
 
+      // 3) Technical weekday daytime fallback when rotating S person is on leave (covered by fixed daytime staff)
+      if (liveNames.length === 0 && isTechnicalTeamMode(uSettings) && !isNightHour) {
+        const ref = getActiveReferenceForDate(queryTodayISO, uRefs);
+        if (ref) {
+          const techPlan = resolveTechnicalDaySchedule(queryTodayISO, ref, uSettings, unitNotes);
+          if (techPlan.weekdaySupportCover) {
+            pushUniqueName('Sabit Gündüz Personeli');
+          }
+        }
+      }
+
       return liveNames.join(', ');
     },
-    [panelUnit?.id, settings, activeUnit?.id, allNotes, queryDT]
+    [panelUnit?.id, settings, activeUnit?.id, allNotes, queryDT, isNightHour]
   );
 
   const teknikOnDutyText = useMemo(
@@ -637,18 +685,29 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
   const headerTitle = useMemo(() => {
     if (!isConfigured) return '112';
     if (isPanelUnitTeknik) {
+      if (activeGroupMemberItems.length === 1) {
+        return `Teknik · ${activeGroupMemberItems[0].name}`;
+      }
       if (effectiveSh) {
         const rawGName = (effectiveSh.groupName || '').trim();
         return /grup/i.test(rawGName)
           ? `Teknik · ${rawGName}`
           : `Teknik · ${effectiveSh.groupIdx + 1}. Grup`;
       }
-      return 'Teknik';
+      return 'Teknik Ekip';
+    }
+    if (isPanelSecurity) {
+      if (effectiveSh && activeGroupMemberItems.length > 0) {
+        return `Güvenlik · ${activeGroupMemberItems[0].name}`;
+      }
+      if (!effectiveSh && !isNightHour) {
+        return 'Güvenlik · Gündüz Nöbeti Yok';
+      }
     }
     if (effectiveSh) return effectiveSh.groupName;
     if (activeGroupMemberItems.length > 0) return activeGroupMemberItems[0].name;
     return '--';
-  }, [isConfigured, isPanelUnitTeknik, effectiveSh, activeGroupMemberItems]);
+  }, [isConfigured, isPanelUnitTeknik, isPanelSecurity, isNightHour, effectiveSh, activeGroupMemberItems]);
 
   return (
     <div

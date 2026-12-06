@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Printer,
   Send,
+  Share2,
   ShieldCheck,
   X,
   XCircle,
@@ -39,6 +40,7 @@ import {
   rejectOrDeleteUnitLeaveRequestInCloud,
 } from '../services/institutionUnitService';
 import { trDateFormatter } from '../shiftEngine';
+import { isCapacitorNative } from '../services/platform/platformService';
 
 interface RequestApprovalDrawerModalProps {
   requestDoc: UnitLeaveRequestDoc;
@@ -178,6 +180,10 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
   };
 
   const handlePrint = () => {
+    if (isCapacitorNative()) {
+      void handleDownloadHtml();
+      return;
+    }
     const ok = printOfficialPaperElement(
       paperRef.current,
       isSwap ? 'Nöbet Değişikliği Talep Formu' : 'Yıllık İzin Dilekçesi',
@@ -188,10 +194,24 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
     }
   };
 
+  const handleSharePng = async () => {
+    setExporting(true);
+    try {
+      const res = await downloadOfficialPaperPng(paperRef.current, safeFileBase, 'share');
+      if (res.ok) {
+        onTriggerToast?.('Paylaşıma Hazır', `${safeFileBase}.png paylaşım ekranı açıldı.`);
+      } else {
+        onTriggerToast?.('Paylaşılamadı', res.error || 'Form görseli oluşturulamadı.');
+      }
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const handleDownloadPng = async () => {
     setExporting(true);
     try {
-      const res = await downloadOfficialPaperPng(paperRef.current, safeFileBase);
+      const res = await downloadOfficialPaperPng(paperRef.current, safeFileBase, 'download');
       if (res.ok) {
         onTriggerToast?.('Görsel İndirildi', `${safeFileBase}.png kaydedildi.`);
       } else {
@@ -425,6 +445,15 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Yazdır / PDF</span>
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void handleSharePng()}
+                className="h-8.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Paylaş</span>
               </button>
               <button
                 type="button"

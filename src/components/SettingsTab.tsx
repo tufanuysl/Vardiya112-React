@@ -48,6 +48,7 @@ import {
   isShiftSyncedToPhoneAlarm,
   openDeviceNativeAlarmClock,
   syncNativeLocalNotificationsForShifts,
+  triggerShiftAlarmFeedback,
 } from '../services/notifications/shiftAlarmService';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
@@ -2481,7 +2482,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 if (computedNext && isAndroidDevice()) {
                   const res = openDeviceNativeAlarmClock(computedNext);
                   showTemporaryFeedback(
-                    `Telefon alarmı ${res.alarmHHMM} için otomatik bağlandı`
+                    res.method === 'google_calendar'
+                      ? `Google Takvim hatırlatıcısı ${res.alarmHHMM} için açıldı — Kaydet'e basın`
+                      : `Telefon alarmı ${res.alarmHHMM} için otomatik bağlandı`
                   );
                 } else if (nativeRes.syncedCount > 0) {
                   showTemporaryFeedback(
@@ -2592,23 +2595,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                                 return;
                               }
 
-                              const updatedShift = findNextUpcomingShiftForUser(
-                                nextSettings,
-                                refHistory,
-                                notes
-                              );
-                              if (updatedShift && isAndroidDevice()) {
-                                const res = openDeviceNativeAlarmClock(updatedShift);
-                                showTemporaryFeedback(
-                                  `Telefon alarmı ${res.alarmHHMM} olarak güncellendi`
-                                );
-                              } else {
-                                showTemporaryFeedback(
-                                  opt.val >= 60
-                                    ? `${opt.val / 60} saat önce telefon alarmı ayarlandı`
-                                    : `${opt.val} dk önce telefon alarmı ayarlandı`
-                                );
+                              if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                                try {
+                                  navigator.vibrate(40);
+                                } catch {
+                                  // ignore
+                                }
                               }
+
+                              showTemporaryFeedback(
+                                opt.val >= 60
+                                  ? `${opt.val / 60} saat önce nöbet hatırlatıcı ayarlandı`
+                                  : `${opt.val} dk önce nöbet hatırlatıcı ayarlandı`
+                              );
                             }}
                             className={`h-10 px-1 rounded-xl text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
                               isSelected
@@ -2709,7 +2708,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                               notes
                             );
                             const res = openDeviceNativeAlarmClock(nextUpcomingShift);
-                            if (res.method === 'android_intent') {
+                            if (res.method === 'google_calendar') {
+                              showTemporaryFeedback(
+                                `Google Takvim hatırlatıcısı ${res.alarmHHMM} için açıldı — Kaydet'e basın`
+                              );
+                            } else if (res.method === 'android_intent') {
                               showTemporaryFeedback(
                                 `Telefon Saat uygulaması ${res.alarmHHMM} için açıldı`
                               );
@@ -2742,7 +2745,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             });
                             if (res.eventCount > 0) {
                               showTemporaryFeedback(
-                                `${res.monthLabel} (${res.eventCount} nöbet) telefon takvim alarmına eklendi`
+                                `${res.monthLabel} (${res.eventCount} nöbet) takvim alarmına hazırlandı`
                               );
                             } else {
                               showTemporaryFeedback('Bu ay için nöbet kaydı bulunamadı');
@@ -2758,6 +2761,28 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           <span>Aylık Takvime Ekle</span>
                         </button>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const testTitle = nextUpcomingShift
+                            ? `Nöbet Hatırlatıcı Testi — ${nextUpcomingShift.shiftLabel}`
+                            : 'Vardiya 112 Hatırlatıcı Testi';
+                          const testBody = nextUpcomingShift
+                            ? `${nextUpcomingShift.displayDate} ${nextUpcomingShift.shiftStartHHMM} vardiyanız için hatırlatıcı aktif (${nextUpcomingShift.leadMinutes} dk önce).`
+                            : 'Titreşimli nöbet hatırlatıcı cihazınızda aktif olarak çalışıyor.';
+                          triggerShiftAlarmFeedback(testTitle, testBody);
+                          showTemporaryFeedback('Hatırlatıcı testi çalıştırıldı (titreşim aktif)');
+                        }}
+                        className={`w-full h-10 px-3 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                          isLight
+                            ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                            : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <Bell className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        <span>Hatırlatıcıyı Test Et (Titreşim &amp; Bildirim)</span>
+                      </button>
                     </div>
                   </div>
                 </section>

@@ -54,8 +54,8 @@ interface AdminWorkspaceShellProps {
 }
 
 const VIEW_LABELS: Record<AdminWorkspaceView, string> = {
+  overview: 'Karşılama ve Genel Bakış',
   roster: 'Nöbet Çizelgesi',
-  overview: 'Genel Bakış',
   staff: 'Personel ve Gruplar',
   shifts: 'Vardiya Sistemi',
   operations: 'Nöbet İşlemleri',
@@ -160,14 +160,14 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   }> = useMemo(
     () => [
       {
+        id: 'overview',
+        label: 'Karşılama & Genel Bakış',
+        icon: <LayoutDashboard className="w-[18px] h-[18px] shrink-0" />,
+      },
+      {
         id: 'roster',
         label: 'Nöbet Çizelgesi',
         icon: <FileSpreadsheet className="w-[18px] h-[18px] shrink-0" />,
-      },
-      {
-        id: 'overview',
-        label: 'Genel Bakış',
-        icon: <LayoutDashboard className="w-[18px] h-[18px] shrink-0" />,
       },
       {
         id: 'staff',
@@ -237,7 +237,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
           >
             <button
               type="button"
-              onClick={() => onSelectView('roster')}
+              onClick={() => onSelectView('overview')}
               className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
               title="Vardiya 112 · Yönetim Merkezi"
             >
@@ -526,7 +526,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                 className="h-8 px-3.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-                <span>Çizelgeye Dön</span>
+                <span>Nöbet Çizelgesi</span>
               </button>
             )}
           </div>
