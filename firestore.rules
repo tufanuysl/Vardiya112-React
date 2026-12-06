@@ -542,6 +542,8 @@ service cloud.firestore {
         'kvkkAccepted',
         'theme',
         'defaultStartTab',
+        'deletedAnnouncementIds',
+        'deletedRejectedReqIds',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -556,6 +558,30 @@ service cloud.firestore {
       data.theme is string && data.theme.size() >= 2 && data.theme.size() <= 20 &&
       data.defaultStartTab is string && data.defaultStartTab.size() >= 4 && data.defaultStartTab.size() <= 8 &&
       data.defaultStartTab in ['home', 'calendar'] &&
+      (!('deletedAnnouncementIds' in data) || (
+        data.deletedAnnouncementIds is list &&
+        data.deletedAnnouncementIds.size() <= 200 &&
+        (
+          data.deletedAnnouncementIds.size() == 0 ||
+          (
+            data.deletedAnnouncementIds[0] is string &&
+            data.deletedAnnouncementIds[0].size() >= 1 &&
+            data.deletedAnnouncementIds[0].size() <= 128
+          )
+        )
+      )) &&
+      (!('deletedRejectedReqIds' in data) || (
+        data.deletedRejectedReqIds is list &&
+        data.deletedRejectedReqIds.size() <= 200 &&
+        (
+          data.deletedRejectedReqIds.size() == 0 ||
+          (
+            data.deletedRejectedReqIds[0] is string &&
+            data.deletedRejectedReqIds[0].size() >= 1 &&
+            data.deletedRejectedReqIds[0].size() <= 128
+          )
+        )
+      )) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -843,6 +869,8 @@ service cloud.firestore {
           'kvkkAccepted',
           'theme',
           'defaultStartTab',
+          'deletedAnnouncementIds',
+          'deletedRejectedReqIds',
           'updatedAt'
         ]);
 

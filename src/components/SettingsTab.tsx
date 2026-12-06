@@ -4457,15 +4457,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 : 'bg-slate-900/55 border-slate-800/85 text-white'
             }`}
           >
-            <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-orange-500/80 bg-slate-800 shrink-0 flex items-center justify-center font-black text-white">
-              <img
-                src="/tufan_profil.jpeg"
-                alt="Tufan UYSAL"
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = 'none';
-                }}
-              />
+            <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-orange-500/80 bg-gradient-to-br from-orange-500 to-rose-600 shrink-0 flex items-center justify-center text-xs font-black tracking-tight text-white shadow-xs">
+              TU
             </div>
             <div className="min-w-0">
               <div className="font-extrabold text-xs truncate">Tufan UYSAL</div>

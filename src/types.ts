@@ -347,6 +347,8 @@ export interface UserCloudProfileDoc {
   kvkkAccepted: boolean;
   theme: AppThemeId;
   defaultStartTab: 'home' | 'calendar';
+  deletedAnnouncementIds?: string[];
+  deletedRejectedReqIds?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }

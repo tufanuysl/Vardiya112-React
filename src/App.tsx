@@ -95,6 +95,7 @@ import {
   rejectOrDeleteUnitLeaveRequestInCloud,
   resolveSlotPersonnelList,
   saveUserCloudProfileToCloud,
+  saveUserInboxDeletionsToCloud,
   subscribeToActiveUnit,
   subscribeToAllUnits,
   subscribeToMyAdminDoc,
@@ -259,6 +260,7 @@ export const App: React.FC = () => {
   });
   const [adminDocResolved, setAdminDocResolved] = useState<boolean>(false);
   const [cloudUserProfile, setCloudUserProfile] = useState<UserCloudProfileDoc | null>(null);
+  const [cloudUserProfileResolved, setCloudUserProfileResolved] = useState<boolean>(false);
 
   // Refs to prevent echo loops & stale closures during real-time Firestore sync
   const settingsRef = React.useRef<AppSettings>(settings);
@@ -371,10 +373,24 @@ export const App: React.FC = () => {
   }, [currentUser?.email, authResolved]);
 
   useEffect(() => {
-    const unsub = subscribeToUserCloudProfile(currentUser?.uid, (prof) => {
+    if (!currentUser?.uid) {
+      setCloudUserProfile(null);
+      setCloudUserProfileResolved(true);
+      return;
+    }
+    setCloudUserProfileResolved(false);
+    const safetyTimer = window.setTimeout(() => {
+      setCloudUserProfileResolved(true);
+    }, 2500);
+    const unsub = subscribeToUserCloudProfile(currentUser.uid, (prof) => {
+      window.clearTimeout(safetyTimer);
       setCloudUserProfile(prof);
+      setCloudUserProfileResolved(true);
     });
-    return () => unsub();
+    return () => {
+      window.clearTimeout(safetyTimer);
+      unsub();
+    };
   }, [currentUser?.uid]);
 
   const isSuperAdmin = useMemo(
@@ -2734,6 +2750,11 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const personalInboxGlobalUidKey = useMemo(() => {
+    if (!currentUser?.uid) return '';
+    return `uid_${currentUser.uid}`;
+  }, [currentUser?.uid]);
+
   const dismissedAnnStorageKeys = useMemo(
     () =>
       Array.from(
@@ -2741,11 +2762,19 @@ export const App: React.FC = () => {
           [
             `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
             personalInboxUidKey ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxUidKey}` : '',
+            personalInboxGlobalUidKey
+              ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxGlobalUidKey}`
+              : '',
             `VARDIYA_112_DISMISSED_ANNS_${activeUnitKeyForAnnouncement}`,
           ].filter(Boolean)
         )
       ),
-    [personalInboxStorageKey, personalInboxUidKey, activeUnitKeyForAnnouncement]
+    [
+      personalInboxStorageKey,
+      personalInboxUidKey,
+      personalInboxGlobalUidKey,
+      activeUnitKeyForAnnouncement,
+    ]
   );
 
   const deletedAnnStorageKeys = useMemo(
@@ -2755,10 +2784,13 @@ export const App: React.FC = () => {
           [
             `VARDIYA_112_DELETED_ANNS_${personalInboxStorageKey}`,
             personalInboxUidKey ? `VARDIYA_112_DELETED_ANNS_${personalInboxUidKey}` : '',
+            personalInboxGlobalUidKey
+              ? `VARDIYA_112_DELETED_ANNS_${personalInboxGlobalUidKey}`
+              : '',
           ].filter(Boolean)
         )
       ),
-    [personalInboxStorageKey, personalInboxUidKey]
+    [personalInboxStorageKey, personalInboxUidKey, personalInboxGlobalUidKey]
   );
 
   const dismissedRejectedStorageKeys = useMemo(
@@ -2768,11 +2800,19 @@ export const App: React.FC = () => {
           [
             `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
             personalInboxUidKey ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxUidKey}` : '',
+            personalInboxGlobalUidKey
+              ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxGlobalUidKey}`
+              : '',
             `VARDIYA_112_DISMISSED_REJECTED_REQS_${activeUnitKeyForAnnouncement}`,
           ].filter(Boolean)
         )
       ),
-    [personalInboxStorageKey, personalInboxUidKey, activeUnitKeyForAnnouncement]
+    [
+      personalInboxStorageKey,
+      personalInboxUidKey,
+      personalInboxGlobalUidKey,
+      activeUnitKeyForAnnouncement,
+    ]
   );
 
   const deletedRejectedStorageKeys = useMemo(
@@ -2782,13 +2822,43 @@ export const App: React.FC = () => {
           [
             `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxStorageKey}`,
             personalInboxUidKey ? `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxUidKey}` : '',
+            personalInboxGlobalUidKey
+              ? `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxGlobalUidKey}`
+              : '',
           ].filter(Boolean)
         )
       ),
-    [personalInboxStorageKey, personalInboxUidKey]
+    [personalInboxStorageKey, personalInboxUidKey, personalInboxGlobalUidKey]
   );
 
   const [inboxStorageRevision, setInboxStorageRevision] = useState<number>(0);
+  const syncedLocalInboxBackfillRef = React.useRef<string>('');
+
+  const localDeletedPersonalAnnIds = useMemo(
+    () => readMergedStoredIdList(deletedAnnStorageKeys),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deletedAnnStorageKeys, readMergedStoredIdList, inboxStorageRevision]
+  );
+  const localDeletedPersonalRejectedReqIds = useMemo(
+    () => readMergedStoredIdList(deletedRejectedStorageKeys),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deletedRejectedStorageKeys, readMergedStoredIdList, inboxStorageRevision]
+  );
+
+  const cloudDeletedPersonalAnnIds = useMemo(
+    () =>
+      Array.isArray(cloudUserProfile?.deletedAnnouncementIds)
+        ? cloudUserProfile.deletedAnnouncementIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [],
+    [cloudUserProfile?.deletedAnnouncementIds]
+  );
+  const cloudDeletedPersonalRejectedReqIds = useMemo(
+    () =>
+      Array.isArray(cloudUserProfile?.deletedRejectedReqIds)
+        ? cloudUserProfile.deletedRejectedReqIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [],
+    [cloudUserProfile?.deletedRejectedReqIds]
+  );
 
   const dismissedAnnouncementIds = useMemo(
     () => readMergedStoredIdList(dismissedAnnStorageKeys),
@@ -2796,9 +2866,8 @@ export const App: React.FC = () => {
     [dismissedAnnStorageKeys, readMergedStoredIdList, inboxStorageRevision]
   );
   const deletedPersonalAnnIds = useMemo(
-    () => readMergedStoredIdList(deletedAnnStorageKeys),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [deletedAnnStorageKeys, readMergedStoredIdList, inboxStorageRevision]
+    () => Array.from(new Set([...localDeletedPersonalAnnIds, ...cloudDeletedPersonalAnnIds])),
+    [localDeletedPersonalAnnIds, cloudDeletedPersonalAnnIds]
   );
   const dismissedRejectedReqIds = useMemo(
     () => readMergedStoredIdList(dismissedRejectedStorageKeys),
@@ -2806,30 +2875,137 @@ export const App: React.FC = () => {
     [dismissedRejectedStorageKeys, readMergedStoredIdList, inboxStorageRevision]
   );
   const deletedPersonalRejectedReqIds = useMemo(
-    () => readMergedStoredIdList(deletedRejectedStorageKeys),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [deletedRejectedStorageKeys, readMergedStoredIdList, inboxStorageRevision]
+    () =>
+      Array.from(
+        new Set([...localDeletedPersonalRejectedReqIds, ...cloudDeletedPersonalRejectedReqIds])
+      ),
+    [localDeletedPersonalRejectedReqIds, cloudDeletedPersonalRejectedReqIds]
   );
   const toastedRejectedReqIdsRef = React.useRef<Set<string>>(new Set());
+
+  const buildInboxCloudFallbackProfile = useCallback(
+    () => ({
+      activeUnitId:
+        activeUnitRef.current?.id ||
+        settingsRef.current.personnelUnitId ||
+        settingsRef.current.activeUnitId ||
+        '',
+      activeUnitCity:
+        activeUnitRef.current?.city || settingsRef.current.weatherCity || '',
+      appRoleMode:
+        settingsRef.current.appRoleMode === 'admin'
+          ? ('admin' as const)
+          : ('personnel' as const),
+      workerName:
+        activePersonnelIdentity ||
+        settingsRef.current.activeWorkerName ||
+        cloudUserProfile?.workerName ||
+        '',
+      myGroupIdx: refHistoryRef.current[0]?.myGroupIdx ?? cloudUserProfile?.myGroupIdx ?? 0,
+      kvkkAccepted: Boolean(settingsRef.current.kvkkAccepted),
+      theme: settingsRef.current.theme || 'dark',
+      defaultStartTab:
+        settingsRef.current.defaultStartTab === 'calendar'
+          ? ('calendar' as const)
+          : ('home' as const),
+    }),
+    [activePersonnelIdentity, cloudUserProfile?.myGroupIdx, cloudUserProfile?.workerName]
+  );
+
+  // Mirror cloud-saved inbox deletions into localStorage and backfill any local-only deletions once to Firestore
+  useEffect(() => {
+    if (!currentUser?.uid || !cloudUserProfileResolved) return;
+
+    const missingLocalAnns = cloudDeletedPersonalAnnIds.filter(
+      (id) => !localDeletedPersonalAnnIds.includes(id)
+    );
+    if (missingLocalAnns.length > 0) {
+      writeStoredIdListToKeys(
+        deletedAnnStorageKeys,
+        Array.from(new Set([...localDeletedPersonalAnnIds, ...cloudDeletedPersonalAnnIds]))
+      );
+    }
+
+    const missingLocalReqs = cloudDeletedPersonalRejectedReqIds.filter(
+      (id) => !localDeletedPersonalRejectedReqIds.includes(id)
+    );
+    if (missingLocalReqs.length > 0) {
+      writeStoredIdListToKeys(
+        deletedRejectedStorageKeys,
+        Array.from(
+          new Set([...localDeletedPersonalRejectedReqIds, ...cloudDeletedPersonalRejectedReqIds])
+        )
+      );
+    }
+
+    const missingCloudAnns = localDeletedPersonalAnnIds.filter(
+      (id) => !cloudDeletedPersonalAnnIds.includes(id)
+    );
+    const missingCloudReqs = localDeletedPersonalRejectedReqIds.filter(
+      (id) => !cloudDeletedPersonalRejectedReqIds.includes(id)
+    );
+    if (missingCloudAnns.length === 0 && missingCloudReqs.length === 0) return;
+
+    const sig = `${currentUser.uid}|a:${missingCloudAnns.join(',')}|r:${missingCloudReqs.join(',')}`;
+    if (syncedLocalInboxBackfillRef.current === sig) return;
+    syncedLocalInboxBackfillRef.current = sig;
+
+    void saveUserInboxDeletionsToCloud({
+      deletedAnnouncementIds: deletedPersonalAnnIds,
+      deletedRejectedReqIds: deletedPersonalRejectedReqIds,
+      fallbackProfile: buildInboxCloudFallbackProfile(),
+    }).catch(() => {
+      // Non-blocking background sync
+    });
+  }, [
+    currentUser?.uid,
+    cloudUserProfileResolved,
+    cloudDeletedPersonalAnnIds,
+    cloudDeletedPersonalRejectedReqIds,
+    localDeletedPersonalAnnIds,
+    localDeletedPersonalRejectedReqIds,
+    deletedPersonalAnnIds,
+    deletedPersonalRejectedReqIds,
+    deletedAnnStorageKeys,
+    deletedRejectedStorageKeys,
+    writeStoredIdListToKeys,
+    buildInboxCloudFallbackProfile,
+  ]);
 
   const persistDismissedAnnouncementIds = useCallback(
     (nextIds: string[]) => {
       const targetKeys = [
         `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
         personalInboxUidKey ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxUidKey}` : '',
+        personalInboxGlobalUidKey ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxGlobalUidKey}` : '',
       ].filter(Boolean);
       writeStoredIdListToKeys(targetKeys, nextIds);
       setInboxStorageRevision((v) => v + 1);
     },
-    [personalInboxStorageKey, personalInboxUidKey, writeStoredIdListToKeys]
+    [personalInboxStorageKey, personalInboxUidKey, personalInboxGlobalUidKey, writeStoredIdListToKeys]
   );
 
   const persistDeletedPersonalAnnIds = useCallback(
-    (nextIds: string[]) => {
-      writeStoredIdListToKeys(deletedAnnStorageKeys, nextIds);
+    (nextIds: string[], skipCloudSync = false) => {
+      const deduped = Array.from(new Set(nextIds));
+      writeStoredIdListToKeys(deletedAnnStorageKeys, deduped);
       setInboxStorageRevision((v) => v + 1);
+      if (!skipCloudSync && auth.currentUser) {
+        void saveUserInboxDeletionsToCloud({
+          deletedAnnouncementIds: deduped,
+          deletedRejectedReqIds: deletedPersonalRejectedReqIds,
+          fallbackProfile: buildInboxCloudFallbackProfile(),
+        }).catch(() => {
+          // Non-blocking cloud sync
+        });
+      }
     },
-    [deletedAnnStorageKeys, writeStoredIdListToKeys]
+    [
+      deletedAnnStorageKeys,
+      writeStoredIdListToKeys,
+      deletedPersonalRejectedReqIds,
+      buildInboxCloudFallbackProfile,
+    ]
   );
 
   const persistDismissedRejectedReqIds = useCallback(
@@ -2837,25 +3013,48 @@ export const App: React.FC = () => {
       const targetKeys = [
         `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
         personalInboxUidKey ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxUidKey}` : '',
+        personalInboxGlobalUidKey
+          ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxGlobalUidKey}`
+          : '',
       ].filter(Boolean);
       writeStoredIdListToKeys(targetKeys, nextIds);
       setInboxStorageRevision((v) => v + 1);
     },
-    [personalInboxStorageKey, personalInboxUidKey, writeStoredIdListToKeys]
+    [personalInboxStorageKey, personalInboxUidKey, personalInboxGlobalUidKey, writeStoredIdListToKeys]
   );
 
   const persistDeletedPersonalRejectedReqIds = useCallback(
-    (nextIds: string[]) => {
-      writeStoredIdListToKeys(deletedRejectedStorageKeys, nextIds);
+    (nextIds: string[], skipCloudSync = false) => {
+      const deduped = Array.from(new Set(nextIds));
+      writeStoredIdListToKeys(deletedRejectedStorageKeys, deduped);
       setInboxStorageRevision((v) => v + 1);
+      if (!skipCloudSync && auth.currentUser) {
+        void saveUserInboxDeletionsToCloud({
+          deletedAnnouncementIds: deletedPersonalAnnIds,
+          deletedRejectedReqIds: deduped,
+          fallbackProfile: buildInboxCloudFallbackProfile(),
+        }).catch(() => {
+          // Non-blocking cloud sync
+        });
+      }
     },
-    [deletedRejectedStorageKeys, writeStoredIdListToKeys]
+    [
+      deletedRejectedStorageKeys,
+      writeStoredIdListToKeys,
+      deletedPersonalAnnIds,
+      buildInboxCloudFallbackProfile,
+    ]
   );
 
-  // Personnel-only visible lists (individual deletions never touch Firestore or other users)
+  const isInboxCloudReady = !currentUser?.uid || cloudUserProfileResolved;
+
+  // Personnel-only visible lists (individual deletions sync to user's own cloud profile, never touching other users)
   const personnelVisibleAnnouncements = useMemo(
-    () => unifiedAnnouncements.filter((a) => !deletedPersonalAnnIds.includes(a.id)),
-    [unifiedAnnouncements, deletedPersonalAnnIds]
+    () =>
+      isInboxCloudReady
+        ? unifiedAnnouncements.filter((a) => !deletedPersonalAnnIds.includes(a.id))
+        : [],
+    [isInboxCloudReady, unifiedAnnouncements, deletedPersonalAnnIds]
   );
 
   const adminGroupChangeNotifications = useMemo<UnitAnnouncementDoc[]>(
@@ -2869,7 +3068,7 @@ export const App: React.FC = () => {
   // Targeted group-change notifications addressed to the logged-in personnel
   // (Also visible to authorized admins/super admins testing in Personnel mode or when no specific worker name is locked yet)
   const personnelGroupChangeNotifications = useMemo<UnitAnnouncementDoc[]>(() => {
-    if (isAdminBureauMode || !isSessionVerifiedForMainUI) {
+    if (isAdminBureauMode || !isSessionVerifiedForMainUI || !isInboxCloudReady) {
       return [];
     }
     return activeUnitAnnouncements.filter((ann) => {
@@ -2887,6 +3086,7 @@ export const App: React.FC = () => {
   }, [
     isAdminBureauMode,
     isSessionVerifiedForMainUI,
+    isInboxCloudReady,
     activePersonnelIdentity,
     isSuperAdmin,
     isAuthorizedAdmin,
@@ -2895,7 +3095,12 @@ export const App: React.FC = () => {
   ]);
 
   const personnelVisibleRejectedRequests = useMemo(() => {
-    if (isAdminBureauMode || !isSessionVerifiedForMainUI || !activePersonnelIdentity) {
+    if (
+      isAdminBureauMode ||
+      !isSessionVerifiedForMainUI ||
+      !activePersonnelIdentity ||
+      !isInboxCloudReady
+    ) {
       return [];
     }
     return activeUnitLeaveRequests.filter(
@@ -2908,6 +3113,7 @@ export const App: React.FC = () => {
     isAdminBureauMode,
     isSessionVerifiedForMainUI,
     activePersonnelIdentity,
+    isInboxCloudReady,
     activeUnitLeaveRequests,
     deletedPersonalRejectedReqIds,
   ]);
@@ -3098,37 +3304,49 @@ export const App: React.FC = () => {
   );
 
   const handleClearAllPersonalNotifications = useCallback(() => {
+    let nextAnnIds = deletedPersonalAnnIds;
+    let nextReqIds = deletedPersonalRejectedReqIds;
+
     if (
       personnelVisibleAnnouncements.length > 0 ||
       personnelGroupChangeNotifications.length > 0
     ) {
-      const allAnnIds = Array.from(
+      nextAnnIds = Array.from(
         new Set([
           ...deletedPersonalAnnIds,
           ...personnelVisibleAnnouncements.map((a) => a.id),
           ...personnelGroupChangeNotifications.map((a) => a.id),
         ])
       );
-      persistDeletedPersonalAnnIds(allAnnIds);
+      persistDeletedPersonalAnnIds(nextAnnIds, true);
       persistDismissedAnnouncementIds(
-        Array.from(new Set([...dismissedAnnouncementIds, ...allAnnIds]))
+        Array.from(new Set([...dismissedAnnouncementIds, ...nextAnnIds]))
       );
     }
     if (personnelVisibleRejectedRequests.length > 0) {
-      const allReqIds = Array.from(
+      nextReqIds = Array.from(
         new Set([
           ...deletedPersonalRejectedReqIds,
           ...personnelVisibleRejectedRequests.map((r) => r.id),
         ])
       );
-      persistDeletedPersonalRejectedReqIds(allReqIds);
+      persistDeletedPersonalRejectedReqIds(nextReqIds, true);
       persistDismissedRejectedReqIds(
-        Array.from(new Set([...dismissedRejectedReqIds, ...allReqIds]))
+        Array.from(new Set([...dismissedRejectedReqIds, ...nextReqIds]))
       );
+    }
+    if (auth.currentUser) {
+      void saveUserInboxDeletionsToCloud({
+        deletedAnnouncementIds: nextAnnIds,
+        deletedRejectedReqIds: nextReqIds,
+        fallbackProfile: buildInboxCloudFallbackProfile(),
+      }).catch(() => {
+        // Non-blocking cloud sync
+      });
     }
     triggerShiftToast(
       'Bildirim Kutusu Temizlendi',
-      'Tüm bildirimler yalnızca sizin ekranınızdan silindi.',
+      'Tüm bildirimler hesabınız için kalıcı olarak silindi.',
       'custom'
     );
   }, [
@@ -3143,6 +3361,7 @@ export const App: React.FC = () => {
     persistDismissedAnnouncementIds,
     persistDeletedPersonalRejectedReqIds,
     persistDismissedRejectedReqIds,
+    buildInboxCloudFallbackProfile,
     triggerShiftToast,
   ]);
 

@@ -481,22 +481,15 @@ export function resolveSlotPersonnelList(
   return [];
 }
 
-export const KUTAHYA_SECURITY_DEFAULT_GUARDS = [
-  'Ahmet Peynirci',
-  'Fatma Aktürk',
-  'Talha Gökdaş',
-  'Mustafa Kaynak',
-] as const;
+export const KUTAHYA_SECURITY_DEFAULT_GUARDS: readonly string[] = [] as const;
 
-export function isKutahyaSecurityGuardName(name?: string | null): boolean {
-  const clean = (name || '').trim();
-  if (!clean) return false;
-  return KUTAHYA_SECURITY_DEFAULT_GUARDS.some((g) => isSamePersonNameTR(g, clean));
+export function isKutahyaSecurityGuardName(_name?: string | null): boolean {
+  return false;
 }
 
 /**
  * Detects if a non-GUVENLIK institution unit (e.g. Teknik Personel) was accidentally
- * overwritten with the 4 Kütahya Security guards or SECURITY_NWH cycle mode.
+ * configured with the SECURITY_NWH cycle mode.
  */
 export function isLeakedSecurityRosterOnNonSecurityUnit(
   unit?: InstitutionUnitDoc | null
@@ -507,15 +500,7 @@ export function isLeakedSecurityRosterOnNonSecurityUnit(
     /güvenlik|guvenlik|koruma/i.test(`${unit.name || ''} ${unit.unitCode || ''}`);
   if (isSecurityInstitution) return false;
 
-  const allSlotMembers: string[] = [];
-  for (let g = 0; g < unit.numGroups; g++) {
-    allSlotMembers.push(...resolveSlotPersonnelList(unit.groupNames[g], unit.groupMembers[g]));
-  }
-  const matchedGuardCount = KUTAHYA_SECURITY_DEFAULT_GUARDS.filter((guard) =>
-    allSlotMembers.some((m) => isSamePersonNameTR(m, guard))
-  ).length;
-
-  return matchedGuardCount >= 3;
+  return unit.groupCycleMode === 'SECURITY_NWH';
 }
 
 
@@ -1602,6 +1587,112 @@ export async function saveUserCloudProfileToCloud(params: {
         ownerUid: user.uid,
         ...commonFields,
         createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+}
+
+function sanitizeBoundedInboxIdList(ids: unknown, maxItems = 200): string[] {
+  if (!Array.isArray(ids)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of ids) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim().slice(0, 128);
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+  }
+  return cleaned.length > maxItems ? cleaned.slice(cleaned.length - maxItems) : cleaned;
+}
+
+/**
+ * Permanently syncs the signed-in user's individually deleted notification IDs
+ * (announcements + rejected leave requests) to `/userProfiles/{uid}` so
+ * reinstalling the APK, clearing cache, or switching devices never resurrects
+ * notifications the user already deleted from their personal inbox.
+ */
+export async function saveUserInboxDeletionsToCloud(params: {
+  deletedAnnouncementIds?: string[];
+  deletedRejectedReqIds?: string[];
+  fallbackProfile?: {
+    activeUnitId?: string;
+    activeUnitCity?: string;
+    appRoleMode?: AppRoleMode;
+    workerName?: string;
+    myGroupIdx?: number;
+    kvkkAccepted?: boolean;
+    theme?: AppThemeId;
+    defaultStartTab?: 'home' | 'calendar';
+  };
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+
+  const path = `userProfiles/${user.uid}`;
+  const profileRef = doc(db, 'userProfiles', user.uid);
+
+  let existingData: UserCloudProfileDoc | null = null;
+  try {
+    const existingSnap = await getDoc(profileRef);
+    if (existingSnap.exists()) {
+      existingData = existingSnap.data() as UserCloudProfileDoc;
+    }
+  } catch {
+    existingData = null;
+  }
+
+  const prevAnnIds = sanitizeBoundedInboxIdList(existingData?.deletedAnnouncementIds);
+  const prevReqIds = sanitizeBoundedInboxIdList(existingData?.deletedRejectedReqIds);
+
+  const mergedAnnIds = sanitizeBoundedInboxIdList([
+    ...prevAnnIds,
+    ...(params.deletedAnnouncementIds || []),
+  ]);
+  const mergedReqIds = sanitizeBoundedInboxIdList([
+    ...prevReqIds,
+    ...(params.deletedRejectedReqIds || []),
+  ]);
+
+  if (existingData) {
+    const annChanged =
+      mergedAnnIds.length !== prevAnnIds.length ||
+      mergedAnnIds.some((id, idx) => id !== prevAnnIds[idx]);
+    const reqChanged =
+      mergedReqIds.length !== prevReqIds.length ||
+      mergedReqIds.some((id, idx) => id !== prevReqIds[idx]);
+    if (!annChanged && !reqChanged) {
+      return;
+    }
+    try {
+      await updateDoc(profileRef, {
+        deletedAnnouncementIds: mergedAnnIds,
+        deletedRejectedReqIds: mergedReqIds,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  } else {
+    const fb = params.fallbackProfile;
+    const safeTheme = clampString(fb?.theme || 'dark', 20, 'dark');
+    try {
+      await setDoc(profileRef, {
+        ownerUid: user.uid,
+        activeUnitId: clampString(fb?.activeUnitId || '', 128, ''),
+        activeUnitCity: clampString(fb?.activeUnitCity || '', 50, ''),
+        appRoleMode: fb?.appRoleMode === 'admin' ? 'admin' : 'personnel',
+        workerName: clampString(fb?.workerName || '', 100, ''),
+        myGroupIdx: Math.min(9, Math.max(0, Math.round(fb?.myGroupIdx || 0))),
+        kvkkAccepted: Boolean(fb?.kvkkAccepted),
+        theme: safeTheme.length >= 2 ? safeTheme : 'dark',
+        defaultStartTab: fb?.defaultStartTab === 'calendar' ? 'calendar' : 'home',
+        deletedAnnouncementIds: mergedAnnIds,
+        deletedRejectedReqIds: mergedReqIds,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);

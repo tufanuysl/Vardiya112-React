@@ -160,8 +160,8 @@ export function clearDriveAccessToken(): void {
 }
 
 // Isolated memory-only Firebase Auth instance dedicated strictly to Google Drive OAuth.
-// This allows connecting any Google Drive account (e.g. a dedicated storage account like
-// hatucompany@gmail.com) WITHOUT replacing or signing out the logged-in admin/personnel session.
+// This allows connecting any dedicated Google Drive storage account WITHOUT replacing
+// or signing out the logged-in admin/personnel session.
 const DRIVE_OAUTH_APP_NAME = 'vardiya112-drive-oauth';
 const driveOAuthApp =
   getApps().find((a) => a.name === DRIVE_OAUTH_APP_NAME) ||

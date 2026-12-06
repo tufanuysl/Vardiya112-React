@@ -21,3 +21,7 @@ dist/
 !.env.example
 DRAFT_firestore.rules
 apk-release/.signing/
+public/assets/aistudio/
+.aistudio/
+
+

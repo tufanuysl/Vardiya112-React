@@ -744,6 +744,14 @@
           "minLength": 4,
           "maxLength": 8
         },
+        "deletedAnnouncementIds": {
+          "type": "array",
+          "description": "Kullanıcının bireysel bildirim kutusundan kalıcı olarak sildiği duyuru ve grup değişikliği bildirim ID listesi (en fazla 200 kayıt)"
+        },
+        "deletedRejectedReqIds": {
+          "type": "array",
+          "description": "Kullanıcının bireysel bildirim kutusundan kalıcı olarak sildiği reddedilen talep bildirim ID listesi (en fazla 200 kayıt)"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

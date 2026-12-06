@@ -3012,7 +3012,7 @@ export const runBuiltInTests = (): string[] => {
   // Test: Shift Swap (Becayiş) ve Personel Değişimi
   const swapTestSettings: AppSettings = {
     ...testSettings,
-    groupMembers: ['Tufan Uysal, Ali Kaya', 'Mehmet Demir', 'Ahmet Yılmaz, Hasan Çelik', 'Veli Öz', 'Burak Can'],
+    groupMembers: ['Personel A, Personel B', 'Personel C', 'Personel D, Personel E', 'Personel F', 'Personel G'],
   };
   const swapNotes: NoteItem[] = [
     {
@@ -3023,8 +3023,8 @@ export const runBuiltInTests = (): string[] => {
       isNewRef: false,
       swapTargetDate: '2026-03-02',
       swapShiftType: 'AKSAM',
-      swapMyPerson: 'Tufan Uysal',
-      swapWithPerson: 'Ahmet Yılmaz',
+      swapMyPerson: 'Personel A',
+      swapWithPerson: 'Personel D',
     },
   ];
   const swappedOutDay = querySingleDayForGroup(
@@ -3053,11 +3053,11 @@ export const runBuiltInTests = (): string[] => {
     swapTestSettings,
     [testRefs[0]],
     swapNotes,
-    'Tufan Uysal'
+    'Personel A'
   );
   assertCond(
-    day1Members.membersText.includes('Ahmet Yılmaz') &&
-      !day1Members.membersText.includes('Tufan Uysal'),
+    day1Members.membersText.includes('Personel D') &&
+      !day1Members.membersText.includes('Personel A'),
     'Becayiş yapılan günde eski personelin yerine nöbet değişimi yapılan kişi görünmeli.'
   );
 
@@ -3200,14 +3200,14 @@ export const runBuiltInTests = (): string[] => {
   );
 
   // Test 7e: Aralık 2026 Resmi Güvenlik Çizelgesi Referans Doğrulaması
-  // Resmi PDF satır sırası: G0=Ahmet, G1=Fatma, G2=Talha, G3=Mustafa; döngü 1-4-3-2 ([0, 3, 2, 1]); 30-31 Aralık Ahmet Y.İZİN
+  // Satır sırası: G0=Güvenlik 1, G1=Güvenlik 2, G2=Güvenlik 3, G3=Güvenlik 4; döngü 1-4-3-2 ([0, 3, 2, 1]); 30-31 Aralık G0 Y.İZİN
   const dec2026Settings: AppSettings = {
     ...securitySettings,
-    groupMembers: ['Ahmet Peynirci', 'Fatma Aktürk', 'Talha Gökdaş', 'Mustafa Kaynak'],
+    groupMembers: ['Güvenlik 1', 'Güvenlik 2', 'Güvenlik 3', 'Güvenlik 4'],
   };
   const dec2026Ref: RefRecord = {
     validFrom: '1970-01-01',
-    myGroupIdx: 1, // 5 Aralık Fatma (2. Grup) Gece
+    myGroupIdx: 1, // 5 Aralık G1 (2. Grup) Gece
     refDate: '2026-12-05',
     refType: 'AKSAM',
   };
@@ -3218,7 +3218,7 @@ export const runBuiltInTests = (): string[] => {
       type: 'İzin / Rapor',
       desc: 'Yıllık İzin',
       isNewRef: false,
-      swapMyPerson: 'Ahmet Peynirci',
+      swapMyPerson: 'Güvenlik 1',
       targetGroupIdx: 0,
     },
     {
@@ -3227,7 +3227,7 @@ export const runBuiltInTests = (): string[] => {
       type: 'İzin / Rapor',
       desc: 'Yıllık İzin',
       isNewRef: false,
-      swapMyPerson: 'Ahmet Peynirci',
+      swapMyPerson: 'Güvenlik 1',
       targetGroupIdx: 0,
     },
   ];
@@ -3252,8 +3252,8 @@ export const runBuiltInTests = (): string[] => {
   );
 
   // Test 7f: Kasım 2026 Resmi Güvenlik Çizelgesi Referans Doğrulaması (1–30 Kasım Tam Ay)
-  // Resmi PDF satır sırası: G0=Ahmet, G1=Fatma, G2=Talha, G3=Mustafa;
-  // İzinler: 1-24 Kasım Mustafa Y.İZİN, 28-29 Kasım Talha Y.İZİN, 29-30 Kasım Ahmet Y.İZİN; 1 Kasım Fatma Gece
+  // Satır sırası: G0=Güvenlik 1, G1=Güvenlik 2, G2=Güvenlik 3, G3=Güvenlik 4;
+  // İzinler: 1-24 Kasım G3 Y.İZİN, 28-29 Kasım G2 Y.İZİN, 29-30 Kasım G0 Y.İZİN; 1 Kasım G1 Gece
   const nov2026Ref: RefRecord = {
     validFrom: '1970-01-01',
     myGroupIdx: 1,
@@ -3267,7 +3267,7 @@ export const runBuiltInTests = (): string[] => {
       type: 'İzin / Rapor' as const,
       desc: 'Yıllık İzin',
       isNewRef: false,
-      swapMyPerson: 'Mustafa Kaynak',
+      swapMyPerson: 'Güvenlik 4',
       targetGroupIdx: 3,
     })),
     ...expandDateRangeISO('2026-11-28', '2026-11-29').map((iso, idx) => ({
@@ -3276,7 +3276,7 @@ export const runBuiltInTests = (): string[] => {
       type: 'İzin / Rapor' as const,
       desc: 'Yıllık İzin',
       isNewRef: false,
-      swapMyPerson: 'Talha Gökdaş',
+      swapMyPerson: 'Güvenlik 3',
       targetGroupIdx: 2,
     })),
     ...expandDateRangeISO('2026-11-29', '2026-11-30').map((iso, idx) => ({
@@ -3285,7 +3285,7 @@ export const runBuiltInTests = (): string[] => {
       type: 'İzin / Rapor' as const,
       desc: 'Yıllık İzin',
       isNewRef: false,
-      swapMyPerson: 'Ahmet Peynirci',
+      swapMyPerson: 'Güvenlik 1',
       targetGroupIdx: 0,
     })),
   ];
@@ -3317,17 +3317,17 @@ export const runBuiltInTests = (): string[] => {
     novPlans[21].standbyGroupIdx === null;
   const novMondaysNoStandby = [1, 8, 15, 22].every((idx) => novPlans[idx].standbyGroupIdx === null);
   const novMidweekStandbyOk = [
-    [2, 1], // 3 Kasım -> Fatma
-    [3, 0], // 4 Kasım -> Ahmet
-    [4, 2], // 5 Kasım -> Talha
-    [5, 1], // 6 Kasım -> Fatma
-    [10, 2], // 11 Kasım -> Talha
-    [11, 1], // 12 Kasım -> Fatma
-    [12, 0], // 13 Kasım -> Ahmet
-    [16, 2], // 17 Kasım -> Talha
-    [17, 1], // 18 Kasım -> Fatma
-    [18, 0], // 19 Kasım -> Ahmet
-    [19, 2], // 20 Kasım -> Talha
+    [2, 1], // 3 Kasım -> G1
+    [3, 0], // 4 Kasım -> G0
+    [4, 2], // 5 Kasım -> G2
+    [5, 1], // 6 Kasım -> G1
+    [10, 2], // 11 Kasım -> G2
+    [11, 1], // 12 Kasım -> G1
+    [12, 0], // 13 Kasım -> G0
+    [16, 2], // 17 Kasım -> G2
+    [17, 1], // 18 Kasım -> G1
+    [18, 0], // 19 Kasım -> G0
+    [19, 2], // 20 Kasım -> G2
   ].every(([idx, expectedStandby]) => novPlans[idx].standbyGroupIdx === expectedStandby);
   const novReturnAndEndMonthOk =
     novPlans[24].mode === 'NORMAL_4' &&
@@ -3337,11 +3337,11 @@ export const runBuiltInTests = (): string[] => {
     novPlans[25].standbyGroupIdx === 2 &&
     novPlans[26].nightGroupIdx === 1 &&
     novPlans[26].standbyGroupIdx === 3 &&
-    novPlans[27].shift24GroupIdx === 3 && // 28 Kasım Cumartesi: Mustafa 24
+    novPlans[27].shift24GroupIdx === 3 && // 28 Kasım Cumartesi: G3 24
     novPlans[27].standbyGroupIdx === null &&
-    novPlans[28].shift24GroupIdx === 1 && // 29 Kasım Pazar: Fatma 24
+    novPlans[28].shift24GroupIdx === 1 && // 29 Kasım Pazar: G1 24
     novPlans[28].standbyGroupIdx === null &&
-    novPlans[29].nightGroupIdx === 2 && // 30 Kasım Pazartesi: Talha A
+    novPlans[29].nightGroupIdx === 2 && // 30 Kasım Pazartesi: G2 A
     novPlans[29].standbyGroupIdx === null;
   assertCond(
     novNightsOk && novWeekendsOk && novMondaysNoStandby && novMidweekStandbyOk && novReturnAndEndMonthOk,
@@ -3351,7 +3351,7 @@ export const runBuiltInTests = (): string[] => {
   // Test 17: Güvenlik 1-4-3-2 döngüsü + hafta sonu GUNDUZ referansı tüm personel grupları için aynı takvimi üretmeli
   const secWeekendRef: RefRecord = {
     validFrom: '2020-01-01',
-    myGroupIdx: 1, // 2. Grup (Fatma) 12 Aralık 2026 Cumartesi S (Gündüz)
+    myGroupIdx: 1, // 2. Grup (G1) 12 Aralık 2026 Cumartesi S (Gündüz)
     refDate: '2026-12-12',
     refType: 'GUNDUZ',
   };
