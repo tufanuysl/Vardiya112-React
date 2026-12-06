@@ -211,25 +211,25 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
   );
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-2 sm:gap-3 select-none">
+    <div className="flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-3 select-none">
       {/* 1. UNIFIED LIVE DUTY & ACTIVE UNIT COMMAND CARD */}
       <section
-        className={`rounded-2xl border p-3 sm:p-4 flex flex-col gap-2.5 shrink-0 ${cardSurface}`}
+        className={`rounded-2xl border p-3.5 sm:p-4 flex flex-col gap-3 shrink-0 ${cardSurface}`}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-center sm:text-left">
           <div className="min-w-0 flex-1">
-            <div className={`text-[11px] font-semibold truncate ${mutedText}`}>
+            <div className={`text-[11px] font-semibold leading-snug ${mutedText}`}>
               Yönetim Merkezi · {adminDisplayName}
             </div>
-            <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
-              <h2 className="text-sm sm:text-base font-extrabold tracking-tight truncate">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-1.5 gap-y-0.5 mt-0.5">
+              <h2 className="text-sm sm:text-base font-extrabold tracking-tight leading-snug">
                 {editingUnitDoc?.name || unitName || 'Yeni Kurum Taslağı'}
               </h2>
-              <span className={`text-[11px] font-mono shrink-0 ${mutedText}`}>· {unitCity}</span>
+              <span className={`text-[11px] font-mono ${mutedText}`}>· {unitCity}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center justify-center sm:justify-end gap-2 shrink-0">
             <span className="font-mono text-xs sm:text-sm font-black tabular-nums text-orange-500">
               {formattedClockTime}
             </span>
@@ -237,10 +237,10 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               <button
                 type="button"
                 onClick={onOpenRosterTable}
-                className="h-8 sm:h-9 px-3 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-                <span>Çizelge</span>
+                <span>Çizelgeyi Aç</span>
               </button>
             )}
           </div>
@@ -248,7 +248,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
 
         {/* Live On-Duty Status Strip */}
         <div
-          className={`px-3 py-2.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-3 ${
+          className={`px-3 py-2.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 text-center sm:text-left ${
             liveDuty.isActive
               ? isLight
                 ? 'bg-orange-50/85 border-orange-200/90'
@@ -259,28 +259,28 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           }`}
         >
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-orange-500">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 text-[11px] font-bold text-orange-500">
               <Clock className="w-3.5 h-3.5 shrink-0" />
               <span>Şu An Görevde ({formattedClockTime})</span>
               <span className={`font-mono font-semibold tabular-nums ${mutedText}`}>
                 · {liveDuty.shiftLabel} ({liveDuty.timeRange})
               </span>
             </div>
-            <div className="text-sm sm:text-base font-black tracking-tight truncate mt-0.5">
+            <div className="text-sm sm:text-base font-black tracking-tight leading-snug mt-0.5">
               {liveDuty.groupName}
             </div>
             {showDistinctDutyMembers && (
-              <div className={`text-xs font-semibold truncate mt-0.5 ${mutedText}`}>
+              <div className={`text-xs font-semibold leading-snug mt-0.5 ${mutedText}`}>
                 {liveDuty.onDutyMembers}
               </div>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('shifts', 'reference')}
-              className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+              className={`min-h-[34px] px-3 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
                 isLight
                   ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
                   : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
@@ -293,20 +293,20 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               onClick={() =>
                 onNavigate('operations', pendingLeaveRequests.length > 0 ? 'pending' : 'add')
               }
-              className="h-7 px-2.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+              className="min-h-[34px] px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold transition cursor-pointer"
             >
               + İzin / İcap İşle
             </button>
           </div>
         </div>
 
-        {/* 1-Row Quick Unit Switcher Strip */}
+        {/* Centered Wrapped Quick Unit Switcher (Zero horizontal scrolling, full names) */}
         {allUnits.length > 1 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 pt-0.5">
             <span
-              className={`inline-flex items-center gap-1 text-[10.5px] font-bold shrink-0 pr-1 ${mutedText}`}
+              className={`inline-flex items-center gap-1 text-[11px] font-bold pr-1 ${mutedText}`}
             >
-              <Building2 className="w-3 h-3 text-orange-500 shrink-0" />
+              <Building2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>Birimler:</span>
             </span>
             {allUnits.map((unit) => {
@@ -317,7 +317,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                   key={unit.id}
                   type="button"
                   onClick={() => onSelectUnit?.(unit.id)}
-                  className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
                     isSelected
                       ? 'bg-orange-600 border-orange-500 text-white'
                       : isLight
@@ -326,7 +326,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                   }`}
                 >
                   <span>[{meta.shortLabel}]</span>
-                  <span className="max-w-[140px] truncate">{unit.name}</span>
+                  <span className="leading-tight text-left">{unit.name}</span>
                   {isSelected && <Check className="w-3 h-3 shrink-0" />}
                 </button>
               );
@@ -335,45 +335,45 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         )}
       </section>
 
-      {/* 2. COMPACT ALERT BAR (If any pending requests or unsaved changes exist) */}
+      {/* 2. COMPACT ALERT BAR (No truncated text) */}
       {primaryAlert && (
         <div
-          className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 shrink-0 ${
+          className={`px-3 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 shrink-0 ${
             isLight
               ? 'bg-orange-50 border-orange-200 text-slate-900'
               : 'bg-orange-500/10 border-orange-500/30 text-white'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0 text-xs font-bold truncate">
-            <AlertTriangle className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-            <span className="truncate">{primaryAlert.title}</span>
+          <div className="flex items-center gap-2 min-w-0 flex-1 text-xs font-bold leading-snug">
+            <AlertTriangle className="w-4 h-4 text-orange-500 shrink-0" />
+            <span>{primaryAlert.title}</span>
           </div>
           <button
             type="button"
             onClick={primaryAlert.onClick}
-            className="h-7 px-2.5 rounded-lg bg-orange-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+            className="min-h-[32px] px-3 rounded-lg bg-orange-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
           >
             {primaryAlert.actionLabel}
           </button>
         </div>
       )}
 
-      {/* 3. DIRECT 2x3 QUICK ACCESS GRID (All 6 management modules on one screen, zero sub-pages) */}
+      {/* 3. DIRECT 2x3 QUICK ACCESS GRID (Centered thumb-friendly cards, zero truncated labels) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 shrink-0">
         {quickModules.map((mod) => (
           <button
             key={mod.id}
             type="button"
             onClick={mod.onClick}
-            className={`p-3 sm:p-3.5 rounded-2xl border text-left flex flex-col justify-between gap-2 overflow-hidden transition cursor-pointer ${cardSurface} ${
+            className={`p-3 sm:p-3.5 rounded-2xl border text-center sm:text-left flex flex-col items-center sm:items-stretch justify-between gap-2 transition cursor-pointer ${cardSurface} ${
               isLight
                 ? 'hover:border-orange-300 hover:bg-orange-50/30'
                 : 'hover:border-orange-500/40 hover:bg-[#131c31]'
             }`}
           >
-            <div className="flex items-center justify-between gap-1.5">
+            <div className="w-full flex items-center justify-between gap-1.5">
               <div
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+                className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
                   isLight
                     ? 'bg-orange-50 border-orange-200/80'
                     : 'bg-orange-500/10 border-orange-500/25'
@@ -391,9 +391,9 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               </div>
             </div>
 
-            <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-extrabold truncate">{mod.title}</div>
-              <div className={`text-[10.5px] sm:text-[11px] truncate mt-0.5 ${mutedText}`}>
+            <div className="w-full min-w-0">
+              <div className="text-xs sm:text-sm font-extrabold leading-snug">{mod.title}</div>
+              <div className={`text-[10.5px] sm:text-[11px] leading-snug mt-0.5 ${mutedText}`}>
                 {mod.meta}
               </div>
             </div>

@@ -121,6 +121,7 @@ export type AdminAuthorityRole =
   | 'DIRECTOR'
   | 'BUREAU_ADMIN'
   | 'QUALITY_COORD'
+  | 'TEST_ADMIN'
   | 'GROUP_SUPERVISOR'
   | 'ADMIN';
 

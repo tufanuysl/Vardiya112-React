@@ -42,6 +42,14 @@ export const ADMIN_ROLE_OPTIONS: AdminRoleOption[] = [
     badgeClass: 'bg-violet-500/15 text-violet-400 border-violet-500/35',
   },
   {
+    id: 'TEST_ADMIN',
+    label: 'Test Admini (Sistem Test & Alt Admin Yetkisi)',
+    shortLabel: 'Test Admini',
+    description:
+      'Tüm özellikleri test edebilir ve kendi alt statüsünde Kurum Admini / Grup Sorumlusu ekleyebilir; Ana Yönetici, Müdür, İdari Büro ve Kalite Koord. yetkilerini değiştiremez.',
+    badgeClass: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/35',
+  },
+  {
     id: 'GROUP_SUPERVISOR',
     label: 'Grup Sorumlusu (GS)',
     shortLabel: 'Grup Sorumlusu (GS)',
@@ -662,7 +670,8 @@ export function canUserSignCurrentStage(params: {
   );
 
   const isFullAdmin = Boolean(
-    isSuperAdmin || (isAuthorizedAdmin && (!adminRole || adminRole === 'ADMIN'))
+    isSuperAdmin ||
+      (isAuthorizedAdmin && (!adminRole || adminRole === 'ADMIN' || adminRole === 'TEST_ADMIN'))
   );
 
   const isGsForApplicant = supervisedGroups.includes(req.groupIdx);

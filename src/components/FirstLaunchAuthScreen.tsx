@@ -14,8 +14,12 @@ import {
   canAccessAdminPortal,
   canAdminManageUnit,
   fetchAllUnitsFromServer,
+  fetchMyAdminDocFromServer,
   findPersonnelUnitMatch,
   isGroupSupervisorOnlyAdmin,
+  isTestAdminRole,
+  isUserSuperAdmin,
+  pickTestAdminPersonnelFallback,
 } from '../services/institutionUnitService';
 import {
   auth,
@@ -366,13 +370,15 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         email: user.email,
       };
 
-      let matched = findPersonnelUnitMatch(allUnits, preferredUnitId, candidateNames, identityPayload);
+      let unitsPool = allUnits;
+      let matched = findPersonnelUnitMatch(unitsPool, preferredUnitId, candidateNames, identityPayload);
 
       // If not matched locally (or units have not loaded yet), double-check directly against Firestore server
       if (!matched || !matched.matchedByMember || !matched.unit || !matched.memberName) {
         try {
           const freshUnits = await fetchAllUnitsFromServer();
           if (freshUnits.length > 0) {
+            unitsPool = freshUnits;
             matched = findPersonnelUnitMatch(
               freshUnits,
               preferredUnitId,
@@ -385,8 +391,35 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         }
       }
 
-      // STRICT FAIL-CLOSED: Reject any account not explicitly registered in a 112 AÇM unit's personnel roster
-      if (!matched || !matched.matchedByMember || !matched.unit || !matched.memberName) {
+      // Check if signed-in user is a Test Admin (or Super Admin) — allowed to enter BOTH Personnel & Admin sides!
+      let effectiveAdminDoc = myAdminDoc;
+      const effectiveIsSuperAdmin = isSuperAdmin || isUserSuperAdmin(user.email);
+      if (!effectiveIsSuperAdmin && (!adminDocResolved || !effectiveAdminDoc)) {
+        effectiveAdminDoc = await fetchMyAdminDocFromServer(user.email);
+      }
+      const allowTestAdminPersonnelBypass =
+        effectiveIsSuperAdmin || isTestAdminRole(effectiveIsSuperAdmin, effectiveAdminDoc);
+
+      let resolvedUnit: InstitutionUnitDoc | null = null;
+      let resolvedGroupIdx = 0;
+      let resolvedWorkerName = '';
+
+      if (matched && matched.matchedByMember && matched.unit && matched.memberName) {
+        resolvedUnit = matched.unit;
+        resolvedGroupIdx = matched.groupIdx;
+        resolvedWorkerName = matched.memberName;
+      } else if (allowTestAdminPersonnelBypass) {
+        const fallback = pickTestAdminPersonnelFallback(
+          unitsPool,
+          effectiveAdminDoc,
+          effectiveIsSuperAdmin,
+          explicitFullName || user.displayName || deriveWorkerDisplayNameFromUser(user)
+        );
+        resolvedUnit = fallback.unit;
+        resolvedGroupIdx = fallback.groupIdx;
+        resolvedWorkerName = fallback.workerName;
+      } else {
+        // STRICT FAIL-CLOSED: Reject any non-admin account not explicitly registered in a 112 AÇM unit's personnel roster
         pendingAutoEnterRef.current = null;
         setAuthBusy(false);
         setInfoMsg('');
@@ -401,10 +434,6 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         return;
       }
 
-      const resolvedUnit = matched.unit;
-      const resolvedGroupIdx = matched.groupIdx;
-      const resolvedWorkerName = matched.memberName;
-
       pendingAutoEnterRef.current = null;
       setAuthBusy(false);
       setErrorMsg('');
@@ -413,10 +442,14 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       onCompleteLogin({
         roleMode: 'personnel',
         selectedUnit: resolvedUnit,
-        selectedCity: resolvedUnit.city,
+        selectedCity: resolvedUnit?.city || settings.weatherCity,
         groupIdx: resolvedGroupIdx,
         workerName: resolvedWorkerName,
-        workerRole: initialWorkerRole || '112 Personeli',
+        workerRole: allowTestAdminPersonnelBypass
+          ? effectiveIsSuperAdmin
+            ? 'Ana Yönetici (Personel Önizleme)'
+            : 'Test Admini (Personel Modu)'
+          : initialWorkerRole || '112 Personeli',
         avatarColor: initialAvatarColor,
         localRefDate: toISODate(new Date()),
         localRefType: 'GUNDUZ',
@@ -424,12 +457,16 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       });
     },
     [
+      adminDocResolved,
       allUnits,
       cloudUserProfile,
       currentUser,
       initialAvatarColor,
       initialWorkerRole,
+      isSuperAdmin,
+      myAdminDoc,
       onCompleteLogin,
+      settings.weatherCity,
     ]
   );
 

@@ -27,9 +27,12 @@ import { toISODate } from '../shiftEngine';
 import { saveOrShareFile } from '../services/files/fileService';
 import { copyTextToClipboard } from '../services/share/shareService';
 import {
+  canManageSubordinateAdmins,
   getInstitutionMeta,
+  isTestAdminRole,
   isUserSuperAdmin,
   sanitizeUnitCode,
+  TEST_ADMIN_ASSIGNABLE_ROLES,
 } from '../services/institutionUnitService';
 import { ADMIN_ROLE_OPTIONS, getAdminRoleMeta } from '../utils/approvalWorkflow';
 import { ConfirmDialogState } from './AdminConfirmDialog';
@@ -122,6 +125,19 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   const [importJsonText, setImportJsonText] = useState('');
   const [showDangerZone, setShowDangerZone] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isTestAdmin = isTestAdminRole(isSuperAdmin, myAdminDoc);
+  const canManageAdmins = canManageSubordinateAdmins(isSuperAdmin, myAdminDoc);
+  const assignableRoleOptions = isSuperAdmin
+    ? ADMIN_ROLE_OPTIONS
+    : ADMIN_ROLE_OPTIONS.filter((opt) => TEST_ADMIN_ASSIGNABLE_ROLES.includes(opt.id));
+  const lockedTestInstType =
+    isTestAdmin && myAdminDoc?.institutionType && myAdminDoc.institutionType !== 'ALL'
+      ? myAdminDoc.institutionType
+      : null;
+  const lockedTestUnitCode =
+    isTestAdmin && myAdminDoc?.unitCode ? sanitizeUnitCode(myAdminDoc.unitCode) : '';
+  const callerEmailLower = (currentUser?.email || '').trim().toLowerCase();
 
   const cardSurface = isLight
     ? 'bg-white border-slate-200/90'
@@ -290,10 +306,18 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
 
               <span
                 className={`text-xs font-bold shrink-0 ${
-                  isSuperAdmin ? 'text-amber-500' : 'text-emerald-500'
+                  isSuperAdmin
+                    ? 'text-amber-500'
+                    : isTestAdmin
+                    ? 'text-cyan-400'
+                    : 'text-emerald-500'
                 }`}
               >
-                {isSuperAdmin ? 'Ana Yönetici' : 'Yetkili Kurum Admini'}
+                {isSuperAdmin
+                  ? 'Ana Yönetici'
+                  : myAdminDoc?.adminRole
+                  ? getAdminRoleMeta(myAdminDoc.adminRole).shortLabel
+                  : 'Yetkili Kurum Admini'}
               </span>
             </div>
 
@@ -357,15 +381,19 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
             </div>
           </section>
 
-          {/* Super Admin Authorized Admins Management */}
-          {isSuperAdmin && (
+          {/* Super Admin & Test Admin Authorized Admins Management */}
+          {canManageAdmins && (
             <div className="xl:col-span-7 space-y-4">
               <div>
-                <h4 className="text-sm font-bold">Yetkili Kurum Adminleri &amp; Birim Sınırları</h4>
+                <h4 className="text-sm font-bold">
+                  {isSuperAdmin
+                    ? 'Yetkili Kurum Adminleri & Birim Sınırları'
+                    : 'Alt Statü Kurum Admini Ekleme (Test Admini)'}
+                </h4>
                 <p className={`text-xs mt-0.5 ${mutedText}`}>
-                  Her admin yalnızca atandığı 112 AÇM kategorisine (ör. Güvenlik, İdari Büro,
-                  Çağrı Alıcı) veya kurum koduna erişebilir. Grup Sorumlusu (GS) yönetici paneline
-                  girmez; onayları kendi personel sayfasından yapar.
+                  {isSuperAdmin
+                    ? 'Her admin yalnızca atandığı 112 AÇM kategorisine (ör. Güvenlik, İdari Büro, Çağrı Alıcı) veya kurum koduna erişebilir. Test Admini sistemi test edip kendi alt statüsünde Kurum Admini ekleyebilir; Ana Yönetici, Müdür ve İdari Büro yetkilerini değiştiremez.'
+                    : 'Sistem özelliklerini test etmek için kendi alt statünüzde Kurum Admini veya Grup Sorumlusu ekleyebilirsiniz. Ana Yönetici, Kurum Müdürü, İdari Büro ve Kalite Koordinasyon yetkileri korumalıdır ve değiştirilemez.'}
                 </p>
               </div>
 
@@ -387,35 +415,52 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                       type="text"
                       value={newAdminName}
                       onChange={(e) => onChangeNewAdminName(e.target.value)}
-                      placeholder="Örn: Ahmet Yılmaz (112 AÇM İdari Büro)"
+                      placeholder={
+                        isTestAdmin
+                          ? 'Örn: Test Kurum Admini'
+                          : 'Örn: Ahmet Yılmaz (112 AÇM İdari Büro)'
+                      }
                       className={inputClass}
                     />
                   </div>
                   <div>
                     <label className={labelClass}>Yetkili 112 AÇM Birimi</label>
                     <select
-                      value={newAdminInstType}
+                      value={lockedTestInstType || newAdminInstType}
+                      disabled={Boolean(lockedTestInstType)}
                       onChange={(e) =>
                         onChangeNewAdminInstType(e.target.value as InstitutionType | 'ALL')
                       }
-                      className={inputClass}
+                      className={`${inputClass} disabled:opacity-65`}
                     >
-                      <option value="ALL">Tüm 112 AÇM Birimleri</option>
-                      {allCategoryMetas.map((inst) => (
-                        <option key={inst.id} value={inst.id}>
-                          {inst.emoji} {inst.label}
-                        </option>
-                      ))}
+                      {!lockedTestInstType && (
+                        <option value="ALL">Tüm 112 AÇM Birimleri</option>
+                      )}
+                      {allCategoryMetas
+                        .filter((inst) => !lockedTestInstType || inst.id === lockedTestInstType)
+                        .map((inst) => (
+                          <option key={inst.id} value={inst.id}>
+                            {inst.emoji} {inst.label}
+                          </option>
+                        ))}
                     </select>
                   </div>
                   <div>
-                    <label className={labelClass}>Yetki Rolü (Müdür / İdari Büro / GS)</label>
+                    <label className={labelClass}>
+                      {isSuperAdmin
+                        ? 'Yetki Rolü (Müdür / İdari Büro / Test Admini / GS)'
+                        : 'Alt Statü Yetki Rolü'}
+                    </label>
                     <select
-                      value={newAdminRole}
+                      value={
+                        assignableRoleOptions.some((o) => o.id === newAdminRole)
+                          ? newAdminRole
+                          : assignableRoleOptions[0]?.id || 'ADMIN'
+                      }
                       onChange={(e) => onChangeNewAdminRole(e.target.value as AdminAuthorityRole)}
                       className={inputClass}
                     >
-                      {ADMIN_ROLE_OPTIONS.map((opt) => (
+                      {assignableRoleOptions.map((opt) => (
                         <option key={opt.id} value={opt.id}>
                           {opt.label}
                         </option>
@@ -444,14 +489,15 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                       <input
                         type="text"
                         list="admin-unit-codes-list"
-                        value={newAdminUnitCode}
+                        value={lockedTestUnitCode || newAdminUnitCode}
+                        disabled={Boolean(lockedTestUnitCode)}
                         onChange={(e) =>
                           onChangeNewAdminUnitCode(
                             e.target.value ? sanitizeUnitCode(e.target.value) : ''
                           )
                         }
                         placeholder="Listeden seçin veya kurum kodu yazın..."
-                        className={`${inputClass} font-mono uppercase`}
+                        className={`${inputClass} font-mono uppercase disabled:opacity-65`}
                       />
                       <datalist id="admin-unit-codes-list">
                         {allUnits.map((u) => (
@@ -468,14 +514,15 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                       <input
                         type="text"
                         list="admin-unit-codes-list"
-                        value={newAdminUnitCode}
+                        value={lockedTestUnitCode || newAdminUnitCode}
+                        disabled={Boolean(lockedTestUnitCode)}
                         onChange={(e) =>
                           onChangeNewAdminUnitCode(
                             e.target.value ? sanitizeUnitCode(e.target.value) : ''
                           )
                         }
                         placeholder="Listeden seçin veya kurum kodu yazın..."
-                        className={`${inputClass} font-mono uppercase`}
+                        className={`${inputClass} font-mono uppercase disabled:opacity-65`}
                       />
                       <datalist id="admin-unit-codes-list">
                         {allUnits.map((u) => (
@@ -511,25 +558,37 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                   isLight ? 'divide-slate-200 bg-white' : 'divide-slate-800/80 bg-[#0e1525]/90'
                 }`}
               >
-                <div className="p-3.5 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold flex items-center gap-2">
-                      <Crown className="w-4 h-4 text-amber-400 shrink-0" />
-                      <span>Ana Yönetici</span>
-                    </div>
-                    <div className={`text-xs mt-0.5 ${mutedText}`}>
-                      Kurucu Yetkili · Tüm Kurumlar ve Tüm Onay Aşamaları
+                {isSuperAdmin && (
+                  <div className="p-3.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold flex items-center gap-2">
+                        <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>Ana Yönetici</span>
+                      </div>
+                      <div className={`text-xs mt-0.5 ${mutedText}`}>
+                        Kurucu Yetkili · Tüm Kurumlar ve Tüm Onay Aşamaları
+                      </div>
                     </div>
                   </div>
-                </div>
+                )}
 
                 {allAuthorizedAdmins.length === 0 ? (
                   <div className={`p-6 text-center text-xs ${mutedText}`}>
-                    Henüz eklenmiş alt kurum yetkilisi bulunmuyor.
+                    {isSuperAdmin
+                      ? 'Henüz eklenmiş alt kurum yetkilisi bulunmuyor.'
+                      : 'Henüz eklediğiniz alt statü kurum admini bulunmuyor.'}
                   </div>
                 ) : (
                   allAuthorizedAdmins.map((adm) => {
                     const roleMeta = getAdminRoleMeta(adm.adminRole);
+                    const canRemoveThis =
+                      !isUserSuperAdmin(adm.email) &&
+                      (isSuperAdmin ||
+                        (isTestAdmin &&
+                          adm.email.toLowerCase() !== callerEmailLower &&
+                          (adm.addedByEmail || '').toLowerCase() === callerEmailLower &&
+                          Boolean(adm.adminRole) &&
+                          TEST_ADMIN_ASSIGNABLE_ROLES.includes(adm.adminRole!)));
                     return (
                     <div
                       key={adm.email}
@@ -565,7 +624,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                           )}
                         </div>
                       </div>
-                      {!isUserSuperAdmin(adm.email) && (
+                      {canRemoveThis && (
                         <button
                           type="button"
                           onClick={() =>

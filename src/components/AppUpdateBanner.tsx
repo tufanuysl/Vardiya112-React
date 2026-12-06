@@ -80,7 +80,9 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
               }`}
             >
               İndirme başlatıldı. Bildirim çubuğundan <strong>Vardiya112.apk</strong> dosyasına
-              dokunup <strong>Güncelle</strong> deyin — verileriniz ve oturumunuz korunur.
+              dokunup <strong>Güncelle</strong> deyin. <em>"Paket mevcut bir paketle çakıştı"</em>{' '}
+              uyarısı çıkarsa eski <strong>Vardiya 112</strong> uygulamasını bir kez kaldırıp
+              indirilen APK&apos;yı kurun — tüm verileriniz bulutta korunur.
             </div>
           )}
 
@@ -197,8 +199,9 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
                 : 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200'
             }`}
           >
-            APK indiriliyor — bildirimden açıp <strong>Güncelle</strong> diyerek mevcut kurulumun
-            üzerine yükleyin.
+            APK indiriliyor — bildirimden açıp <strong>Güncelle</strong> deyin.{' '}
+            <em>"Paket çakıştı"</em> uyarısı alırsanız eski uygulamayı bir kez kaldırıp indirilen
+            APK&apos;yı kurun (verileriniz bulutta korunur).
           </div>
         )}
 

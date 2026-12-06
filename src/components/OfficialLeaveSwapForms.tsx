@@ -51,13 +51,70 @@ export interface OfficialSwapFormData {
   status?: string;
 }
 
-function inferLeavePhrase(leaveKindLabel?: string, desc?: string): string {
+type LeaveCategoryKey = 'yillik' | 'mazeret' | 'idari' | 'ucretsiz' | 'rapor';
+
+interface LeaveDocumentTemplate {
+  key: LeaveCategoryKey;
+  subjectTitle: string;
+  phrase: string;
+  docTitle: string;
+  extraLabel?: string;
+  attachmentNote?: string;
+}
+
+function resolveLeaveDocumentTemplate(leaveKindLabel?: string, desc?: string): LeaveDocumentTemplate {
   const combined = `${leaveKindLabel || ''} ${desc || ''}`.toLocaleLowerCase('tr-TR');
-  if (combined.includes('idari')) return 'idari izin';
-  if (combined.includes('ücretsiz')) return 'ücretsiz izin';
-  if (combined.includes('mazeret')) return 'mazeret izni';
-  if (combined.includes('rapor')) return 'sağlık raporu / istirahat izni';
-  return 'yıllık izin';
+  if (combined.includes('rapor') || combined.includes('hastalık') || combined.includes('istirahat')) {
+    return {
+      key: 'rapor',
+      subjectTitle: 'SAĞLIK / İSTİRAHAT RAPORU BİLDİRİM DİLEKÇESİ',
+      phrase: 'sağlık / istirahat raporu kapsamında izinli',
+      docTitle: 'Sağlık / İstirahat Raporu Bildirim Dilekçesi',
+      extraLabel: 'Rapor / Açıklama',
+      attachmentNote: 'Ek: Sağlık / İstirahat Raporu Belgesi',
+    };
+  }
+  if (combined.includes('mazeret')) {
+    return {
+      key: 'mazeret',
+      subjectTitle: 'MAZERET İZNİ TALEP DİLEKÇESİ',
+      phrase: 'mazeret izni',
+      docTitle: 'Mazeret İzni Talep Dilekçesi',
+      extraLabel: 'Mazeret Gerekçesi',
+    };
+  }
+  if (combined.includes('idari')) {
+    return {
+      key: 'idari',
+      subjectTitle: 'İDARİ İZİN TALEP DİLEKÇESİ',
+      phrase: 'idari izin',
+      docTitle: 'İdari İzin Talep Dilekçesi',
+      extraLabel: 'İdari İzin Açıklaması',
+    };
+  }
+  if (combined.includes('ücretsiz') || combined.includes('aylıksız')) {
+    return {
+      key: 'ucretsiz',
+      subjectTitle: 'ÜCRETSİZ (AYLIKSIZ) İZİN TALEP DİLEKÇESİ',
+      phrase: 'ücretsiz (aylıksız) izin',
+      docTitle: 'Ücretsiz (Aylıksız) İzin Talep Dilekçesi',
+      extraLabel: 'Ücretsiz İzin Gerekçesi',
+    };
+  }
+  return {
+    key: 'yillik',
+    subjectTitle: 'YILLIK İZİN TALEP DİLEKÇESİ',
+    phrase: 'yıllık izin',
+    docTitle: 'Yıllık İzin Talep Dilekçesi',
+  };
+}
+
+function cleanLeaveDetailText(desc?: string): string {
+  if (!desc) return '';
+  const stripped = desc
+    .replace(/^(Yıllık İzin|Mazeret İzni|İdari İzin|Ücretsiz İzin|Raporlu|İzinli)\s*[·:\-–]?\s*/i, '')
+    .trim();
+  return stripped;
 }
 
 function renderSignatureVisual(
@@ -142,9 +199,8 @@ interface OfficialLeavePetitionPaperProps {
 }
 
 /**
- * Exact institutional replica of "Yıllık İzin Dilekçesi" (Photo 1).
- * Dynamically populates all dotted blank slots as inputs change and renders
- * wet-signature strokes + verified E-Paraf stamps when approved.
+ * Institutional leave petition document revised dynamically for each separated leave category:
+ * Yıllık İzin, Mazeret İzni, İdari İzin, Ücretsiz İzin, and Sağlık / İstirahat Raporu.
  */
 export const OfficialLeavePetitionPaper = forwardRef<HTMLDivElement, OfficialLeavePetitionPaperProps>(
   (
@@ -168,7 +224,8 @@ export const OfficialLeavePetitionPaper = forwardRef<HTMLDivElement, OfficialLea
         : formatTurkishShortDate(startISO)
       : '';
 
-    const leavePhrase = inferLeavePhrase(data.leaveKindLabel, data.desc);
+    const docTemplate = resolveLeaveDocumentTemplate(data.leaveKindLabel, data.desc);
+    const detailReasonText = cleanLeaveDetailText(data.desc);
     const appDateText = formatTurkishShortDate(
       data.applicationDateISO || new Date().toISOString().slice(0, 10)
     );
@@ -197,21 +254,37 @@ export const OfficialLeavePetitionPaper = forwardRef<HTMLDivElement, OfficialLea
           lineHeight: 1.65,
         }}
       >
-        {/* Top Centered Official Title */}
+        {/* Top Centered Official Title & Revised Category Subject */}
         <div
           style={{
             textAlign: 'center',
-            fontWeight: 800,
-            fontSize: compactPreview ? 13 : 16.5,
-            letterSpacing: '0.02em',
-            marginBottom: compactPreview ? 24 : 46,
-            color: '#0f172a',
+            marginBottom: compactPreview ? 20 : 38,
           }}
         >
-          {officials.institutionPetitionTitle}
+          <div
+            style={{
+              fontWeight: 800,
+              fontSize: compactPreview ? 13 : 16.5,
+              letterSpacing: '0.02em',
+              color: '#0f172a',
+            }}
+          >
+            {officials.institutionPetitionTitle}
+          </div>
+          <div
+            style={{
+              fontWeight: 700,
+              fontSize: compactPreview ? 10 : 12.5,
+              letterSpacing: '0.04em',
+              color: '#334155',
+              marginTop: compactPreview ? 4 : 6,
+            }}
+          >
+            ({docTemplate.subjectTitle})
+          </div>
         </div>
 
-        {/* Body Paragraph matching exact dotted blank layout */}
+        {/* Body Paragraph tailored per separated leave category */}
         <div
           style={{
             fontSize: compactPreview ? 11.5 : 14,
@@ -235,35 +308,198 @@ export const OfficialLeavePetitionPaper = forwardRef<HTMLDivElement, OfficialLea
               {titleText || '................................'}
             </span>{' '}
             olarak görev yapmaktayım.{' '}
-            <span
-              style={{
-                display: 'inline-block',
-                minWidth: compactPreview ? 115 : 185,
-                borderBottom: '1.5px dotted #1e293b',
-                textAlign: 'center',
-                fontWeight: 700,
-                padding: '0 6px',
-                color: dateRangeText ? '#0f172a' : '#94a3b8',
-              }}
-            >
-              {dateRangeText || '..../..../202.. - ..../..../202..'}
-            </span>{' '}
-            tarihleri arasında{' '}
-            <span
-              style={{
-                display: 'inline-block',
-                minWidth: compactPreview ? 28 : 44,
-                borderBottom: '1.5px dotted #1e293b',
-                textAlign: 'center',
-                fontWeight: 800,
-                padding: '0 4px',
-                color: dayCount > 0 ? '#0f172a' : '#94a3b8',
-              }}
-            >
-              {dayCount > 0 ? dayCount : '.....'}
-            </span>{' '}
-            gün {leavePhrase} kullanmak istiyorum.
+            {docTemplate.key === 'rapor' ? (
+              <>
+                Sağlık kurumu tarafından tarafıma düzenlenen istirahat raporu gereğince{' '}
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 115 : 185,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 700,
+                    padding: '0 6px',
+                    color: dateRangeText ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dateRangeText || '..../..../202.. - ..../..../202..'}
+                </span>{' '}
+                tarihleri arasında{' '}
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 28 : 44,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 800,
+                    padding: '0 4px',
+                    color: dayCount > 0 ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dayCount > 0 ? dayCount : '.....'}
+                </span>{' '}
+                gün raporlu / istirahatli olduğumu bilgilerinize sunarım.
+              </>
+            ) : docTemplate.key === 'idari' ? (
+              <>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 115 : 185,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 700,
+                    padding: '0 6px',
+                    color: dateRangeText ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dateRangeText || '..../..../202.. - ..../..../202..'}
+                </span>{' '}
+                tarihleri arasında{' '}
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 28 : 44,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 800,
+                    padding: '0 4px',
+                    color: dayCount > 0 ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dayCount > 0 ? dayCount : '.....'}
+                </span>{' '}
+                gün idari izinli sayılmam hususunda müsaadelerinizi talep ediyorum.
+              </>
+            ) : docTemplate.key === 'mazeret' ? (
+              <>
+                Aşağıda belirttiğim mazeretim nedeniyle{' '}
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 115 : 185,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 700,
+                    padding: '0 6px',
+                    color: dateRangeText ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dateRangeText || '..../..../202.. - ..../..../202..'}
+                </span>{' '}
+                tarihleri arasında{' '}
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 28 : 44,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 800,
+                    padding: '0 4px',
+                    color: dayCount > 0 ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dayCount > 0 ? dayCount : '.....'}
+                </span>{' '}
+                gün mazeret izni kullanmak istiyorum.
+              </>
+            ) : docTemplate.key === 'ucretsiz' ? (
+              <>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 115 : 185,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 700,
+                    padding: '0 6px',
+                    color: dateRangeText ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dateRangeText || '..../..../202.. - ..../..../202..'}
+                </span>{' '}
+                tarihleri arasında{' '}
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 28 : 44,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 800,
+                    padding: '0 4px',
+                    color: dayCount > 0 ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dayCount > 0 ? dayCount : '.....'}
+                </span>{' '}
+                gün süreyle ücretsiz (aylıksız) izin kullanmak istiyorum.
+              </>
+            ) : (
+              <>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 115 : 185,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 700,
+                    padding: '0 6px',
+                    color: dateRangeText ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dateRangeText || '..../..../202.. - ..../..../202..'}
+                </span>{' '}
+                tarihleri arasında{' '}
+                <span
+                  style={{
+                    display: 'inline-block',
+                    minWidth: compactPreview ? 28 : 44,
+                    borderBottom: '1.5px dotted #1e293b',
+                    textAlign: 'center',
+                    fontWeight: 800,
+                    padding: '0 4px',
+                    color: dayCount > 0 ? '#0f172a' : '#94a3b8',
+                  }}
+                >
+                  {dayCount > 0 ? dayCount : '.....'}
+                </span>{' '}
+                gün {docTemplate.phrase} kullanmak istiyorum.
+              </>
+            )}
           </p>
+
+          {(docTemplate.extraLabel && (detailReasonText || docTemplate.key === 'mazeret' || docTemplate.key === 'ucretsiz')) && (
+            <p
+              style={{
+                margin: compactPreview ? '10px 0 0' : '16px 0 0',
+                fontSize: compactPreview ? 10.5 : 13,
+              }}
+            >
+              <strong style={{ color: '#0f172a' }}>{docTemplate.extraLabel}: </strong>
+              <span
+                style={{
+                  borderBottom: '1px dotted #475569',
+                  paddingBottom: 1,
+                  color: detailReasonText ? '#0f172a' : '#94a3b8',
+                }}
+              >
+                {detailReasonText || '........................................................'}
+              </span>
+            </p>
+          )}
+
+          {docTemplate.attachmentNote && (
+            <p
+              style={{
+                margin: compactPreview ? '8px 0 0' : '12px 0 0',
+                fontSize: compactPreview ? 10.5 : 12.5,
+                fontWeight: 700,
+                color: '#1e293b',
+              }}
+            >
+              {docTemplate.attachmentNote}
+            </p>
+          )}
 
           <p
             style={{

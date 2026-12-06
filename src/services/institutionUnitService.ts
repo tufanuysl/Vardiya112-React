@@ -172,6 +172,22 @@ export function isGroupSupervisorOnlyAdmin(
   return !isSuperAdmin && Boolean(myAdminDoc) && myAdminDoc?.adminRole === 'GROUP_SUPERVISOR';
 }
 
+export function isTestAdminRole(
+  isSuperAdmin: boolean,
+  myAdminDoc?: AuthorizedAdminDoc | null
+): boolean {
+  return !isSuperAdmin && Boolean(myAdminDoc) && myAdminDoc?.adminRole === 'TEST_ADMIN';
+}
+
+export const TEST_ADMIN_ASSIGNABLE_ROLES: AdminAuthorityRole[] = ['ADMIN', 'GROUP_SUPERVISOR'];
+
+export function canManageSubordinateAdmins(
+  isSuperAdmin: boolean,
+  myAdminDoc?: AuthorizedAdminDoc | null
+): boolean {
+  return isSuperAdmin || isTestAdminRole(isSuperAdmin, myAdminDoc);
+}
+
 /**
  * Enforces strict category and unit-code scoping for administrators.
  * - Super Admin: can manage all units.
@@ -1949,6 +1965,18 @@ export async function addUnitAnnouncementToCloud(params: {
   return annId;
 }
 
+export async function clearUnitAnnouncementSummaryInCloud(unitId: string): Promise<void> {
+  if (!unitId) return;
+  try {
+    await updateDoc(doc(db, 'units', unitId), {
+      announcement: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if caller lacks write scope or summary already cleared
+  }
+}
+
 export async function deleteUnitAnnouncementFromCloud(
   unitId: string,
   announcementId: string
@@ -1974,6 +2002,33 @@ export async function deleteUnitAnnouncementFromCloud(
     await deleteDoc(doc(db, 'units', unitId, 'announcements', announcementId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  // Keep parent unit summary banner synchronized with remaining general announcements (or empty if none remain)
+  try {
+    const remainingQ = query(
+      collection(db, 'units', unitId, 'announcements'),
+      where('unitId', '==', unitId)
+    );
+    const remainingSnap = await getDocs(remainingQ);
+    const remainingGeneral: Array<{ id: string; content: string }> = [];
+    remainingSnap.forEach((d) => {
+      if (d.id === announcementId) return;
+      const data = d.data() as Omit<UnitAnnouncementDoc, 'id'>;
+      const meta = parseAnnouncementMeta(data);
+      if (!meta.isGroupChange && !meta.isPersonal) {
+        remainingGeneral.push({ id: d.id, content: String(data.content || '') });
+      }
+    });
+    remainingGeneral.sort((a, b) => b.id.localeCompare(a.id));
+    const nextSummary =
+      remainingGeneral.length > 0 ? clampString(remainingGeneral[0].content, 400, '') : '';
+    await updateDoc(doc(db, 'units', unitId), {
+      announcement: nextSummary,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if parent summary sync fails
   }
 }
 
@@ -2319,7 +2374,6 @@ export function subscribeToMyAdminDoc(
     onResult(null);
     return () => {};
   }
-  const path = `authorizedAdmins/${cleanEmail}`;
   return onSnapshot(
     doc(db, 'authorizedAdmins', cleanEmail),
     (snap) => {
@@ -2336,13 +2390,86 @@ export function subscribeToMyAdminDoc(
 }
 
 /**
- * Subscribes to the full list of `/authorizedAdmins` (Only Super Admin & Authorized Admins can list).
+ * One-shot fetch of the signed-in user's `/authorizedAdmins/{email}` document.
+ * Prevents race conditions during personnel login when a Test Admin signs in directly.
+ */
+export async function fetchMyAdminDocFromServer(
+  email: string | null | undefined
+): Promise<AuthorizedAdminDoc | null> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) return null;
+  try {
+    const snap = await getDoc(doc(db, 'authorizedAdmins', cleanEmail));
+    if (!snap.exists()) return null;
+    return snap.data() as AuthorizedAdminDoc;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a usable Personnel view context (unit, groupIdx, workerName) for a Test Admin
+ * (or Super Admin) who enters the Personnel portal without being explicitly listed on a roster.
+ * Prefers a populated unit within the admin's scope so every personnel feature (including
+ * tapping their own shift row to test leave/swap requests) works immediately.
+ */
+export function pickTestAdminPersonnelFallback(
+  units: InstitutionUnitDoc[],
+  myAdminDoc: AuthorizedAdminDoc | null | undefined,
+  isSuperAdmin: boolean,
+  fallbackDisplayName?: string | null
+): {
+  unit: InstitutionUnitDoc | null;
+  groupIdx: number;
+  workerName: string;
+} {
+  const scopedUnits = units.filter((u) => canAdminManageUnit(u, myAdminDoc, isSuperAdmin));
+  const pool = scopedUnits.length > 0 ? scopedUnits : units;
+
+  const extractMembers = (raw?: string): string[] =>
+    (raw || '')
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  for (const unit of pool) {
+    const groups = Array.isArray(unit.groupMembers) ? unit.groupMembers : [];
+    for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+      const members = extractMembers(groups[gIdx]);
+      if (members.length > 0) {
+        return {
+          unit,
+          groupIdx: gIdx,
+          workerName: members[0],
+        };
+      }
+    }
+  }
+
+  const firstUnit = pool[0] || null;
+  const cleanFallback =
+    (fallbackDisplayName || '').trim() ||
+    (myAdminDoc?.name || '').trim() ||
+    'Test Personeli';
+  return {
+    unit: firstUnit,
+    groupIdx: firstUnit?.refGroupIdx ?? 0,
+    workerName: cleanFallback,
+  };
+}
+
+/**
+ * Subscribes to `/authorizedAdmins` (Super Admin lists all; Test Admin lists only subordinate admins they added).
  */
 export function subscribeToAllAuthorizedAdmins(
-  onAdmins: (admins: AuthorizedAdminDoc[]) => void
+  onAdmins: (admins: AuthorizedAdminDoc[]) => void,
+  options?: { addedByEmail?: string }
 ): () => void {
   const path = 'authorizedAdmins';
-  const q = query(collection(db, path));
+  const cleanAddedBy = (options?.addedByEmail || '').trim().toLowerCase();
+  const q = cleanAddedBy
+    ? query(collection(db, path), where('addedByEmail', '==', cleanAddedBy))
+    : query(collection(db, path));
   return onSnapshot(
     q,
     (snap) => {
@@ -2359,19 +2486,29 @@ export function subscribeToAllAuthorizedAdmins(
 }
 
 /**
- * Super Admin (`tufanuysal4545@gmail.com`) adds or updates an authorized institution admin by Google email.
+ * Super Admin (`tufanuysal4545@gmail.com`) can add/update any authorized admin role.
+ * Test Admin (`TEST_ADMIN`) can ONLY add/update subordinate roles (`ADMIN`, `GROUP_SUPERVISOR`)
+ * within their own scope, and can NEVER modify Super Admin, Director, Bureau Admin, Quality Coord,
+ * other Test Admins, themselves, or admins created by someone else.
  */
-export async function addAuthorizedAdminToCloud(params: {
-  email: string;
-  name: string;
-  institutionType: 'ALL' | InstitutionType;
-  unitCode?: string;
-  adminRole?: AdminAuthorityRole;
-  assignedGroupIdx?: number;
-}): Promise<void> {
+export async function addAuthorizedAdminToCloud(
+  params: {
+    email: string;
+    name: string;
+    institutionType: 'ALL' | InstitutionType;
+    unitCode?: string;
+    adminRole?: AdminAuthorityRole;
+    assignedGroupIdx?: number;
+  },
+  callerAdminDoc?: AuthorizedAdminDoc | null
+): Promise<void> {
   const user = auth.currentUser;
-  if (!user || !isUserSuperAdmin(user.email)) {
-    throw new Error('Yeni kurum admini ekleme yetkisi sadece Ana Yöneticiye aittir.');
+  const callerEmail = (user?.email || '').trim().toLowerCase();
+  const isSuper = Boolean(user && isUserSuperAdmin(callerEmail));
+  const isTestAdmin = Boolean(user && !isSuper && callerAdminDoc?.adminRole === 'TEST_ADMIN');
+
+  if (!user || (!isSuper && !isTestAdmin)) {
+    throw new Error('Yeni kurum admini ekleme yetkisi sadece Ana Yönetici ve Test Adminine aittir.');
   }
 
   const cleanEmail = (params.email || '').trim().toLowerCase();
@@ -2379,12 +2516,32 @@ export async function addAuthorizedAdminToCloud(params: {
     throw new Error('Lütfen geçerli bir Google e-posta adresi girin (örn: personel@gmail.com).');
   }
 
-  const safeInstType = sanitizeInstitutionType(params.institutionType, true);
+  const safeRole: AdminAuthorityRole = params.adminRole || 'ADMIN';
+
+  let safeInstType = sanitizeInstitutionType(params.institutionType, true);
+  let safeUnitCode = clampString(params.unitCode, 40, '');
+
+  if (isTestAdmin) {
+    if (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail) {
+      throw new Error('Test Admini kendi yetkisini veya Ana Yönetici kaydını değiştiremez.');
+    }
+    if (!TEST_ADMIN_ASSIGNABLE_ROLES.includes(safeRole)) {
+      throw new Error(
+        'Test Admini yalnızca kendi alt statüsünde Kurum Admini veya Grup Sorumlusu ekleyebilir (Müdür, İdari Büro, Kalite Koord. veya Test Admini tanımlayamaz).'
+      );
+    }
+    const callerUnitCode = sanitizeUnitCode(callerAdminDoc?.unitCode || '');
+    const callerInstType = sanitizeInstitutionType(callerAdminDoc?.institutionType || 'ALL', true);
+    if (callerUnitCode) {
+      safeUnitCode = callerUnitCode;
+      safeInstType = callerInstType;
+    } else if (callerInstType !== 'ALL') {
+      safeInstType = callerInstType;
+    }
+  }
 
   const cleanName = clampString(params.name, 100, cleanEmail.split('@')[0]);
   const safeName = cleanName.length >= 2 ? cleanName : 'Kurum Admini';
-  const safeUnitCode = clampString(params.unitCode, 40, '');
-  const safeRole: AdminAuthorityRole = params.adminRole || 'ADMIN';
   const safeGroupIdx =
     safeRole === 'GROUP_SUPERVISOR' &&
     typeof params.assignedGroupIdx === 'number' &&
@@ -2392,19 +2549,40 @@ export async function addAuthorizedAdminToCloud(params: {
     params.assignedGroupIdx <= 9
       ? Math.round(params.assignedGroupIdx)
       : -1;
-  const addedByEmail = (user.email || SUPER_ADMIN_EMAIL).trim().toLowerCase();
+  const addedByEmail = callerEmail || SUPER_ADMIN_EMAIL;
   const path = `authorizedAdmins/${cleanEmail}`;
   const adminRef = doc(db, 'authorizedAdmins', cleanEmail);
 
   let alreadyExists = false;
+  let existingData: AuthorizedAdminDoc | null = null;
   try {
     const existingSnap = await getDoc(adminRef);
     alreadyExists = existingSnap.exists();
-  } catch {
+    if (alreadyExists) {
+      existingData = existingSnap.data() as AuthorizedAdminDoc;
+    }
+  } catch (err) {
+    if (isTestAdmin) {
+      // Firestore denies reading an existing higher-tier or other-owner admin doc
+      throw new Error(
+        'Bu e-posta adresi üst düzey bir yöneticiye (Müdür, İdari Büro, Kalite Koord., Ana Yönetici) veya başka bir yetkiliye ait olduğu için değiştirilemez.'
+      );
+    }
+    void err;
     alreadyExists = false;
   }
 
   if (alreadyExists) {
+    if (isTestAdmin) {
+      const existingRole = existingData?.adminRole;
+      const ownedByCaller =
+        (existingData?.addedByEmail || '').trim().toLowerCase() === callerEmail;
+      if (!ownedByCaller || !existingRole || !TEST_ADMIN_ASSIGNABLE_ROLES.includes(existingRole)) {
+        throw new Error(
+          'Test Admini üst düzey yöneticileri (Müdür, İdari Büro, Ana Yönetici vb.) veya başkasının eklediği adminleri değiştiremez.'
+        );
+      }
+    }
     try {
       await updateDoc(adminRef, {
         name: safeName,
@@ -2440,12 +2618,24 @@ export async function addAuthorizedAdminToCloud(params: {
   }
 }
 
-export async function removeAuthorizedAdminFromCloud(email: string): Promise<void> {
+export async function removeAuthorizedAdminFromCloud(
+  email: string,
+  callerAdminDoc?: AuthorizedAdminDoc | null
+): Promise<void> {
   const user = auth.currentUser;
-  if (!user || !isUserSuperAdmin(user.email)) {
-    throw new Error('Admin yetkisi kaldırma işlemi sadece Ana Yönetici tarafından yapılabilir.');
+  const callerEmail = (user?.email || '').trim().toLowerCase();
+  const isSuper = Boolean(user && isUserSuperAdmin(callerEmail));
+  const isTestAdmin = Boolean(user && !isSuper && callerAdminDoc?.adminRole === 'TEST_ADMIN');
+
+  if (!user || (!isSuper && !isTestAdmin)) {
+    throw new Error('Admin yetkisi kaldırma işlemi sadece Ana Yönetici ve yetkili Test Admini tarafından yapılabilir.');
   }
   const cleanEmail = (email || '').trim().toLowerCase();
+  if (isTestAdmin) {
+    if (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail) {
+      throw new Error('Test Admini kendi yetkisini veya Ana Yönetici kaydını silemez.');
+    }
+  }
   const path = `authorizedAdmins/${cleanEmail}`;
   try {
     await deleteDoc(doc(db, 'authorizedAdmins', cleanEmail));

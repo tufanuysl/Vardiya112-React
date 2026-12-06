@@ -398,19 +398,15 @@ export async function triggerNativeApkUpdateDownload(options?: {
   apkHash?: string;
   releaseId?: string;
 }): Promise<boolean> {
-  if (options?.releaseId) {
-    setAppliedReleaseId(options.releaseId);
-  }
-  if (options?.apkHash) {
-    setAppliedApkHash(options.apkHash);
-  }
-
+  // Note: Do NOT mark `appliedReleaseId` here — starting the browser download does not mean
+  // the user finished installing the APK. Once the new APK is installed, LOCAL_APP_VERSION
+  // and LOCAL_APP_BUILD_ID automatically match the release and clear the update prompt.
   const normalized = normalizeApkDownloadUrl(options?.apkDownloadUrl);
   const baseUrl = toAbsoluteApiUrl(normalized);
   const isInternalApkRoute = baseUrl.includes('/api/apk/');
   const finalUrl = isInternalApkRoute
     ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(
-        options?.versionTag || String(Date.now())
+        options?.apkHash || options?.versionTag || String(Date.now())
       )}`
     : baseUrl;
   return openExternalSystemUrl(finalUrl);

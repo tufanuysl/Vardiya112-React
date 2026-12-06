@@ -1441,12 +1441,12 @@ function readServerAppVersionManifest(): {
         }>;
         if (parsed.buildId && parsed.version) {
           return {
-            version: sanitizePlainText(parsed.version, 24) || 'v3.7',
+            version: sanitizePlainText(parsed.version, 24) || 'v3.8',
             buildId: sanitizePlainText(parsed.buildId, 48),
             builtAt: sanitizePlainText(parsed.builtAt, 40) || SERVER_BOOT_ISO,
             releaseTitle:
               sanitizePlainText(parsed.releaseTitle, 140) ||
-              'Android APK İndirme, Paylaşma, Konum (GPS) ve Alarm Sistemi İyileştirmeleri',
+              'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi',
           };
         }
       }
@@ -1455,10 +1455,10 @@ function readServerAppVersionManifest(): {
     }
   }
   return {
-    version: 'v3.7',
+    version: 'v3.8',
     buildId: IS_PRODUCTION ? `prod-${SERVER_BOOT_ISO.slice(0, 19).replace(/[^0-9]/g, '')}` : 'dev-live',
     builtAt: SERVER_BOOT_ISO,
-    releaseTitle: 'Android APK İndirme, Paylaşma, Konum (GPS) ve Alarm Sistemi İyileştirmeleri',
+    releaseTitle: 'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi',
   };
 }
 

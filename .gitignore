@@ -20,4 +20,4 @@ dist/
 .env.*.local
 !.env.example
 DRAFT_firestore.rules
-
+apk-release/.signing/

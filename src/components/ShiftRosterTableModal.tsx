@@ -50,6 +50,7 @@ import {
   ArrowDown,
   ArrowUpDown,
   ArrowLeftRight,
+  Calendar,
   CalendarClock,
   ChevronLeft,
   ChevronRight,
@@ -77,7 +78,6 @@ import {
   SlidersHorizontal,
   CheckSquare,
   Copy,
-  Palette,
   StickyNote,
   FileText,
   Megaphone,
@@ -88,6 +88,11 @@ import {
   Eye,
 } from 'lucide-react';
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
+import {
+  OfficialLeavePetitionPaper,
+  OfficialShiftSwapPaper,
+  printOfficialPaperElement,
+} from './OfficialLeaveSwapForms';
 import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { useShare } from '../hooks/useShare';
@@ -1028,6 +1033,17 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [entrySaving, setEntrySaving] = useState<boolean>(false);
   const [entryReportPhoto, setEntryReportPhoto] = useState<ReportPhotoAttachment | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
+  const [showMonthPickerModal, setShowMonthPickerModal] = useState<boolean>(false);
+  const [monthPickerYear, setMonthPickerYear] = useState<number>(calendarYear);
+  const [entryApplicantTitle, setEntryApplicantTitle] = useState<string>(() => {
+    try {
+      return localStorage.getItem('vardiya112_applicant_title_v1') || 'Çağrı Karşılama Personeli';
+    } catch {
+      return 'Çağrı Karşılama Personeli';
+    }
+  });
+  const [showEntryLiveForm, setShowEntryLiveForm] = useState<boolean>(true);
+  const entryLivePaperRef = useRef<HTMLDivElement | null>(null);
 
   const { shareCanvas, sharePdfBlob } = useShare();
 
@@ -2904,6 +2920,20 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     return map;
   }, [rows, cellMatrixByRow, settings]);
 
+  // Helper: in personnel view, each personnel member can only submit requests on their own row
+  const isOwnRosterRow = useCallback(
+    (row: RosterRow): boolean => {
+      if (isAdminBureauMode) return true;
+      if (row.isCurrentUser) return true;
+      const myName = (matchedActivePersonnel?.name || cleanActiveProfile || '').trim();
+      if (myName && row.personName) {
+        return isSamePersonTR(row.personName, myName);
+      }
+      return row.groupIdx === myGroupIdx;
+    },
+    [isAdminBureauMode, matchedActivePersonnel, cleanActiveProfile, myGroupIdx]
+  );
+
   // Compute rectangular multi-cell selection set between two grid coordinates
   const buildRectSelectionSet = useCallback(
     (r1: number, d1: number, r2: number, d2: number): Set<string> => {
@@ -2915,13 +2945,14 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       for (let r = minR; r <= maxR; r++) {
         const rowObj = rows[r];
         if (!rowObj) continue;
+        if (!isAdminBureauMode && !isOwnRosterRow(rowObj)) continue;
         for (let d = minD; d <= maxD; d++) {
           next.add(`${rowObj.rowKey}::${d}`);
         }
       }
       return next;
     },
-    [rows, days.length]
+    [rows, days.length, isAdminBureauMode, isOwnRosterRow]
   );
 
   const clearHoldTimer = useCallback(() => {
@@ -3065,6 +3096,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     dragPointerTypeRef.current = e.pointerType;
 
     if (multiSelectMode) {
+      if (!isAdminBureauMode && !isOwnRosterRow(rowObj)) {
+        onTriggerToast?.(
+          'Yalnızca Kendi Satırınız',
+          'Çoklu gün seçimi yalnızca kendi vardiya satırınızda yapılabilir.'
+        );
+        return;
+      }
       // Immediate zero-shift drag-selection when Bulk Select mode is toggled ON
       lockViewportScrollForDrag();
       dragAnchorRef.current = { rowIdx: rIdx, dayIdx: dIdx };
@@ -3074,6 +3112,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       suppressNextClickRef.current = true;
       setSelectedCellKeys(new Set([`${rowObj.rowKey}::${dIdx}`]));
       setSelectedCell({ rowKey: rowObj.rowKey, dayIndex: dIdx });
+      return;
+    }
+
+    if (!isAdminBureauMode && !isOwnRosterRow(rowObj)) {
       return;
     }
 
@@ -3111,6 +3153,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     }
 
     if (e.shiftKey && selectedCell) {
+      if (!isAdminBureauMode && !isOwnRosterRow(row)) {
+        onTriggerToast?.(
+          'Yalnızca Kendi Satırınız',
+          'Talep işlemek için yalnızca kendi vardiya satırınızdan gün seçebilirsiniz.'
+        );
+        return;
+      }
       const anchorR = rows.findIndex((r) => r.rowKey === selectedCell.rowKey);
       if (anchorR >= 0) {
         setMultiSelectMode(true);
@@ -3120,6 +3169,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     }
 
     if (e.ctrlKey || e.metaKey || multiSelectMode) {
+      if (!isAdminBureauMode && !isOwnRosterRow(row)) {
+        onTriggerToast?.(
+          'Yalnızca Kendi Satırınız',
+          'Talep işlemek için yalnızca kendi vardiya satırınızdan gün seçebilirsiniz.'
+        );
+        return;
+      }
       const key = `${row.rowKey}::${dIdx}`;
       setSelectedCellKeys((prev) => {
         const next = new Set(prev);
@@ -3227,18 +3283,46 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     }
   }, [isDragSelecting, desiredBottomMode]);
 
-  const handleOpenTableEntryModal = (_preferredRole?: EntryRoleMode) => {
+  const handleOpenTableEntryModal = (
+    _preferredRole?: EntryRoleMode,
+    customDateRange?: { start: string; end?: string }
+  ) => {
     setEntryError('');
     const effectiveRole: EntryRoleMode = isAdminBureauMode ? 'admin' : 'user';
     setEntryRoleMode(effectiveRole);
+
+    if (effectiveRole === 'user' && !customDateRange && selectedDetail && !isOwnRosterRow(selectedDetail.row)) {
+      onTriggerToast?.(
+        'Yalnızca Kendi Satırınız',
+        'Personel ekranında yalnızca kendi vardiya satırınıza talep işleyebilirsiniz.'
+      );
+      return;
+    }
+
+    if (
+      effectiveRole === 'user' &&
+      (entryType === 'İcap Nöbeti' ||
+        entryType === 'Nöbet Boşa Çıkarma' ||
+        entryType === 'Ek Nöbet' ||
+        entryType === '24 Saat Nöbet')
+    ) {
+      setEntryType('İzin / Rapor');
+      setEntryLeaveSubType('Yıllık İzin');
+    }
 
     const fallbackISO =
       calendarYear === new Date().getFullYear() && calendarMonth === new Date().getMonth() + 1
         ? todayISO
         : `${calendarYear}-${String(calendarMonth).padStart(2, '0')}-01`;
 
-    setEntryStartDate(selectedDetail ? selectedDetail.day.isoDate : fallbackISO);
-    setEntryEndDate('');
+    setEntryStartDate(
+      customDateRange?.start || (selectedDetail ? selectedDetail.day.isoDate : fallbackISO)
+    );
+    setEntryEndDate(
+      customDateRange?.end && customDateRange.end > (customDateRange.start || '')
+        ? customDateRange.end
+        : ''
+    );
     if (selectedDetail?.state.code === 'A') {
       setEntryShiftType('AKSAM');
     } else if (selectedDetail?.state.code === 'S') {
@@ -4644,26 +4728,21 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       rows: canvasRows,
       getCell: (row, dayIdx) => {
         const st = cellMatrixByRow[row.rowKey]?.[dayIdx];
-        const isoDate = days[dayIdx]?.isoDate || '';
-        const customBg = isoDate
-          ? cellHighlights[getCellHighlightKey(row.rowKey, isoDate)]
-          : undefined;
         return st
           ? {
               code: st.code,
               variant: st.variant,
-              customBg,
               boldText: st.boldText,
               isOfficialHoliday: st.isOfficialHoliday,
             }
-          : { code: '', variant: 'normal', customBg };
+          : { code: '', variant: 'normal' };
       },
       getRowTotals: (row) => rowTotalsMap[row.rowKey] || { shifts: 0, hours: 0 },
       styleOptions: {
         tableTheme: tablePrefs.tableTheme,
         highlightWeekends: tablePrefs.highlightWeekends,
         zebraGroups: tablePrefs.zebraGroups,
-        colorizeShiftCodes: tablePrefs.colorizeShiftCodes,
+        colorizeShiftCodes: false,
         highlightToday: tablePrefs.highlightToday,
         boldGroupDividers: tablePrefs.boldGroupDividers,
         showLegend: tablePrefs.showLegend,
@@ -5029,9 +5108,23 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             <ChevronLeft className="w-4 h-4" />
           </button>
 
-          <span className="flex-1 text-center font-display text-sm font-bold tracking-tight px-2 whitespace-nowrap tabular-nums truncate select-none">
-            {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
-          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setMonthPickerYear(calendarYear);
+              setShowMonthPickerModal(true);
+            }}
+            className={`flex-1 min-w-0 h-9 rounded-lg flex items-center justify-center gap-1.5 font-display text-sm font-bold tracking-tight px-2 whitespace-nowrap tabular-nums select-none transition cursor-pointer ${
+              isLight ? 'hover:bg-black/5 text-slate-900' : 'hover:bg-white/10 text-white'
+            }`}
+            title="Takvimden Ay ve Yıl Seç"
+            aria-label="Takvimden Ay ve Yıl Seç"
+          >
+            <Calendar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+            <span className="truncate">
+              {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -5178,9 +5271,23 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <span className="min-w-[96px] xl:min-w-[112px] text-center font-display text-xs xl:text-[13px] font-bold tracking-tight px-1.5 whitespace-nowrap tabular-nums select-none">
-                    {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMonthPickerYear(calendarYear);
+                      setShowMonthPickerModal(true);
+                    }}
+                    className={`min-w-[110px] xl:min-w-[128px] h-7 rounded-lg inline-flex items-center justify-center gap-1.5 font-display text-xs xl:text-[13px] font-bold tracking-tight px-2 whitespace-nowrap tabular-nums select-none transition cursor-pointer ${
+                      isLight ? 'hover:bg-black/5 text-slate-900' : 'hover:bg-white/10 text-white'
+                    }`}
+                    title="Takvimden Ay ve Yıl Seç"
+                    aria-label="Takvimden Ay ve Yıl Seç"
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                    <span>
+                      {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleNextMonth}
@@ -5816,7 +5923,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
             <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${chromeBorderClass}`}>
               <div className="flex items-center gap-2.5 min-w-0">
-                <Palette className="w-4 h-4 shrink-0" style={{ color: themePreset.accentHex }} />
+                <SlidersHorizontal className="w-4 h-4 shrink-0" style={{ color: themePreset.accentHex }} />
                 <span className="font-display text-sm font-bold truncate">
                   Tablo Görünüm Özelleştirme
                 </span>
@@ -5939,7 +6046,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     [
                       { key: 'highlightWeekends', label: 'Hafta Sonu Vurgusu' },
                       { key: 'zebraGroups', label: 'Grup Renk Şeridi' },
-                      { key: 'colorizeShiftCodes', label: 'S / A Renkli Kod' },
                       { key: 'showTotalsColumn', label: 'Toplam Nöbet / Saat Sütunu' },
                       { key: 'highlightToday', label: 'Bugün Vurgusu' },
                       { key: 'boldGroupDividers', label: 'Kalın Grup Çizgisi' },
@@ -5948,7 +6054,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       key:
                         | 'highlightWeekends'
                         | 'zebraGroups'
-                        | 'colorizeShiftCodes'
                         | 'showTotalsColumn'
                         | 'highlightToday'
                         | 'boldGroupDividers'
@@ -7124,9 +7229,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                               selectedCell?.rowKey === row.rowKey &&
                               selectedCell?.dayIndex === dIdx;
 
-                            const customBgHex =
-                              cellHighlights[getCellHighlightKey(row.rowKey, day.isoDate)] || '';
-
                             let bgClass =
                               tablePrefs.highlightToday && day.isToday
                                 ? isDarkSheet
@@ -7150,20 +7252,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                               textClass = isDarkSheet
                                 ? 'text-rose-400 font-extrabold'
                                 : 'text-red-700 font-extrabold';
-                            } else if (tablePrefs.colorizeShiftCodes && cell.variant === 'normal') {
-                              if (cell.code === 'S') {
-                                textClass = isDarkSheet
-                                  ? 'text-amber-300 font-bold'
-                                  : 'text-amber-700 font-bold';
-                              } else if (cell.code === 'A') {
-                                textClass = isDarkSheet
-                                  ? 'text-indigo-300 font-bold'
-                                  : 'text-indigo-700 font-bold';
-                              } else if (cell.code === '24') {
-                                textClass = isDarkSheet
-                                  ? 'text-rose-300 font-bold'
-                                  : 'text-rose-700 font-bold';
-                              }
                             }
 
                             if (cell.variant === 'swap-in') {
@@ -7189,10 +7277,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                               textClass = semanticTokens.cleared.text;
                             }
 
-                            if (customBgHex) {
-                              textClass = 'text-slate-950 font-bold';
-                            }
-
                             return (
                               <td
                                 key={`${row.rowKey}-${day.isoDate}`}
@@ -7202,15 +7286,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 onClick={(e) => handleCellClick(e, row, rIdx, dIdx, day.isoDate)}
                                 onContextMenu={(e) => e.preventDefault()}
                                 style={{
-                                  ...(customBgHex ? { backgroundColor: customBgHex } : {}),
                                   WebkitTouchCallout: 'none',
                                   WebkitUserSelect: 'none',
                                 }}
                                 className={`relative border-r ${cellBorderColor} ${groupBorderClass} text-center align-middle p-0 cursor-pointer select-none transition-colors duration-100 overflow-hidden ${
                                   multiSelectMode || isDragSelecting ? 'touch-none' : ''
-                                } ${
-                                  customBgHex ? '' : bgClass
-                                } ${
+                                } ${bgClass} ${
                                   isMultiSelected
                                     ? 'ring-2 ring-inset ring-indigo-600 z-10'
                                     : isSingleSelected
@@ -7369,31 +7450,35 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             </div>
           </div>
 
-          {/* Bulk Cell Color Swatches */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            <span className={`text-[11px] font-semibold shrink-0 flex items-center gap-1 ${chromeMutedTextClass}`}>
-              <Palette className="w-3.5 h-3.5 text-sky-500" />
-              <span>Renk:</span>
-            </span>
-            {CELL_HIGHLIGHT_SWATCHES.map((sw) => (
-              <button
-                key={sw.id}
-                type="button"
-                onClick={() => handleApplyCellHighlight(sw.hex)}
-                title={sw.label}
-                className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0 ${chromeSubtleBtnClass}`}
-              >
-                <span
-                  className="w-3.5 h-3.5 rounded-xs border border-slate-500/70 shrink-0"
-                  style={{ backgroundColor: sw.hex || 'transparent' }}
-                />
-                <span>{sw.label}</span>
-              </button>
-            ))}
-          </div>
+          {/* Personnel Multi-Day Own-Row Request Action */}
+          {!isAdminBureauMode &&
+            selectedCellsList.length > 0 &&
+            selectedCellsList.every((c) => isOwnRosterRow(c.row)) && (
+              <div className={`pt-2 border-t flex items-center justify-between gap-2 ${chromeBorderClass}`}>
+                <span className={`text-[11px] font-semibold ${chromeMutedTextClass}`}>
+                  Kendi satırınızda {selectedCellsList.length} gün seçildi
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sortedDates = [...selectedCellsList]
+                      .map((c) => c.day.isoDate)
+                      .sort();
+                    handleOpenTableEntryModal('user', {
+                      start: sortedDates[0],
+                      end: sortedDates[sortedDates.length - 1],
+                    });
+                  }}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer whitespace-nowrap"
+                >
+                  <CalendarPlus className="w-4 h-4" />
+                  <span>Seçili Günlere Talep İşle</span>
+                </button>
+              </div>
+            )}
 
-          {/* Bulk Shift / Leave / Icap / Note Overrides (Admin OR Local Table) */}
-          {((isAdminBureauMode && canEditTableStructure) || !activeUnit) && (
+          {/* Bulk Shift / Leave / Icap / Note Overrides (Admin ONLY) */}
+          {isAdminBureauMode && (canEditTableStructure || !activeUnit) && (
             <div className={`space-y-2 pt-2 border-t ${chromeBorderClass}`}>
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
                 <span className={`text-[11px] font-semibold shrink-0 ${chromeMutedTextClass}`}>
@@ -7545,23 +7630,38 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleOpenTableEntryModal(isAdminBureauMode ? entryRoleMode : 'user')}
-                  className={`min-h-[40px] px-3.5 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap ${
-                    isAdminBureauMode && entryRoleMode === 'admin'
-                      ? 'bg-[#dc2626] hover:bg-rose-600'
-                      : 'bg-sky-600 hover:bg-sky-500'
-                  }`}
-                  title="Detaylı veya çok günlü veri giriş ekranını aç"
-                >
-                  <CalendarPlus className="w-4 h-4" />
-                  <span>
-                    {isAdminBureauMode && entryRoleMode === 'admin'
-                      ? 'Detaylı İşle'
-                      : 'Talep / İşle'}
+                {isAdminBureauMode || isOwnRosterRow(selectedDetail.row) ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleOpenTableEntryModal(isAdminBureauMode ? entryRoleMode : 'user')
+                    }
+                    className={`min-h-[40px] px-3.5 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap ${
+                      isAdminBureauMode && entryRoleMode === 'admin'
+                        ? 'bg-[#dc2626] hover:bg-rose-600'
+                        : 'bg-sky-600 hover:bg-sky-500'
+                    }`}
+                    title="Detaylı veya çok günlü veri giriş ekranını aç"
+                  >
+                    <CalendarPlus className="w-4 h-4" />
+                    <span>
+                      {isAdminBureauMode && entryRoleMode === 'admin'
+                        ? 'Detaylı İşle'
+                        : 'Talep İşle'}
+                    </span>
+                  </button>
+                ) : (
+                  <span
+                    className={`min-h-[36px] px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 ${
+                      isLight
+                        ? 'bg-slate-100 border-slate-200 text-slate-600'
+                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Sadece kendi satırınıza talep işlenebilir</span>
                   </span>
-                </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedCell(null)}
@@ -7574,251 +7674,157 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               </div>
             </div>
 
-            {/* 1-TAP QUICK CELL OVERRIDE BAR + CELL COLOR SWATCHES */}
-            <div className={`flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-2 border-t no-scrollbar ${chromeBorderClass}`}>
-              {isAdminBureauMode &&
-                (entryRoleMode === 'admin' || !activeUnit) &&
-                canEditTableStructure &&
-                selectedDetail.row.personName && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('CLEAR')}
-                      className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97] ${chromeSubtleBtnClass}`}
-                      title="Var olan S veya A nöbetini boşa çıkar (kutucuğu boşalt)"
-                    >
-                      Boşa Çıkar
-                    </button>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('ASSIGN_S')}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                    >
-                      S Ata
-                    </button>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('ASSIGN_A')}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                    >
-                      A Ata
-                    </button>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('ASSIGN_24')}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                      title="24 Saat Tam Gün Nöbet Ata"
-                    >
-                      24s Ata
-                    </button>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('LEAVE')}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-[#6d28d9] hover:bg-[#7c3aed] text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                    >
-                      İzinli
-                    </button>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('LEAVE_IDARI')}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-purple-800 hover:bg-purple-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                    >
-                      İdari İzin
-                    </button>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('LEAVE_UCRETSIZ')}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-fuchsia-800 hover:bg-fuchsia-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                    >
-                      Ücretsiz İzin
-                    </button>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('ICAP_S')}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-[#fef08a] hover:bg-amber-300 text-amber-950 text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                    >
-                      İcap S
-                    </button>
-                    <button
-                      type="button"
-                      disabled={quickCellSaving}
-                      onClick={() => void handleQuickCellAction('ICAP_A')}
-                      className="min-h-[34px] px-2.5 rounded-xl bg-[#fde047] hover:bg-amber-400 text-amber-950 text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                    >
-                      İcap A
-                    </button>
-                    {selectedDetail.state.variant !== 'normal' && (
-                      <button
-                        type="button"
-                        disabled={quickCellSaving}
-                        onClick={() => void handleQuickCellAction('RESET')}
-                        className="min-h-[34px] px-2.5 rounded-xl bg-rose-950 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
-                        title="Özel kaydı silip grubun standart nöbetine geri döndür"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Sıfırla</span>
-                      </button>
-                    )}
-                    <span className={`w-px h-5 shrink-0 mx-0.5 ${chromeDividerClass}`} aria-hidden="true" />
-                  </>
-                )}
-
-              <span className={`text-[11px] font-semibold shrink-0 flex items-center gap-1 ${chromeMutedTextClass}`}>
-                <Palette className="w-3.5 h-3.5 text-sky-500" />
-              </span>
-              {CELL_HIGHLIGHT_SWATCHES.map((sw) => (
-                <button
-                  key={`single-${sw.id}`}
-                  type="button"
-                  onClick={() => handleApplyCellHighlight(sw.hex)}
-                  title={sw.label}
-                  className="w-7 h-7 rounded-lg border border-slate-500/60 shrink-0 cursor-pointer hover:scale-105 active:scale-95 transition flex items-center justify-center"
-                  style={{ backgroundColor: sw.hex || (isLight ? '#e2e8f0' : '#1e293b') }}
+            {/* 1-TAP QUICK CELL OVERRIDE BAR (Admin ONLY — Cell coloring removed) */}
+            {isAdminBureauMode &&
+              (entryRoleMode === 'admin' || !activeUnit) &&
+              canEditTableStructure &&
+              selectedDetail.row.personName && (
+                <div
+                  className={`flex flex-wrap items-center gap-1.5 pt-2 border-t ${chromeBorderClass}`}
                 >
-                  {!sw.hex && <X className={`w-3.5 h-3.5 ${isLight ? 'text-slate-600' : 'text-slate-300'}`} />}
-                </button>
-              ))}
-            </div>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('CLEAR')}
+                    className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97] ${chromeSubtleBtnClass}`}
+                    title="Var olan S veya A nöbetini boşa çıkar (kutucuğu boşalt)"
+                  >
+                    Boşa Çıkar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('ASSIGN_S')}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                  >
+                    S Ata
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('ASSIGN_A')}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                  >
+                    A Ata
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('ASSIGN_24')}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                    title="24 Saat Tam Gün Nöbet Ata"
+                  >
+                    24s Ata
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('LEAVE')}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-[#6d28d9] hover:bg-[#7c3aed] text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                  >
+                    Yıllık İzin
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('LEAVE_IDARI')}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-purple-800 hover:bg-purple-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                  >
+                    İdari İzin
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('LEAVE_UCRETSIZ')}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-fuchsia-800 hover:bg-fuchsia-700 text-white text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                  >
+                    Ücretsiz İzin
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('ICAP_S')}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-[#fef08a] hover:bg-amber-300 text-amber-950 text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                  >
+                    İcap S
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickCellSaving}
+                    onClick={() => void handleQuickCellAction('ICAP_A')}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-[#fde047] hover:bg-amber-400 text-amber-950 text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                  >
+                    İcap A
+                  </button>
+                  {selectedDetail.state.variant !== 'normal' && (
+                    <button
+                      type="button"
+                      disabled={quickCellSaving}
+                      onClick={() => void handleQuickCellAction('RESET')}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-rose-950 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-40 transition active:scale-[0.97]"
+                      title="Özel kaydı silip grubun standart nöbetine geri döndür"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Sıfırla</span>
+                    </button>
+                  )}
+                </div>
+              )}
           </div>
         )
       )}
 
-      {/* ADMIN HOME LOWER ZONE: MOBILE-ONLY COLLAPSIBLE LIVE STATUS CARD + BOTTOM NAV BAR (Hidden on md+ where Left Sidebar & Top Bar handle navigation) */}
-      {embeddedAsAdminHome && isAdminBureauMode && (
+      {/* ADMIN HOME LOWER ZONE: MOBILE-ONLY COLLAPSIBLE LIVE STATUS CARD (Persistent mobile bottom nav lives in AdminWorkspaceShell) */}
+      {embeddedAsAdminHome && isAdminBureauMode && !showAdminWelcome && renderedBottomMode === 'idle' && (
         <section
-          aria-label="Yönetici Canlı Durum ve Alt Gezinme Paneli"
-          className={`border-t flex flex-col flex-shrink-0 safe-pb ${
+          aria-label="Yönetici Canlı Nöbet Durumu"
+          className={`border-t flex flex-col flex-shrink-0 ${
             desktopWorkspaceMode ? 'md:hidden' : ''
           } ${chromeToolbarBgClass}`}
         >
-          {/* Collapsible Live Status Card Area (Auto-yields space while inspecting/editing cells) */}
-          {!showAdminWelcome && renderedBottomMode === 'idle' && (
-              <div className="px-2.5 sm:px-4 pt-1 pb-1.5 flex flex-col gap-1.5">
-                <div className="w-full max-w-5xl mx-auto flex items-center justify-center">
-                  <button
-                    type="button"
-                    onClick={() => setShowAdminLivePanel((prev) => !prev)}
-                    className={`min-h-[26px] px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                      isLight
-                        ? 'text-slate-500 hover:text-slate-800 hover:bg-black/5'
-                        : 'text-slate-400 hover:text-slate-100 hover:bg-white/10'
-                    }`}
-                    title={showAdminLivePanel ? 'Canlı Nöbet Kartını Gizle' : 'Canlı Nöbet Kartını Göster'}
-                    aria-label={showAdminLivePanel ? 'Canlı Nöbet Kartını Gizle' : 'Canlı Nöbet Kartını Göster'}
-                  >
-                    {showAdminLivePanel ? (
-                      <>
-                        <ChevronDown className="w-3.5 h-3.5" />
-                        <span>Durum Kartını Gizle</span>
-                      </>
-                    ) : (
-                      <>
-                        <ChevronUp className="w-3.5 h-3.5" />
-                        <span>Canlı Nöbet Durumunu Göster</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {showAdminLivePanel && (
-                  <AdminLiveStatusPanel
-                    settings={settings}
-                    refHistory={refHistory}
-                    allNotes={notes}
-                    activeProfileName={activeProfileName}
-                    dutyQueryDate={resolvedDutyDate}
-                    dutyQueryTime={resolvedDutyTime}
-                    allUnits={allUnits}
-                    activeUnit={activeUnit}
-                    onOpenShiftRefSettings={
-                      onOpenBureauModal ? () => onOpenBureauModal('reference') : undefined
-                    }
-                  />
+          <div className="px-2.5 sm:px-4 pt-1 pb-1.5 flex flex-col gap-1.5">
+            <div className="w-full max-w-5xl mx-auto flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => setShowAdminLivePanel((prev) => !prev)}
+                className={`min-h-[26px] px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  isLight
+                    ? 'text-slate-500 hover:text-slate-800 hover:bg-black/5'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-white/10'
+                }`}
+                title={showAdminLivePanel ? 'Canlı Nöbet Kartını Gizle' : 'Canlı Nöbet Kartını Göster'}
+                aria-label={showAdminLivePanel ? 'Canlı Nöbet Kartını Gizle' : 'Canlı Nöbet Kartını Göster'}
+              >
+                {showAdminLivePanel ? (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <span>Durum Kartını Gizle</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    <span>Canlı Nöbet Durumunu Göster</span>
+                  </>
                 )}
-              </div>
-            )}
-
-          {/* Clean 2-Action Admin Bottom Bar (Zero duplicate navigation) */}
-          <nav
-            aria-label="Yönetici Hızlı Gezinme"
-            className={`border-t px-2 sm:px-4 py-1.5 ${chromeBarBgClass}`}
-          >
-            <div className="w-full max-w-md mx-auto grid grid-cols-2 gap-2">
-              {/* Nav 1: Yönetim Merkezi (Short tap: Yönetim Merkezi, Long press: Quick Institution Switcher) */}
-              {onOpenBureauModal && (
-                <button
-                  type="button"
-                  onPointerDown={handleAdminButtonPointerDown}
-                  onPointerUp={handleAdminButtonPointerEnd}
-                  onPointerCancel={handleAdminButtonPointerEnd}
-                  onPointerLeave={handleAdminButtonPointerEnd}
-                  onContextMenu={(e) => e.preventDefault()}
-                  onClick={() => handleAdminButtonClick('overview')}
-                  className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2 select-none"
-                  title="Dokun: Yönetim Merkezi · Basılı Tut: Kurum Seç"
-                >
-                  <span
-                    className={`relative h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
-                      effectivePendingBadgeCount > 0
-                        ? 'bg-orange-500 text-white shadow-[0_0_14px_-3px_rgba(249,115,22,0.75)]'
-                        : isLight
-                        ? 'bg-orange-100/90 group-hover:bg-orange-200/80 text-orange-700'
-                        : 'bg-orange-500/20 group-hover:bg-orange-500/30 text-orange-300'
-                    }`}
-                  >
-                    <ShieldCheck className="w-[18px] h-[18px]" />
-                    {effectivePendingBadgeCount > 0 && (
-                      <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-slate-950 text-amber-300 text-[10px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
-                        {effectivePendingBadgeCount}
-                      </span>
-                    )}
-                  </span>
-                  <span className="text-[11px] font-semibold tracking-tight leading-none truncate max-w-full">
-                    Yönetim
-                  </span>
-                </button>
-              )}
-
-              {/* Nav 2: Duyuru ve Notlar */}
-              {(onOpenBureauModal || onOpenAnnouncementModal) && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenBureauModal
-                      ? onOpenBureauModal('announcements')
-                      : onOpenAnnouncementModal?.()
-                  }
-                  className="group min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 transition-transform duration-150 active:scale-[0.96] cursor-pointer focus-visible:outline-2"
-                  title="Duyuru ve Acil Notları Yönet"
-                >
-                  <span
-                    className={`relative h-7 w-14 rounded-full flex items-center justify-center transition-colors ${
-                      activeAnnouncementsCount > 0
-                        ? isLight
-                          ? 'bg-amber-100 group-hover:bg-amber-200/80 text-amber-900'
-                          : 'bg-amber-500/20 group-hover:bg-amber-500/30 text-amber-300'
-                        : isLight
-                        ? 'text-slate-700 group-hover:bg-slate-200/75'
-                        : 'text-slate-300 group-hover:bg-white/10'
-                    }`}
-                  >
-                    <Megaphone className="w-[18px] h-[18px]" />
-                  </span>
-                  <span className={`text-[11px] font-semibold tracking-tight leading-none truncate max-w-full ${chromeMutedTextClass} group-hover:text-current`}>
-                    Duyurular
-                  </span>
-                </button>
-              )}
+              </button>
             </div>
-          </nav>
+
+            {showAdminLivePanel && (
+              <AdminLiveStatusPanel
+                settings={settings}
+                refHistory={refHistory}
+                allNotes={notes}
+                activeProfileName={activeProfileName}
+                dutyQueryDate={resolvedDutyDate}
+                dutyQueryTime={resolvedDutyTime}
+                allUnits={allUnits}
+                activeUnit={activeUnit}
+                onOpenShiftRefSettings={
+                  onOpenBureauModal ? () => onOpenBureauModal('reference') : undefined
+                }
+              />
+            )}
+          </div>
         </section>
       )}
 
@@ -8182,217 +8188,209 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               ) : (
                 /* Data Entry Form (Active for Bireysel User OR Authorized Admin) */
                 <div className="space-y-3">
-                  {/* Record Type Selector Buttons */}
+                  {/* Record Type Selector Buttons — Separated Leave Categories, No Subcategory Strip, Admin-Only Actions Hidden for Personnel */}
                   <div>
                     <label className="block text-[11px] font-extrabold text-slate-400 mb-1.5">
-                      İşlem Türü Seçin
+                      Talep / İşlem Türü Seçin
                     </label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEntryType('İzin / Rapor');
-                          setEntryLeaveSubType('Yıllık İzin');
-                        }}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'İzin / Rapor' &&
-                          entryLeaveSubType !== 'İdari İzin' &&
-                          entryLeaveSubType !== 'Ücretsiz İzin'
-                            ? 'bg-purple-600 border-purple-400 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        🟪 İzin / Rapor
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEntryType('İzin / Rapor');
-                          setEntryLeaveSubType('İdari İzin');
-                        }}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'İzin / Rapor' && entryLeaveSubType === 'İdari İzin'
-                            ? 'bg-purple-600 border-purple-400 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        🏛️ İdari İzin
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEntryType('İzin / Rapor');
-                          setEntryLeaveSubType('Ücretsiz İzin');
-                        }}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'İzin / Rapor' && entryLeaveSubType === 'Ücretsiz İzin'
-                            ? 'bg-purple-600 border-purple-400 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        ⏸️ Ücretsiz İzin
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setEntryType('İcap Nöbeti')}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'İcap Nöbeti'
-                            ? 'bg-[#fef08a] border-amber-500 text-slate-950'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        🟨 İcap (S / A)
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setEntryType('Nöbet Boşa Çıkarma')}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'Nöbet Boşa Çıkarma'
-                            ? 'bg-slate-200 border-white text-slate-950'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        ⬜ Nöbeti Boşa Çıkar
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setEntryType('Ek Nöbet')}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'Ek Nöbet'
-                            ? 'bg-emerald-600 border-emerald-400 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        ➕ Ek Nöbet (S / A)
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setEntryType('24 Saat Nöbet')}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
-                          entryType === '24 Saat Nöbet'
-                            ? 'bg-orange-500 border-orange-300 text-white'
-                            : 'bg-orange-950/30 border-orange-500/40 text-orange-300 hover:bg-orange-500/20'
-                        }`}
-                      >
-                        ⏱️ 24 Saat Nöbet
-                      </button>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          {
+                            sub: 'Yıllık İzin' as const,
+                            label: 'Yıllık İzin',
+                            activeCls: 'bg-purple-600 border-purple-400 text-white',
+                          },
+                          {
+                            sub: 'Mazeret İzni' as const,
+                            label: 'Mazeret İzni',
+                            activeCls: 'bg-indigo-600 border-indigo-400 text-white',
+                          },
+                          {
+                            sub: 'İdari İzin' as const,
+                            label: 'İdari İzin',
+                            activeCls: 'bg-fuchsia-600 border-fuchsia-400 text-white',
+                          },
+                          {
+                            sub: 'Ücretsiz İzin' as const,
+                            label: 'Ücretsiz İzin',
+                            activeCls: 'bg-violet-600 border-violet-400 text-white',
+                          },
+                          {
+                            sub: 'Raporlu' as const,
+                            label: 'Raporlu',
+                            activeCls: 'bg-rose-600 border-rose-400 text-white',
+                          },
+                        ] as const
+                      ).map((item) => {
+                        const isSelected =
+                          entryType === 'İzin / Rapor' && entryLeaveSubType === item.sub;
+                        return (
+                          <button
+                            key={item.sub}
+                            type="button"
+                            onClick={() => {
+                              setEntryType('İzin / Rapor');
+                              setEntryLeaveSubType(item.sub);
+                            }}
+                            className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
+                              isSelected
+                                ? item.activeCls
+                                : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
 
                       <button
                         type="button"
                         onClick={() => setEntryType('Nöbet Değişimi')}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                        className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
                           entryType === 'Nöbet Değişimi'
                             ? 'bg-sky-600 border-sky-400 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
                         }`}
                       >
-                        🔄 Değişim
+                        Nöbet Değişimi
                       </button>
+
+                      {entryRoleMode === 'admin' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setEntryType('İcap Nöbeti')}
+                            className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
+                              entryType === 'İcap Nöbeti'
+                                ? 'bg-[#fef08a] border-amber-500 text-slate-950'
+                                : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            İcap (S / A)
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setEntryType('Nöbet Boşa Çıkarma')}
+                            className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
+                              entryType === 'Nöbet Boşa Çıkarma'
+                                ? 'bg-slate-200 border-white text-slate-950'
+                                : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            Nöbeti Boşa Çıkar
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setEntryType('Ek Nöbet')}
+                            className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
+                              entryType === 'Ek Nöbet'
+                                ? 'bg-emerald-600 border-emerald-400 text-white'
+                                : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            Ek Nöbet (S / A)
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setEntryType('24 Saat Nöbet')}
+                            className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
+                              entryType === '24 Saat Nöbet'
+                                ? 'bg-orange-500 border-orange-300 text-white'
+                                : 'bg-orange-950/30 border-orange-500/40 text-orange-300 hover:bg-orange-500/20'
+                            }`}
+                          >
+                            24 Saat Nöbet
+                          </button>
+                        </>
+                      )}
 
                       <button
                         type="button"
                         onClick={() => setEntryType('Not')}
-                        className={`py-2 px-2 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                        className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
                           entryType === 'Not'
                             ? 'bg-amber-600 border-amber-400 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
                         }`}
                       >
-                        📝 Tablo Notu
+                        Tablo Notu
                       </button>
                     </div>
-
-                    {entryType === 'İzin / Rapor' && (
-                      <div className="mt-2 pt-2 border-t border-slate-800">
-                        <span className="block text-[10px] font-extrabold uppercase tracking-wider text-purple-300 mb-1.5">
-                          İzin / Rapor Alt Türü:
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {(
-                            [
-                              'Yıllık İzin',
-                              'İdari İzin',
-                              'Ücretsiz İzin',
-                              'Raporlu',
-                              'Mazeret İzni',
-                            ] as const
-                          ).map((sub) => (
-                            <button
-                              key={sub}
-                              type="button"
-                              onClick={() => setEntryLeaveSubType(sub)}
-                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition cursor-pointer ${
-                                entryLeaveSubType === sub
-                                  ? 'bg-purple-600 border-purple-400 text-white'
-                                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-purple-500/50'
-                              }`}
-                            >
-                              {sub}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
                   </div>
 
-                  {/* Person & Group Selection */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
-                        İlgili Personel
-                      </label>
-                      {allTablePersonnel.length > 0 ? (
+                  {/* Person & Group Selection (Locked to Own Identity in Personnel Mode) */}
+                  {entryRoleMode === 'user' ? (
+                    <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/35 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                          Kendi Vardiya Satırınız
+                        </div>
+                        <div className="text-xs font-extrabold text-white mt-0.5">
+                          {entryPersonName || matchedActivePersonnel?.name || cleanActiveProfile || 'Personel'} ·{' '}
+                          {settings.groupNames[entryGroupIdx] || `${entryGroupIdx + 1}. Grup`}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold shrink-0">
+                        Doğrulandı
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
+                          İlgili Personel
+                        </label>
+                        {allTablePersonnel.length > 0 ? (
+                          <select
+                            value={entryPersonName}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEntryPersonName(val);
+                              const found = allTablePersonnel.find((p) => p.name === val);
+                              if (found) setEntryGroupIdx(found.groupIdx);
+                            }}
+                            className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
+                          >
+                            <option value="">Personel Seçin...</option>
+                            {allTablePersonnel.map((p, idx) => (
+                              <option key={`${p.name}-${idx}`} value={p.name}>
+                                ({p.groupName}) {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            value={entryPersonName}
+                            onChange={(e) => setEntryPersonName(e.target.value)}
+                            placeholder="Personel Adı Soyadı"
+                            className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
+                          />
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
+                          Grup
+                        </label>
                         <select
-                          value={entryPersonName}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setEntryPersonName(val);
-                            const found = allTablePersonnel.find((p) => p.name === val);
-                            if (found) setEntryGroupIdx(found.groupIdx);
-                          }}
+                          value={entryGroupIdx}
+                          onChange={(e) => setEntryGroupIdx(parseInt(e.target.value, 10))}
                           className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
                         >
-                          <option value="">Personel Seçin...</option>
-                          {allTablePersonnel.map((p, idx) => (
-                            <option key={`${p.name}-${idx}`} value={p.name}>
-                              ({p.groupName}) {p.name}
+                          {Array.from({ length: settings.numGroups }, (_, i) => (
+                            <option key={i} value={i}>
+                              {settings.groupNames[i] || `${i + 1}. Grup`}
                             </option>
                           ))}
                         </select>
-                      ) : (
-                        <input
-                          type="text"
-                          value={entryPersonName}
-                          onChange={(e) => setEntryPersonName(e.target.value)}
-                          placeholder="Personel Adı Soyadı"
-                          className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
-                        />
-                      )}
+                      </div>
                     </div>
-
-                    <div>
-                      <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
-                        Grup
-                      </label>
-                      <select
-                        value={entryGroupIdx}
-                        onChange={(e) => setEntryGroupIdx(parseInt(e.target.value, 10))}
-                        className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
-                      >
-                        {Array.from({ length: settings.numGroups }, (_, i) => (
-                          <option key={i} value={i}>
-                            {settings.groupNames[i] || `${i + 1}. Grup`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
+                  )}
 
                   {/* Date & Optional End Date for Leave / On-Call / Cancel Shift */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -8437,72 +8435,73 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     )}
                   </div>
 
-                  {/* 24 Saat Nöbet Info */}
-                  {entryType === '24 Saat Nöbet' && (
+                  {/* 24 Saat Nöbet Info (Admin Only) */}
+                  {entryRoleMode === 'admin' && entryType === '24 Saat Nöbet' && (
                     <div className="p-2.5 rounded-2xl bg-orange-950/35 border border-orange-500/40 text-[11px] text-orange-200 leading-relaxed">
-                      ⏱️ Personel eksikliğinde <strong>24 saat nöbet</strong> dönüşümü için seçili
+                      Personel eksikliğinde <strong>24 saat nöbet</strong> dönüşümü için seçili
                       gün(ler)e tam gün <strong>24</strong> kodu işlenir, aylık saate 24 saat olarak
                       eklenir ve takvimde turuncu rozetle gösterilir.
                     </div>
                   )}
 
-                  {/* Nöbet Boşa Çıkarma Info */}
-                  {entryType === 'Nöbet Boşa Çıkarma' && (
+                  {/* Nöbet Boşa Çıkarma Info (Admin Only) */}
+                  {entryRoleMode === 'admin' && entryType === 'Nöbet Boşa Çıkarma' && (
                     <div className="p-2.5 rounded-2xl bg-slate-800/80 border border-slate-600 text-[11px] text-slate-200 leading-relaxed">
-                      ⬜ Seçili personelin bu tarihteki mevcut <strong>S / A</strong> nöbeti
+                      Seçili personelin bu tarihteki mevcut <strong>S / A</strong> nöbeti
                       tablodan kaldırılarak <strong>BOŞ</strong> hale getirilir ve bireysel
                       takviminde dinlenme olarak güncellenir.
                     </div>
                   )}
 
-                  {/* İcap Nöbeti OR Ek Nöbet Shift Choice: S (Sabah) or A (Akşam) */}
-                  {(entryType === 'İcap Nöbeti' || entryType === 'Ek Nöbet') && (
-                    <div
-                      className={`p-3 rounded-2xl border space-y-1.5 ${
-                        entryType === 'Ek Nöbet'
-                          ? 'bg-emerald-950/35 border-emerald-500/40'
-                          : 'bg-amber-500/15 border-amber-400/40'
-                      }`}
-                    >
-                      <label
-                        className={`block text-[11px] font-extrabold ${
-                          entryType === 'Ek Nöbet' ? 'text-emerald-300' : 'text-amber-300'
+                  {/* İcap Nöbeti OR Ek Nöbet Shift Choice (Admin Only) */}
+                  {entryRoleMode === 'admin' &&
+                    (entryType === 'İcap Nöbeti' || entryType === 'Ek Nöbet') && (
+                      <div
+                        className={`p-3 rounded-2xl border space-y-1.5 ${
+                          entryType === 'Ek Nöbet'
+                            ? 'bg-emerald-950/35 border-emerald-500/40'
+                            : 'bg-amber-500/15 border-amber-400/40'
                         }`}
                       >
-                        {entryType === 'Ek Nöbet'
-                          ? 'Eklenecek Manuel Nöbet (Tabloda Yeşil Kutucukta S veya A Yazar)'
-                          : 'İcaba Gelinecek Nöbet (Tabloda Sarı Kutucuk İçinde S veya A Yazar)'}
-                      </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEntryShiftType('GUNDUZ')}
-                          className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                            entryShiftType === 'GUNDUZ'
-                              ? entryType === 'Ek Nöbet'
-                                ? 'bg-emerald-600 border-emerald-400 text-white shadow-sm'
-                                : 'bg-[#fef08a] border-amber-500 text-slate-950 shadow-sm'
-                              : 'bg-slate-950 border-slate-700 text-slate-300'
+                        <label
+                          className={`block text-[11px] font-extrabold ${
+                            entryType === 'Ek Nöbet' ? 'text-emerald-300' : 'text-amber-300'
                           }`}
                         >
-                          ☀️ Sabah / Gündüz (S)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEntryShiftType('AKSAM')}
-                          className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                            entryShiftType === 'AKSAM'
-                              ? entryType === 'Ek Nöbet'
-                                ? 'bg-emerald-600 border-emerald-400 text-white shadow-sm'
-                                : 'bg-[#fef08a] border-amber-500 text-slate-950 shadow-sm'
-                              : 'bg-slate-950 border-slate-700 text-slate-300'
-                          }`}
-                        >
-                          🌙 Akşam / Gece (A)
-                        </button>
+                          {entryType === 'Ek Nöbet'
+                            ? 'Eklenecek Manuel Nöbet (S veya A)'
+                            : 'İcaba Gelinecek Nöbet (S veya A)'}
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEntryShiftType('GUNDUZ')}
+                            className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                              entryShiftType === 'GUNDUZ'
+                                ? entryType === 'Ek Nöbet'
+                                  ? 'bg-emerald-600 border-emerald-400 text-white shadow-sm'
+                                  : 'bg-[#fef08a] border-amber-500 text-slate-950 shadow-sm'
+                                : 'bg-slate-950 border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            Sabah / Gündüz (S)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEntryShiftType('AKSAM')}
+                            className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                              entryShiftType === 'AKSAM'
+                                ? entryType === 'Ek Nöbet'
+                                  ? 'bg-emerald-600 border-emerald-400 text-white shadow-sm'
+                                  : 'bg-[#fef08a] border-amber-500 text-slate-950 shadow-sm'
+                                : 'bg-slate-950 border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            Akşam / Gece (A)
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
 
                   {/* Nöbet Değişimi Fields */}
                   {entryType === 'Nöbet Değişimi' && (
@@ -8521,7 +8520,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 : 'bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-900'
                             }`}
                           >
-                            ☀️ Sabah / Gündüz (S)
+                            Sabah / Gündüz (S)
                           </button>
                           <button
                             type="button"
@@ -8532,7 +8531,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                 : 'bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-900'
                             }`}
                           >
-                            🌙 Akşam / Gece (A)
+                            Akşam / Gece (A)
                           </button>
                         </div>
                       </div>
@@ -8581,6 +8580,29 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     </div>
                   )}
 
+                  {/* Applicant Title input for Official Leave Petition */}
+                  {entryType === 'İzin / Rapor' && (
+                    <div>
+                      <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
+                        Dilekçe Ünvanı
+                      </label>
+                      <input
+                        type="text"
+                        value={entryApplicantTitle}
+                        onChange={(e) => {
+                          setEntryApplicantTitle(e.target.value);
+                          try {
+                            localStorage.setItem('vardiya112_applicant_title_v1', e.target.value);
+                          } catch {
+                            // ignore storage quota errors
+                          }
+                        }}
+                        placeholder="Örn: Çağrı Karşılama Personeli, Teknik Personel, Güvenlik Görevlisi..."
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-semibold outline-none"
+                      />
+                    </div>
+                  )}
+
                   {/* Report Photo Upload when Raporlu is selected */}
                   {entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu' && (
                     <ReportPhotoUploadBox
@@ -8594,7 +8616,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   {/* Note / Description Input */}
                   <div>
                     <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
-                      İzin / İcap / Tablo Notu Açıklaması
+                      {entryType === 'İzin / Rapor'
+                        ? `${entryLeaveSubType} Açıklaması / Gerekçesi`
+                        : entryType === 'Nöbet Değişimi'
+                        ? 'Değişim Gerekçesi'
+                        : 'Açıklama / Tablo Notu'}
                     </label>
                     <input
                       type="text"
@@ -8602,14 +8628,111 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       onChange={(e) => setEntryDesc(e.target.value)}
                       placeholder={
                         entryType === 'İzin / Rapor'
-                          ? 'Örn: Yıllık İzin, Raporlu, İdari İzinli...'
+                          ? `${entryLeaveSubType} için ek açıklama veya gerekçe...`
                           : entryType === 'İcap Nöbeti'
                           ? 'Örn: Çağrı Alıcı İcap, Takviye İcap...'
-                          : 'Tabloda görünecek notunuzu yazın...'
+                          : 'Açıklama yazın...'
                       }
                       className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-semibold outline-none"
                     />
                   </div>
+
+                  {/* LIVE REVISED OFFICIAL DOCUMENT PREVIEW FOR EACH SEPARATED LEAVE CATEGORY & SWAP */}
+                  {(entryType === 'İzin / Rapor' || entryType === 'Nöbet Değişimi') && (
+                    <div className="rounded-2xl border border-slate-700/80 bg-slate-950/75 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5">
+                          <FileText className="w-4 h-4 text-sky-400 shrink-0" />
+                          <span className="text-xs font-extrabold text-white">
+                            {entryType === 'Nöbet Değişimi'
+                              ? 'Resmi Nöbet Değişikliği Talep Formu'
+                              : entryLeaveSubType === 'Raporlu'
+                              ? 'Resmi Sağlık / İstirahat Raporu Bildirim Dilekçesi'
+                              : `Resmi ${entryLeaveSubType} Dilekçesi`}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              printOfficialPaperElement(
+                                entryLivePaperRef.current,
+                                entryType === 'Nöbet Değişimi'
+                                  ? 'Nöbet Değişikliği Talep Formu'
+                                  : entryLeaveSubType === 'Raporlu'
+                                  ? 'Sağlık İstirahat Raporu Bildirim Dilekçesi'
+                                  : `${entryLeaveSubType} Dilekçesi`,
+                                entryType === 'Nöbet Değişimi' ? 'landscape' : 'portrait'
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Yazdır</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowEntryLiveForm((v) => !v)}
+                            className="px-2 py-1 rounded-lg border border-slate-700 bg-slate-800 text-slate-300 text-[10.5px] font-bold transition cursor-pointer"
+                          >
+                            {showEntryLiveForm ? 'Belgeyi Gizle' : 'Belgeyi Göster'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {showEntryLiveForm && (
+                        <div className="overflow-x-auto pb-1">
+                          <div className="min-w-[440px]">
+                            {entryType === 'Nöbet Değişimi' ? (
+                              <OfficialShiftSwapPaper
+                                ref={entryLivePaperRef}
+                                unit={activeUnit}
+                                compactPreview
+                                showDigitalSignatures
+                                data={{
+                                  personName:
+                                    entryPersonName ||
+                                    matchedActivePersonnel?.name ||
+                                    cleanActiveProfile ||
+                                    '',
+                                  groupIdx: entryGroupIdx,
+                                  startDate: entryStartDate,
+                                  swapTargetDate: entrySwapTargetDate || '',
+                                  swapWithPerson: entrySwapWithPerson || '',
+                                  partnerGroupIdx:
+                                    allTablePersonnel.find((p) =>
+                                      isSamePersonTR(p.name, entrySwapWithPerson)
+                                    )?.groupIdx ?? -1,
+                                  swapShiftType: entryShiftType,
+                                  desc: entryDesc.trim(),
+                                }}
+                              />
+                            ) : (
+                              <OfficialLeavePetitionPaper
+                                ref={entryLivePaperRef}
+                                unit={activeUnit}
+                                compactPreview
+                                showDigitalSignatures
+                                data={{
+                                  personName:
+                                    entryPersonName ||
+                                    matchedActivePersonnel?.name ||
+                                    cleanActiveProfile ||
+                                    '',
+                                  applicantTitle: entryApplicantTitle,
+                                  startDate: entryStartDate,
+                                  endDate: entryEndDate || entryStartDate,
+                                  leaveKindLabel: entryLeaveSubType,
+                                  groupIdx: entryGroupIdx,
+                                  desc: entryDesc.trim(),
+                                }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Submit Button */}
                   <button
@@ -8633,10 +8756,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       {entrySaving
                         ? 'Gönderiliyor...'
                         : entryRoleMode === 'admin'
-                        ? `🛡️ Yönetici Olarak Doğrudan Ana Takvime & Tabloya İşle (${entryType})`
+                        ? `Yönetici Olarak İşle (${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType})`
                         : activeUnit
-                        ? `🛡️ Yönetici Onayına Gönder (${entryType} → Onaylanınca Ana Takvime Geçer)`
-                        : `👤 Bireysel Tabloma & Takvimime Ekle (${entryType})`}
+                        ? `Yönetici Onayına Gönder (${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType})`
+                        : `Kendi Takvimime Ekle (${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType})`}
                     </span>
                   </button>
                 </div>
@@ -10996,6 +11119,130 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* INTERACTIVE MONTH / YEAR CALENDAR PICKER MODAL */}
+      {showMonthPickerModal && (
+        <div
+          onClick={() => setShowMonthPickerModal(false)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm rounded-2xl border shadow-2xl overflow-hidden ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900'
+                : 'bg-[#0e1628] border-slate-700/90 text-slate-100'
+            }`}
+          >
+            <div
+              className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
+                isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/70 border-slate-800'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-orange-500 shrink-0" />
+                <span className="font-display text-sm font-extrabold">Ay ve Yıl Seçin</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMonthPickerModal(false)}
+                className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                  isLight ? 'hover:bg-slate-200 text-slate-600' : 'hover:bg-slate-800 text-slate-300'
+                }`}
+                aria-label="Kapat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5">
+              {/* Year Switcher */}
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMonthPickerYear((y) => y - 1)}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                  aria-label="Önceki Yıl"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+
+                <span className="font-display text-lg font-black tabular-nums tracking-tight">
+                  {monthPickerYear}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setMonthPickerYear((y) => y + 1)}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                  aria-label="Sonraki Yıl"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* 12-Month Grid */}
+              <div className="grid grid-cols-3 gap-2">
+                {MONTH_NAMES_TR.map((mName, idx) => {
+                  const mNum = idx + 1;
+                  const isSelected = monthPickerYear === calendarYear && mNum === calendarMonth;
+                  const nowDt = new Date();
+                  const isCurrentRealMonth =
+                    monthPickerYear === nowDt.getFullYear() && mNum === nowDt.getMonth() + 1;
+                  return (
+                    <button
+                      key={mName}
+                      type="button"
+                      onClick={() => {
+                        onMonthChange(monthPickerYear, mNum);
+                        setShowMonthPickerModal(false);
+                      }}
+                      className={`min-h-[42px] px-2 rounded-xl border text-xs font-extrabold transition cursor-pointer ${
+                        isSelected
+                          ? 'bg-gradient-to-r from-orange-600 to-amber-500 border-orange-400 text-white shadow-sm'
+                          : isCurrentRealMonth
+                          ? isLight
+                            ? 'bg-orange-50 border-orange-300 text-orange-800 hover:bg-orange-100'
+                            : 'bg-orange-500/15 border-orange-500/45 text-orange-200 hover:bg-orange-500/25'
+                          : isLight
+                          ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                          : 'bg-slate-900/80 hover:bg-slate-800 border-slate-800 text-slate-200'
+                      }`}
+                    >
+                      {mName}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Quick Jump to Today */}
+              <button
+                type="button"
+                onClick={() => {
+                  const now = new Date();
+                  onMonthChange(now.getFullYear(), now.getMonth() + 1);
+                  setShowMonthPickerModal(false);
+                }}
+                className={`w-full min-h-[38px] rounded-xl border text-xs font-bold transition cursor-pointer ${
+                  isLight
+                    ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                Bugünkü Aya Dön
+              </button>
+            </div>
           </div>
         </div>
       )}

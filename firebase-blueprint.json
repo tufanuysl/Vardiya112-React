@@ -31,8 +31,8 @@
         },
         "adminRole": {
           "type": "string",
-          "description": "Yetkili görev rolü (DIRECTOR: Kurum Müdürü, BUREAU_ADMIN: İdari Büro Sorumlusu, QUALITY_COORD: Kalite Koordinasyon Personeli, GROUP_SUPERVISOR: Grup Sorumlusu, ADMIN: Genel Kurum Admini)",
-          "enum": ["DIRECTOR", "BUREAU_ADMIN", "QUALITY_COORD", "GROUP_SUPERVISOR", "ADMIN"],
+          "description": "Yetkili görev rolü (DIRECTOR: Kurum Müdürü, BUREAU_ADMIN: İdari Büro Sorumlusu, QUALITY_COORD: Kalite Koordinasyon Personeli, TEST_ADMIN: Test Admini, GROUP_SUPERVISOR: Grup Sorumlusu, ADMIN: Genel Kurum Admini)",
+          "enum": ["DIRECTOR", "BUREAU_ADMIN", "QUALITY_COORD", "TEST_ADMIN", "GROUP_SUPERVISOR", "ADMIN"],
           "minLength": 5,
           "maxLength": 20
         },

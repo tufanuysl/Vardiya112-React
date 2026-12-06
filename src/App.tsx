@@ -77,6 +77,7 @@ import {
   applyUnitDocToLocalState,
   canAccessAdminPortal,
   canAdminManageUnit,
+  clearUnitAnnouncementSummaryInCloud,
   convertCloudNotesToLocalNotes,
   deleteUnitAnnouncementFromCloud,
   deleteUnitRosterNoteFromCloud,
@@ -87,8 +88,10 @@ import {
   isGroupSupervisorOnlyAdmin,
   isKutahyaSecurityGuardName,
   isLeakedSecurityRosterOnNonSecurityUnit,
+  isTestAdminRole,
   isUserSuperAdmin,
   parseAnnouncementMeta,
+  pickTestAdminPersonnelFallback,
   rejectOrDeleteUnitLeaveRequestInCloud,
   resolveSlotPersonnelList,
   saveUserCloudProfileToCloud,
@@ -237,6 +240,8 @@ export const App: React.FC = () => {
   const [activeUnitCloudNotes, setActiveUnitCloudNotes] = useState<UnitRosterNoteDoc[]>([]);
   const [activeUnitLeaveRequests, setActiveUnitLeaveRequests] = useState<UnitLeaveRequestDoc[]>([]);
   const [activeUnitAnnouncements, setActiveUnitAnnouncements] = useState<UnitAnnouncementDoc[]>([]);
+  const [announcementsLoadedUnitId, setAnnouncementsLoadedUnitId] = useState<string | null>(null);
+  const cleanedStaleAnnouncementUnitsRef = React.useRef<Set<string>>(new Set());
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
   const [authResolved, setAuthResolved] = useState<boolean>(() => Boolean(auth.currentUser));
   const [myAdminDoc, setMyAdminDoc] = useState<AuthorizedAdminDoc | null>(() => {
@@ -1182,6 +1187,7 @@ export const App: React.FC = () => {
       setActiveUnitCloudNotes([]);
       setActiveUnitLeaveRequests([]);
       setActiveUnitAnnouncements([]);
+      setAnnouncementsLoadedUnitId(null);
       return;
     }
 
@@ -1353,6 +1359,7 @@ export const App: React.FC = () => {
       undefined,
       (announcements) => {
         setActiveUnitAnnouncements(announcements);
+        setAnnouncementsLoadedUnitId(unitId);
       }
     );
 
@@ -1383,6 +1390,7 @@ export const App: React.FC = () => {
         setActiveUnitCloudNotes([]);
         setActiveUnitLeaveRequests([]);
         setActiveUnitAnnouncements([]);
+        setAnnouncementsLoadedUnitId(null);
         const cleared: AppSettings = {
           ...prev,
           activeUnitId: undefined,
@@ -1410,6 +1418,7 @@ export const App: React.FC = () => {
         setActiveUnitCloudNotes([]);
         setActiveUnitLeaveRequests([]);
         setActiveUnitAnnouncements([]);
+        setAnnouncementsLoadedUnitId(null);
       }
       applyingCloudUnitRef.current = true;
       const { nextSettings, nextRefs } = applyUnitDocToLocalState(
@@ -1450,7 +1459,13 @@ export const App: React.FC = () => {
   // In Personnel mode, always guarantee that the active institution & roster belong to the logged-in
   // personnel's own institution — never stuck on a different institution last browsed in Admin mode.
   useEffect(() => {
-    if (settings.appRoleMode === 'admin' || showFirstLaunchAuth || allUnits.length === 0) {
+    if (
+      settings.appRoleMode === 'admin' ||
+      showFirstLaunchAuth ||
+      allUnits.length === 0 ||
+      isSuperAdmin ||
+      isTestAdminRole(isSuperAdmin, myAdminDoc)
+    ) {
       return;
     }
 
@@ -1560,6 +1575,8 @@ export const App: React.FC = () => {
     activeProfileId,
     cloudUserProfile?.workerName,
     currentUser,
+    isSuperAdmin,
+    myAdminDoc,
     persistUserCloudProfile,
   ]);
 
@@ -1681,17 +1698,21 @@ export const App: React.FC = () => {
       canAccessAdminPortal(false, myAdminDoc)
   );
 
+  const isTestAdminUser = isTestAdminRole(isSuperAdmin, myAdminDoc);
+  const canDualPortalAccess = isTestAdminUser || isSuperAdmin;
+
   const isAuthSessionChecking =
     !showFirstLaunchAuth &&
     hasCompletedLocalLogin &&
     !hasOptimisticPersonnelSession &&
     !hasOptimisticAdminSession &&
-    (!authResolved || (currentRoleMode === 'admin' && Boolean(currentUser) && !adminDocResolved));
+    (!authResolved || (Boolean(currentUser) && !adminDocResolved));
 
   const isWorkerIdentityValidForUser = useCallback(
     (workerName: string, user: User | null): boolean => {
       const cleanName = (workerName || '').trim();
       if (!user || !cleanName || cleanName === '112 Personeli') return false;
+      if (canDualPortalAccess) return true;
       if (verifyGoogleAccountMatchesPerson(cleanName, user).matched) return true;
       const emailLocal = (user.email || '')
         .split('@')[0]
@@ -1702,11 +1723,12 @@ export const App: React.FC = () => {
       if (emailLocal && isSamePersonNameTR(cleanName, emailLocal)) return true;
       return false;
     },
-    []
+    [canDualPortalAccess]
   );
 
   const isRegisteredPersonnelInLoadedUnits = useMemo(() => {
     if (currentRoleMode === 'admin') return true;
+    if (canDualPortalAccess) return true;
     if (!hasPersonnelUnitBinding) return false;
     if (!unitsLoaded || allUnits.length === 0) return true;
     const match = findPersonnelUnitMatch(
@@ -1718,6 +1740,7 @@ export const App: React.FC = () => {
     return Boolean(match && match.matchedByMember && match.unit);
   }, [
     currentRoleMode,
+    canDualPortalAccess,
     hasPersonnelUnitBinding,
     unitsLoaded,
     allUnits,
@@ -1739,9 +1762,12 @@ export const App: React.FC = () => {
               : hasOptimisticAdminSession
             : Boolean(settings.kvkkAccepted) &&
               Boolean(guardWorkerName) &&
-              hasPersonnelUnitBinding &&
-              isRegisteredPersonnelInLoadedUnits &&
-              isWorkerIdentityValidForUser(guardWorkerName, currentUser))))
+              (!adminDocResolved
+                ? hasOptimisticPersonnelSession || hasPersonnelUnitBinding
+                : canDualPortalAccess ||
+                  (hasPersonnelUnitBinding &&
+                    isRegisteredPersonnelInLoadedUnits &&
+                    isWorkerIdentityValidForUser(guardWorkerName, currentUser))))))
   );
 
   // Enforce mandatory authentication (Google or Username/Password), explicit completed login,
@@ -1768,18 +1794,21 @@ export const App: React.FC = () => {
       return;
     }
     if (currentRoleMode !== 'admin') {
+      // Wait for adminDocResolved so Test Admin / Super Admin accounts in Personnel mode are never prematurely signed out
+      if (!adminDocResolved) return;
       if (
         !settings.kvkkAccepted ||
         !guardWorkerName ||
-        !hasPersonnelUnitBinding ||
-        !isRegisteredPersonnelInLoadedUnits ||
-        !isWorkerIdentityValidForUser(guardWorkerName, currentUser)
+        (!canDualPortalAccess &&
+          (!hasPersonnelUnitBinding ||
+            !isRegisteredPersonnelInLoadedUnits ||
+            !isWorkerIdentityValidForUser(guardWorkerName, currentUser)))
       ) {
         setShowBureauModal(false);
         setShowSettingsModal(false);
         invalidateLocalLoginSession();
         setShowFirstLaunchAuth(true);
-        if (!hasPersonnelUnitBinding || !isRegisteredPersonnelInLoadedUnits) {
+        if (!canDualPortalAccess && (!hasPersonnelUnitBinding || !isRegisteredPersonnelInLoadedUnits)) {
           void signOutBureau().catch(() => {});
         }
       }
@@ -1789,6 +1818,7 @@ export const App: React.FC = () => {
     adminDocResolved,
     currentUser,
     isAuthorizedAdmin,
+    canDualPortalAccess,
     currentRoleMode,
     hasCompletedLocalLogin,
     settings.kvkkAccepted,
@@ -1958,7 +1988,12 @@ export const App: React.FC = () => {
         }
       }
 
-      if (roleMode === 'personnel') {
+      const isBypassAllowedForPersonnel =
+        canDualPortalAccess ||
+        isUserSuperAdmin(activeAuthUser.email) ||
+        isTestAdminRole(isSuperAdmin, myAdminDoc);
+
+      if (roleMode === 'personnel' && !isBypassAllowedForPersonnel) {
         const verifiedMember = selectedUnit
           ? findMemberInUnit(selectedUnit, [workerName, activeAuthUser.displayName], activeAuthUser)
           : null;
@@ -1973,7 +2008,11 @@ export const App: React.FC = () => {
         }
       }
 
-      if (roleMode === 'personnel' && !isWorkerIdentityValidForUser(workerName, activeAuthUser)) {
+      if (
+        roleMode === 'personnel' &&
+        !isBypassAllowedForPersonnel &&
+        !isWorkerIdentityValidForUser(workerName, activeAuthUser)
+      ) {
         triggerShiftToast(
           'Hesap Kimliği Eşleşmiyor',
           'Hesap bilginiz ile personel profili doğrulanamadı. Lütfen kendi hesabınızla giriş yapın.',
@@ -2146,6 +2185,77 @@ export const App: React.FC = () => {
       persistUserCloudProfile,
       activateOrCreateIsolatedWorkerProfile,
       triggerShiftToast,
+    ]
+  );
+
+  const handleSwitchPortalRole = useCallback(
+    (targetRole: AppRoleMode) => {
+      if (!canDualPortalAccess || !currentUser) return;
+      if (targetRole === 'personnel') {
+        const matched = findPersonnelUnitMatch(
+          allUnits,
+          settingsRef.current.personnelUnitId || settingsRef.current.activeUnitId || '',
+          [settingsRef.current.personnelWorkerName, currentUser.displayName],
+          currentUser
+        );
+        if (matched && matched.matchedByMember && matched.unit && matched.memberName) {
+          handleCompleteFirstLaunchLogin({
+            roleMode: 'personnel',
+            selectedUnit: matched.unit,
+            selectedCity: matched.unit.city,
+            groupIdx: matched.groupIdx,
+            workerName: matched.memberName,
+            workerRole: isTestAdminUser
+              ? 'Test Admini (Personel Modu)'
+              : 'Ana Yönetici (Personel Önizleme)',
+            kvkkAccepted: true,
+          });
+          return;
+        }
+        const fallback = pickTestAdminPersonnelFallback(
+          allUnits,
+          myAdminDoc,
+          isSuperAdmin,
+          currentUser.displayName
+        );
+        handleCompleteFirstLaunchLogin({
+          roleMode: 'personnel',
+          selectedUnit: fallback.unit,
+          selectedCity: fallback.unit?.city || settingsRef.current.weatherCity,
+          groupIdx: fallback.groupIdx,
+          workerName: fallback.workerName,
+          workerRole: isTestAdminUser
+            ? 'Test Admini (Personel Modu)'
+            : 'Ana Yönetici (Personel Önizleme)',
+          kvkkAccepted: true,
+        });
+        return;
+      }
+
+      const targetAdminUnit =
+        accessibleAdminUnits.find((u) => u.id === settingsRef.current.adminUnitId) ||
+        accessibleAdminUnits[0] ||
+        null;
+      setShowSettingsModal(false);
+      handleCompleteFirstLaunchLogin({
+        roleMode: 'admin',
+        selectedUnit: targetAdminUnit,
+        selectedCity: targetAdminUnit?.city || settingsRef.current.weatherCity,
+        groupIdx: targetAdminUnit?.refGroupIdx ?? 0,
+        workerName: '',
+        openBureauCreator: !targetAdminUnit,
+        kvkkAccepted: true,
+      });
+    },
+    [
+      accessibleAdminUnits,
+      allUnits,
+      canDualPortalAccess,
+      currentUser,
+      handleCompleteFirstLaunchLogin,
+      isSuperAdmin,
+      isTestAdminUser,
+      myAdminDoc,
     ]
   );
 
@@ -2499,10 +2609,6 @@ export const App: React.FC = () => {
 
   // General Announcement Notification State for Personnel (Server-persisted + Dismissible once read)
   const activeUnitKeyForAnnouncement = activeUnit?.id || settings.activeUnitId || 'default';
-  const currentAnnouncement = useMemo(
-    () => (activeUnit?.announcement ?? settings.activeUnitAnnouncement ?? '').trim(),
-    [activeUnit?.announcement, settings.activeUnitAnnouncement]
-  );
 
   const activePersonnelIdentity = useMemo(() => {
     const w = (
@@ -2523,9 +2629,44 @@ export const App: React.FC = () => {
     activeProfile?.name,
   ]);
 
+  // Auto-clean pre-existing stale parent unit.announcement summary once real subcollection confirms 0 general announcements
+  useEffect(() => {
+    if (
+      !isAdminBureauMode ||
+      !(isSuperAdmin || isAuthorizedAdmin) ||
+      !activeUnit?.id ||
+      announcementsLoadedUnitId !== activeUnit.id
+    ) {
+      return;
+    }
+    if (!(activeUnit.announcement || '').trim()) return;
+    const hasRealGeneralAnnouncement = activeUnitAnnouncements.some((a) => {
+      const meta = parseAnnouncementMeta(a);
+      return !meta.isGroupChange && !meta.isPersonal;
+    });
+    if (hasRealGeneralAnnouncement) return;
+    if (cleanedStaleAnnouncementUnitsRef.current.has(activeUnit.id)) return;
+    cleanedStaleAnnouncementUnitsRef.current.add(activeUnit.id);
+    void clearUnitAnnouncementSummaryInCloud(activeUnit.id);
+  }, [
+    isAdminBureauMode,
+    isSuperAdmin,
+    isAuthorizedAdmin,
+    activeUnit?.id,
+    activeUnit?.announcement,
+    announcementsLoadedUnitId,
+    activeUnitAnnouncements,
+  ]);
+
+  // Real non-group-change announcements for Admin view (subcollection is the single source of truth)
+  const adminNonGroupAnnouncements = useMemo<UnitAnnouncementDoc[]>(() => {
+    return activeUnitAnnouncements.filter((a) => !parseAnnouncementMeta(a).isGroupChange);
+  }, [activeUnitAnnouncements]);
+
   // Build unified list of general public announcements + individual (bireysel) announcements addressed to this personnel
+  // Never fabricate synthetic legacy_ announcements from stale unit.announcement banners.
   const unifiedAnnouncements = useMemo<UnitAnnouncementDoc[]>(() => {
-    const visibleAnns = activeUnitAnnouncements.filter((a) => {
+    return activeUnitAnnouncements.filter((a) => {
       const meta = parseAnnouncementMeta(a);
       if (meta.isGroupChange) return false;
       if (meta.isPersonal) {
@@ -2537,155 +2678,178 @@ export const App: React.FC = () => {
       }
       return true;
     });
-    if (visibleAnns.length > 0) {
-      return visibleAnns;
-    }
-    if (currentAnnouncement) {
-      return [
-        {
-          id: `legacy_${currentAnnouncement.slice(0, 32)}`,
-          unitId: activeUnitKeyForAnnouncement,
-          title: 'Resmi Kurum Duyurusu',
-          content: currentAnnouncement,
-          authorName: activeUnit?.ownerName || 'Kurum Yöneticisi',
-          authorUid: activeUnit?.ownerUid || '',
-          attachmentName: '',
-          attachmentType: '',
-          attachmentDataUrl: '',
-        },
-      ];
-    }
-    return [];
   }, [
     activeUnitAnnouncements,
     activePersonnelIdentity,
     isSuperAdmin,
     isAuthorizedAdmin,
-    currentAnnouncement,
-    activeUnitKeyForAnnouncement,
-    activeUnit?.ownerName,
-    activeUnit?.ownerUid,
   ]);
 
   const personalInboxStorageKey = useMemo(() => {
-    const personPart = activePersonnelIdentity
-      ? activePersonnelIdentity.toLocaleLowerCase('tr-TR').replace(/\s+/g, '_')
-      : activeProfile?.id || 'default_user';
+    const normalizedPerson = activePersonnelIdentity
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLocaleLowerCase('tr-TR')
+      .replace(/\s+/g, '_');
+    const personPart = normalizedPerson || activeProfile?.id || 'default_user';
     return `${activeUnitKeyForAnnouncement}__${personPart}`;
   }, [activeUnitKeyForAnnouncement, activePersonnelIdentity, activeProfile?.id]);
 
-  const readStoredIdList = (primaryKey: string, fallbackKey?: string): string[] => {
-    try {
-      const raw =
-        window.localStorage.getItem(primaryKey) ??
-        (fallbackKey ? window.localStorage.getItem(fallbackKey) : null);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-    } catch {
-      return [];
-    }
-  };
+  const personalInboxUidKey = useMemo(() => {
+    if (!currentUser?.uid || activeUnitKeyForAnnouncement === 'default') return '';
+    return `${activeUnitKeyForAnnouncement}__uid_${currentUser.uid}`;
+  }, [activeUnitKeyForAnnouncement, currentUser?.uid]);
 
-  const [dismissedAnnouncementIds, setDismissedAnnouncementIds] = useState<string[]>(() =>
-    readStoredIdList(
-      `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
-      `VARDIYA_112_DISMISSED_ANNS_${boot.settings.activeUnitId || 'default'}`
-    )
+  const readMergedStoredIdList = useCallback((keys: string[]): string[] => {
+    const merged = new Set<string>();
+    for (const key of keys) {
+      if (!key) continue;
+      try {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === 'string' && item) {
+              merged.add(item);
+            }
+          }
+        }
+      } catch {
+        // ignore storage parse errors
+      }
+    }
+    return Array.from(merged);
+  }, []);
+
+  const writeStoredIdListToKeys = useCallback((keys: string[], nextIds: string[]) => {
+    const payload = JSON.stringify(nextIds);
+    for (const key of keys) {
+      if (!key) continue;
+      try {
+        window.localStorage.setItem(key, payload);
+      } catch {
+        // ignore storage write errors
+      }
+    }
+  }, []);
+
+  const dismissedAnnStorageKeys = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [
+            `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
+            personalInboxUidKey ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxUidKey}` : '',
+            `VARDIYA_112_DISMISSED_ANNS_${activeUnitKeyForAnnouncement}`,
+          ].filter(Boolean)
+        )
+      ),
+    [personalInboxStorageKey, personalInboxUidKey, activeUnitKeyForAnnouncement]
   );
-  const [deletedPersonalAnnIds, setDeletedPersonalAnnIds] = useState<string[]>(() =>
-    readStoredIdList(`VARDIYA_112_DELETED_ANNS_${personalInboxStorageKey}`)
+
+  const deletedAnnStorageKeys = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [
+            `VARDIYA_112_DELETED_ANNS_${personalInboxStorageKey}`,
+            personalInboxUidKey ? `VARDIYA_112_DELETED_ANNS_${personalInboxUidKey}` : '',
+          ].filter(Boolean)
+        )
+      ),
+    [personalInboxStorageKey, personalInboxUidKey]
   );
-  const [dismissedRejectedReqIds, setDismissedRejectedReqIds] = useState<string[]>(() =>
-    readStoredIdList(
-      `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
-      `VARDIYA_112_DISMISSED_REJECTED_REQS_${activeUnitKeyForAnnouncement}`
-    )
+
+  const dismissedRejectedStorageKeys = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [
+            `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
+            personalInboxUidKey ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxUidKey}` : '',
+            `VARDIYA_112_DISMISSED_REJECTED_REQS_${activeUnitKeyForAnnouncement}`,
+          ].filter(Boolean)
+        )
+      ),
+    [personalInboxStorageKey, personalInboxUidKey, activeUnitKeyForAnnouncement]
   );
-  const [deletedPersonalRejectedReqIds, setDeletedPersonalRejectedReqIds] = useState<string[]>(() =>
-    readStoredIdList(`VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxStorageKey}`)
+
+  const deletedRejectedStorageKeys = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [
+            `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxStorageKey}`,
+            personalInboxUidKey ? `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxUidKey}` : '',
+          ].filter(Boolean)
+        )
+      ),
+    [personalInboxStorageKey, personalInboxUidKey]
+  );
+
+  const [inboxStorageRevision, setInboxStorageRevision] = useState<number>(0);
+
+  const dismissedAnnouncementIds = useMemo(
+    () => readMergedStoredIdList(dismissedAnnStorageKeys),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dismissedAnnStorageKeys, readMergedStoredIdList, inboxStorageRevision]
+  );
+  const deletedPersonalAnnIds = useMemo(
+    () => readMergedStoredIdList(deletedAnnStorageKeys),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deletedAnnStorageKeys, readMergedStoredIdList, inboxStorageRevision]
+  );
+  const dismissedRejectedReqIds = useMemo(
+    () => readMergedStoredIdList(dismissedRejectedStorageKeys),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dismissedRejectedStorageKeys, readMergedStoredIdList, inboxStorageRevision]
+  );
+  const deletedPersonalRejectedReqIds = useMemo(
+    () => readMergedStoredIdList(deletedRejectedStorageKeys),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deletedRejectedStorageKeys, readMergedStoredIdList, inboxStorageRevision]
   );
   const toastedRejectedReqIdsRef = React.useRef<Set<string>>(new Set());
 
-  useEffect(() => {
-    setDismissedAnnouncementIds(
-      readStoredIdList(
-        `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
-        `VARDIYA_112_DISMISSED_ANNS_${activeUnitKeyForAnnouncement}`
-      )
-    );
-    setDeletedPersonalAnnIds(
-      readStoredIdList(`VARDIYA_112_DELETED_ANNS_${personalInboxStorageKey}`)
-    );
-    setDismissedRejectedReqIds(
-      readStoredIdList(
-        `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
-        `VARDIYA_112_DISMISSED_REJECTED_REQS_${activeUnitKeyForAnnouncement}`
-      )
-    );
-    setDeletedPersonalRejectedReqIds(
-      readStoredIdList(`VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxStorageKey}`)
-    );
-  }, [personalInboxStorageKey, activeUnitKeyForAnnouncement]);
-
   const persistDismissedAnnouncementIds = useCallback(
     (nextIds: string[]) => {
-      setDismissedAnnouncementIds(nextIds);
-      try {
-        window.localStorage.setItem(
-          `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
-          JSON.stringify(nextIds)
-        );
-      } catch {
-        // ignore storage errors
-      }
+      const targetKeys = [
+        `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
+        personalInboxUidKey ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxUidKey}` : '',
+      ].filter(Boolean);
+      writeStoredIdListToKeys(targetKeys, nextIds);
+      setInboxStorageRevision((v) => v + 1);
     },
-    [personalInboxStorageKey]
+    [personalInboxStorageKey, personalInboxUidKey, writeStoredIdListToKeys]
   );
 
   const persistDeletedPersonalAnnIds = useCallback(
     (nextIds: string[]) => {
-      setDeletedPersonalAnnIds(nextIds);
-      try {
-        window.localStorage.setItem(
-          `VARDIYA_112_DELETED_ANNS_${personalInboxStorageKey}`,
-          JSON.stringify(nextIds)
-        );
-      } catch {
-        // ignore storage errors
-      }
+      writeStoredIdListToKeys(deletedAnnStorageKeys, nextIds);
+      setInboxStorageRevision((v) => v + 1);
     },
-    [personalInboxStorageKey]
+    [deletedAnnStorageKeys, writeStoredIdListToKeys]
   );
 
   const persistDismissedRejectedReqIds = useCallback(
     (nextIds: string[]) => {
-      setDismissedRejectedReqIds(nextIds);
-      try {
-        window.localStorage.setItem(
-          `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
-          JSON.stringify(nextIds)
-        );
-      } catch {
-        // ignore storage errors
-      }
+      const targetKeys = [
+        `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
+        personalInboxUidKey ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxUidKey}` : '',
+      ].filter(Boolean);
+      writeStoredIdListToKeys(targetKeys, nextIds);
+      setInboxStorageRevision((v) => v + 1);
     },
-    [personalInboxStorageKey]
+    [personalInboxStorageKey, personalInboxUidKey, writeStoredIdListToKeys]
   );
 
   const persistDeletedPersonalRejectedReqIds = useCallback(
     (nextIds: string[]) => {
-      setDeletedPersonalRejectedReqIds(nextIds);
-      try {
-        window.localStorage.setItem(
-          `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxStorageKey}`,
-          JSON.stringify(nextIds)
-        );
-      } catch {
-        // ignore storage errors
-      }
+      writeStoredIdListToKeys(deletedRejectedStorageKeys, nextIds);
+      setInboxStorageRevision((v) => v + 1);
     },
-    [personalInboxStorageKey]
+    [deletedRejectedStorageKeys, writeStoredIdListToKeys]
   );
 
   // Personnel-only visible lists (individual deletions never touch Firestore or other users)
@@ -2851,7 +3015,6 @@ export const App: React.FC = () => {
     activeUnitLeaveRequests,
   ]);
 
-  const hasActiveAnnouncement = unifiedAnnouncements.length > 0;
   const hasUnreadAnnouncement =
     unreadAnnouncements.length > 0 || unreadGroupChangeNotifications.length > 0;
   const hasUnreadRejectedLeaveRequest = unreadRejectedLeaveRequests.length > 0;
@@ -2988,11 +3151,17 @@ export const App: React.FC = () => {
       new Set([
         ...dismissedAnnouncementIds,
         ...personnelVisibleAnnouncements.map((a) => a.id),
+        ...personnelGroupChangeNotifications.map((a) => a.id),
       ])
     );
     persistDismissedAnnouncementIds(allIds);
     setShowAnnouncementModal(false);
-  }, [dismissedAnnouncementIds, personnelVisibleAnnouncements, persistDismissedAnnouncementIds]);
+  }, [
+    dismissedAnnouncementIds,
+    personnelVisibleAnnouncements,
+    personnelGroupChangeNotifications,
+    persistDismissedAnnouncementIds,
+  ]);
 
   const handleMarkAllRejectedRequestsReadAndClose = useCallback(() => {
     if (unreadRejectedLeaveRequests.length > 0) {
@@ -3300,7 +3469,7 @@ export const App: React.FC = () => {
   const handleDeleteAdminAnnouncement = useCallback(
     async (annId: string) => {
       const targetUnitId = activeUnit?.id || settings.activeUnitId;
-      if (!targetUnitId || annId.startsWith('legacy_')) return;
+      if (!targetUnitId) return;
       try {
         await deleteUnitAnnouncementFromCloud(targetUnitId, annId);
         triggerShiftToast('Duyuru Silindi', 'Seçilen duyuru sunucudan kaldırıldı.', 'custom');
@@ -3412,7 +3581,7 @@ export const App: React.FC = () => {
                       <Bell className="w-3.5 h-3.5 shrink-0" />
                       <span className="max-w-[140px] truncate">Genel Duyuru</span>
                       <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-black leading-none bg-slate-950 text-amber-300">
-                        {unreadAnnouncements.length}
+                        {unreadAnnouncements.length + unreadGroupChangeNotifications.length}
                       </span>
                     </button>
                     <button
@@ -3456,13 +3625,29 @@ export const App: React.FC = () => {
                 setNewUnitRequestNonce((n) => n + 1);
               }}
               pendingLeaveRequestsCount={pendingLeaveRequestsCount}
-              activeAnnouncementsCount={unifiedAnnouncements.length}
+              activeAnnouncementsCount={activeUnitAnnouncements.length}
               dutyQueryDate={dutyQueryDate}
               dutyQueryTime={dutyQueryTime}
               showDesktopLivePanel={showDesktopLivePanel}
               onToggleDesktopLivePanel={() => setShowDesktopLivePanel((v) => !v)}
               adminDisplayName={currentUser?.displayName || 'Yetkili Yönetici'}
+              adminRoleLabel={
+                effectiveIsSuperAdmin
+                  ? 'Ana Yönetici'
+                  : myAdminDoc?.adminRole === 'TEST_ADMIN'
+                  ? 'Test Admini'
+                  : myAdminDoc?.adminRole === 'DIRECTOR'
+                  ? 'Kurum Müdürü'
+                  : myAdminDoc?.adminRole === 'BUREAU_ADMIN'
+                  ? 'İdari Büro'
+                  : myAdminDoc?.adminRole === 'QUALITY_COORD'
+                  ? 'Kalite Koord.'
+                  : 'Yetkili Kurum Admini'
+              }
               isSuperAdmin={effectiveIsSuperAdmin}
+              onSwitchToPersonnelMode={
+                canDualPortalAccess ? () => handleSwitchPortalRole('personnel') : undefined
+              }
               onOpenFirstLaunchScreen={() => {
                 void enterLoginGate(false);
               }}
@@ -3511,9 +3696,7 @@ export const App: React.FC = () => {
                   dutyQueryDate={dutyQueryDate}
                   dutyQueryTime={dutyQueryTime}
                   pendingLeaveRequestsCount={pendingLeaveRequestsCount}
-                  activeAnnouncementsCount={
-                    unifiedAnnouncements.length + adminGroupChangeNotifications.length
-                  }
+                  activeAnnouncementsCount={activeUnitAnnouncements.length}
                   onSelectUnit={(unit) => {
                     setAdminRosterUnitSelected(true);
                     handleSelectActiveUnit(unit, unit?.refGroupIdx);
@@ -3564,6 +3747,9 @@ export const App: React.FC = () => {
                     setAdminWorkspaceView('roster');
                   }}
                   onPreviewDocument={(doc) => setPreviewDocument(doc)}
+                  onSwitchToPersonnelMode={
+                    canDualPortalAccess ? () => handleSwitchPortalRole('personnel') : undefined
+                  }
                   onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
                   onOpenFirstLaunchScreen={() => {
                     void enterLoginGate(false);
@@ -4179,6 +4365,11 @@ export const App: React.FC = () => {
               activeUnit={activeUnit}
               currentUser={currentUser}
               isAuthorizedAdmin={effectiveIsAdmin}
+              onSwitchToAdminMode={
+                canDualPortalAccess && !isAdminBureauMode
+                  ? () => handleSwitchPortalRole('admin')
+                  : undefined
+              }
               onOpenFirstLaunchScreen={() => {
                 void enterLoginGate(false);
               }}
@@ -4650,11 +4841,11 @@ export const App: React.FC = () => {
                       isLight ? 'text-slate-700' : 'text-slate-300'
                     }`}
                   >
-                    Yayınlanan Kurum Duyuruları ({unifiedAnnouncements.length})
+                    Yayınlanan Kurum Duyuruları ({adminNonGroupAnnouncements.length})
                   </div>
 
-                  {hasActiveAnnouncement ? (
-                    unifiedAnnouncements.map((ann) => (
+                  {adminNonGroupAnnouncements.length > 0 ? (
+                    adminNonGroupAnnouncements.map((ann) => (
                       <div
                         key={ann.id}
                         className={`p-3.5 sm:p-4 rounded-2xl border space-y-2 transition ${
@@ -4667,16 +4858,14 @@ export const App: React.FC = () => {
                           <span className="text-xs font-extrabold truncate flex-1 min-w-0">
                             {ann.title || 'Resmi Kurum Duyurusu'}
                           </span>
-                          {!ann.id.startsWith('legacy_') && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteAdminAnnouncement(ann.id)}
-                              className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 transition cursor-pointer shrink-0"
-                              title="Duyuruyu Tüm Personellerden Sil"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteAdminAnnouncement(ann.id)}
+                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 transition cursor-pointer shrink-0"
+                            title="Duyuruyu Tüm Personellerden Sil"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
 
                         <div className="text-xs sm:text-sm font-semibold leading-relaxed whitespace-pre-wrap break-words">

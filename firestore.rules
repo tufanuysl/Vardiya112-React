@@ -62,6 +62,27 @@ service cloud.firestore {
       );
     }
 
+    function isTestAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
+        'adminRole' in get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data &&
+        get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data.adminRole == 'TEST_ADMIN';
+    }
+
+    function isWithinTestAdminScope(callerDoc, targetData) {
+      return (callerDoc.unitCode is string && callerDoc.unitCode.size() > 0)
+        ? (
+          targetData.unitCode is string &&
+          targetData.unitCode.upper() == callerDoc.unitCode.upper() &&
+          targetData.institutionType.upper() == callerDoc.institutionType.upper()
+        )
+        : (
+          callerDoc.institutionType == 'ALL' ||
+          targetData.institutionType.upper() == callerDoc.institutionType.upper()
+        );
+    }
+
     function isAdminRecordScopedToUnit(adminDoc, unitData) {
       return (
         !('adminRole' in adminDoc) ||
@@ -130,7 +151,7 @@ service cloud.firestore {
         data.adminRole is string &&
         data.adminRole.size() >= 5 &&
         data.adminRole.size() <= 20 &&
-        data.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'GROUP_SUPERVISOR', 'ADMIN']
+        data.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'TEST_ADMIN', 'GROUP_SUPERVISOR', 'ADMIN']
       )) &&
       (!('assignedGroupIdx' in data) || (
         data.assignedGroupIdx is int &&
@@ -698,39 +719,96 @@ service cloud.firestore {
     // 7. Collection: /authorizedAdmins/{adminEmail}
     match /authorizedAdmins/{adminEmail} {
       allow get: if isVerifiedUser() &&
-        isValidEmailKey(adminEmail) &&
-        (isSuperAdmin() || request.auth.token.email.lower() == adminEmail);
+        isValidEmailKey(adminEmail) && (
+          isSuperAdmin() ||
+          request.auth.token.email.lower() == adminEmail ||
+          (
+            isTestAdmin() &&
+            (resource == null || existing().addedByEmail == request.auth.token.email.lower())
+          )
+        );
 
       allow list: if isSuperAdmin() || (
         isVerifiedUser() &&
-        request.auth.token.email is string &&
-        existing().email == request.auth.token.email.lower()
+        request.auth.token.email is string && (
+          existing().email == request.auth.token.email.lower() ||
+          (
+            isTestAdmin() &&
+            existing().addedByEmail == request.auth.token.email.lower()
+          )
+        )
       );
 
-      allow create: if isSuperAdmin() &&
-        isValidEmailKey(adminEmail) &&
+      allow create: if isValidEmailKey(adminEmail) &&
         isValidAuthorizedAdmin(incoming(), adminEmail) &&
         incoming().addedByEmail == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            isTestAdmin() &&
+            adminEmail != 'tufanuysal4545@gmail.com' &&
+            adminEmail != request.auth.token.email.lower() &&
+            'adminRole' in incoming() &&
+            incoming().adminRole in ['ADMIN', 'GROUP_SUPERVISOR'] &&
+            isWithinTestAdminScope(
+              get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data,
+              incoming()
+            )
+          )
+        );
 
-      allow update: if isSuperAdmin() &&
-        isValidEmailKey(adminEmail) &&
+      allow update: if isValidEmailKey(adminEmail) &&
         isValidAuthorizedAdmin(incoming(), adminEmail) &&
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name',
-          'institutionType',
-          'unitCode',
-          'adminRole',
-          'assignedGroupIdx',
-          'addedByEmail',
-          'updatedAt'
-        ]);
+        incoming().updatedAt == request.time && (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'institutionType',
+              'unitCode',
+              'adminRole',
+              'assignedGroupIdx',
+              'addedByEmail',
+              'updatedAt'
+            ])
+          ) || (
+            isTestAdmin() &&
+            adminEmail != 'tufanuysal4545@gmail.com' &&
+            adminEmail != request.auth.token.email.lower() &&
+            existing().addedByEmail == request.auth.token.email.lower() &&
+            incoming().addedByEmail == existing().addedByEmail &&
+            'adminRole' in existing() &&
+            existing().adminRole in ['ADMIN', 'GROUP_SUPERVISOR'] &&
+            'adminRole' in incoming() &&
+            incoming().adminRole in ['ADMIN', 'GROUP_SUPERVISOR'] &&
+            isWithinTestAdminScope(
+              get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data,
+              incoming()
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'institutionType',
+              'unitCode',
+              'adminRole',
+              'assignedGroupIdx',
+              'addedByEmail',
+              'updatedAt'
+            ])
+          )
+        );
 
-      allow delete: if isSuperAdmin() && isValidEmailKey(adminEmail);
+      allow delete: if isValidEmailKey(adminEmail) && (
+        isSuperAdmin() || (
+          isTestAdmin() &&
+          adminEmail != 'tufanuysal4545@gmail.com' &&
+          adminEmail != request.auth.token.email.lower() &&
+          existing().addedByEmail == request.auth.token.email.lower() &&
+          'adminRole' in existing() &&
+          existing().adminRole in ['ADMIN', 'GROUP_SUPERVISOR']
+        )
+      );
     }
 
     // 7b. Collection: /userProfiles/{userId} (Strict Owner-Only Session & Preference Recovery)

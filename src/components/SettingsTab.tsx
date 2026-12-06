@@ -179,6 +179,7 @@ interface SettingsTabProps {
   currentUser?: User | null;
   isAuthorizedAdmin?: boolean;
   onOpenFirstLaunchScreen?: () => void;
+  onSwitchToAdminMode?: () => void;
   onSignOut?: () => Promise<void>;
   onOpenBureauModal?: (section?: AdminSection) => void;
   onTriggerToast?: (title: string, message: string) => void;
@@ -266,6 +267,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   approvedPetitions = [],
   onOpenPetitionModal,
   currentUser = null,
+  onSwitchToAdminMode,
   onSignOut,
   onOpenBureauModal,
   onTriggerToast,
@@ -2897,6 +2899,52 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </section>
 
             {/* =================================================================
+                4b. YÖNETİCİ PANELİNE GEÇİŞ (TEST ADMİNİ / ANA YÖNETİCİ)
+               ================================================================= */}
+            {onSwitchToAdminMode && !isAdminMode && (
+              <section>
+                <div className="flex items-center justify-between mb-1.5 px-1">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-orange-500">
+                    Yönetici Geçişi
+                  </span>
+                </div>
+                <div
+                  className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 ${
+                    isLight
+                      ? 'bg-orange-50/80 border-orange-200/90'
+                      : 'bg-orange-950/25 border-orange-500/30'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className={iconBoxClass('amber')}>
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div
+                        className={`text-xs font-extrabold ${
+                          isLight ? 'text-orange-950' : 'text-orange-100'
+                        }`}
+                      >
+                        Yönetici Paneline Geç
+                      </div>
+                      <div className="text-[10.5px] text-slate-400 truncate">
+                        Çıkış yapmadan yönetim ekranına dön
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onSwitchToAdminMode}
+                    className="h-9 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Yönetici</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* =================================================================
                 5. OTURUM ÇIKIŞI
                ================================================================= */}
             {onSignOut && (
@@ -3248,64 +3296,60 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
           {notesTab === 'add' && (
             <div className="flex flex-col gap-3.5">
-              {/* Hızlı Kayıt Türü Seçici (İzin, Rapor, Nöbet Değişimi, İcap, 24 Saat, Ek Nöbet, Not) */}
+              {/* Hızlı Kayıt Türü Seçici — İzin kategorileri tek tek ayrıldı, yönetici işlemleri sadece yöneticide */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-[11px] font-semibold text-slate-400">
-                  Hızlı Kayıt Türü Seçimi
+                  Hızlı Talep / Kayıt Türü Seçimi
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNoteType('İzin / Rapor');
-                      if (leaveSubType === 'İdari İzin' || leaveSubType === 'Ücretsiz İzin') {
-                        setLeaveSubType('Yıllık İzin');
-                      }
-                    }}
-                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                      isLeaveSelectionType(noteType) &&
-                      noteType !== 'İdari İzin' &&
-                      noteType !== 'Ücretsiz İzin' &&
-                      leaveSubType !== 'İdari İzin' &&
-                      leaveSubType !== 'Ücretsiz İzin'
-                        ? 'bg-purple-600 border-purple-400 text-white'
-                        : secondaryBtnClass
-                    }`}
-                  >
-                    🟪 İzin / Rapor
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNoteType('İdari İzin');
-                      setLeaveSubType('İdari İzin');
-                    }}
-                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                      noteType === 'İdari İzin' ||
-                      (noteType === 'İzin / Rapor' && leaveSubType === 'İdari İzin')
-                        ? 'bg-fuchsia-600 border-fuchsia-400 text-white'
-                        : secondaryBtnClass
-                    }`}
-                  >
-                    🏛️ İdari İzin
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNoteType('Ücretsiz İzin');
-                      setLeaveSubType('Ücretsiz İzin');
-                    }}
-                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                      noteType === 'Ücretsiz İzin' ||
-                      (noteType === 'İzin / Rapor' && leaveSubType === 'Ücretsiz İzin')
-                        ? 'bg-violet-600 border-violet-400 text-white'
-                        : secondaryBtnClass
-                    }`}
-                  >
-                    ⏸️ Ücretsiz İzin
-                  </button>
+                  {(
+                    [
+                      {
+                        sub: 'Yıllık İzin' as LeaveSubType,
+                        label: 'Yıllık İzin',
+                        activeCls: 'bg-purple-600 border-purple-400 text-white',
+                      },
+                      {
+                        sub: 'Mazeret İzni' as LeaveSubType,
+                        label: 'Mazeret İzni',
+                        activeCls: 'bg-indigo-600 border-indigo-400 text-white',
+                      },
+                      {
+                        sub: 'İdari İzin' as LeaveSubType,
+                        label: 'İdari İzin',
+                        activeCls: 'bg-fuchsia-600 border-fuchsia-400 text-white',
+                      },
+                      {
+                        sub: 'Ücretsiz İzin' as LeaveSubType,
+                        label: 'Ücretsiz İzin',
+                        activeCls: 'bg-violet-600 border-violet-400 text-white',
+                      },
+                      {
+                        sub: 'Raporlu' as LeaveSubType,
+                        label: 'Raporlu',
+                        activeCls: 'bg-rose-600 border-rose-400 text-white',
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const active =
+                      noteType === item.sub ||
+                      (noteType === 'İzin / Rapor' && leaveSubType === item.sub);
+                    return (
+                      <button
+                        key={item.sub}
+                        type="button"
+                        onClick={() => {
+                          setLeaveSubType(item.sub);
+                          setNoteType(item.sub);
+                        }}
+                        className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                          active ? item.activeCls : secondaryBtnClass
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
 
                   <button
                     type="button"
@@ -3314,44 +3358,48 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       noteType === 'Nöbet Değişimi' ? primaryBtnClass : secondaryBtnClass
                     }`}
                   >
-                    🔄 Nöbet Değişimi
+                    Nöbet Değişimi
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setNoteType('İcap Nöbeti')}
-                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                      noteType === 'İcap Nöbeti'
-                        ? 'bg-[#fef08a] border-amber-500 text-slate-950'
-                        : secondaryBtnClass
-                    }`}
-                  >
-                    🟨 İcap (S/A)
-                  </button>
+                  {isAdminMode && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setNoteType('İcap Nöbeti')}
+                        className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                          noteType === 'İcap Nöbeti'
+                            ? 'bg-[#fef08a] border-amber-500 text-slate-950'
+                            : secondaryBtnClass
+                        }`}
+                      >
+                        İcap Nöbeti (S/A)
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setNoteType('24 Saat Nöbet')}
-                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                      noteType === '24 Saat Nöbet'
-                        ? 'bg-orange-500 border-orange-300 text-white'
-                        : secondaryBtnClass
-                    }`}
-                  >
-                    ⏱️ 24 Saat Nöbet
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => setNoteType('24 Saat Nöbet')}
+                        className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                          noteType === '24 Saat Nöbet'
+                            ? 'bg-orange-500 border-orange-300 text-white'
+                            : secondaryBtnClass
+                        }`}
+                      >
+                        24 Saat Nöbet
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setNoteType('Ek Nöbet')}
-                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                      noteType === 'Ek Nöbet'
-                        ? 'bg-sky-600 border-sky-400 text-white'
-                        : secondaryBtnClass
-                    }`}
-                  >
-                    ➕ Ek Nöbet
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => setNoteType('Ek Nöbet')}
+                        className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                          noteType === 'Ek Nöbet'
+                            ? 'bg-sky-600 border-sky-400 text-white'
+                            : secondaryBtnClass
+                        }`}
+                      >
+                        Ek Nöbet
+                      </button>
+                    </>
+                  )}
 
                   <button
                     type="button"
@@ -3362,7 +3410,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         : secondaryBtnClass
                     }`}
                   >
-                    📋 Görevlendirme
+                    Görevlendirme
                   </button>
 
                   <button
@@ -3374,36 +3422,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         : secondaryBtnClass
                     }`}
                   >
-                    📝 Not / Diğer
+                    Not / Diğer
                   </button>
                 </div>
-
-                {/* İzin Alt Türü Seçici Çipleri */}
-                {isLeaveSelectionType(noteType) && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {LEAVE_SUB_TYPES.map((sub) => {
-                      const active =
-                        noteType === sub || (noteType === 'İzin / Rapor' && leaveSubType === sub);
-                      return (
-                        <button
-                          key={sub}
-                          type="button"
-                          onClick={() => {
-                            setLeaveSubType(sub);
-                            setNoteType(sub);
-                          }}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                            active
-                              ? 'bg-purple-600 text-white border-purple-400'
-                              : secondaryBtnClass
-                          }`}
-                        >
-                          {sub}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -3425,7 +3446,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 <div>
                   <label className="text-[11px] text-slate-400 mb-1 block">Tür (Tüm Seçenekler)</label>
                   <select
-                    value={noteType}
+                    value={noteType === 'İzin / Rapor' ? leaveSubType : noteType}
                     onChange={(e) => {
                       const val = e.target.value;
                       setNoteType(val);
@@ -3441,7 +3462,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     }}
                     className={`w-full p-2 rounded-lg text-xs font-semibold border outline-none ${inputClass}`}
                   >
-                    {NOTE_TYPES.map((t) => (
+                    {NOTE_TYPES.filter((t) => {
+                      if (t === 'İzin / Rapor') return false;
+                      if (
+                        !isAdminMode &&
+                        (t === 'İcap Nöbeti' ||
+                          t === '24 Saat Nöbet' ||
+                          t === 'Ek Nöbet' ||
+                          t === 'Nöbet Boşa Çıkarma')
+                      ) {
+                        return false;
+                      }
+                      return true;
+                    }).map((t) => (
                       <option key={t} value={t}>
                         {t}
                       </option>

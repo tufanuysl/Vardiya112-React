@@ -2,7 +2,7 @@ import React from 'react';
 import { X } from 'lucide-react';
 import { AppSettings } from '../types';
 
-export const APP_VERSION_LABEL = 'v3.7';
+export const APP_VERSION_LABEL = 'v3.8';
 
 export interface AppReleaseBullet {
   lead?: string;
@@ -18,9 +18,27 @@ export interface AppReleaseNote {
 
 export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
   {
+    version: 'v3.8',
+    title: 'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi',
+    isLatest: true,
+    items: [
+      {
+        lead: 'Test Admini Rolü ve Yetki Koruması:',
+        text: 'Sistemi uçtan uca test edebilen ve kendi alt statüsünde kurum admini / grup sorumlusu tanımlayabilen Test Admini rolü eklendi. Ana Yönetici, Kurum Müdürü, İdari Büro ve Kalite Koordinasyon yetkileri sunucu güvenlik kurallarıyla koruma altına alındı.',
+      },
+      {
+        lead: 'Duyuru Senkronizasyonu ve Bildirim Düzeltmeleri:',
+        text: 'Yönetici duyuru rozetindeki hatalı sayaç giderildi; silinen eski duyuruların personel ekranına tekrar yüklenmesi tamamen önlendi.',
+      },
+      {
+        lead: 'Mobil Yönetim, Takvim ve Personel Talep İyileştirmeleri:',
+        text: 'Sadeleştirilmiş mobil yönetim arayüzü, takvim tabanlı ay seçimi, personel satırından doğrudan talep işleme ve ayrıştırılmış resmi izin kategorileri eklendi.',
+      },
+    ],
+  },
+  {
     version: 'v3.7',
     title: 'Android APK İndirme, Paylaşma, Konum (GPS) ve Alarm Sistemi İyileştirmeleri',
-    isLatest: true,
     items: [
       {
         lead: 'APK Dosya İndirme ve Paylaşım Ekranı:',

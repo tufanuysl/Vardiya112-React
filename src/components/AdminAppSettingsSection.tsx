@@ -83,14 +83,23 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const [locatingSun, setLocatingSun] = useState(false);
   const [showPublishForm, setShowPublishForm] = useState(false);
   const [publishVersion, setPublishVersion] = useState(
-    () => appUpdate?.serverManifest?.version || LOCAL_APP_VERSION
+    () => LOCAL_APP_VERSION || appUpdate?.serverManifest?.version || 'v3.8'
   );
   const [publishTitle, setPublishTitle] = useState(
-    () => appUpdate?.serverManifest?.releaseTitle || 'Yeni Sürüm Güncellemesi'
+    () =>
+      appUpdate?.serverManifest?.releaseTitle ||
+      'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi'
   );
-  const [publishNotes, setPublishNotes] = useState('');
+  const [publishNotes, setPublishNotes] = useState(
+    'Test Admini yetki sistemi, duyuru/bildirim düzeltmeleri ve mobil yönetim iyileştirmeleri eklendi.'
+  );
   const [publishApkUrl, setPublishApkUrl] = useState(() => {
-    const existing = appUpdate?.cloudRelease?.apkDownloadUrl || '';
+    // Only reuse an existing cloud Drive/HTTPS APK URL if it belongs to the CURRENT version!
+    // Never carry over an old v3.7 Google Drive link when publishing v3.8.
+    const existing =
+      appUpdate?.cloudRelease?.version === LOCAL_APP_VERSION
+        ? appUpdate?.cloudRelease?.apkDownloadUrl || ''
+        : '';
     if (existing.startsWith('https://')) return existing;
     if (
       typeof window !== 'undefined' &&
@@ -688,7 +697,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               <div className={`text-[11px] mt-0.5 ${mutedText}`}>
                 Sunucuda yeni sürüm yayınlandığında kurulu cihazlar otomatik algılar.
                 {appUpdate.serverManifest?.apk?.available &&
-                  ` · APK hazır (${formatApkSizeMB(appUpdate.serverManifest.apk.sizeBytes)})`}
+                  ` · APK hazır (${formatApkSizeMB(appUpdate.serverManifest.apk.sizeBytes)}${
+                    appUpdate.serverManifest.apk.sha256Short
+                      ? ` · #${appUpdate.serverManifest.apk.sha256Short.slice(0, 8)}`
+                      : ''
+                  })`}
               </div>
             </div>
 
@@ -745,17 +758,86 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
 
           {isSuperAdmin && (
             <div
-              className={`pt-2.5 border-t ${
+              className={`pt-2.5 border-t space-y-2.5 ${
                 isLight ? 'border-slate-200/80' : 'border-slate-800/80'
               }`}
             >
+              {appUpdate.cloudRelease?.version !== LOCAL_APP_VERSION && (
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 flex-wrap ${
+                    isLight
+                      ? 'bg-orange-50/90 border-orange-200 text-orange-950'
+                      : 'bg-orange-950/25 border-orange-500/35 text-orange-100'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold">
+                      {LOCAL_APP_VERSION} Sürümü Cihazlara Gönderilmeye Hazır
+                    </div>
+                    <div className={`text-[11px] mt-0.5 ${mutedText}`}>
+                      {appUpdate.cloudRelease?.version
+                        ? `Aktif bulut yayını: ${appUpdate.cloudRelease.version} · Yeni sürümü tüm cihazlara anında iletin.`
+                        : 'Tek tıkla tüm bağlı Web, PWA ve Android APK cihazlara canlı güncelleme bildirimi gönderin.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={publishingRelease}
+                    onClick={async () => {
+                      setPublishingRelease(true);
+                      try {
+                        await publishCloudAppRelease({
+                          version: LOCAL_APP_VERSION,
+                          buildId: resolveReleaseBuildId(),
+                          releaseTitle:
+                            publishTitle.trim() ||
+                            appUpdate.serverManifest?.releaseTitle ||
+                            `${LOCAL_APP_VERSION} Güncellemesi`,
+                          releaseNotes: publishNotes.trim(),
+                          forceUpdate: publishForce,
+                          apkDownloadUrl:
+                            publishApkUrl.trim() ||
+                            appUpdate.serverManifest?.apk?.downloadUrl ||
+                            '/api/apk/download/Vardiya112.apk',
+                        });
+                        onTriggerToast(
+                          `${LOCAL_APP_VERSION} Cihazlara Gönderildi`,
+                          'Kurulu tüm cihazlara canlı güncelleme bildirimi ve APK bağlantısı iletildi.'
+                        );
+                      } catch (err) {
+                        onTriggerToast(
+                          'Yayınlanamadı',
+                          err instanceof Error ? err.message : 'Güncelleme yayını başarısız.'
+                        );
+                      } finally {
+                        setPublishingRelease(false);
+                      }
+                    }}
+                    className="h-9 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  >
+                    {publishingRelease ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {publishingRelease
+                        ? 'Gönderiliyor...'
+                        : `${LOCAL_APP_VERSION} Sürümünü Cihazlara Gönder`}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => setShowPublishForm((v) => !v)}
                 className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
               >
                 <span className="text-[11px] font-bold text-orange-500">
-                  Tüm Cihazlara Anlık Güncelleme Bildirimi Yayınla
+                  {appUpdate.cloudRelease?.version === LOCAL_APP_VERSION
+                    ? `Yayındaki Sürüm: ${appUpdate.cloudRelease.version} · Detaylı Yayın & Google Drive APK Ayarları`
+                    : 'Detaylı Yayın, Google Drive APK ve Sürüm Notu Ayarları'}
                 </span>
                 <ChevronDown
                   className={`w-4 h-4 ${mutedText} transition-transform ${

@@ -47,7 +47,9 @@ interface AdminWorkspaceShellProps {
   showDesktopLivePanel: boolean;
   onToggleDesktopLivePanel: () => void;
   adminDisplayName: string;
+  adminRoleLabel?: string;
   isSuperAdmin: boolean;
+  onSwitchToPersonnelMode?: () => void;
   onOpenFirstLaunchScreen?: () => void;
   onSignOut: () => void;
   children: React.ReactNode;
@@ -99,7 +101,9 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   showDesktopLivePanel,
   onToggleDesktopLivePanel,
   adminDisplayName,
+  adminRoleLabel,
   isSuperAdmin,
+  onSwitchToPersonnelMode,
   onSignOut,
   children,
 }) => {
@@ -384,7 +388,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
             <div className="px-1 min-w-0">
               <div className="text-xs font-bold truncate">{adminDisplayName}</div>
               <div className={`text-[11px] truncate ${mutedText}`}>
-                {isSuperAdmin ? 'Ana Yönetici' : 'Yetkili Kurum Admini'}
+                {adminRoleLabel || (isSuperAdmin ? 'Ana Yönetici' : 'Yetkili Kurum Admini')}
               </div>
             </div>
           )}
@@ -401,6 +405,24 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
               <Download className="w-3.5 h-3.5 shrink-0" />
               {!sidebarCollapsed && <span>Android APK İndir</span>}
             </a>
+          )}
+
+          {onSwitchToPersonnelMode && (
+            <button
+              type="button"
+              onClick={onSwitchToPersonnelMode}
+              title="Personel Ekranına Geç"
+              className={`h-9 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                sidebarCollapsed ? 'w-10 px-0' : 'w-full px-3'
+              } ${
+                isLight
+                  ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                  : 'bg-sky-950/40 hover:bg-sky-900/50 border-sky-500/35 text-sky-300'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              {!sidebarCollapsed && <span>Personel Ekranına Geç</span>}
+            </button>
           )}
 
           <div className="flex items-center w-full justify-center">
@@ -534,6 +556,93 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
 
         {/* MAIN CONTENT AREA */}
         <main className="flex-1 w-full min-h-0 flex flex-col overflow-hidden">{children}</main>
+
+        {/* PERSISTENT MOBILE ADMIN BOTTOM BAR (< 768px) — Stays visible across Çizelge, Duyurular, and Yönetim */}
+        <nav
+          aria-label="Mobil Yönetim Gezinme Çubuğu"
+          className={`md:hidden shrink-0 border-t px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] select-none z-30 ${
+            isLight
+              ? 'bg-white/95 border-slate-200/95 shadow-[0_-4px_16px_-6px_rgba(15,23,42,0.08)]'
+              : 'bg-[#0b111e]/95 border-slate-800/90 shadow-[0_-4px_20px_-6px_rgba(0,0,0,0.45)]'
+          }`}
+        >
+          <div className="max-w-md mx-auto grid grid-cols-3 gap-1.5">
+            {/* LEFT: Duyurular */}
+            <button
+              type="button"
+              onClick={() => onSelectView('announcements')}
+              aria-current={activeView === 'announcements' ? 'page' : undefined}
+              className={`relative min-h-[50px] px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                activeView === 'announcements'
+                  ? 'bg-gradient-to-r from-orange-600 to-amber-500 border-orange-400/80 text-white shadow-xs'
+                  : isLight
+                  ? 'bg-slate-50 border-slate-200/90 text-slate-700 hover:bg-slate-100'
+                  : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Megaphone className="w-4 h-4 shrink-0" />
+              <span className="text-[11px] font-extrabold leading-none">Duyurular</span>
+              {activeAnnouncementsCount > 0 && (
+                <span
+                  className={`absolute top-1 right-1.5 min-w-[17px] h-[17px] px-1 rounded-full text-[9.5px] font-mono font-bold tabular-nums flex items-center justify-center leading-none ${
+                    activeView === 'announcements'
+                      ? 'bg-white text-orange-600'
+                      : 'bg-amber-500 text-white'
+                  }`}
+                >
+                  {activeAnnouncementsCount}
+                </span>
+              )}
+            </button>
+
+            {/* CENTER: Çizelge */}
+            <button
+              type="button"
+              onClick={() => onSelectView('roster')}
+              aria-current={activeView === 'roster' ? 'page' : undefined}
+              className={`relative min-h-[50px] px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                activeView === 'roster'
+                  ? 'bg-gradient-to-r from-orange-600 to-amber-500 border-orange-400/80 text-white shadow-xs'
+                  : isLight
+                  ? 'bg-slate-50 border-slate-200/90 text-slate-700 hover:bg-slate-100'
+                  : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span className="text-[11px] font-extrabold leading-none">Çizelge</span>
+            </button>
+
+            {/* RIGHT: Yönetim */}
+            <button
+              type="button"
+              onClick={() => onSelectView('overview')}
+              aria-current={
+                activeView !== 'roster' && activeView !== 'announcements' ? 'page' : undefined
+              }
+              className={`relative min-h-[50px] px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                activeView !== 'roster' && activeView !== 'announcements'
+                  ? 'bg-gradient-to-r from-orange-600 to-amber-500 border-orange-400/80 text-white shadow-xs'
+                  : isLight
+                  ? 'bg-slate-50 border-slate-200/90 text-slate-700 hover:bg-slate-100'
+                  : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <LayoutDashboard className="w-4 h-4 shrink-0" />
+              <span className="text-[11px] font-extrabold leading-none">Yönetim</span>
+              {pendingLeaveRequestsCount > 0 && (
+                <span
+                  className={`absolute top-1 right-1.5 min-w-[17px] h-[17px] px-1 rounded-full text-[9.5px] font-mono font-bold tabular-nums flex items-center justify-center leading-none ${
+                    activeView !== 'roster' && activeView !== 'announcements'
+                      ? 'bg-white text-orange-600'
+                      : 'bg-orange-600 text-white'
+                  }`}
+                >
+                  {pendingLeaveRequestsCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </nav>
       </div>
     </div>
   );

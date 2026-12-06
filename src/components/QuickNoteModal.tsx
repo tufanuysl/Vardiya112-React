@@ -980,92 +980,60 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
             </div>
           )}
 
-          {/* Category Selector (Includes direct İdari İzin and Ücretsiz İzin choices) */}
+          {/* Category Selector — Separated leave categories (no subcategory strip); admin-only shift types hidden for personnel */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] font-semibold text-slate-400">Kayıt Türü</span>
+            <span className="text-[11px] font-semibold text-slate-400">Talep / Kayıt Türü</span>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setNoteType('İzin / Rapor');
-                  if (leaveSubType === 'İdari İzin' || leaveSubType === 'Ücretsiz İzin') {
-                    setLeaveSubType('Yıllık İzin');
-                  }
-                }}
-                className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                  noteType === 'İzin / Rapor' &&
-                  leaveSubType !== 'İdari İzin' &&
-                  leaveSubType !== 'Ücretsiz İzin'
-                    ? 'bg-purple-600 border-purple-400 text-white'
-                    : isLight
-                    ? 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/80'
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
-                }`}
-              >
-                🟪 İzin / Rapor
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setNoteType('İzin / Rapor');
-                  setLeaveSubType('İdari İzin');
-                }}
-                className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                  noteType === 'İzin / Rapor' && leaveSubType === 'İdari İzin'
-                    ? 'bg-fuchsia-600 border-fuchsia-400 text-white'
-                    : isLight
-                    ? 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/80'
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
-                }`}
-              >
-                🏛️ İdari İzin
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setNoteType('İzin / Rapor');
-                  setLeaveSubType('Ücretsiz İzin');
-                }}
-                className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                  noteType === 'İzin / Rapor' && leaveSubType === 'Ücretsiz İzin'
-                    ? 'bg-violet-600 border-violet-400 text-white'
-                    : isLight
-                    ? 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/80'
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
-                }`}
-              >
-                ⏸️ Ücretsiz İzin
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setNoteType('İcap Nöbeti')}
-                className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                  noteType === 'İcap Nöbeti'
-                    ? 'bg-[#fef08a] border-amber-500 text-slate-950'
-                    : isLight
-                    ? 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/80'
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
-                }`}
-              >
-                🟨 İcap (S/A)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setNoteType('24 Saat Nöbet')}
-                className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                  noteType === '24 Saat Nöbet'
-                    ? 'bg-orange-500 border-orange-300 text-white shadow-xs'
-                    : isLight
-                    ? 'bg-orange-50 border-orange-200 text-orange-800 hover:bg-orange-100'
-                    : 'bg-orange-500/15 border-orange-500/35 text-orange-300 hover:bg-orange-500/25'
-                }`}
-              >
-                ⏱️ 24 Saat Nöbet
-              </button>
+              {(
+                [
+                  {
+                    sub: 'Yıllık İzin' as LeaveSubType,
+                    label: 'Yıllık İzin',
+                    activeCls: 'bg-purple-600 border-purple-400 text-white',
+                  },
+                  {
+                    sub: 'Mazeret İzni' as LeaveSubType,
+                    label: 'Mazeret İzni',
+                    activeCls: 'bg-indigo-600 border-indigo-400 text-white',
+                  },
+                  {
+                    sub: 'İdari İzin' as LeaveSubType,
+                    label: 'İdari İzin',
+                    activeCls: 'bg-fuchsia-600 border-fuchsia-400 text-white',
+                  },
+                  {
+                    sub: 'Ücretsiz İzin' as LeaveSubType,
+                    label: 'Ücretsiz İzin',
+                    activeCls: 'bg-violet-600 border-violet-400 text-white',
+                  },
+                  {
+                    sub: 'Raporlu' as LeaveSubType,
+                    label: 'Raporlu',
+                    activeCls: 'bg-rose-600 border-rose-400 text-white',
+                  },
+                ] as const
+              ).map((item) => {
+                const isSelected = noteType === 'İzin / Rapor' && leaveSubType === item.sub;
+                return (
+                  <button
+                    key={item.sub}
+                    type="button"
+                    onClick={() => {
+                      setNoteType('İzin / Rapor');
+                      setLeaveSubType(item.sub);
+                    }}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      isSelected
+                        ? item.activeCls
+                        : isLight
+                        ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/80'
+                        : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
 
               <button
                 type="button"
@@ -1076,12 +1044,44 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                       ? 'bg-slate-900 border-slate-900 text-white'
                       : 'bg-white border-white text-slate-900'
                     : isLight
-                    ? 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/80'
+                    ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/80'
                     : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
                 }`}
               >
-                🔄 Değişim
+                Nöbet Değişimi
               </button>
+
+              {isAdminBureauMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setNoteType('İcap Nöbeti')}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === 'İcap Nöbeti'
+                        ? 'bg-[#fef08a] border-amber-500 text-slate-950'
+                        : isLight
+                        ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/80'
+                        : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    İcap Nöbeti (S/A)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNoteType('24 Saat Nöbet')}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      noteType === '24 Saat Nöbet'
+                        ? 'bg-orange-500 border-orange-300 text-white shadow-xs'
+                        : isLight
+                        ? 'bg-orange-50 border-orange-200 text-orange-800 hover:bg-orange-100'
+                        : 'bg-orange-500/15 border-orange-500/35 text-orange-300 hover:bg-orange-500/25'
+                    }`}
+                  >
+                    24 Saat Nöbet
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -1092,15 +1092,15 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                       ? 'bg-slate-900 border-slate-900 text-white'
                       : 'bg-white border-white text-slate-900'
                     : isLight
-                    ? 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/80'
+                    ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/80'
                     : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
                 }`}
               >
-                📝 Not
+                Not
               </button>
             </div>
 
-            {noteType === '24 Saat Nöbet' && (
+            {isAdminBureauMode && noteType === '24 Saat Nöbet' && (
               <div
                 className={`p-2 rounded-xl border text-[11px] font-semibold leading-snug ${
                   isLight
@@ -1108,34 +1108,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                     : 'bg-orange-950/35 border-orange-500/35 text-orange-200'
                 }`}
               >
-                ⏱️ <strong>24 Saat Nöbet:</strong> Personel eksikliğinde (ör. 2 kişi 24 saat
+                <strong>24 Saat Nöbet:</strong> Personel eksikliğinde (ör. 2 kişi 24 saat
                 dönüşümü) seçili güne tam gün <strong>24s</strong> nöbeti işler ve ertesi güne
                 nöbet çıkışı yansıtır.
-              </div>
-            )}
-
-            {/* Leave Sub-Type Selector Strip when İzin / Rapor is active */}
-            {noteType === 'İzin / Rapor' && (
-              <div className="flex flex-wrap items-center gap-1 pt-1">
-                {LEAVE_SUB_TYPES.map((sub) => {
-                  const active = leaveSubType === sub;
-                  return (
-                    <button
-                      key={sub}
-                      type="button"
-                      onClick={() => setLeaveSubType(sub)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                        active
-                          ? 'bg-purple-600/20 border-purple-400 text-purple-300'
-                          : isLight
-                          ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                          : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {sub}
-                    </button>
-                  );
-                })}
               </div>
             )}
           </div>
@@ -1649,7 +1624,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                   <span className="text-xs font-extrabold">
                     {noteType === 'Nöbet Değişimi'
                       ? 'Canlı Resmi Nöbet Değişikliği Talep Formu'
-                      : 'Canlı Resmi İzin Dilekçesi'}
+                      : leaveSubType === 'Raporlu'
+                      ? 'Canlı Resmi Sağlık / İstirahat Raporu Bildirim Dilekçesi'
+                      : `Canlı Resmi ${leaveSubType} Dilekçesi`}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -1660,7 +1637,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                         livePaperRef.current,
                         noteType === 'Nöbet Değişimi'
                           ? 'Nöbet Değişikliği Talep Formu'
-                          : 'Yıllık İzin Dilekçesi',
+                          : leaveSubType === 'Raporlu'
+                          ? 'Sağlık İstirahat Raporu Bildirim Dilekçesi'
+                          : `${leaveSubType} Dilekçesi`,
                         noteType === 'Nöbet Değişimi' ? 'landscape' : 'portrait'
                       )
                     }
