@@ -88,18 +88,39 @@ service cloud.firestore {
         !('adminRole' in adminDoc) ||
         adminDoc.adminRole != 'GROUP_SUPERVISOR'
       ) && (
-        (adminDoc.unitCode is string && adminDoc.unitCode.size() > 0)
-          ? (
-            unitData.unitCode is string &&
-            unitData.unitCode.upper() == adminDoc.unitCode.upper()
-          )
-          : (
-            adminDoc.institutionType == 'ALL' ||
-            (
-              unitData.institutionType is string &&
-              unitData.institutionType.upper() == adminDoc.institutionType.upper()
+        (
+          'adminRole' in adminDoc &&
+          adminDoc.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD']
+        ) || (
+          'adminRole' in adminDoc &&
+          adminDoc.adminRole == 'UNIT_SUPERVISOR'
+            ? (
+              (adminDoc.unitCode is string && adminDoc.unitCode.size() > 0)
+                ? (
+                  unitData.unitCode is string &&
+                  unitData.unitCode.upper() == adminDoc.unitCode.upper()
+                )
+                : (
+                  adminDoc.institutionType != 'ALL' &&
+                  unitData.institutionType is string &&
+                  unitData.institutionType.upper() == adminDoc.institutionType.upper()
+                )
             )
-          )
+            : (
+              (adminDoc.unitCode is string && adminDoc.unitCode.size() > 0)
+                ? (
+                  unitData.unitCode is string &&
+                  unitData.unitCode.upper() == adminDoc.unitCode.upper()
+                )
+                : (
+                  adminDoc.institutionType == 'ALL' ||
+                  (
+                    unitData.institutionType is string &&
+                    unitData.institutionType.upper() == adminDoc.institutionType.upper()
+                  )
+                )
+            )
+        )
       );
     }
 
@@ -151,7 +172,12 @@ service cloud.firestore {
         data.adminRole is string &&
         data.adminRole.size() >= 5 &&
         data.adminRole.size() <= 20 &&
-        data.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'TEST_ADMIN', 'GROUP_SUPERVISOR', 'ADMIN']
+        data.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'UNIT_SUPERVISOR', 'TEST_ADMIN', 'GROUP_SUPERVISOR', 'ADMIN'] &&
+        (
+          data.adminRole != 'UNIT_SUPERVISOR' ||
+          data.unitCode.size() > 0 ||
+          data.institutionType != 'ALL'
+        )
       )) &&
       (!('assignedGroupIdx' in data) || (
         data.assignedGroupIdx is int &&
@@ -775,7 +801,7 @@ service cloud.firestore {
             adminEmail != 'tufanuysal4545@gmail.com' &&
             adminEmail != request.auth.token.email.lower() &&
             'adminRole' in incoming() &&
-            incoming().adminRole in ['ADMIN', 'GROUP_SUPERVISOR'] &&
+            incoming().adminRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] &&
             isWithinTestAdminScope(
               get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data,
               incoming()
@@ -806,9 +832,9 @@ service cloud.firestore {
             existing().addedByEmail == request.auth.token.email.lower() &&
             incoming().addedByEmail == existing().addedByEmail &&
             'adminRole' in existing() &&
-            existing().adminRole in ['ADMIN', 'GROUP_SUPERVISOR'] &&
+            existing().adminRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] &&
             'adminRole' in incoming() &&
-            incoming().adminRole in ['ADMIN', 'GROUP_SUPERVISOR'] &&
+            incoming().adminRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] &&
             isWithinTestAdminScope(
               get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data,
               incoming()
@@ -832,7 +858,7 @@ service cloud.firestore {
           adminEmail != request.auth.token.email.lower() &&
           existing().addedByEmail == request.auth.token.email.lower() &&
           'adminRole' in existing() &&
-          existing().adminRole in ['ADMIN', 'GROUP_SUPERVISOR']
+          existing().adminRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR']
         )
       );
     }
@@ -1000,13 +1026,6 @@ service cloud.firestore {
           isValidId(reqId) &&
           incoming().status is string &&
           incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
-          (
-            incoming().status == 'REJECTED' ||
-            incoming().status == existing().status ||
-            !('requesterUid' in existing()) ||
-            existing().requesterUid == '' ||
-            existing().requesterUid != request.auth.uid
-          ) &&
           (!('desc' in incoming()) || (incoming().desc is string && incoming().desc.size() <= 500)) &&
           (!('approvals' in incoming()) || incoming().approvals is map) &&
           (!('rejectionReason' in incoming()) || (incoming().rejectionReason is string && incoming().rejectionReason.size() <= 300)) &&
@@ -1016,6 +1035,17 @@ service cloud.firestore {
             (
               isAuthorizedAdmin() &&
               isParentUnitBureauAdmin(unitId) &&
+              (
+                incoming().status != 'APPROVED' ||
+                existing().status == 'PENDING' ||
+                (
+                  existing().status == 'PENDING_DIRECTOR' &&
+                  request.auth.token.email is string &&
+                  exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
+                  'adminRole' in get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data &&
+                  get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data.adminRole == 'DIRECTOR'
+                )
+              ) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'status',
                 'desc',
@@ -1031,9 +1061,8 @@ service cloud.firestore {
               ])
             ) ||
             (
-              isSignedIn() &&
               existing().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
-              incoming().status in ['PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'REJECTED'] &&
+              incoming().status in ['PENDING_GS', 'PENDING_BUREAU', 'REJECTED'] &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'status',
                 'desc',

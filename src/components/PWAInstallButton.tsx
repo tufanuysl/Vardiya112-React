@@ -189,19 +189,36 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   );
 };
 
-export const OfflineIndicator: React.FC = () => {
+export const OfflineIndicator: React.FC<{ lastUpdatedAt?: number | null }> = ({
+  lastUpdatedAt = null,
+}) => {
   const isOnline = useOnlineStatus();
 
   if (isOnline) return null;
+
+  let timeText = '';
+  if (lastUpdatedAt && Number.isFinite(lastUpdatedAt)) {
+    const d = new Date(lastUpdatedAt);
+    if (!Number.isNaN(d.getTime())) {
+      timeText = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(
+        2,
+        '0'
+      )}`;
+    }
+  }
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed top-2 left-1/2 -translate-x-1/2 z-[90] safe-mt flex items-center gap-2 rounded-full bg-amber-500 px-3.5 py-1.5 text-[11px] font-extrabold text-slate-950 shadow-lg border border-amber-300/80 whitespace-nowrap"
+      className="w-full shrink-0 z-[90] bg-amber-500 text-slate-950 border-b border-amber-600/40 px-3 py-1.5 flex items-center justify-center gap-2 text-xs font-extrabold shadow-sm"
     >
-      <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Çevrimdışı Mod — Kayıtlı vardiya verileri gösteriliyor</span>
+      <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      <span className="truncate">
+        {timeText
+          ? `Çevrimdışısın, son güncelleme ${timeText}`
+          : 'Çevrimdışısın, son kaydedilen nöbet verisi gösteriliyor'}
+      </span>
     </div>
   );
 };

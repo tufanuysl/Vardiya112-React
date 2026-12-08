@@ -199,8 +199,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Tightened payload limit (12 MB max JSON body)
-app.use(express.json({ limit: '12mb' }));
+// Tightened payload limit (16 MB max JSON body for high-res A4 roster PNG/PDF exports)
+app.use(express.json({ limit: '16mb' }));
 
 // ============================================================================
 // 4. SLIDING-WINDOW PER-IP RATE LIMITER
@@ -849,8 +849,11 @@ app.get('/api/calendar/ics/:id/:filename', exportRateLimiter, (req: Request, res
   res.end(buf);
 });
 
-// Temporary in-memory store for Calendar PNG sharing/downloading (10-min TTL, max 100 items)
-const imageStore = new Map<string, { buffer: Buffer; filename: string; createdAt: number }>();
+// Temporary in-memory store for Calendar PNG/JPEG/WebP sharing/downloading (10-min TTL, max 100 items)
+const imageStore = new Map<
+  string,
+  { buffer: Buffer; filename: string; mimeType: string; createdAt: number }
+>();
 
 app.post(
   '/api/calendar/image',
@@ -865,11 +868,16 @@ app.post(
 
     const cleanBase64 = base64Data.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').trim();
     const buffer = Buffer.from(cleanBase64, 'base64');
-    const MAX_PNG_BYTES = 6 * 1024 * 1024; // 6 MB
+    const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 
-    if (buffer.length > MAX_PNG_BYTES || !verifyFileMagicBytes(buffer, 'image/png')) {
-      logSecurityEvent('BLOCK', 'INVALID_PNG_UPLOAD', req, `PNG size=${buffer.length}`);
-      res.status(400).json({ error: 'Geçerli bir PNG dosyası oluşturulamadı.' });
+    let detectedMime = '';
+    if (verifyFileMagicBytes(buffer, 'image/png')) detectedMime = 'image/png';
+    else if (verifyFileMagicBytes(buffer, 'image/jpeg')) detectedMime = 'image/jpeg';
+    else if (verifyFileMagicBytes(buffer, 'image/webp')) detectedMime = 'image/webp';
+
+    if (buffer.length > MAX_IMAGE_BYTES || !detectedMime) {
+      logSecurityEvent('BLOCK', 'INVALID_IMAGE_UPLOAD', req, `Image size=${buffer.length}`);
+      res.status(400).json({ error: 'Geçerli bir görsel dosyası oluşturulamadı.' });
       return;
     }
 
@@ -884,14 +892,30 @@ app.post(
       if (oldestKey) imageStore.delete(oldestKey);
     }
 
-    const safeFilename =
-      typeof filename === 'string' && /^[a-zA-Z0-9_.-]{1,64}\.png$/.test(filename)
+    const defaultExt =
+      detectedMime === 'image/jpeg' ? 'jpg' : detectedMime === 'image/webp' ? 'webp' : 'png';
+    const normalizedImageName =
+      typeof filename === 'string'
         ? filename
-        : 'vardiya_takvimi.png';
+            .replace(/[ğĞ]/g, 'g')
+            .replace(/[üÜ]/g, 'u')
+            .replace(/[şŞ]/g, 's')
+            .replace(/[ıİ]/g, 'i')
+            .replace(/[öÖ]/g, 'o')
+            .replace(/[çÇ]/g, 'c')
+            .replace(/[^a-zA-Z0-9_.-]/g, '-')
+            .replace(/-+/g, '-')
+            .slice(0, 80)
+        : '';
+    const safeFilename =
+      /^[a-zA-Z0-9_.-]{1,80}\.(png|jpe?g|webp)$/i.test(normalizedImageName)
+        ? normalizedImageName
+        : `vardiya_takvimi.${defaultExt}`;
     const id = crypto.randomBytes(16).toString('hex');
     imageStore.set(id, {
       buffer,
       filename: safeFilename,
+      mimeType: detectedMime,
       createdAt: now,
     });
 
@@ -899,6 +923,7 @@ app.post(
       id,
       downloadUrl: `/api/calendar/image/${id}/${safeFilename}`,
       inlineUrl: `/api/calendar/image/${id}/${safeFilename}?inline=1`,
+      shareUrl: `/api/calendar/share/image/${id}/${safeFilename}`,
     });
   }
 );
@@ -920,7 +945,7 @@ app.get('/api/calendar/image/:id/:filename', exportRateLimiter, (req: Request, r
   const isInline = req.query.inline === '1';
   const encodedName = encodeURIComponent(entry.filename);
   res.writeHead(200, {
-    'Content-Type': 'image/png',
+    'Content-Type': entry.mimeType || 'image/png',
     'X-Content-Type-Options': 'nosniff',
     'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${entry.filename}"; filename*=UTF-8''${encodedName}`,
     'Content-Length': String(entry.buffer.length),
@@ -947,7 +972,7 @@ app.post(
       .replace(/^data:application\/pdf(?:;charset=[^;]+)?;base64,/i, '')
       .trim();
     const buffer = Buffer.from(cleanBase64, 'base64');
-    const MAX_PDF_BYTES = 8 * 1024 * 1024; // 8 MB
+    const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
 
     if (buffer.length > MAX_PDF_BYTES || !verifyFileMagicBytes(buffer, 'application/pdf')) {
       logSecurityEvent('BLOCK', 'INVALID_PDF_EXPORT', req, `PDF size=${buffer.length}`);
@@ -966,9 +991,22 @@ app.post(
       if (oldestKey) pdfStore.delete(oldestKey);
     }
 
-    const safeFilename =
-      typeof filename === 'string' && /^[a-zA-Z0-9_.-]{1,80}\.pdf$/i.test(filename)
+    const normalizedPdfName =
+      typeof filename === 'string'
         ? filename
+            .replace(/[ğĞ]/g, 'g')
+            .replace(/[üÜ]/g, 'u')
+            .replace(/[şŞ]/g, 's')
+            .replace(/[ıİ]/g, 'i')
+            .replace(/[öÖ]/g, 'o')
+            .replace(/[çÇ]/g, 'c')
+            .replace(/[^a-zA-Z0-9_.-]/g, '-')
+            .replace(/-+/g, '-')
+            .slice(0, 80)
+        : '';
+    const safeFilename =
+      /^[a-zA-Z0-9_.-]{1,80}\.pdf$/i.test(normalizedPdfName)
+        ? normalizedPdfName
         : 'vardiya_112.pdf';
     const id = crypto.randomBytes(16).toString('hex');
     pdfStore.set(id, {
@@ -981,6 +1019,7 @@ app.post(
       id,
       downloadUrl: `/api/calendar/pdf/${id}/${safeFilename}`,
       inlineUrl: `/api/calendar/pdf/${id}/${safeFilename}?inline=1`,
+      shareUrl: `/api/calendar/share/pdf/${id}/${safeFilename}`,
     });
   }
 );
@@ -1009,6 +1048,211 @@ app.get('/api/calendar/pdf/:id/:filename', exportRateLimiter, (req: Request, res
     'Cache-Control': 'no-cache, no-store, must-revalidate',
   });
   res.end(entry.buffer);
+});
+
+function escapeHtmlAttr(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Instant direct-file share handoff page for Android APK (shares the real PNG/PDF file via Chrome Web Share API — no Drive, no link)
+app.get('/api/calendar/share/:kind/:id/:filename', exportRateLimiter, (req: Request, res: Response) => {
+  const kind = String(req.params.kind || '');
+  const id = String(req.params.id || '');
+  if ((kind !== 'image' && kind !== 'pdf') || !/^[a-f0-9]{32}$/.test(id)) {
+    res.status(400).send('Geçersiz paylaşım isteği.');
+    return;
+  }
+
+  const now = Date.now();
+  let fileName = '';
+  let mimeType = '';
+  let sizeBytes = 0;
+
+  if (kind === 'image') {
+    const entry = imageStore.get(id);
+    if (!entry || now - entry.createdAt > EXPORT_TOKEN_TTL_MS) {
+      imageStore.delete(id);
+      res.status(404).send('Dosyanın süresi doldu. Uygulamadan tekrar paylaşın.');
+      return;
+    }
+    fileName = entry.filename;
+    mimeType = entry.mimeType || 'image/png';
+    sizeBytes = entry.buffer.length;
+  } else {
+    const entry = pdfStore.get(id);
+    if (!entry || now - entry.createdAt > EXPORT_TOKEN_TTL_MS) {
+      pdfStore.delete(id);
+      res.status(404).send('Dosyanın süresi doldu. Uygulamadan tekrar paylaşın.');
+      return;
+    }
+    fileName = entry.filename;
+    mimeType = 'application/pdf';
+    sizeBytes = entry.buffer.length;
+  }
+
+  const encodedName = encodeURIComponent(fileName);
+  const rawFilePath = `/api/calendar/${kind}/${id}/${encodedName}`;
+  const inlineFilePath = `${rawFilePath}?inline=1`;
+  const safeNameHtml = escapeHtmlAttr(fileName);
+  const sizeLabel =
+    sizeBytes < 1024 * 1024
+      ? `${(sizeBytes / 1024).toFixed(1)} KB`
+      : `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`;
+
+  const html = `<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0B112A" />
+  <title>Vardiya 112 · Dosya Paylaş</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #090D16;
+      color: #F8FAFC;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: #10172A;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 22px;
+      padding: 18px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .head { display: flex; flex-direction: column; gap: 3px; }
+    .title { font-size: 15px; font-weight: 800; color: #FFFFFF; }
+    .meta { font-size: 12px; color: #94A3B8; word-break: break-all; }
+    .preview {
+      width: 100%;
+      max-height: 52vh;
+      object-fit: contain;
+      border-radius: 14px;
+      background: #060912;
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      cursor: pointer;
+    }
+    .pdf-box {
+      padding: 26px 14px;
+      border-radius: 14px;
+      background: #0B1224;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      text-align: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: #CBD5E1;
+    }
+    .btn {
+      width: 100%;
+      min-height: 48px;
+      border: 0;
+      border-radius: 14px;
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-decoration: none;
+    }
+    .btn-primary { background: #E11D48; color: #FFFFFF; }
+    .btn-primary:disabled { opacity: 0.55; cursor: wait; }
+    .btn-secondary {
+      background: rgba(148, 163, 184, 0.14);
+      color: #E2E8F0;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .status { font-size: 12px; text-align: center; color: #94A3B8; min-height: 16px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <div class="title">Vardiya 112 · Paylaş</div>
+      <div class="meta">${safeNameHtml} · ${escapeHtmlAttr(sizeLabel)}</div>
+    </div>
+    ${
+      kind === 'image'
+        ? `<img id="previewImg" class="preview" src="${escapeHtmlAttr(inlineFilePath)}" alt="${safeNameHtml}" />`
+        : `<div class="pdf-box">PDF Belgesi Hazır: ${safeNameHtml}</div>`
+    }
+    <button id="shareBtn" type="button" class="btn btn-primary" disabled>Dosya hazırlanıyor...</button>
+    <a class="btn btn-secondary" href="${escapeHtmlAttr(rawFilePath)}" download="${safeNameHtml}">Cihaza İndir</a>
+    <div id="status" class="status"></div>
+  </div>
+  <script>
+    (function () {
+      var fileUrl = ${JSON.stringify(rawFilePath)};
+      var fileName = ${JSON.stringify(fileName)};
+      var mimeType = ${JSON.stringify(mimeType)};
+      var btn = document.getElementById('shareBtn');
+      var statusEl = document.getElementById('status');
+      var previewImg = document.getElementById('previewImg');
+      var readyFile = null;
+
+      async function loadFile() {
+        try {
+          var resp = await fetch(fileUrl, { cache: 'no-store' });
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          var blob = await resp.blob();
+          readyFile = new File([blob], fileName, { type: mimeType });
+          btn.disabled = false;
+          btn.textContent = 'Doğrudan Paylaş';
+        } catch (e) {
+          btn.disabled = false;
+          btn.textContent = 'Cihaza İndir';
+          statusEl.textContent = 'Dosya yüklenemedi, aşağıdaki düğmeyle indirebilirsiniz.';
+        }
+      }
+
+      async function triggerShare() {
+        if (!readyFile) {
+          window.location.href = fileUrl;
+          return;
+        }
+        try {
+          if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [readyFile] }))) {
+            await navigator.share({ files: [readyFile], title: 'Vardiya 112' });
+            statusEl.textContent = 'Paylaşıldı.';
+            return;
+          }
+          window.location.href = fileUrl;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          statusEl.textContent = 'Doğrudan paylaşım desteklenmiyor, dosya indiriliyor.';
+          window.location.href = fileUrl;
+        }
+      }
+
+      btn.addEventListener('click', triggerShare);
+      if (previewImg) previewImg.addEventListener('click', triggerShare);
+      loadFile();
+    })();
+  </script>
+</body>
+</html>`;
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.send(html);
 });
 
 // Server-side Turkish Audio Transcription for Android WebView / Capacitor
@@ -1142,6 +1386,110 @@ app.get('/api/weather', exportRateLimiter, async (req: Request, res: Response) =
     res.status(502).json({ error: 'Hava durumu alınamadı.' });
   } catch {
     res.status(500).json({ error: 'Hava durumu servisine ulaşılamadı.' });
+  }
+});
+
+// ============================================================================
+// SERVER-SIDE IP GEOLOCATION FALLBACK (Bypasses WebView / iframe GPS blocks & CORS)
+// ============================================================================
+function isPrivateOrLocalIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/, '').trim();
+  if (!clean || clean === 'unknown' || clean === '::1' || clean === 'localhost') return true;
+  if (clean.startsWith('127.') || clean.startsWith('10.') || clean.startsWith('192.168.')) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(clean)) return true;
+  if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) return true;
+  return false;
+}
+
+async function fetchServerGeoProvider(
+  url: string,
+  timeoutMs = 3500
+): Promise<{ lat: number; lng: number; city?: string } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Vardiya112-Server/3.9' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as Record<string, unknown>;
+    if (data.success === false || data.status === 'fail') return null;
+    const rawLat = data.latitude ?? data.lat;
+    const rawLng = data.longitude ?? data.lon ?? data.lng;
+    const lat = typeof rawLat === 'number' ? rawLat : parseFloat(String(rawLat ?? ''));
+    const lng = typeof rawLng === 'number' ? rawLng : parseFloat(String(rawLng ?? ''));
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lng) > 180 ||
+      (lat === 0 && lng === 0)
+    ) {
+      return null;
+    }
+    const city = typeof data.city === 'string' ? data.city.trim() : undefined;
+    return { lat, lng, city };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.get('/api/geo/ip', exportRateLimiter, async (req: Request, res: Response) => {
+  try {
+    // 1. Check proxy geo headers first (Cloud Run / GFE / Cloudflare)
+    const gfeLatLng = String(req.headers['x-appengine-citylatlong'] || '').trim();
+    if (gfeLatLng.includes(',')) {
+      const [latStr, lngStr] = gfeLatLng.split(',');
+      const lat = parseFloat(latStr);
+      const lng = parseFloat(lngStr);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+        res.json({
+          lat,
+          lng,
+          city: String(req.headers['x-appengine-city'] || '').trim() || undefined,
+          source: 'ip',
+        });
+        return;
+      }
+    }
+
+    const rawIp = getClientIp(req).replace(/^::ffff:/, '').trim();
+    const isValidPublicIp =
+      !isPrivateOrLocalIp(rawIp) && /^[0-9a-fA-F:.]{3,45}$/.test(rawIp);
+    const encodedIp = isValidPublicIp ? encodeURIComponent(rawIp) : '';
+
+    const urls = isValidPublicIp
+      ? [
+          `http://ip-api.com/json/${encodedIp}?fields=status,lat,lon,city`,
+          `https://get.geojs.io/v1/ip/geo/${encodedIp}.json`,
+          `https://ipwho.is/${encodedIp}`,
+        ]
+      : [
+          'http://ip-api.com/json/?fields=status,lat,lon,city',
+          'https://get.geojs.io/v1/ip/geo.json',
+          'https://ipwho.is/',
+        ];
+
+    const attempts = urls.map((url) =>
+      fetchServerGeoProvider(url, 3800).then((result) => {
+        if (!result) throw new Error('no-geo');
+        return result;
+      })
+    );
+
+    const winner = await Promise.any(attempts).catch(() => null);
+    if (winner) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ...winner, source: 'ip' });
+      return;
+    }
+
+    res.status(502).json({ error: 'Konum bilgisi ağ üzerinden tespit edilemedi.' });
+  } catch {
+    res.status(500).json({ error: 'Konum servisine ulaşılamadı.' });
   }
 });
 
@@ -1441,12 +1789,12 @@ function readServerAppVersionManifest(): {
         }>;
         if (parsed.buildId && parsed.version) {
           return {
-            version: sanitizePlainText(parsed.version, 24) || 'v3.8',
+            version: sanitizePlainText(parsed.version, 24) || 'v3.9.5',
             buildId: sanitizePlainText(parsed.buildId, 48),
             builtAt: sanitizePlainText(parsed.builtAt, 40) || SERVER_BOOT_ISO,
             releaseTitle:
               sanitizePlainText(parsed.releaseTitle, 140) ||
-              'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi',
+              'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi',
           };
         }
       }
@@ -1455,10 +1803,10 @@ function readServerAppVersionManifest(): {
     }
   }
   return {
-    version: 'v3.8',
+    version: 'v3.9.5',
     buildId: IS_PRODUCTION ? `prod-${SERVER_BOOT_ISO.slice(0, 19).replace(/[^0-9]/g, '')}` : 'dev-live',
     builtAt: SERVER_BOOT_ISO,
-    releaseTitle: 'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi',
+    releaseTitle: 'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi',
   };
 }
 

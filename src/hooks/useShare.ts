@@ -163,17 +163,29 @@ export const useShare = () => {
     async (
       canvas: HTMLCanvasElement,
       fileName = 'nobet-cizelgesi.png',
-      mode: 'share' | 'download' = 'share'
+      mode: 'share' | 'download' = 'share',
+      precomputedDataUrl?: string
     ): Promise<boolean> => {
       try {
-        const blob = await canvasToPngBlob(canvas);
-        return await deliverPngBlob(
-          blob,
+        const blob =
+          precomputedDataUrl && precomputedDataUrl.startsWith('data:image/png;base64,')
+            ? dataUrlToBlob(precomputedDataUrl, 'image/png')
+            : await canvasToPngBlob(canvas);
+        if (!blob || blob.size < 64) {
+          return false;
+        }
+        const res = await saveOrShareFile({
           fileName,
+          mimeType: 'image/png',
+          blob,
+          dataUrl: precomputedDataUrl,
           mode,
-          'Vardiya 112 Nöbet Çizelgesi',
-          'Vardiya 112 Aylık Nöbet Çizelgesi'
-        );
+          title: 'Vardiya 112 Nöbet Çizelgesi',
+          text: 'Vardiya 112 Aylık Nöbet Çizelgesi',
+          dialogTitle: mode === 'download' ? 'Görseli Kaydet / Aç' : 'Nöbet Çizelgesini Paylaş',
+          preferFileOpener: mode === 'download',
+        });
+        return res.ok;
       } catch {
         return false;
       }

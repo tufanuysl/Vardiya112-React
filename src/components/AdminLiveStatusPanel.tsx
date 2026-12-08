@@ -86,7 +86,6 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
 }) => {
   const themePreset = getThemePreset(settings.theme);
   const isLight = themePreset.isLight;
-  const isSand = settings.theme === 'sand';
   const selectedCityName = getProvinceByName(
     activeUnit?.city || settings.weatherCity || DEFAULT_WEATHER_CITY
   ).name;
@@ -665,22 +664,12 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
   const pctNum = Math.round(Math.min(100, Math.max(0, progressFrac * 100)));
 
   const cardSurfaceClass = isLight
-    ? isSand
-      ? 'bg-[#FCFBF8] border-stone-300/85 shadow-[0_1px_3px_rgba(28,25,23,0.06)]'
-      : 'bg-white border-slate-200/95 shadow-[0_1px_3px_rgba(15,23,42,0.06)]'
-    : `${themePreset.modalBgClass} shadow-[0_2px_8px_rgba(0,0,0,0.28)]`;
+    ? 'bg-white border-slate-200/95 shadow-[0_1px_3px_rgba(15,23,42,0.06)]'
+    : 'bg-[var(--surface)] border-[var(--border)] shadow-[0_2px_8px_rgba(0,0,0,0.28)]';
 
-  const dividerClass = isLight
-    ? isSand
-      ? 'border-stone-200/90'
-      : 'border-slate-200/80'
-    : 'border-white/10';
+  const dividerClass = isLight ? 'border-slate-200/80' : 'border-white/10';
 
-  const mutedTextClass = isLight
-    ? isSand
-      ? 'text-stone-600'
-      : 'text-slate-500'
-    : 'text-slate-400';
+  const mutedTextClass = isLight ? 'text-slate-600' : 'text-slate-300';
 
   const headerTitle = useMemo(() => {
     if (!isConfigured) return '112';
@@ -719,11 +708,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         {/* Left: Authentic 112 Acil Çağrı Merkezi & Province Emblem Zone */}
         <div
           className={`w-[84px] sm:w-[96px] px-2 py-2 shrink-0 flex flex-col items-center justify-center border-r ${dividerClass} ${
-            isLight
-              ? isSand
-                ? 'bg-stone-100/60'
-                : 'bg-slate-50/80'
-              : 'bg-white/[0.025]'
+            isLight ? 'bg-slate-50/80' : 'bg-white/[0.025]'
           }`}
         >
           <div className="relative z-10 mb-1 px-2 py-0.5 rounded-full bg-gradient-to-b from-[#ef4444] to-[#dc2626] border border-rose-300/80 shadow-[0_1px_4px_rgba(220,38,38,0.35)] max-w-[76px] flex items-center justify-center">
@@ -768,10 +753,12 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
                     : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/35 text-amber-200'
                 }`}
               >
-                {curIsNight ? (
-                  <Moon className="w-3 h-3 shrink-0" />
+                {panelSettings.is24HourSystem ? (
+                  <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                ) : curIsNight ? (
+                  <Moon className="w-3 h-3 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Sun className="w-3 h-3 shrink-0" />
+                  <Sun className="w-3 h-3 shrink-0" aria-hidden="true" />
                 )}
                 <span>
                   {panelSettings.is24HourSystem ? '24 Saat' : curIsNight ? 'Gece' : 'Gündüz'}
@@ -787,10 +774,10 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
               >
                 {currentSh && (
                   <>
-                    <span className="font-mono font-bold" style={{ color: themePreset.accentHex }}>
+                    <span className="font-mono font-bold text-[var(--highlight-text,var(--accent))]">
                       %{pctNum}
                     </span>
-                    <span className="opacity-35" aria-hidden="true">
+                    <span className="opacity-50" aria-hidden="true">
                       ·
                     </span>
                   </>

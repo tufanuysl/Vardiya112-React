@@ -211,7 +211,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
   );
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-3 select-none">
+    <div className="flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-3">
       {/* 1. UNIFIED LIVE DUTY & ACTIVE UNIT COMMAND CARD */}
       <section
         className={`rounded-2xl border p-3.5 sm:p-4 flex flex-col gap-3 shrink-0 ${cardSurface}`}

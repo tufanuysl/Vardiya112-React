@@ -31,8 +31,8 @@
         },
         "adminRole": {
           "type": "string",
-          "description": "Yetkili görev rolü (DIRECTOR: Kurum Müdürü, BUREAU_ADMIN: İdari Büro Sorumlusu, QUALITY_COORD: Kalite Koordinasyon Personeli, TEST_ADMIN: Test Admini, GROUP_SUPERVISOR: Grup Sorumlusu, ADMIN: Genel Kurum Admini)",
-          "enum": ["DIRECTOR", "BUREAU_ADMIN", "QUALITY_COORD", "TEST_ADMIN", "GROUP_SUPERVISOR", "ADMIN"],
+          "description": "Yetkili görev rolü (DIRECTOR: Kurum Müdürü, BUREAU_ADMIN: İdari Büro Sorumlusu, QUALITY_COORD: Kalite Koordinasyon Personeli, UNIT_SUPERVISOR: Kurum Sorumlusu, TEST_ADMIN: Test Admini, GROUP_SUPERVISOR: Grup Sorumlusu, ADMIN: Genel Kurum Admini)",
+          "enum": ["DIRECTOR", "BUREAU_ADMIN", "QUALITY_COORD", "UNIT_SUPERVISOR", "TEST_ADMIN", "GROUP_SUPERVISOR", "ADMIN"],
           "minLength": 5,
           "maxLength": 20
         },
@@ -172,8 +172,8 @@
         },
         "groupCycleMode": {
           "type": "string",
-          "description": "Grup döngü modu (112_CLASSIC, SEQUENTIAL veya SECURITY_NWH - Güvenlik Hafta İçi Gece / HS-Resmi Tatil S-A)",
-          "enum": ["112_CLASSIC", "SEQUENTIAL", "SECURITY_NWH"],
+          "description": "Grup döngü modu (112_CLASSIC, SEQUENTIAL, SECURITY_NWH veya TECHNICAL_5_2)",
+          "enum": ["112_CLASSIC", "SEQUENTIAL", "SECURITY_NWH", "TECHNICAL_5_2"],
           "minLength": 10,
           "maxLength": 20
         },

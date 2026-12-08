@@ -125,9 +125,11 @@ import {
   SignaturePadBox,
   addSavedSignatureToStorage,
   deleteSavedSignatureFromStorage,
+  getSavedSignatureFromStorage,
   getSavedSignaturesFromStorage,
   setDefaultSavedSignatureInStorage,
 } from './SignaturePadBox';
+import { findPersonGroupIndicesInRoster } from '../utils/approvalWorkflow';
 
 const PROFILE_AVATAR_BG: Record<ProfileAvatarColor, string> = {
   emerald: 'bg-emerald-600 text-white',
@@ -288,8 +290,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [reportPhoto, setReportPhoto] = useState<ReportPhotoAttachment | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
   const [petitionFilter, setPetitionFilter] = useState<'ALL' | 'LEAVE' | 'SWAP'>('ALL');
+  const activeSignatureOwner =
+    (settings.activeWorkerName || '').trim() ||
+    (activeProfile?.name && activeProfile.name !== 'Ana Profilim'
+      ? activeProfile.name.trim()
+      : '') ||
+    (currentUser?.displayName || '').trim();
+
   const [savedSignatures, setSavedSignatures] = useState<SavedSignatureItem[]>(() =>
-    getSavedSignaturesFromStorage()
+    getSavedSignaturesFromStorage(activeSignatureOwner)
   );
   const [newSigName, setNewSigName] = useState('');
   const [newSigDraft, setNewSigDraft] = useState('');
@@ -299,10 +308,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   }, [initialPage]);
 
   useEffect(() => {
-    const syncSigs = () => setSavedSignatures(getSavedSignaturesFromStorage());
+    const syncSigs = () =>
+      setSavedSignatures(getSavedSignaturesFromStorage(activeSignatureOwner));
+    syncSigs();
     window.addEventListener(SIGNATURES_UPDATED_EVENT, syncSigs);
     return () => window.removeEventListener(SIGNATURES_UPDATED_EVENT, syncSigs);
-  }, []);
+  }, [activeSignatureOwner]);
 
   const [profileRoleDraft, setProfileRoleDraft] = useState<string>(
     activeProfile?.role || '112 Personeli'
@@ -335,8 +346,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     return () => window.removeEventListener(PHONE_ALARM_SYNC_EVENT, syncAlarmUi);
   }, []);
   const sunTimes = calculateSunTimes(new Date(), settings.autoThemeLat, settings.autoThemeLng);
-  const lightThemes = THEME_PRESETS.filter((t) => t.isLight);
-  const darkThemes = THEME_PRESETS.filter((t) => !t.isLight);
 
   // Reference Setup State
   const primaryRef = refHistory[0] || {
@@ -1226,28 +1235,38 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     if (!isAdminMode && activeUnit && sendForAdminApproval) {
       setSubmittingNoteApproval(true);
       try {
+        const applicantPersonName = resolvedOwner || settings.activeWorkerName || 'Personel';
+        const resolvedApplicantGroups = findPersonGroupIndicesInRoster(
+          applicantPersonName,
+          activeUnit,
+          settings.groupMembers,
+          settings.groupNames
+        );
+        const resolvedApplicantGroupIdx =
+          resolvedApplicantGroups.length > 0 ? resolvedApplicantGroups[0] : curGroupIdx;
         await submitUnitLeaveRequestToCloud({
           unitId: activeUnit.id,
           startDate: noteDate,
           endDate: effectiveEnd,
           type: cloudRecordType,
-          personName: resolvedOwner || 'Personel',
-          groupIdx: curGroupIdx,
+          personName: applicantPersonName,
+          groupIdx: resolvedApplicantGroupIdx,
           swapWithPerson: canonicalType === 'Nöbet Değişimi' ? cleanWith : '',
           swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
           swapShiftType,
           desc: finalDesc,
+          applicantSignatureDataUrl: getSavedSignatureFromStorage(applicantPersonName) || undefined,
           attachmentName: activeAttachment?.attachmentName,
           attachmentType: activeAttachment?.attachmentType,
           attachmentDataUrl: activeAttachment?.attachmentDataUrl,
         });
         onTriggerToast?.(
-          'Yönetici Onayına Gönderildi',
+          'Onay Süreci Başlatıldı',
           totalDays > 1
-            ? `${resolvedOwner || 'Personel'} için ${trDateFormatter(noteDate)} – ${trDateFormatter(
+            ? `${applicantPersonName} için ${trDateFormatter(noteDate)} – ${trDateFormatter(
                 effectiveEnd
-              )} (${totalDays} Gün) ${canonicalType} talebi yönetici onayına iletildi.`
-            : `${resolvedOwner || 'Personel'} için ${canonicalType} talebi yönetici onayına iletildi.`
+              )} (${totalDays} Gün) ${canonicalType} talebi Grup Sorumlusu (GS) onayına iletildi.`
+            : `${applicantPersonName} için ${canonicalType} talebi Grup Sorumlusu (GS) onayına iletildi.`
         );
         setNoteDesc('');
         setNoteEndDate('');
@@ -1274,6 +1293,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         type: canonicalType,
         desc: finalDesc,
         isNewRef: i === 0 ? isNewRef : false,
+        unitId: activeUnit?.id,
         swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
         swapShiftType:
           canonicalType === 'Nöbet Değişimi' ||
@@ -1282,7 +1302,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             ? swapShiftType
             : 'GUNDUZ',
         swapWithPerson: canonicalType === 'Nöbet Değişimi' ? cleanWith : undefined,
-        swapMyPerson: resolvedOwner || undefined,
+        swapMyPerson: resolvedOwner || settings.activeWorkerName || undefined,
         targetGroupIdx: curGroupIdx,
         attachmentName: i === 0 ? activeAttachment?.attachmentName : undefined,
         attachmentType: i === 0 ? activeAttachment?.attachmentType : undefined,
@@ -1567,7 +1587,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const sidebarSurfaceClass = isLight ? 'bg-slate-50/90' : 'bg-[#0b101c]/90';
 
   return (
-    <div className="flex flex-col w-full h-full select-none overflow-hidden">
+    <div className="flex flex-col w-full h-full overflow-hidden">
       {/* TOP CONTEXTUAL HEADER WITH BREADCRUMB */}
       <div
         className={`flex items-center justify-between px-4 sm:px-5 py-3 border-b shrink-0 ${
@@ -2326,7 +2346,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       onClick={async () => {
                         setLocatingSun(true);
                         try {
-                          const coords = await requestCurrentLocation(10000);
+                          const coords = await requestCurrentLocation(15000, false);
                           const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
                           onUpdateSettings({
                             ...settings,
@@ -2334,9 +2354,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             autoThemeLat: coords.lat,
                             autoThemeLng: coords.lng,
                           });
-                          showTemporaryFeedback(`${nearest.name} seçildi`);
-                        } catch {
-                          showTemporaryFeedback('Konum izni alınamadı');
+                          showTemporaryFeedback(`${nearest.name} (GPS) seçildi`);
+                        } catch (err) {
+                          const msg =
+                            err instanceof Error
+                              ? err.message
+                              : 'GPS konum izni alınamadı';
+                          showTemporaryFeedback(msg);
+                          onTriggerToast?.('GPS Konum Alınamadı', msg);
                         } finally {
                           setLocatingSun(false);
                         }
@@ -2435,6 +2460,45 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     </div>
                   </div>
                 )}
+
+                {/* 3D Animasyonu Kapat (Pil ve Performans Tasarrufu) */}
+                <div className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className={iconBoxClass('emerald')}>
+                      <Activity className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold">3D Animasyonu Kapat</div>
+                      <div className="text-[10.5px] text-slate-400 truncate">
+                        Pil tasarrufu için 3D dünya yerine statik görsel göster
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(settings.disable3DAnimation)}
+                    aria-label="3D animasyonu kapat"
+                    onClick={() => {
+                      const nextVal = !settings.disable3DAnimation;
+                      onUpdateSettings({ ...settings, disable3DAnimation: nextVal });
+                      showTemporaryFeedback(
+                        nextVal ? '3D animasyon kapatıldı' : '3D animasyon açıldı'
+                      );
+                    }}
+                    className={`min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer shrink-0 flex items-center justify-center ${
+                      settings.disable3DAnimation
+                        ? isLight
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-emerald-500 border-emerald-500 text-slate-950'
+                        : isLight
+                        ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                        : 'bg-slate-800/90 hover:bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {settings.disable3DAnimation ? 'Kapalı (Statik)' : 'Açık (3D)'}
+                  </button>
+                </div>
               </div>
             </section>
 
@@ -3153,6 +3217,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       key={col}
                       type="button"
                       onClick={() => setProfileColorDraft(col)}
+                      aria-label={`Profil rengi: ${col}`}
+                      aria-pressed={isSel}
                       className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
                         PROFILE_AVATAR_BG[col]
                       } ${
@@ -3161,7 +3227,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           : 'opacity-60 hover:opacity-100'
                       }`}
                     >
-                      {isSel && <Check className="w-4 h-4" />}
+                      {isSel && <Check className="w-4 h-4" aria-hidden="true" />}
                     </button>
                   );
                 })}
@@ -3282,8 +3348,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             }}
                             className="p-1.5 text-slate-400 hover:text-rose-500 transition cursor-pointer"
                             title={grp.dayCount > 1 ? `${grp.dayCount} Günlük Kaydı Sil` : 'Kaydı Sil'}
+                            aria-label={grp.dayCount > 1 ? `${grp.dayCount} Günlük Kaydı Sil` : 'Kaydı Sil'}
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
                           </button>
                         )}
                       </div>
@@ -3865,6 +3932,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       type="button"
                       role="switch"
                       aria-checked={isNewRef}
+                      aria-label="Yeni Referans Başlangıcı"
                       onClick={() => setIsNewRef(!isNewRef)}
                       className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
                         isNewRef
@@ -3962,6 +4030,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     type="button"
                     role="switch"
                     aria-checked={sendForAdminApproval}
+                    aria-label="Yönetici Onayına Gönder"
                     onClick={() => setSendForAdminApproval(!sendForAdminApproval)}
                     className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer flex items-center shrink-0 ${
                       sendForAdminApproval
@@ -4484,7 +4553,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           <div className="flex flex-col gap-3.5 pb-8 animate-fade-in">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="text-xs text-slate-400">
-                Yalnızca tamamen onaylanan resmi dilekçeleriniz burada saklanır.
+                Yalnızca kendi hesabınıza ait resmi izin, rapor ve nöbet değişimi dilekçeleriniz burada listelenir.
               </div>
               <div
                 className={`inline-flex p-0.5 rounded-xl border ${
@@ -4523,17 +4592,37 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 }`}
               >
                 <FileText className="w-6 h-6 mx-auto opacity-50" />
-                <div className="text-xs font-extrabold">Onaylanmış Dilekçe Bulunmuyor</div>
+                <div className="text-xs font-extrabold">Kayıtlı Dilekçeniz Bulunmuyor</div>
                 <p className="text-[11px] leading-relaxed max-w-sm mx-auto">
-                  Gönderdiğiniz izin, rapor veya nöbet değişimi talepleri onay sürecini tamamladığında
-                  imzalı resmi dilekçeleri otomatik olarak burada arşivlenir.
+                  Gönderdiğiniz izin, rapor veya nöbet değişimi taleplerinin resmi dilekçeleri sadece sizin dilekçe kutunuzda saklanır.
                 </p>
               </div>
             ) : (
               <div className="space-y-2.5">
                 {filteredPetitions.map((req) => {
                   const days = countInclusiveDays(req.startDate, req.endDate || req.startDate);
+                  const statusLabel =
+                    req.status === 'APPROVED'
+                      ? 'Onaylandı'
+                      : req.status === 'REJECTED'
+                      ? 'Reddedildi'
+                      : req.status === 'PENDING_PARTNER'
+                      ? 'Karşı Personel Onayı Bekliyor'
+                      : req.status === 'PENDING_GS' || req.status === 'PENDING'
+                      ? 'GS Onayı Bekliyor'
+                      : req.status === 'PENDING_BUREAU'
+                      ? 'İdari Büro Onayı Bekliyor'
+                      : 'Kurum Müdürü Onayı Bekliyor';
+                  const statusColorClass =
+                    req.status === 'APPROVED'
+                      ? 'text-emerald-500'
+                      : req.status === 'REJECTED'
+                      ? 'text-rose-500'
+                      : 'text-amber-500';
                   const approverParts = [
+                    req.approvals?.partner?.signedBy
+                      ? `Partner: ${req.approvals.partner.signedBy}`
+                      : null,
                     req.approvals?.gs?.signedBy ? `GS: ${req.approvals.gs.signedBy}` : null,
                     req.approvals?.bureau?.signedBy
                       ? `Büro: ${req.approvals.bureau.signedBy}`
@@ -4556,8 +4645,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs font-extrabold">{req.type}</span>
-                            <span className="text-[11px] font-semibold text-emerald-500">
-                              · Onaylandı
+                            <span className={`text-[11px] font-semibold ${statusColorClass}`}>
+                              · {statusLabel}
                             </span>
                             {req.type === 'İzin / Rapor' && (
                               <span className="text-[11px] font-mono tabular-nums text-slate-400">
@@ -4704,7 +4793,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              setSavedSignatures(setDefaultSavedSignatureInStorage(sig.id));
+                              setSavedSignatures(
+                                setDefaultSavedSignatureInStorage(sig.id, activeSignatureOwner)
+                              );
                               showTemporaryFeedback('Varsayılan imza güncellendi');
                             }}
                             className={`h-8 px-2.5 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
@@ -4721,7 +4812,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            setSavedSignatures(deleteSavedSignatureFromStorage(sig.id));
+                            setSavedSignatures(
+                              deleteSavedSignatureFromStorage(sig.id, activeSignatureOwner)
+                            );
                             showTemporaryFeedback('İmza silindi');
                           }}
                           className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer ${
@@ -4766,7 +4859,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <SignaturePadBox
               value={newSigDraft}
               onChange={setNewSigDraft}
-              signerName={settings.activeWorkerName || activeProfile?.name || currentUser?.displayName || ''}
+              signerName={activeSignatureOwner}
               isLight={isLight}
               compact
               hideSaveButton
@@ -4778,7 +4871,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               disabled={!newSigDraft}
               onClick={() => {
                 if (!newSigDraft) return;
-                const nextList = addSavedSignatureToStorage(newSigDraft, newSigName.trim() || undefined, true);
+                const nextList = addSavedSignatureToStorage(
+                  newSigDraft,
+                  newSigName.trim() || undefined,
+                  true,
+                  activeSignatureOwner
+                );
                 setSavedSignatures(nextList);
                 setNewSigDraft('');
                 setNewSigName('');
@@ -4858,110 +4956,51 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
 
           {!settings.autoThemeEnabled ? (
-            <div className="flex flex-col gap-3">
-              {/* Koyu Temalar */}
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 px-0.5">
-                  <Moon className="w-3 h-3 text-amber-400" />
-                  <span>Koyu</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {darkThemes.map((tp) => {
-                    const isSelected = (settings.theme || 'dark') === tp.id;
-                    return (
-                      <button
-                        key={tp.id}
-                        type="button"
-                        onClick={() => {
-                          onUpdateSettings({
-                            ...settings,
-                            theme: tp.id,
-                            autoThemeEnabled: false,
-                          });
-                          showTemporaryFeedback(`${tp.name} uygulandı`);
-                        }}
-                        className={`h-12 px-2.5 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
-                          isSelected
-                            ? isLight
-                              ? 'bg-orange-50/90 border-orange-500 text-slate-950 ring-1 ring-orange-500/20'
-                              : 'bg-orange-500/15 border-orange-400 text-white ring-1 ring-orange-400/25'
-                            : isLight
-                            ? 'bg-white hover:bg-slate-50 border-slate-200/90 text-slate-800'
-                            : 'bg-slate-900/60 hover:bg-slate-800/70 border-slate-800/90 text-slate-200'
-                        }`}
-                      >
-                        <span
-                          className="w-7 h-7 rounded-lg shrink-0 border border-black/20 flex items-end justify-end p-0.5"
-                          style={{ backgroundColor: tp.bgPrimary }}
-                        >
-                          <span
-                            className="w-3 h-3 rounded-full border border-white/50"
-                            style={{ backgroundColor: tp.accentHex }}
-                          />
-                        </span>
-                        <span className="text-xs font-bold truncate flex-1">{tp.name}</span>
-                        {isSelected && (
-                          <span className="w-4 h-4 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0">
-                            <Check className="w-2.5 h-2.5 stroke-[3]" />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Açık Temalar */}
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 px-0.5">
-                  <Sun className="w-3 h-3 text-amber-500" />
-                  <span>Açık</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {lightThemes.map((tp) => {
-                    const isSelected = (settings.theme || 'dark') === tp.id;
-                    return (
-                      <button
-                        key={tp.id}
-                        type="button"
-                        onClick={() => {
-                          onUpdateSettings({
-                            ...settings,
-                            theme: tp.id,
-                            autoThemeEnabled: false,
-                          });
-                          showTemporaryFeedback(`${tp.name} uygulandı`);
-                        }}
-                        className={`h-12 px-2.5 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
-                          isSelected
-                            ? isLight
-                              ? 'bg-orange-50/90 border-orange-500 text-slate-950 ring-1 ring-orange-500/20'
-                              : 'bg-orange-500/15 border-orange-400 text-white ring-1 ring-orange-400/25'
-                            : isLight
-                            ? 'bg-white hover:bg-slate-50 border-slate-200/90 text-slate-800'
-                            : 'bg-slate-900/60 hover:bg-slate-800/70 border-slate-800/90 text-slate-200'
-                        }`}
-                      >
-                        <span
-                          className="w-7 h-7 rounded-lg shrink-0 border border-slate-300/80 flex items-end justify-end p-0.5"
-                          style={{ backgroundColor: tp.bgPrimary }}
-                        >
-                          <span
-                            className="w-3 h-3 rounded-full border border-white/60"
-                            style={{ backgroundColor: tp.accentHex }}
-                          />
-                        </span>
-                        <span className="text-xs font-bold truncate flex-1">{tp.name}</span>
-                        {isSelected && (
-                          <span className="w-4 h-4 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0">
-                            <Check className="w-2.5 h-2.5 stroke-[3]" />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {THEME_PRESETS.map((tp) => {
+                const isSelected = (settings.theme || 'dark') === tp.id;
+                return (
+                  <button
+                    key={tp.id}
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings({
+                        ...settings,
+                        theme: tp.id,
+                        autoThemeEnabled: false,
+                      });
+                      showTemporaryFeedback(`${tp.name} uygulandı`);
+                    }}
+                    className={`min-h-[52px] px-3 py-2.5 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
+                      isSelected
+                        ? isLight
+                          ? 'bg-orange-50/90 border-orange-500 text-slate-950 ring-1 ring-orange-500/20'
+                          : 'bg-orange-500/15 border-orange-400 text-white ring-1 ring-orange-400/25'
+                        : isLight
+                        ? 'bg-white hover:bg-slate-50 border-slate-200/90 text-slate-800'
+                        : 'bg-slate-900/60 hover:bg-slate-800/70 border-slate-800/90 text-slate-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-7 h-7 rounded-lg shrink-0 border flex items-end justify-end p-0.5 ${
+                        tp.isLight ? 'border-slate-300/80' : 'border-black/20'
+                      }`}
+                      style={{ backgroundColor: tp.bgPrimary }}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full border border-white/60"
+                        style={{ backgroundColor: tp.accentHex }}
+                      />
+                    </span>
+                    <span className="text-xs font-bold truncate flex-1">{tp.name}</span>
+                    {isSelected && (
+                      <span className="w-4 h-4 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0">
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <div className="flex flex-col gap-3">
@@ -4975,7 +5014,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               >
                 <div className="text-xs flex items-center gap-2 flex-wrap">
                   <span className="font-bold">
-                    {sunTimes.isDaytime ? 'Gündüz aktif' : 'Gece aktif'}
+                    {sunTimes.isDaytime ? 'Gündüz Açık aktif' : 'Gece Uzay aktif'}
                   </span>
                   <span aria-hidden="true" className="text-slate-400">
                     ·
@@ -4991,7 +5030,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     onClick={async () => {
                       setLocatingSun(true);
                       try {
-                        const coords = await requestCurrentLocation(10000);
+                        const coords = await requestCurrentLocation(15000, false);
                         const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
                         onUpdateSettings({
                           ...settings,
@@ -5001,9 +5040,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         });
                         showTemporaryFeedback(`Konum güncellendi (${nearest.name})`);
                       } catch (err) {
-                        showTemporaryFeedback(
-                          err instanceof Error ? err.message : 'Konum izni alınamadı'
-                        );
+                        const msg =
+                          err instanceof Error ? err.message : 'GPS konum izni alınamadı';
+                        showTemporaryFeedback(msg);
+                        onTriggerToast?.('GPS Konum Alınamadı', msg);
                       } finally {
                         setLocatingSun(false);
                       }
@@ -5035,53 +5075,47 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   )}
                 </div>
               </div>
-
-              {/* Compact Day/Night Theme Selectors */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                    Gündüz Teması
-                  </label>
-                  <select
-                    value={settings.autoThemeDay || 'light'}
-                    onChange={(e) => {
-                      const next = e.target.value as AppSettings['theme'];
-                      onUpdateSettings({ ...settings, autoThemeDay: next });
-                      showTemporaryFeedback('Gündüz teması güncellendi');
-                    }}
-                    className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${inputClass}`}
-                  >
-                    {lightThemes.map((tp) => (
-                      <option key={tp.id} value={tp.id}>
-                        {tp.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                    Gece Teması
-                  </label>
-                  <select
-                    value={settings.autoThemeNight || 'dark'}
-                    onChange={(e) => {
-                      const next = e.target.value as AppSettings['theme'];
-                      onUpdateSettings({ ...settings, autoThemeNight: next });
-                      showTemporaryFeedback('Gece teması güncellendi');
-                    }}
-                    className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${inputClass}`}
-                  >
-                    {darkThemes.map((tp) => (
-                      <option key={tp.id} value={tp.id}>
-                        {tp.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="text-[11px] text-slate-400 px-0.5">
+                Gündüz saatlerinde Gündüz Açık, gece saatlerinde Gece Uzay otomatik uygulanır.
               </div>
             </div>
           )}
+
+          {/* 3D Animasyonu Kapat Seçeneği */}
+          <div
+            className={`px-3.5 py-3 rounded-xl border flex items-center justify-between gap-3 ${
+              isLight ? 'bg-white border-slate-200/90' : 'bg-slate-900/65 border-slate-800'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="text-xs font-bold">3D Animasyonu Kapat</div>
+              <div className="text-[11px] text-slate-400">
+                Kapalıyken 3D WebGL dünya yerine pil dostu statik görsel gösterilir.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(settings.disable3DAnimation)}
+              aria-label="3D animasyonu kapat"
+              onClick={() => {
+                const nextVal = !settings.disable3DAnimation;
+                onUpdateSettings({ ...settings, disable3DAnimation: nextVal });
+                showTemporaryFeedback(
+                  nextVal ? '3D animasyon kapatıldı' : '3D animasyon açıldı'
+                );
+              }}
+              className={`min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer shrink-0 flex items-center justify-center ${
+                settings.disable3DAnimation
+                  ? 'bg-orange-600 border-orange-600 text-white'
+                  : isLight
+                  ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              {settings.disable3DAnimation ? 'Kapalı (Statik)' : 'Açık (3D)'}
+            </button>
+          </div>
         </div>
       )}
 

@@ -143,9 +143,10 @@ export const ReportPhotoUploadBox: React.FC<ReportPhotoUploadBoxProps> = ({
             onClick={() => setPreviewOpen(true)}
             className="w-11 h-11 rounded-lg overflow-hidden border border-purple-500/35 shrink-0 bg-slate-900 flex items-center justify-center cursor-pointer"
             title="Raporu Büyüt"
+            aria-label="Raporu Büyüt"
           >
             {isPdf ? (
-              <FileText className="w-5 h-5 text-purple-400" />
+              <FileText className="w-5 h-5 text-purple-400" aria-hidden="true" />
             ) : (
               <img
                 src={value.attachmentDataUrl}
@@ -172,8 +173,9 @@ export const ReportPhotoUploadBox: React.FC<ReportPhotoUploadBoxProps> = ({
                   : 'bg-purple-500/15 border-purple-500/35 text-purple-200 hover:bg-purple-500/25'
               }`}
               title="Önizle"
+              aria-label="Belgeyi Önizle"
             >
-              <Eye className="w-3.5 h-3.5" />
+              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -187,6 +189,7 @@ export const ReportPhotoUploadBox: React.FC<ReportPhotoUploadBoxProps> = ({
                   : 'bg-rose-500/15 border-rose-500/30 text-rose-300 hover:bg-rose-500/25'
               }`}
               title="Fotoğrafı Kaldır"
+              aria-label="Fotoğrafı Kaldır"
             >
               <X className="w-3.5 h-3.5" />
             </button>

@@ -21,15 +21,7 @@ export interface ShiftPresetOption {
   groupCycleMode?: GroupCycleMode;
 }
 
-export type AppThemeId =
-  | 'dark'
-  | 'light'
-  | 'emerald'
-  | 'ocean'
-  | 'sunset'
-  | 'amethyst'
-  | 'amoled'
-  | 'sand';
+export type AppThemeId = 'dark' | 'light';
 
 export type AppRoleMode = 'personnel' | 'admin';
 
@@ -56,6 +48,7 @@ export interface AppSettings {
   autoThemeLat?: number;
   autoThemeLng?: number;
   defaultStartTab?: 'home' | 'calendar';
+  disable3DAnimation?: boolean;
   weatherCity?: string;
   reminderMinutesBefore?: number; // 0, 15, 30, 60, 120 (minutes before shift start)
   autoPhoneAlarmSync?: boolean; // Automatically sync shift reminders to the phone's native alarm/notification system
@@ -121,6 +114,7 @@ export type AdminAuthorityRole =
   | 'DIRECTOR'
   | 'BUREAU_ADMIN'
   | 'QUALITY_COORD'
+  | 'UNIT_SUPERVISOR'
   | 'TEST_ADMIN'
   | 'GROUP_SUPERVISOR'
   | 'ADMIN';

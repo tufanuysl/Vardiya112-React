@@ -38,13 +38,14 @@ export const BuiltInTestModal: React.FC<BuiltInTestModalProps> = ({ settings, on
           <button
             type="button"
             onClick={onDismiss}
-            className={`p-1.5 rounded-full transition ${
+            aria-label="Kapat"
+            className={`min-w-[44px] min-h-[44px] p-1.5 rounded-full flex items-center justify-center transition ${
               isLight
                 ? 'hover:bg-slate-200 text-slate-500 hover:text-slate-800'
                 : 'hover:bg-slate-800 text-slate-400 hover:text-white'
             }`}
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 

@@ -4,8 +4,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-const APP_VERSION_LABEL = 'v3.8'
-const APP_RELEASE_TITLE = 'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi'
+const APP_VERSION_LABEL = 'v3.9.5'
+const APP_RELEASE_TITLE = 'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi'
 
 function createBuildStamp(): { buildId: string; builtAt: string } {
   const now = new Date()
@@ -81,8 +81,8 @@ export default defineConfig(({ command }) => {
             '112 Acil Çağrı Merkezi (112 AÇM) personeli için canlı vardiya takip, nöbet çizelgesi ve izin onay sistemi.',
           display: 'standalone',
           orientation: 'portrait-primary',
-          background_color: '#000000',
-          theme_color: '#000000',
+          background_color: '#090D16',
+          theme_color: '#0B112A',
           lang: 'tr',
           icons: [
             {

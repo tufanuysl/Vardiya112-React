@@ -1,21 +1,17 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Check,
   ChevronDown,
   CloudUpload,
-  Database,
   Download,
   FolderOpen,
   HardDrive,
   Loader2,
   MapPin,
-  Moon,
   Palette,
   RefreshCw,
   Send,
   ShieldCheck,
-  Sun,
-  Upload,
   X,
 } from 'lucide-react';
 import { AppSettings } from '../types';
@@ -36,13 +32,16 @@ import {
   publishCloudAppRelease,
 } from '../services/appUpdateService';
 import {
-  FIREBASE_PROJECT_ID,
+  DEFAULT_DRIVE_PUBLISHER_EMAIL,
   clearDriveAccessToken,
   connectGoogleDriveWithOAuth,
+  ensureDriveAccessToken,
   getDriveAccessToken,
   getDriveAccountEmail,
   getTurkishAuthErrorMessage,
+  hasSavedDriveAuthorization,
 } from '../firebase';
+import { isCapacitorNative } from '../services/platform/platformService';
 import {
   DRIVE_APK_FILE_NAME,
   DRIVE_APK_FOLDER_NAME,
@@ -51,13 +50,6 @@ import {
   listDriveApkFiles,
   uploadCurrentServerApkToDrive,
 } from '../services/driveApkService';
-import {
-  VardiyaCloudBackupPayload,
-  downloadBackupAsJsonFile,
-  exportFullFirestoreBackup,
-  importFullFirestoreBackup,
-  parseVardiyaBackupJson,
-} from '../services/firestoreMigrationService';
 
 interface AdminAppSettingsSectionProps {
   settings: AppSettings;
@@ -83,19 +75,19 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const [locatingSun, setLocatingSun] = useState(false);
   const [showPublishForm, setShowPublishForm] = useState(false);
   const [publishVersion, setPublishVersion] = useState(
-    () => LOCAL_APP_VERSION || appUpdate?.serverManifest?.version || 'v3.8'
+    () => LOCAL_APP_VERSION || appUpdate?.serverManifest?.version || 'v3.9.5'
   );
   const [publishTitle, setPublishTitle] = useState(
     () =>
       appUpdate?.serverManifest?.releaseTitle ||
-      'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi'
+      'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi'
   );
   const [publishNotes, setPublishNotes] = useState(
-    'Test Admini yetki sistemi, duyuru/bildirim düzeltmeleri ve mobil yönetim iyileştirmeleri eklendi.'
+    'Personel bazlı çalışan birimlerin ana sayfa kutucuklarında personel isimleri düzenli biçimde gösterildi, dünya üzerinde diğer kurumlardaki günlük çalışanlar eklendi ve anlık nöbetçi olmadığında "Nöbetçi Yok" kutucuğu kaldırıldı.'
   );
   const [publishApkUrl, setPublishApkUrl] = useState(() => {
     // Only reuse an existing cloud Drive/HTTPS APK URL if it belongs to the CURRENT version!
-    // Never carry over an old v3.7 Google Drive link when publishing v3.8.
+    // Never carry over an old v3.8 Google Drive link when publishing v3.9.
     const existing =
       appUpdate?.cloudRelease?.version === LOCAL_APP_VERSION
         ? appUpdate?.cloudRelease?.apkDownloadUrl || ''
@@ -114,9 +106,16 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const [publishForce, setPublishForce] = useState(false);
   const [publishingRelease, setPublishingRelease] = useState(false);
 
-  // Google Drive APK Hosting state (OAuth access token stays strictly in memory in firebase.ts)
-  const [driveConnected, setDriveConnected] = useState<boolean>(() => Boolean(getDriveAccessToken()));
-  const [driveEmail, setDriveEmail] = useState<string>(() => getDriveAccountEmail() || '');
+  const isNativeApkRuntime = Boolean(appUpdate?.isNativeApk) || isCapacitorNative();
+  const canPublishReleases = Boolean(isSuperAdmin) && !isNativeApkRuntime;
+
+  // Google Drive APK Hosting state (Web / AI Studio only — persisted for hatucompany@gmail.com)
+  const [driveConnected, setDriveConnected] = useState<boolean>(
+    () => !isNativeApkRuntime && hasSavedDriveAuthorization()
+  );
+  const [driveEmail, setDriveEmail] = useState<string>(
+    () => getDriveAccountEmail() || DEFAULT_DRIVE_PUBLISHER_EMAIL
+  );
   const [driveConnecting, setDriveConnecting] = useState(false);
   const [driveBusyText, setDriveBusyText] = useState<string>('');
   const [driveFiles, setDriveFiles] = useState<DriveApkFileItem[]>([]);
@@ -135,18 +134,43 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       ? LOCAL_APP_BUILD_ID
       : `live-${Date.now().toString(36)}`;
 
+  const runWithDriveToken = async <T,>(action: (token: string) => Promise<T>): Promise<T> => {
+    const first = await ensureDriveAccessToken({
+      loginHint: driveEmail || DEFAULT_DRIVE_PUBLISHER_EMAIL,
+    });
+    setDriveConnected(true);
+    setDriveEmail(first.email || DEFAULT_DRIVE_PUBLISHER_EMAIL);
+    try {
+      return await action(first.accessToken);
+    } catch (err) {
+      if (!getDriveAccessToken()) {
+        const refreshed = await ensureDriveAccessToken({
+          forceRefresh: true,
+          loginHint: first.email || driveEmail || DEFAULT_DRIVE_PUBLISHER_EMAIL,
+        });
+        setDriveConnected(true);
+        setDriveEmail(refreshed.email || DEFAULT_DRIVE_PUBLISHER_EMAIL);
+        return await action(refreshed.accessToken);
+      }
+      throw err;
+    }
+  };
+
   const handleConnectGoogleDrive = async () => {
     setDriveConnecting(true);
     try {
-      const { user } = await connectGoogleDriveWithOAuth();
+      const { user } = await connectGoogleDriveWithOAuth({
+        loginHint: driveEmail || DEFAULT_DRIVE_PUBLISHER_EMAIL,
+        forceConsent: false,
+      });
       setDriveConnected(true);
-      setDriveEmail(user.email || '');
+      setDriveEmail(user.email || DEFAULT_DRIVE_PUBLISHER_EMAIL);
       onTriggerToast(
         'Google Drive Bağlandı',
-        'Artık güncel APK dosyasını doğrudan Google Drive üzerinden yayınlayabilirsiniz.'
+        `${user.email || DEFAULT_DRIVE_PUBLISHER_EMAIL} hesabı kaydedildi. Güncellemeleri tekrar giriş yapmadan yayınlayabilirsiniz.`
       );
     } catch (err) {
-      setDriveConnected(Boolean(getDriveAccessToken()));
+      setDriveConnected(hasSavedDriveAuthorization());
       onTriggerToast('Drive Bağlantısı Başarısız', getTurkishAuthErrorMessage(err));
     } finally {
       setDriveConnecting(false);
@@ -154,25 +178,19 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   };
 
   const handleDisconnectGoogleDrive = () => {
-    clearDriveAccessToken();
+    clearDriveAccessToken({ forgetAccount: true });
     setDriveConnected(false);
-    setDriveEmail('');
+    setDriveEmail(DEFAULT_DRIVE_PUBLISHER_EMAIL);
     setDriveFiles([]);
     setShowDriveFiles(false);
-    onTriggerToast('Drive Bağlantısı Kesildi', 'Google Drive oturum erişimi bellekten temizlendi.');
+    onTriggerToast('Drive Bağlantısı Kesildi', 'Google Drive oturum kaydı temizlendi.');
   };
 
   const handleLoadDriveApkList = async () => {
-    const token = getDriveAccessToken();
-    if (!token) {
-      setDriveConnected(false);
-      onTriggerToast('Drive Bağlantısı Gerekli', 'Önce Google Drive hesabınıza bağlanın.');
-      return;
-    }
     setLoadingDriveFiles(true);
     setShowDriveFiles(true);
     try {
-      const files = await listDriveApkFiles(token);
+      const files = await runWithDriveToken((token) => listDriveApkFiles(token));
       setDriveFiles(files);
       if (files.length === 0) {
         onTriggerToast(
@@ -181,10 +199,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         );
       }
     } catch (err) {
-      if (!getDriveAccessToken()) {
-        setDriveConnected(false);
-        setDriveEmail('');
-      }
+      setDriveConnected(hasSavedDriveAuthorization());
       onTriggerToast(
         'Liste Alınamadı',
         err instanceof Error ? err.message : 'Google Drive dosyaları okunamadı.'
@@ -199,21 +214,16 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     if (!action) return;
     setDriveConfirmAction(null);
 
-    const token = getDriveAccessToken();
-    if (!token) {
-      setDriveConnected(false);
-      onTriggerToast('Drive Bağlantısı Gerekli', 'Lütfen önce Google Drive hesabınıza bağlanın.');
-      return;
-    }
-
     if (action.type === 'upload_and_publish') {
       setPublishingRelease(true);
       setDriveBusyText('Başlatılıyor...');
       try {
-        const uploaded = await uploadCurrentServerApkToDrive(token, {
-          versionLabel: publishVersion || LOCAL_APP_VERSION,
-          onProgress: (stage) => setDriveBusyText(stage),
-        });
+        const uploaded = await runWithDriveToken((token) =>
+          uploadCurrentServerApkToDrive(token, {
+            versionLabel: publishVersion || LOCAL_APP_VERSION,
+            onProgress: (stage) => setDriveBusyText(stage),
+          })
+        );
         setPublishApkUrl(uploaded.directDownloadUrl);
         setDriveBusyText('Tüm cihazlara güncelleme bildirimi yayınlanıyor...');
         await publishCloudAppRelease({
@@ -232,10 +242,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         );
         setShowPublishForm(false);
       } catch (err) {
-        if (!getDriveAccessToken()) {
-          setDriveConnected(false);
-          setDriveEmail('');
-        }
+        setDriveConnected(hasSavedDriveAuthorization());
         onTriggerToast(
           'Drive Yayını Başarısız',
           err instanceof Error ? err.message : 'APK Google Drive\'a yüklenemedi.'
@@ -251,7 +258,9 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       setPublishingRelease(true);
       setDriveBusyText(`${action.file.name} için indirme izni açılıyor...`);
       try {
-        await ensureDriveFilePublicReadable(token, action.file.id);
+        await runWithDriveToken((token) =>
+          ensureDriveFilePublicReadable(token, action.file.id)
+        );
         setPublishApkUrl(action.file.directDownloadUrl);
         setShowDriveFiles(false);
         onTriggerToast(
@@ -259,10 +268,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
           `${action.file.name} doğrudan indirme bağlantısı eklendi. "Cihazlara Yayınla" ile gönderebilirsiniz.`
         );
       } catch (err) {
-        if (!getDriveAccessToken()) {
-          setDriveConnected(false);
-          setDriveEmail('');
-        }
+        setDriveConnected(hasSavedDriveAuthorization());
         onTriggerToast(
           'Paylaşım İzni Açılamadı',
           err instanceof Error ? err.message : 'Drive dosyası paylaşıma açılamadı.'
@@ -274,75 +280,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     }
   };
 
-  // Firestore Backup & Cross-Project Migration state (Super Admin only)
-  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [migrationBusyText, setMigrationBusyText] = useState<string>('');
-  const [pendingRestoreBackup, setPendingRestoreBackup] =
-    useState<VardiyaCloudBackupPayload | null>(null);
-
-  const handleExportCloudBackup = async () => {
-    setMigrationBusyText('Bulut verileri taranıyor...');
-    try {
-      const backup = await exportFullFirestoreBackup((stage) => setMigrationBusyText(stage));
-      const fileName = downloadBackupAsJsonFile(backup);
-      onTriggerToast(
-        'Yedek İndirildi',
-        `${backup.counts.units} birim, ${backup.counts.rosterNotes} nöbet kaydı, ${backup.counts.leaveRequests} talep ve ${backup.counts.authorizedAdmins} yönetici ${fileName} dosyasına kaydedildi.`
-      );
-    } catch (err) {
-      onTriggerToast(
-        'Yedek Alınamadı',
-        err instanceof Error ? err.message : 'Veritabanı yedeği indirilemedi.'
-      );
-    } finally {
-      setMigrationBusyText('');
-    }
-  };
-
-  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = parseVardiyaBackupJson(text);
-      setPendingRestoreBackup(parsed);
-    } catch (err) {
-      onTriggerToast(
-        'Geçersiz Yedek Dosyası',
-        err instanceof Error ? err.message : 'JSON yedek dosyası okunamadı.'
-      );
-    }
-  };
-
-  const handleConfirmRestoreBackup = async () => {
-    const backup = pendingRestoreBackup;
-    if (!backup) return;
-    setPendingRestoreBackup(null);
-    setMigrationBusyText('Veriler aktif Firebase projesine aktarılıyor...');
-    try {
-      const result = await importFullFirestoreBackup(backup, (stage) =>
-        setMigrationBusyText(stage)
-      );
-      const warnSuffix =
-        result.warnings.length > 0 ? ` (${result.warnings.length} uyarı oluştu)` : '';
-      onTriggerToast(
-        'Veri Taşıma Tamamlandı',
-        `${result.units} birim, ${result.rosterNotes} nöbet kaydı, ${result.leaveRequests} talep, ${result.announcements} duyuru ve ${result.authorizedAdmins} yetkili yönetici aktarıldı${warnSuffix}.`
-      );
-    } catch (err) {
-      onTriggerToast(
-        'Aktarım Başarısız',
-        err instanceof Error ? err.message : 'Yedek geri yüklenemedi.'
-      );
-    } finally {
-      setMigrationBusyText('');
-    }
-  };
-
   const sunTimes = calculateSunTimes(new Date(), settings.autoThemeLat, settings.autoThemeLng);
-  const darkThemes = THEME_PRESETS.filter((t) => !t.isLight);
-  const lightThemes = THEME_PRESETS.filter((t) => t.isLight);
+
 
   const cardSurface = isLight
     ? 'bg-white border-slate-200/90'
@@ -462,45 +401,19 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </div>
 
         {!settings.autoThemeEnabled ? (
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <div className={`text-[11px] font-semibold flex items-center gap-1.5 ${mutedText}`}>
-                <Moon className="w-3 h-3 text-amber-400" />
-                <span>Koyu</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {darkThemes.map((tp) =>
-                  renderCompactThemeTile(tp, (settings.theme || 'dark') === tp.id, () =>
-                    applySettings(
-                      { theme: tp.id, autoThemeEnabled: false },
-                      'Tema Güncellendi',
-                      `${tp.name} uygulandı.`
-                    )
-                  )
-                )}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className={`text-[11px] font-semibold flex items-center gap-1.5 ${mutedText}`}>
-                <Sun className="w-3 h-3 text-amber-500" />
-                <span>Açık</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {lightThemes.map((tp) =>
-                  renderCompactThemeTile(tp, (settings.theme || 'dark') === tp.id, () =>
-                    applySettings(
-                      { theme: tp.id, autoThemeEnabled: false },
-                      'Tema Güncellendi',
-                      `${tp.name} uygulandı.`
-                    )
-                  )
-                )}
-              </div>
-            </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            {THEME_PRESETS.map((tp) =>
+              renderCompactThemeTile(tp, (settings.theme || 'dark') === tp.id, () =>
+                applySettings(
+                  { theme: tp.id, autoThemeEnabled: false },
+                  'Tema Güncellendi',
+                  `${tp.name} uygulandı.`
+                )
+              )
+            )}
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <div
               className={`px-3 py-2.5 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${
                 isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#090f1d] border-slate-800'
@@ -508,7 +421,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             >
               <div className="text-xs flex items-center gap-2 flex-wrap">
                 <span className="font-bold">
-                  {sunTimes.isDaytime ? 'Gündüz aktif' : 'Gece aktif'}
+                  {sunTimes.isDaytime ? 'Gündüz Açık aktif' : 'Gece Uzay aktif'}
                 </span>
                 <span aria-hidden="true" className={mutedText}>
                   ·
@@ -523,7 +436,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 onClick={async () => {
                   setLocatingSun(true);
                   try {
-                    const coords = await requestCurrentLocation(10000);
+                    const coords = await requestCurrentLocation(15000, false);
                     const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
                     applySettings(
                       {
@@ -532,10 +445,13 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         weatherCity: nearest.name,
                       },
                       'Konum Güncellendi',
-                      `${nearest.name} güneş saatleri kullanılıyor.`
+                      `${nearest.name} (GPS) güneş saatleri kullanılıyor.`
                     );
-                  } catch {
-                    onTriggerToast('Konum Alınamadı', 'Cihaz konum iznini kontrol edin.');
+                  } catch (err) {
+                    onTriggerToast(
+                      'GPS Konum Alınamadı',
+                      err instanceof Error ? err.message : 'Cihaz konum iznini kontrol edin.'
+                    );
                   } finally {
                     setLocatingSun(false);
                   }
@@ -550,63 +466,47 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 <span>{locatingSun ? 'Alınıyor...' : 'GPS'}</span>
               </button>
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className={`block text-[11px] font-semibold mb-1 ${mutedText}`}>
-                  Gündüz Teması
-                </label>
-                <select
-                  value={settings.autoThemeDay || 'light'}
-                  onChange={(e) =>
-                    applySettings(
-                      { autoThemeDay: e.target.value as AppSettings['theme'] },
-                      'Gündüz Teması',
-                      'Tercih kaydedildi.'
-                    )
-                  }
-                  className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
-                    isLight
-                      ? 'bg-white border-slate-300 text-slate-900'
-                      : 'bg-slate-900 border-slate-700 text-white'
-                  }`}
-                >
-                  {lightThemes.map((tp) => (
-                    <option key={tp.id} value={tp.id}>
-                      {tp.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className={`block text-[11px] font-semibold mb-1 ${mutedText}`}>
-                  Gece Teması
-                </label>
-                <select
-                  value={settings.autoThemeNight || 'dark'}
-                  onChange={(e) =>
-                    applySettings(
-                      { autoThemeNight: e.target.value as AppSettings['theme'] },
-                      'Gece Teması',
-                      'Tercih kaydedildi.'
-                    )
-                  }
-                  className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
-                    isLight
-                      ? 'bg-white border-slate-300 text-slate-900'
-                      : 'bg-slate-900 border-slate-700 text-white'
-                  }`}
-                >
-                  {darkThemes.map((tp) => (
-                    <option key={tp.id} value={tp.id}>
-                      {tp.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div className={`text-[11px] px-0.5 ${mutedText}`}>
+              Gündüz saatlerinde Gündüz Açık, gece saatlerinde Gece Uzay otomatik uygulanır.
             </div>
           </div>
         )}
+
+        <div
+          className={`pt-3 border-t flex items-center justify-between gap-3 ${
+            isLight ? 'border-slate-200/80' : 'border-slate-800/80'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-bold">3D Animasyonu Kapat</div>
+            <div className={`text-[11px] ${mutedText}`}>
+              Pil tasarrufu için 3D dünya yerine statik görsel göster
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(settings.disable3DAnimation)}
+            aria-label="3D animasyonu kapat"
+            onClick={() => {
+              const nextVal = !settings.disable3DAnimation;
+              applySettings(
+                { disable3DAnimation: nextVal },
+                '3D Animasyon Tercihi',
+                nextVal ? '3D animasyon kapatıldı, statik görsel aktif.' : '3D animasyon açıldı.'
+              );
+            }}
+            className={`min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer shrink-0 flex items-center justify-center ${
+              settings.disable3DAnimation
+                ? 'bg-orange-600 border-orange-600 text-white'
+                : isLight
+                ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+            }`}
+          >
+            {settings.disable3DAnimation ? 'Kapalı (Statik)' : 'Açık (3D)'}
+          </button>
+        </div>
       </section>
 
       {/* 2. COMPACT LOCATION ROW */}
@@ -647,7 +547,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             onClick={async () => {
               setLocatingSun(true);
               try {
-                const coords = await requestCurrentLocation(10000);
+                const coords = await requestCurrentLocation(15000, false);
                 const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
                 applySettings(
                   {
@@ -655,11 +555,14 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                     autoThemeLat: coords.lat,
                     autoThemeLng: coords.lng,
                   },
-                  'Konum Bulundu',
+                  'GPS Konum Bulundu',
                   `${nearest.name} seçildi.`
                 );
-              } catch {
-                onTriggerToast('Konum İzni Gerekli', 'GPS konumu alınamadı.');
+              } catch (err) {
+                onTriggerToast(
+                  'GPS Konum İzni Gerekli',
+                  err instanceof Error ? err.message : 'GPS konumu alınamadı.'
+                );
               } finally {
                 setLocatingSun(false);
               }
@@ -676,8 +579,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </div>
       </section>
 
-      {/* 3. SERVER-CONNECTED LIVE APP UPDATE & SUPER ADMIN OTA BROADCAST */}
-      {appUpdate && (
+      {/* 3. SERVER-CONNECTED LIVE APP UPDATE & SUPER ADMIN OTA BROADCAST (Ana Yönetici only — Kurum Müdürü cannot touch software updates) */}
+      {isSuperAdmin && appUpdate && (
         <section className={`p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="min-w-0">
@@ -756,7 +659,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             </div>
           </div>
 
-          {isSuperAdmin && (
+          {canPublishReleases && (
             <div
               className={`pt-2.5 border-t space-y-2.5 ${
                 isLight ? 'border-slate-200/80' : 'border-slate-800/80'
@@ -903,8 +806,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                           </div>
                           <div className={`text-[10.5px] ${mutedText}`}>
                             {driveConnected
-                              ? `Bağlı hesap: ${driveEmail || 'Google Drive'}`
-                              : 'Telefonların 404 almadan APK indirebilmesi için Google Drive hesabınızı bağlayın.'}
+                              ? `Kayıtlı hesap: ${driveEmail || DEFAULT_DRIVE_PUBLISHER_EMAIL} · Tek seferlik bağlantı aktif`
+                              : `${DEFAULT_DRIVE_PUBLISHER_EMAIL} hesabını bir kez bağlayın; sonraki güncellemelerde otomatik kullanılır.`}
                           </div>
                         </div>
                       </div>
@@ -956,7 +859,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         <span>
                           {driveConnecting
                             ? 'Google Drive Bağlanıyor...'
-                            : "Google Drive'a Bağlan"}
+                            : `${DEFAULT_DRIVE_PUBLISHER_EMAIL} ile Drive'a Bağlan`}
                         </span>
                       </button>
                     ) : (
@@ -1124,84 +1027,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </section>
       )}
 
-      {/* 3b. SUPER ADMIN FIRESTORE BACKUP & CROSS-PROJECT MIGRATION */}
-      {isSuperAdmin && (
-        <section className={`p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2 min-w-0">
-              <Database className="w-4 h-4 text-sky-500 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-xs font-bold">
-                  Veritabanı Yedekleme ve Yeni Projeye Veri Taşıma
-                </div>
-                <div className={`text-[11px] mt-0.5 ${mutedText}`}>
-                  Aktif Firebase Projesi:{' '}
-                  <span className="font-mono font-semibold">{FIREBASE_PROJECT_ID}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-            Yeni bir Firebase projesine geçmeden önce <strong>Tüm Verileri Yedekle</strong> ile
-            tüm birimleri, personel listelerini, nöbet çizelgelerini, izin/değişim taleplerini,
-            duyuruları ve yetkili adminleri tek JSON dosyası olarak indirin. Yeni proje
-            bağlandıktan sonra <strong>Yedekten Geri Yükle</strong> ile aynı verileri tek tıkla
-            aktarın.
-          </p>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              disabled={Boolean(migrationBusyText)}
-              onClick={() => void handleExportCloudBackup()}
-              className="h-9 px-3.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-            >
-              {migrationBusyText ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Download className="w-3.5 h-3.5" />
-              )}
-              <span>1. Tüm Verileri Yedekle (JSON İndir)</span>
-            </button>
-
-            <input
-              ref={backupFileInputRef}
-              type="file"
-              accept="application/json,.json"
-              onChange={(e) => void handleSelectBackupFile(e)}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={Boolean(migrationBusyText)}
-              onClick={() => backupFileInputRef.current?.click()}
-              className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
-                isLight
-                  ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                  : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
-              }`}
-            >
-              <Upload className="w-3.5 h-3.5 text-emerald-500" />
-              <span>2. Yedekten Geri Yükle (Aktar)</span>
-            </button>
-          </div>
-
-          {migrationBusyText && (
-            <div
-              className={`px-3 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-2 ${
-                isLight
-                  ? 'bg-sky-50 text-sky-800 border border-sky-200'
-                  : 'bg-sky-500/10 text-sky-300 border border-sky-500/25'
-              }`}
-            >
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>{migrationBusyText}</span>
-            </div>
-          )}
-        </section>
-      )}
-
       {/* 4. EMAIL-ONLY DEVELOPER FEEDBACK (NO IN-APP INBOX) */}
       <DeveloperFeedbackCard
         isLight={isLight}
@@ -1212,113 +1037,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         onTriggerToast={onTriggerToast}
       />
 
-      {/* EXPLICIT CONFIRMATION DIALOG BEFORE RESTORING FIRESTORE BACKUP */}
-      {pendingRestoreBackup && (
-        <div
-          className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-950/75"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="restore-confirm-title"
-        >
-          <div
-            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${
-              isLight
-                ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-[#0e1525] border-slate-700 text-slate-100'
-            }`}
-          >
-            <div
-              className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
-                isLight ? 'border-slate-200' : 'border-slate-800'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <Database className="w-4 h-4 text-sky-500 shrink-0" />
-                <h4 id="restore-confirm-title" className="text-sm font-extrabold">
-                  Veritabanı Geri Yükleme Onayı
-                </h4>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPendingRestoreBackup(null)}
-                aria-label="Kapat"
-                className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ${
-                  isLight ? 'hover:bg-slate-100 text-slate-500' : 'hover:bg-slate-800 text-slate-400'
-                }`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-3 text-xs leading-relaxed">
-              <p>
-                Aşağıdaki yedek içeriği aktif{' '}
-                <strong className="font-mono">{FIREBASE_PROJECT_ID}</strong> projesine
-                aktarılacaktır:
-              </p>
-              <ul
-                className={`space-y-1 p-3 rounded-xl border text-[11.5px] ${
-                  isLight
-                    ? 'bg-slate-50 border-slate-200 text-slate-700'
-                    : 'bg-[#090f1d] border-slate-800 text-slate-300'
-                }`}
-              >
-                <li>
-                  • Kaynak Proje:{' '}
-                  <strong className="font-mono">{pendingRestoreBackup.sourceProjectId}</strong>
-                </li>
-                <li>
-                  • Kurum Birimi: <strong>{pendingRestoreBackup.counts.units}</strong>
-                </li>
-                <li>
-                  • Yetkili Yönetici:{' '}
-                  <strong>{pendingRestoreBackup.counts.authorizedAdmins}</strong>
-                </li>
-                <li>
-                  • Nöbet / İzin Kaydı:{' '}
-                  <strong>{pendingRestoreBackup.counts.rosterNotes}</strong>
-                </li>
-                <li>
-                  • Onay / İzin Talebi:{' '}
-                  <strong>{pendingRestoreBackup.counts.leaveRequests}</strong>
-                </li>
-                <li>
-                  • Duyuru ve Ekler:{' '}
-                  <strong>{pendingRestoreBackup.counts.announcements}</strong>
-                </li>
-              </ul>
-            </div>
-
-            <div
-              className={`px-4 py-3 border-t flex items-center justify-end gap-2 ${
-                isLight ? 'border-slate-200 bg-slate-50/70' : 'border-slate-800 bg-[#090f1d]/70'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setPendingRestoreBackup(null)}
-                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold cursor-pointer ${
-                  isLight
-                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                }`}
-              >
-                İptal
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmRestoreBackup()}
-                className="h-9 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold cursor-pointer"
-              >
-                Onayla ve Aktar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* EXPLICIT CONFIRMATION DIALOG BEFORE MODIFYING GOOGLE DRIVE */}
-      {driveConfirmAction && (
+      {canPublishReleases && driveConfirmAction && (
         <div
           className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-950/75"
           role="dialog"

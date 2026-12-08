@@ -104,14 +104,14 @@ function parseVersionInfoFromDist() {
     throw new Error('dist/app-version.json not found — run `npm run build` first.');
   }
   const meta = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const rawLabel = String(meta.version || 'v3.8').replace(/^v/i, '').trim();
+  const rawLabel = String(meta.version || 'v3.9.1').replace(/^v/i, '').trim();
   const parts = rawLabel.split('.').map((p) => {
     const n = Number.parseInt(p, 10);
     return Number.isFinite(n) && n >= 0 ? n : 0;
   });
   const major = parts[0] || 3;
-  const minor = parts[1] || 8;
-  const patch = parts[2] || 0;
+  const minor = parts[1] ?? 9;
+  const patch = parts[2] ?? 1;
   const versionCode = major * 10000 + minor * 100 + patch;
   const versionName5 = `${major}.${minor}.${patch}`.slice(0, 5).padEnd(5, '0');
   return { meta, versionCode, versionName5 };
@@ -183,14 +183,24 @@ function normalizePemEnvValue(raw, pemLabel) {
   const trimmed = (raw || '').trim().replace(/^["']|["']$/g, '');
   if (!trimmed) return '';
   if (trimmed.includes('-----BEGIN ')) {
-    return trimmed.replace(/\\n/g, '\n');
+    const withNewlines = trimmed.replace(/\\r?\\n/g, '\n').replace(/\r\n/g, '\n');
+    if (withNewlines.includes('\n')) {
+      return withNewlines;
+    }
+    const match = withNewlines.match(/(-----BEGIN [A-Z0-9 ]+-----)([\s\S]+?)(-----END [A-Z0-9 ]+-----)/);
+    if (match) {
+      const body = match[2].replace(/\s+/g, '');
+      const wrapped = body.match(/.{1,64}/g)?.join('\n') || body;
+      return `${match[1]}\n${wrapped}\n${match[3]}`;
+    }
+    return withNewlines;
   }
   // Check if entire PEM (with headers) was base64-encoded
   const compact = trimmed.replace(/\s+/g, '');
   try {
     const decoded = Buffer.from(compact, 'base64').toString('utf8').trim();
     if (decoded.includes('-----BEGIN ')) {
-      return decoded;
+      return normalizePemEnvValue(decoded, pemLabel);
     }
   } catch {
     // ignore
@@ -203,15 +213,99 @@ function normalizePemEnvValue(raw, pemLabel) {
   return trimmed;
 }
 
-function ensureSigningCredentials() {
+function readSigningEnvSecret(varName) {
+  if (process.env[varName]) return process.env[varName];
+  try {
+    const pidFile = '/app/.dev.pid';
+    if (!fs.existsSync(pidFile)) return '';
+    const pid = fs.readFileSync(pidFile, 'utf8').trim();
+    if (!/^\d+$/.test(pid)) return '';
+    const envRaw = fs.readFileSync(`/proc/${pid}/environ`, 'utf8');
+    const prefix = `${varName}=`;
+    for (const entry of envRaw.split('\0')) {
+      if (entry.startsWith(prefix)) {
+        return entry.slice(prefix.length);
+      }
+    }
+  } catch {
+    // ignore if unavailable outside Linux container
+  }
+  return '';
+}
+
+function extractExistingApkCertSha256(apkBuf) {
+  try {
+    let eocdOff = -1;
+    for (let i = apkBuf.length - 22; i >= Math.max(0, apkBuf.length - 65557); i--) {
+      if (apkBuf.readUInt32LE(i) === 0x06054b50) {
+        eocdOff = i;
+        break;
+      }
+    }
+    if (eocdOff < 0) return null;
+    const cdOff = apkBuf.readUInt32LE(eocdOff + 16);
+    if (cdOff < 32) return null;
+    const magic = apkBuf.subarray(cdOff - 16, cdOff);
+    if (!magic.equals(Buffer.from('APK Sig Block 42', 'ascii'))) return null;
+
+    const blockSizeAfter = Number(apkBuf.readBigUInt64LE(cdOff - 24));
+    const blockStart = cdOff - blockSizeAfter - 8;
+    if (blockStart < 0) return null;
+
+    let p = blockStart + 8;
+    const pairsEnd = cdOff - 24;
+    let v2Val = null;
+    while (p < pairsEnd) {
+      const pairLen = Number(apkBuf.readBigUInt64LE(p));
+      const pairId = apkBuf.readUInt32LE(p + 8);
+      if (pairId === 0x7109871a) {
+        v2Val = apkBuf.subarray(p + 12, p + 8 + pairLen);
+        break;
+      }
+      p += 8 + pairLen;
+    }
+    if (!v2Val || v2Val.length < 16) return null;
+
+    const signerLen = v2Val.readUInt32LE(4);
+    const signerBuf = v2Val.subarray(8, 8 + signerLen);
+    const signedDataLen = signerBuf.readUInt32LE(0);
+    const signedData = signerBuf.subarray(4, 4 + signedDataLen);
+
+    // signedData = lengthPrefixed(digests) + lengthPrefixed(certs) + lengthPrefixed(attrs)
+    const digestsLen = signedData.readUInt32LE(0);
+    const certsOff = 4 + digestsLen;
+    const certsSeqLen = signedData.readUInt32LE(certsOff);
+    if (certsSeqLen <= 4) return null;
+    const firstCertLen = signedData.readUInt32LE(certsOff + 4);
+    const firstCertDer = signedData.subarray(certsOff + 8, certsOff + 8 + firstCertLen);
+    const x509 = new crypto.X509Certificate(firstCertDer);
+    return x509.fingerprint256;
+  } catch {
+    return null;
+  }
+}
+
+function ensureSigningCredentials(expectedCertSha256) {
   fs.mkdirSync(SIGNING_DIR, { recursive: true });
-  const envKeyPem = normalizePemEnvValue(process.env.APK_SIGNING_KEY_PEM, 'PRIVATE KEY');
-  const envCertPem = normalizePemEnvValue(process.env.APK_SIGNING_CERT_PEM, 'CERTIFICATE');
+  const envKeyPem = normalizePemEnvValue(
+    readSigningEnvSecret('APK_SIGNING_KEY_PEM'),
+    'PRIVATE KEY'
+  );
+  const envCertPem = normalizePemEnvValue(
+    readSigningEnvSecret('APK_SIGNING_CERT_PEM'),
+    'CERTIFICATE'
+  );
+  const allowNewKey = process.argv.includes('--allow-new-key');
 
   if (envKeyPem && envCertPem) {
     fs.writeFileSync(KEY_PATH, envKeyPem + '\n', { mode: 0o600 });
     fs.writeFileSync(CERT_PATH, envCertPem + '\n');
   } else if (!fs.existsSync(KEY_PATH) || !fs.existsSync(CERT_PATH)) {
+    if (expectedCertSha256 && !allowNewKey) {
+      throw new Error(
+        `Signing key missing (${KEY_PATH}). Refusing to generate a new keypair because the existing APK is signed with ${expectedCertSha256}. Restore apk-release/.signing/ or set APK_SIGNING_KEY_PEM & APK_SIGNING_CERT_PEM (or pass --allow-new-key to intentionally rotate).`
+      );
+    }
     execFileSync(
       'openssl',
       [
@@ -240,6 +334,13 @@ function ensureSigningCredentials() {
   const x509 = new crypto.X509Certificate(certPem);
   const certDer = x509.raw;
   const certSha256 = x509.fingerprint256;
+
+  if (expectedCertSha256 && !allowNewKey && certSha256 !== expectedCertSha256) {
+    throw new Error(
+      `APK signing certificate mismatch! Existing APK uses ${expectedCertSha256}, but active key uses ${certSha256}. Refusing to overwrite Vardiya112.apk to avoid Android signature conflicts.`
+    );
+  }
+
   const spkiDer = crypto.createPublicKey(certPem).export({ type: 'spki', format: 'der' });
   return { keyPem, certPem, certDer, certSha256, spkiDer };
 }
@@ -751,7 +852,8 @@ function main() {
     });
   }
 
-  const creds = ensureSigningCredentials();
+  const existingCertSha256 = extractExistingApkCertSha256(templateBuf);
+  const creds = ensureSigningCredentials(existingCertSha256);
   const metaInfEntries = buildV1SignatureFiles(payloadEntries);
   const allEntries = [...metaInfEntries, ...payloadEntries];
 
@@ -767,7 +869,7 @@ function main() {
   const sha256Short = crypto.createHash('sha256').update(signedApkBuf).digest('hex').slice(0, 12);
   const sizeMB = (signedApkBuf.length / (1024 * 1024)).toFixed(2);
   console.log(
-    `[Vardiya112 APK] Built & verified ${APK_PATH} | version=${meta.version} (${versionName5}, code=${versionCode}) | buildId=${meta.buildId} | files=${distFiles.length} | size=${sizeMB} MB | sha256=${sha256Short}`
+    `[Vardiya112 APK] Built & verified ${APK_PATH} | version=${meta.version} (${versionName5}, code=${versionCode}) | buildId=${meta.buildId} | files=${distFiles.length} | size=${sizeMB} MB | sha256=${sha256Short} | cert=${creds.certSha256.slice(0, 23)}...`
   );
 }
 

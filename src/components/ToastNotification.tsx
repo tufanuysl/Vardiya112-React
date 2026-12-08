@@ -69,10 +69,12 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [progress, setProgress] = useState(100);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
-  // Shorter duration for routine changes (2.8s), longer for shift alerts (4.5s) and rejections (6.5s)
+  // Timed auto-dismiss: 2.5s for standard notifications, 3.8s for shift alerts and rejections
   const durationMs =
-    toast?.type === 'rejected' ? 6500 : toast?.type === 'custom' ? 2800 : 4500;
+    toast?.type === 'rejected' ? 4000 : toast?.type === 'custom' ? 2500 : 3800;
 
   useEffect(() => {
     if (!toast) return;
@@ -80,6 +82,7 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
     setDragOffset({ x: 0, y: 0 });
     setIsDragging(false);
     setProgress(100);
+    dragStartRef.current = null;
 
     // Trigger system OS notification only for shift reminders / shift events / tests
     if (toast.type !== 'custom') {
@@ -91,12 +94,12 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
     });
 
     const timer = window.setTimeout(() => {
-      onClose();
+      onCloseRef.current();
     }, durationMs);
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -106,7 +109,7 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
       window.clearTimeout(timer);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [toast, durationMs, onClose]);
+  }, [toast?.id, durationMs]);
 
   if (!toast) return null;
 
@@ -159,36 +162,46 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
 
   const visual = getVisualConfig();
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    dragStartRef.current = { x: e.clientX, y: e.clientY };
+  const beginSwipe = (clientX: number, clientY: number) => {
+    dragStartRef.current = { x: clientX, y: clientY };
     setIsDragging(true);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const moveSwipe = (clientX: number, clientY: number) => {
     if (!dragStartRef.current) return;
-    const dx = e.clientX - dragStartRef.current.x;
-    const dy = Math.min(20, e.clientY - dragStartRef.current.y);
+    const dx = clientX - dragStartRef.current.x;
+    const dy = Math.min(16, clientY - dragStartRef.current.y);
     setDragOffset({ x: dx, y: dy });
 
-    // Dismiss immediately if swiped up or sideways
-    if (dy < -28 || Math.abs(dx) > 75) {
+    if (dy < -24 || Math.abs(dx) > 55) {
       dragStartRef.current = null;
       setIsDragging(false);
-      onClose();
+      onCloseRef.current();
     }
   };
 
-  const handlePointerUp = () => {
+  const endSwipe = (clientX?: number, clientY?: number) => {
     if (!dragStartRef.current) return;
-    const { x, y } = dragOffset;
+    const dx = typeof clientX === 'number' ? clientX - dragStartRef.current.x : dragOffset.x;
+    const dy = typeof clientY === 'number' ? clientY - dragStartRef.current.y : dragOffset.y;
     dragStartRef.current = null;
     setIsDragging(false);
 
-    // If barely moved, treat tapping anywhere on the banner as an instant dismiss
-    if (Math.abs(x) < 8 && Math.abs(y) < 8) {
-      onClose();
+    if (dy < -18 || Math.abs(dx) > 30) {
+      onCloseRef.current();
       return;
     }
+
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) {
+      onCloseRef.current();
+      return;
+    }
+    setDragOffset({ x: 0, y: 0 });
+  };
+
+  const cancelSwipe = () => {
+    dragStartRef.current = null;
+    setIsDragging(false);
     setDragOffset({ x: 0, y: 0 });
   };
 
@@ -197,20 +210,30 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
       <div
         role="status"
         aria-live="polite"
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={() => {
-          dragStartRef.current = null;
-          setIsDragging(false);
-          setDragOffset({ x: 0, y: 0 });
+        onPointerDown={(e) => beginSwipe(e.clientX, e.clientY)}
+        onPointerMove={(e) => moveSwipe(e.clientX, e.clientY)}
+        onPointerUp={(e) => endSwipe(e.clientX, e.clientY)}
+        onPointerCancel={cancelSwipe}
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          if (t) beginSwipe(t.clientX, t.clientY);
         }}
+        onTouchMove={(e) => {
+          const t = e.touches[0];
+          if (t) moveSwipe(t.clientX, t.clientY);
+        }}
+        onTouchEnd={(e) => {
+          const t = e.changedTouches[0];
+          if (t) endSwipe(t.clientX, t.clientY);
+          else endSwipe();
+        }}
+        onTouchCancel={cancelSwipe}
         style={{
           transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
-          opacity: Math.max(0.25, 1 - Math.abs(dragOffset.x) / 160 - Math.max(0, -dragOffset.y) / 70),
+          opacity: Math.max(0.2, 1 - Math.abs(dragOffset.x) / 140 - Math.max(0, -dragOffset.y) / 60),
         }}
-        title="Kapatmak için dokunun veya kaydırın"
-        className={`pointer-events-auto w-full max-w-sm rounded-2xl bg-[#0F172A]/95 border ${visual.borderClass} shadow-xl backdrop-blur-xl px-3 py-2.5 text-white flex items-center gap-2.5 cursor-pointer relative overflow-hidden ${
+        title="Kapatmak için dokunun veya sağa/sola/üste kaydırın"
+        className={`pointer-events-auto touch-none select-none w-full max-w-sm rounded-2xl bg-[#0F172A]/95 border ${visual.borderClass} shadow-xl backdrop-blur-xl px-3 py-2.5 text-white flex items-center gap-2.5 cursor-pointer relative overflow-hidden ${
           isDragging ? '' : 'transition-all duration-200 ease-out animate-fade-in'
         }`}
       >
@@ -234,9 +257,11 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
 
         <button
           type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
-            onClose();
+            onCloseRef.current();
           }}
           className="h-7 px-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 active:scale-95 border border-slate-700/80 text-slate-200 hover:text-white text-[11px] font-bold flex items-center gap-1 shrink-0 transition cursor-pointer"
           aria-label="Bildirimi Kapat"
@@ -259,3 +284,114 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({
     </div>
   );
 };
+
+interface SwipeableTimedTopPillProps {
+  pillKey: string;
+  durationMs?: number;
+  onDismiss?: () => void;
+  children: React.ReactNode;
+}
+
+/**
+ * Timed, swipe-to-dismiss wrapper for top floating notification boxes (left, right, or up swipe).
+ * Automatically hides after `durationMs` (default 4500ms) or when swiped left/right/up.
+ */
+export const SwipeableTimedTopPill: React.FC<SwipeableTimedTopPillProps> = ({
+  pillKey,
+  durationMs = 4500,
+  onDismiss,
+  children,
+}) => {
+  const [hiddenKey, setHiddenKey] = useState<string>('');
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  useEffect(() => {
+    setDragOffset({ x: 0, y: 0 });
+    setIsDragging(false);
+    dragStartRef.current = null;
+    if (!pillKey) return;
+    const timer = window.setTimeout(() => {
+      setHiddenKey(pillKey);
+    }, durationMs);
+    return () => window.clearTimeout(timer);
+  }, [pillKey, durationMs]);
+
+  if (!pillKey || hiddenKey === pillKey) return null;
+
+  const beginSwipe = (clientX: number, clientY: number) => {
+    dragStartRef.current = { x: clientX, y: clientY };
+    setIsDragging(true);
+  };
+
+  const moveSwipe = (clientX: number, clientY: number) => {
+    if (!dragStartRef.current) return;
+    const dx = clientX - dragStartRef.current.x;
+    const dy = Math.min(12, clientY - dragStartRef.current.y);
+    setDragOffset({ x: dx, y: dy });
+
+    if (dy < -22 || Math.abs(dx) > 45) {
+      dragStartRef.current = null;
+      setIsDragging(false);
+      setHiddenKey(pillKey);
+      onDismissRef.current?.();
+    }
+  };
+
+  const endSwipe = (clientX?: number, clientY?: number) => {
+    if (!dragStartRef.current) return;
+    const dx = typeof clientX === 'number' ? clientX - dragStartRef.current.x : dragOffset.x;
+    const dy = typeof clientY === 'number' ? clientY - dragStartRef.current.y : dragOffset.y;
+    dragStartRef.current = null;
+    setIsDragging(false);
+
+    if (dy < -16 || Math.abs(dx) > 26) {
+      setHiddenKey(pillKey);
+      onDismissRef.current?.();
+      return;
+    }
+    setDragOffset({ x: 0, y: 0 });
+  };
+
+  const cancelSwipe = () => {
+    dragStartRef.current = null;
+    setIsDragging(false);
+    setDragOffset({ x: 0, y: 0 });
+  };
+
+  return (
+    <div
+      onPointerDown={(e) => beginSwipe(e.clientX, e.clientY)}
+      onPointerMove={(e) => moveSwipe(e.clientX, e.clientY)}
+      onPointerUp={(e) => endSwipe(e.clientX, e.clientY)}
+      onPointerCancel={cancelSwipe}
+      onTouchStart={(e) => {
+        const t = e.touches[0];
+        if (t) beginSwipe(t.clientX, t.clientY);
+      }}
+      onTouchMove={(e) => {
+        const t = e.touches[0];
+        if (t) moveSwipe(t.clientX, t.clientY);
+      }}
+      onTouchEnd={(e) => {
+        const t = e.changedTouches[0];
+        if (t) endSwipe(t.clientX, t.clientY);
+        else endSwipe();
+      }}
+      onTouchCancel={cancelSwipe}
+      style={{
+        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+        opacity: Math.max(0.2, 1 - Math.abs(dragOffset.x) / 120 - Math.max(0, -dragOffset.y) / 50),
+      }}
+      className={`pointer-events-auto touch-none select-none flex items-center gap-1 ${
+        isDragging ? '' : 'transition-all duration-150 ease-out animate-fade-in'
+      }`}
+    >
+      {children}
+    </div>
+  );
+};
+

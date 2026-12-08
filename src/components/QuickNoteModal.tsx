@@ -55,6 +55,7 @@ import {
 import { SignaturePadBox, getSavedSignatureFromStorage } from './SignaturePadBox';
 import { RequestApprovalDrawerModal } from './RequestApprovalDrawerModal';
 import {
+  findPersonGroupIndicesInRoster,
   getRequestStageMeta,
   isLeaveRequestPendingStatus,
 } from '../utils/approvalWorkflow';
@@ -134,6 +135,11 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   const [sendForAdminApproval, setSendForAdminApproval] = useState<boolean>(() =>
     Boolean(activeUnit)
   );
+  useEffect(() => {
+    if (activeUnit?.id) {
+      setSendForAdminApproval(true);
+    }
+  }, [activeUnit?.id]);
   const [submittingApproval, setSubmittingApproval] = useState<boolean>(false);
   const [reportPhoto, setReportPhoto] = useState<ReportPhotoAttachment | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
@@ -145,7 +151,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     }
   });
   const [applicantSignature, setApplicantSignature] = useState<string>(() =>
-    getSavedSignatureFromStorage()
+    getSavedSignatureFromStorage(settings.activeWorkerName)
   );
   const [showLiveOfficialForm, setShowLiveOfficialForm] = useState<boolean>(true);
   const [selectedRequestForModal, setSelectedRequestForModal] =
@@ -285,6 +291,11 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
       }
     }
   }, [isAdminBureauMode, myGroupMembers, swapMyPerson]);
+
+  useEffect(() => {
+    const activeName = swapMyPerson || defaultMyPerson || settings.activeWorkerName || '';
+    setApplicantSignature(getSavedSignatureFromStorage(activeName));
+  }, [swapMyPerson, defaultMyPerson, settings.activeWorkerName]);
 
   // Karşılık gününde ve vardiyasında nöbetçi olan hedef grup ve personelleri
   const targetDutyGroupInfo = useMemo(() => {
@@ -469,6 +480,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         type: noteType,
         desc: finalDesc,
         isNewRef: false,
+        unitId: activeUnit?.id,
         swapTargetDate: noteType === 'Nöbet Değişimi' ? swapTargetDate : '',
         swapShiftType,
         swapWithPerson: noteType === 'Nöbet Değişimi' ? cleanWith : undefined,
@@ -605,13 +617,21 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         } catch {
           // ignore storage errors
         }
+        const resolvedApplicantGroups = findPersonGroupIndicesInRoster(
+          cleanMy,
+          activeUnit,
+          settings.groupMembers,
+          settings.groupNames
+        );
+        const resolvedApplicantGroupIdx =
+          resolvedApplicantGroups.length > 0 ? resolvedApplicantGroups[0] : myGroupIdx;
         await submitUnitLeaveRequestToCloud({
           unitId: activeUnit.id,
           startDate: effectiveSourceDate,
           endDate: effectiveEndForRange,
           type: noteType,
           personName: cleanMy,
-          groupIdx: myGroupIdx,
+          groupIdx: resolvedApplicantGroupIdx,
           swapWithPerson: noteType === 'Nöbet Değişimi' ? cleanWith : '',
           swapTargetDate: noteType === 'Nöbet Değişimi' ? swapTargetDate : '',
           swapShiftType,
@@ -962,6 +982,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                                 onDeleteNote(firstItem.id);
                               }
                             }}
+                            aria-label={grp.dayCount > 1 ? `${grp.dayCount} günlük kaydı sil` : 'Notu sil'}
                             className="p-1 text-slate-400 hover:text-rose-500 transition cursor-pointer"
                             title={
                               grp.dayCount > 1
@@ -1319,13 +1340,14 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                       type="button"
                       onClick={() => setSwapWithPerson('')}
                       title="Temizle"
+                      aria-label="Kişi aramasını temizle"
                       className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md transition cursor-pointer ${
                         isLight
                           ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
                           : 'text-slate-400 hover:text-white hover:bg-slate-800'
                       }`}
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -1900,6 +1922,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           myAdminDoc={myAdminDoc}
           isSuperAdmin={isSuperAdmin}
           isAuthorizedAdmin={isAuthorizedAdmin}
+          isAdminPortal={isAdminBureauMode}
           onTriggerToast={onTriggerToast}
           onClose={() => setSelectedRequestForModal(null)}
         />

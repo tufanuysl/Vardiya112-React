@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Clock,
   Download,
+  Eye,
   FileSpreadsheet,
   LayoutDashboard,
   LogOut,
@@ -49,6 +50,7 @@ interface AdminWorkspaceShellProps {
   adminDisplayName: string;
   adminRoleLabel?: string;
   isSuperAdmin: boolean;
+  onOpenPersonnelPanelPicker?: () => void;
   onSwitchToPersonnelMode?: () => void;
   onOpenFirstLaunchScreen?: () => void;
   onSignOut: () => void;
@@ -103,6 +105,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   adminDisplayName,
   adminRoleLabel,
   isSuperAdmin,
+  onOpenPersonnelPanelPicker,
   onSwitchToPersonnelMode,
   onSignOut,
   children,
@@ -407,20 +410,40 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
             </a>
           )}
 
+          {onOpenPersonnelPanelPicker && (
+            <button
+              type="button"
+              onClick={onOpenPersonnelPanelPicker}
+              title="Kayıtlı Personel Bireysel Paneline Gir"
+              aria-label="Personel Paneline Gir"
+              className={`min-h-[40px] rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                sidebarCollapsed ? 'w-10 px-0' : 'w-full px-3'
+              } ${
+                isLight
+                  ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-800'
+                  : 'bg-indigo-950/45 hover:bg-indigo-900/55 border-indigo-500/35 text-indigo-200'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {!sidebarCollapsed && <span>Personel Paneline Gir</span>}
+            </button>
+          )}
+
           {onSwitchToPersonnelMode && (
             <button
               type="button"
               onClick={onSwitchToPersonnelMode}
               title="Personel Ekranına Geç"
-              className={`h-9 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                sidebarCollapsed ? 'w-10 px-0' : 'w-full px-3'
+              aria-label="Personel Ekranına Geç"
+              className={`min-h-[44px] rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                sidebarCollapsed ? 'w-11 px-0' : 'w-full px-3'
               } ${
                 isLight
-                  ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
-                  : 'bg-sky-950/40 hover:bg-sky-900/50 border-sky-500/35 text-sky-300'
+                  ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
+                  : 'bg-sky-950/40 hover:bg-sky-900/50 border-sky-500/35 text-sky-200'
               }`}
             >
-              <Users className="w-3.5 h-3.5 shrink-0" />
+              <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               {!sidebarCollapsed && <span>Personel Ekranına Geç</span>}
             </button>
           )}

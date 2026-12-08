@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   GOOGLE_OAUTH_CLIENT_ID,
+  getTurkishAuthErrorMessage,
   signInBureauWithGoogle,
   signInWithGoogleIdToken,
 } from '../firebase';
-import { LogIn, ShieldCheck } from 'lucide-react';
+import { LogIn, RefreshCw, ShieldCheck } from 'lucide-react';
 
 declare global {
   interface Window {
@@ -63,16 +64,7 @@ export const VardiyaGoogleAuthCard: React.FC<VardiyaGoogleAuthCardProps> = ({
     if (onError) onError(msg);
   };
 
-  const formatFriendlyAuthError = (err: unknown): string => {
-    const raw = err instanceof Error ? err.message : String(err || '');
-    if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
-      return 'Google giriş penceresi kapatıldı. Lütfen tekrar deneyin.';
-    }
-    if (raw.includes('auth/popup-blocked')) {
-      return 'Açılır pencere engellendi. Lütfen tekrar deneyin.';
-    }
-    return raw || 'Giriş yapılırken bir hata oluştu.';
-  };
+  const formatFriendlyAuthError = (err: unknown): string => getTurkishAuthErrorMessage(err);
 
   useEffect(() => {
     if (!GOOGLE_OAUTH_CLIENT_ID) return;
@@ -193,8 +185,24 @@ export const VardiyaGoogleAuthCard: React.FC<VardiyaGoogleAuthCardProps> = ({
       </div>
 
       {localError && (
-        <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px] font-semibold text-center">
-          {localError}
+        <div
+          role="alert"
+          className={`p-3 rounded-xl border text-[11.5px] font-semibold space-y-2 text-center ${
+            isLight
+              ? 'bg-rose-50 border-rose-300 text-rose-900'
+              : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <p className="leading-snug">{localError}</p>
+          <button
+            type="button"
+            onClick={() => void handlePopupLogin()}
+            disabled={authLoading}
+            className="min-h-[44px] w-full px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Tekrar dene</span>
+          </button>
         </div>
       )}
 

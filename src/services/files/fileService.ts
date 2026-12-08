@@ -224,44 +224,78 @@ export async function shareOrOpenNativeFile(options: {
   }
 }
 
-async function uploadForHttpDownload(
+interface VardiyaFileBridgeWindow extends Window {
+  VardiyaNativeBridge?: {
+    shareFile?: (base64: string, fileName: string, mimeType: string, title: string) => void;
+    shareText?: (title: string, text: string, url: string) => void;
+  };
+}
+
+export async function uploadForHttpDownload(
   mimeType: string,
   fileName: string,
   payload: { textContent?: string; base64Content?: string },
   timeoutMs: number = API_TIMEOUTS.UPLOAD_MS
-): Promise<{ downloadUrl: string; inlineUrl: string } | null> {
+): Promise<{ downloadUrl: string; inlineUrl: string; shareUrl?: string } | null> {
   const cleanMime = mimeType.split(';')[0].trim().toLowerCase();
   try {
     if (cleanMime === 'text/calendar' && payload.textContent) {
-      const res = await apiPostJson<{ downloadUrl?: string; inlineUrl?: string }>(
+      const res = await apiPostJson<{
+        downloadUrl?: string;
+        inlineUrl?: string;
+        shareUrl?: string;
+      }>(
         API_ENDPOINTS.CALENDAR_ICS,
         { icsContent: payload.textContent, filename: fileName },
         { timeoutMs }
       );
       if (res.downloadUrl) {
-        return { downloadUrl: res.downloadUrl, inlineUrl: res.inlineUrl || res.downloadUrl };
+        return {
+          downloadUrl: res.downloadUrl,
+          inlineUrl: res.inlineUrl || res.downloadUrl,
+          shareUrl: res.shareUrl,
+        };
       }
     }
 
-    if (cleanMime === 'image/png' && payload.base64Content) {
-      const res = await apiPostJson<{ downloadUrl?: string; inlineUrl?: string }>(
+    if (
+      (cleanMime === 'image/png' || cleanMime === 'image/jpeg' || cleanMime === 'image/webp') &&
+      payload.base64Content
+    ) {
+      const res = await apiPostJson<{
+        downloadUrl?: string;
+        inlineUrl?: string;
+        shareUrl?: string;
+      }>(
         API_ENDPOINTS.CALENDAR_IMAGE,
         { base64Data: payload.base64Content, filename: fileName },
         { timeoutMs }
       );
       if (res.downloadUrl) {
-        return { downloadUrl: res.downloadUrl, inlineUrl: res.inlineUrl || res.downloadUrl };
+        return {
+          downloadUrl: res.downloadUrl,
+          inlineUrl: res.inlineUrl || res.downloadUrl,
+          shareUrl: res.shareUrl,
+        };
       }
     }
 
     if (cleanMime === 'application/pdf' && payload.base64Content) {
-      const res = await apiPostJson<{ downloadUrl?: string; inlineUrl?: string }>(
+      const res = await apiPostJson<{
+        downloadUrl?: string;
+        inlineUrl?: string;
+        shareUrl?: string;
+      }>(
         API_ENDPOINTS.CALENDAR_PDF,
         { base64Data: payload.base64Content, filename: fileName },
         { timeoutMs }
       );
       if (res.downloadUrl) {
-        return { downloadUrl: res.downloadUrl, inlineUrl: res.inlineUrl || res.downloadUrl };
+        return {
+          downloadUrl: res.downloadUrl,
+          inlineUrl: res.inlineUrl || res.downloadUrl,
+          shareUrl: res.shareUrl,
+        };
       }
     }
   } catch {
@@ -287,13 +321,40 @@ function triggerAnchorDownload(href: string, fileName: string, isIOS: boolean, r
   }
 }
 
+async function tryWebShareFile(
+  blob: Blob,
+  fileName: string,
+  mimeType: string,
+  title: string,
+  text?: string
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      return 'unsupported';
+    }
+    const file = new File([blob], fileName, { type: mimeType });
+    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+      return 'unsupported';
+    }
+    await navigator.share({
+      files: [file],
+      title,
+      text,
+    });
+    return 'shared';
+  } catch (shareErr: unknown) {
+    const errName = shareErr instanceof Error ? shareErr.name : '';
+    const errMsg = shareErr instanceof Error ? shareErr.message : String(shareErr);
+    if (errName === 'AbortError' || /cancel|abort/i.test(errMsg)) {
+      return 'cancelled';
+    }
+    return 'unsupported';
+  }
+}
+
 /**
- * Unified multi-platform file delivery for PDF, PNG, ICS, JSON, HTML, and DataURL attachments.
- * Order of execution:
- * 1) Capacitor Native Filesystem + FileOpener / Share Sheet (when native plugins exist)
- * 2) Fast server-backed HTTP download via system browser (when backend server is reachable)
- * 3) Built-in Android APK Native File Action Sheet (instant preview + Drive download + Native Share/Copy — never fails silently on blob:)
- * 4) Web Share API / HTTP / Blob download on Web & PWA browsers
+ * Unified multi-platform direct file delivery for PDF, PNG, JPEG, ICS, JSON, and HTML attachments.
+ * Never prompts for Google Drive upload or link sharing.
  */
 export async function saveOrShareFile(options: FileDeliveryOptions): Promise<FileDeliveryResult> {
   try {
@@ -339,8 +400,34 @@ export async function saveOrShareFile(options: FileDeliveryOptions): Promise<Fil
       return resolvedDataUrl;
     };
 
+    const isDirectServerSupported =
+      cleanMime === 'text/calendar' ||
+      cleanMime === 'image/png' ||
+      cleanMime === 'image/jpeg' ||
+      cleanMime === 'image/webp' ||
+      cleanMime === 'application/pdf';
+
     // 1. Native Android/iOS APK path
     if (platform.isNative) {
+      // 1a. Optional native file bridge (if compiled into APK shell)
+      if (typeof window !== 'undefined') {
+        const bridge = (window as VardiyaFileBridgeWindow).VardiyaNativeBridge;
+        if (mode === 'share' && bridge && typeof bridge.shareFile === 'function') {
+          try {
+            bridge.shareFile(
+              await ensureBase64(),
+              options.fileName,
+              cleanMime,
+              options.title || options.fileName
+            );
+            return { ok: true, method: 'capacitor-share' };
+          } catch {
+            // Fall through
+          }
+        }
+      }
+
+      // 1b. Capacitor Filesystem + FileOpener / Share plugin
       const nativeRes = await shareOrOpenNativeFile({
         fileName: options.fileName,
         mimeType: options.mimeType,
@@ -348,18 +435,54 @@ export async function saveOrShareFile(options: FileDeliveryOptions): Promise<Fil
         base64Content: typeof resolvedText === 'string' ? undefined : await ensureBase64(),
         title: options.title || options.fileName,
         text: options.text,
-        dialogTitle: options.dialogTitle || options.title || 'Dosya İşlemi',
+        dialogTitle: options.dialogTitle || options.title || 'Paylaş',
         preferFileOpener: options.preferFileOpener ?? mode === 'download',
       });
       if (nativeRes.handled) {
         return { ok: true, method: nativeRes.method || 'capacitor-share' };
       }
 
-      // Fast probe of cloud HTTP download endpoint (4s cap so undeployed/offline preview fails quickly)
+      // 1c. Try direct Web Share API Level 2 (works immediately if WebView supports file sharing)
+      if (mode === 'share') {
+        const webShareRes = await tryWebShareFile(
+          resolvedBlob,
+          options.fileName,
+          cleanMime,
+          options.title || options.fileName,
+          options.text
+        );
+        if (webShareRes === 'shared') {
+          return { ok: true, method: 'web-share' };
+        }
+        if (webShareRes === 'cancelled') {
+          return { ok: true, method: 'cancelled' };
+        }
+      }
+
+      // 1d. Direct native text share for text/JSON payloads (zero modal)
       if (
-        mode === 'download' &&
-        (cleanMime === 'text/calendar' || cleanMime === 'image/png' || cleanMime === 'application/pdf')
+        mode === 'share' &&
+        (cleanMime.startsWith('text/') || cleanMime === 'application/json') &&
+        cleanMime !== 'text/html'
       ) {
+        const textBody =
+          typeof resolvedText === 'string' ? resolvedText : await resolvedBlob.text().catch(() => '');
+        const bridge =
+          typeof window !== 'undefined'
+            ? (window as VardiyaFileBridgeWindow).VardiyaNativeBridge
+            : undefined;
+        if (textBody && bridge && typeof bridge.shareText === 'function') {
+          try {
+            bridge.shareText(options.title || options.fileName, textBody, '');
+            return { ok: true, method: 'capacitor-share' };
+          } catch {
+            // Fall through
+          }
+        }
+      }
+
+      // 1e. Ephemeral server-backed direct file share/download handoff (no Google Drive, no link shared)
+      if (isDirectServerSupported) {
         const uploaded = await uploadForHttpDownload(
           cleanMime,
           options.fileName,
@@ -367,10 +490,15 @@ export async function saveOrShareFile(options: FileDeliveryOptions): Promise<Fil
             textContent: resolvedText,
             base64Content: typeof resolvedText === 'string' ? undefined : await ensureBase64(),
           },
-          4000
+          10_000
         );
         if (uploaded) {
-          const target = platform.isIOS ? uploaded.inlineUrl : uploaded.downloadUrl;
+          const target =
+            mode === 'share' && uploaded.shareUrl
+              ? uploaded.shareUrl
+              : platform.isIOS
+              ? uploaded.inlineUrl
+              : uploaded.downloadUrl;
           const opened = await openExternalSystemUrl(toAbsoluteApiUrl(target));
           if (opened) {
             return { ok: true, method: 'server-download' };
@@ -378,8 +506,7 @@ export async function saveOrShareFile(options: FileDeliveryOptions): Promise<Fil
         }
       }
 
-      // Android WebView ignores blob: <a download> and navigator.share({ files }) —
-      // open our dedicated NativeApkFileSheet so every download & share button works immediately!
+      // 1f. Offline fallback preview sheet (Drive-free)
       if (
         typeof resolvedText !== 'string' &&
         (cleanMime.startsWith('text/') || cleanMime === 'application/json')
@@ -414,44 +541,35 @@ export async function saveOrShareFile(options: FileDeliveryOptions): Promise<Fil
 
     // 2. Web Share API (always preferred for 'share' mode, and helpful on iOS Safari)
     if (mode === 'share' || (platform.isIOS && cleanMime !== 'text/calendar')) {
-      try {
-        const file = new File([resolvedBlob], options.fileName, { type: options.mimeType });
-        if (
-          typeof navigator !== 'undefined' &&
-          typeof navigator.share === 'function' &&
-          typeof navigator.canShare === 'function' &&
-          navigator.canShare({ files: [file] })
-        ) {
-          await navigator.share({
-            files: [file],
-            title: options.title || options.fileName,
-            text: options.text,
-          });
-          return { ok: true, method: 'web-share' };
-        }
-      } catch (shareErr: unknown) {
-        const errName = shareErr instanceof Error ? shareErr.name : '';
-        const errMsg = shareErr instanceof Error ? shareErr.message : String(shareErr);
-        if (errName === 'AbortError' || /cancel|abort/i.test(errMsg)) {
-          return { ok: true, method: 'cancelled' };
-        }
-        // Fall through to HTTP / Blob download
+      const webShareRes = await tryWebShareFile(
+        resolvedBlob,
+        options.fileName,
+        cleanMime,
+        options.title || options.fileName,
+        options.text
+      );
+      if (webShareRes === 'shared') {
+        return { ok: true, method: 'web-share' };
+      }
+      if (webShareRes === 'cancelled') {
+        return { ok: true, method: 'cancelled' };
       }
     }
 
-    // 3. Server-backed real HTTP download (prevents Android Chrome & iOS Safari extension stripping)
-    if (
-      cleanMime === 'text/calendar' ||
-      cleanMime === 'image/png' ||
-      cleanMime === 'application/pdf'
-    ) {
-      const uploaded = await uploadForHttpDownload(cleanMime, options.fileName, {
-        textContent: resolvedText,
-        base64Content: typeof resolvedText === 'string' ? undefined : await ensureBase64(),
-      });
+    // 3. Server-backed real HTTP download ONLY on mobile browsers (prevents Android Chrome & iOS Safari extension stripping)
+    if (isDirectServerSupported && (platform.isAndroid || platform.isIOS)) {
+      const uploaded = await uploadForHttpDownload(
+        cleanMime,
+        options.fileName,
+        {
+          textContent: resolvedText,
+          base64Content: typeof resolvedText === 'string' ? undefined : await ensureBase64(),
+        },
+        10_000
+      );
       if (uploaded) {
         const targetUrl =
-          platform.isIOS && cleanMime !== 'image/png'
+          platform.isIOS && !cleanMime.startsWith('image/')
             ? uploaded.inlineUrl
             : uploaded.downloadUrl;
         triggerAnchorDownload(toAbsoluteApiUrl(targetUrl), options.fileName, platform.isIOS, false);
@@ -459,7 +577,7 @@ export async function saveOrShareFile(options: FileDeliveryOptions): Promise<Fil
       }
     }
 
-    // 4. Offline Blob Download Fallback
+    // 4. Instant Local Blob Download (Desktop Web primary & Mobile Web offline fallback)
     const objectUrl = URL.createObjectURL(resolvedBlob);
     triggerAnchorDownload(objectUrl, options.fileName, false, true);
     return { ok: true, method: 'blob-download' };

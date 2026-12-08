@@ -180,6 +180,12 @@ interface BureauAdminModalProps {
   onPreviewDocument?: (doc: PreviewDocumentItem) => void;
   onResyncFromServer?: () => Promise<void>;
   onTriggerToast: (title: string, message: string) => void;
+  onOpenPersonnelPanelPicker?: () => void;
+  onInspectPersonnelPanel?: (target: {
+    unit: InstitutionUnitDoc;
+    groupIdx: number;
+    personName: string;
+  }) => void;
   onSwitchToPersonnelMode?: () => void;
   onOpenFirstLaunchScreen?: () => void;
   appUpdate?: AppUpdateState;
@@ -312,6 +318,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   onPreviewDocument,
   onResyncFromServer,
   onTriggerToast,
+  onOpenPersonnelPanelPicker,
+  onInspectPersonnelPanel,
   onSwitchToPersonnelMode,
   onOpenFirstLaunchScreen,
   appUpdate,
@@ -2670,6 +2678,21 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               : 'Yetkili Kurum Admini'}
           </div>
         </div>
+        {onOpenPersonnelPanelPicker && (
+          <button
+            type="button"
+            onClick={onOpenPersonnelPanelPicker}
+            className={`w-full h-9 px-2.5 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              isLight
+                ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                : 'bg-indigo-950/45 hover:bg-indigo-900/55 border-indigo-500/35 text-indigo-300'
+            }`}
+            title="Kayıtlı Personel Bireysel Paneline Gir"
+          >
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span>Personel Paneline Gir</span>
+          </button>
+        )}
         {onSwitchToPersonnelMode && (
           <button
             type="button"
@@ -2755,9 +2778,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setAuthError('')}
+                      aria-label="Hata mesajını kapat"
                       className="p-1 hover:opacity-80 cursor-pointer shrink-0"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 )}
@@ -2991,6 +3015,23 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <span>Çizelge</span>
                 </button>
 
+                {onOpenPersonnelPanelPicker && (
+                  <button
+                    type="button"
+                    onClick={onOpenPersonnelPanelPicker}
+                    className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                      isLight
+                        ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                        : 'bg-indigo-950/45 hover:bg-indigo-900/55 border-indigo-500/35 text-indigo-300'
+                    }`}
+                    title="Kayıtlı Personel Bireysel Paneline Gir"
+                    aria-label="Personel Paneline Gir"
+                  >
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span>Paneller</span>
+                  </button>
+                )}
+
                 {onSwitchToPersonnelMode && (
                   <button
                     type="button"
@@ -3076,9 +3117,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setAuthError('')}
+                      aria-label="Hata mesajını kapat"
                       className="p-1 hover:opacity-80 cursor-pointer shrink-0"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 )}
@@ -4092,8 +4134,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       }}
                                       className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
                                       title="Eki Kaldır"
+                                      aria-label="Eki Kaldır"
                                     >
-                                      <X className="w-3 h-3" />
+                                      <X className="w-3 h-3" aria-hidden="true" />
                                     </button>
                                   </div>
                                 ) : (
@@ -5013,26 +5056,28 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 disabled={gIdx === 0}
                                 onClick={() => handleMoveGroupOrder(gIdx, -1)}
                                 title="Grubu Yukarı Taşı"
+                                aria-label="Grubu Yukarı Taşı"
                                 className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
                                   isLight
                                     ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
                                     : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
                                 }`}
                               >
-                                <ArrowUp className="w-4 h-4" />
+                                <ArrowUp className="w-4 h-4" aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
                                 disabled={gIdx === numGroups - 1}
                                 onClick={() => handleMoveGroupOrder(gIdx, 1)}
                                 title="Grubu Aşağı Taşı"
+                                aria-label="Grubu Aşağı Taşı"
                                 className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
                                   isLight
                                     ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
                                     : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
                                 }`}
                               >
-                                <ArrowDown className="w-4 h-4" />
+                                <ArrowDown className="w-4 h-4" aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
@@ -5071,13 +5116,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     }
                                   }}
                                   title="Grubu Sil"
+                                  aria-label="Grubu Sil"
                                   className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                                     isLight
                                       ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
                                       : 'bg-slate-900 hover:bg-rose-950/60 border-slate-700 text-rose-400'
                                   }`}
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="w-4 h-4" aria-hidden="true" />
                                 </button>
                               )}
                             </div>
@@ -5421,8 +5467,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                 : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
                                             }`}
                                             title="Önceki Sıraya Al"
+                                            aria-label="Önceki Sıraya Al"
                                           >
-                                            <ArrowUp className="w-3.5 h-3.5" />
+                                            <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                                           </button>
                                           <button
                                             type="button"
@@ -5436,8 +5483,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                 : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
                                             }`}
                                             title="Sonraki Sıraya Al"
+                                            aria-label="Sonraki Sıraya Al"
                                           >
-                                            <ArrowDown className="w-3.5 h-3.5" />
+                                            <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
                                           </button>
                                         </div>
                                       </div>
@@ -5895,8 +5943,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                               }
                                               className="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shrink-0 cursor-pointer"
                                               title="Adı Kaydet"
+                                              aria-label="Adı Kaydet"
                                             >
-                                              <Check className="w-3.5 h-3.5" />
+                                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
                                             </button>
                                             <button
                                               type="button"
@@ -5910,8 +5959,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                   : 'bg-slate-900 border-slate-700 text-slate-300'
                                               }`}
                                               title="İptal"
+                                              aria-label="Düzenlemeyi İptal Et"
                                             >
-                                              <X className="w-3.5 h-3.5" />
+                                              <X className="w-3.5 h-3.5" aria-hidden="true" />
                                             </button>
                                           </div>
                                         ) : (
@@ -5940,6 +5990,29 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                                       {!isEditingThis && (
                                         <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                                          {onInspectPersonnelPanel &&
+                                            editingUnitDoc &&
+                                            (isSuperAdmin || isTestAdmin) && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  onInspectPersonnelPanel({
+                                                    unit: editingUnitDoc,
+                                                    groupIdx: gIdx,
+                                                    personName: person,
+                                                  })
+                                                }
+                                                title="Bireysel Paneline Gir"
+                                                aria-label={`${person} bireysel paneline gir`}
+                                                className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer transition ${
+                                                  isLight
+                                                    ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                                                    : 'bg-indigo-950/50 hover:bg-indigo-900/60 border-indigo-500/40 text-indigo-300'
+                                                }`}
+                                              >
+                                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                              </button>
+                                            )}
                                           <button
                                             type="button"
                                             onClick={() => {
@@ -5947,39 +6020,42 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                               setEditingMemberDraft(person);
                                             }}
                                             title="Adı Düzenle"
+                                            aria-label={`${person} adını düzenle`}
                                             className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer ${
                                               isLight
                                                 ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
                                                 : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
                                             }`}
                                           >
-                                            <Pencil className="w-3.5 h-3.5" />
+                                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                                           </button>
                                           <button
                                             type="button"
                                             disabled={mIdx === 0}
                                             onClick={() => handleMoveMemberOrder(gIdx, mIdx, -1)}
                                             title="Yukarı Taşı"
+                                            aria-label={`${person} personelini yukarı taşı`}
                                             className={`w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
                                               isLight
                                                 ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
                                                 : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
                                             }`}
                                           >
-                                            <ArrowUp className="w-3.5 h-3.5" />
+                                            <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                                           </button>
                                           <button
                                             type="button"
                                             disabled={mIdx === members.length - 1}
                                             onClick={() => handleMoveMemberOrder(gIdx, mIdx, 1)}
                                             title="Aşağı Taşı"
+                                            aria-label={`${person} personelini aşağı taşı`}
                                             className={`w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
                                               isLight
                                                 ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
                                                 : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
                                             }`}
                                           >
-                                            <ArrowDown className="w-3.5 h-3.5" />
+                                            <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
                                           </button>
 
                                           <select
@@ -6009,13 +6085,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             type="button"
                                             onClick={() => handleRemoveMemberFromGroup(gIdx, mIdx)}
                                             title="Personeli Gruptan Çıkar"
+                                            aria-label={`${person} personelini gruptan çıkar`}
                                             className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer ${
                                               isLight
                                                 ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
                                                 : 'bg-slate-900 hover:bg-rose-950/60 border-slate-700 text-rose-400'
                                             }`}
                                           >
-                                            <X className="w-3.5 h-3.5" />
+                                            <X className="w-3.5 h-3.5" aria-hidden="true" />
                                           </button>
                                         </div>
                                       )}
@@ -6211,6 +6288,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 myAdminDoc,
                                 isSuperAdmin,
                                 isAuthorizedAdmin,
+                                isAdminPortal: true,
                                 unit: activeUnit,
                                 fallbackGroupMembers: settings.groupMembers,
                                 fallbackGroupNames: settings.groupNames,
@@ -6305,6 +6383,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                           }
                                           className="w-9 h-9 rounded-lg overflow-hidden border border-purple-500/40 shrink-0 bg-slate-900 cursor-pointer"
                                           title="Rapor Fotoğrafını Büyüt"
+                                          aria-label="Rapor Fotoğrafını Büyüt"
                                         >
                                           <img
                                             src={req.attachmentDataUrl}
@@ -6406,6 +6485,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                   signerName: signerLabel,
                                                   overrideNextStatus: stagePerm.personalNextStatus,
                                                   overrideApprovalKey: stagePerm.personalApprovalKey,
+                                                  isAdminPortal: true,
                                                 });
                                                 if (res.nextStatus === 'APPROVED') {
                                                   onTriggerToast(
@@ -7407,6 +7487,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
           myAdminDoc={myAdminDoc}
           isSuperAdmin={isSuperAdmin}
           isAuthorizedAdmin={isAuthorizedAdmin}
+          isAdminPortal={true}
           onTriggerToast={onTriggerToast}
           onClose={() => setReviewingLeaveRequest(null)}
         />

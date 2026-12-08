@@ -179,7 +179,34 @@ export function isTestAdminRole(
   return !isSuperAdmin && Boolean(myAdminDoc) && myAdminDoc?.adminRole === 'TEST_ADMIN';
 }
 
-export const TEST_ADMIN_ASSIGNABLE_ROLES: AdminAuthorityRole[] = ['ADMIN', 'GROUP_SUPERVISOR'];
+export const TEST_ADMIN_ASSIGNABLE_ROLES: AdminAuthorityRole[] = [
+  'UNIT_SUPERVISOR',
+  'ADMIN',
+  'GROUP_SUPERVISOR',
+];
+
+export const ALL_UNITS_ADMIN_ROLES: ReadonlySet<AdminAuthorityRole> = new Set([
+  'DIRECTOR',
+  'BUREAU_ADMIN',
+  'QUALITY_COORD',
+]);
+
+export function hasAllUnitsAdminAccess(
+  isSuperAdmin: boolean,
+  myAdminDoc?: AuthorizedAdminDoc | null
+): boolean {
+  if (isSuperAdmin) return true;
+  if (!myAdminDoc || myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return false;
+  if (myAdminDoc.adminRole && ALL_UNITS_ADMIN_ROLES.has(myAdminDoc.adminRole)) {
+    return true;
+  }
+  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR') {
+    return false;
+  }
+  const scopedUnitCode = sanitizeUnitCode(myAdminDoc.unitCode || '');
+  if (scopedUnitCode) return false;
+  return sanitizeInstitutionType(myAdminDoc.institutionType, true) === 'ALL';
+}
 
 export function canManageSubordinateAdmins(
   isSuperAdmin: boolean,
@@ -189,13 +216,14 @@ export function canManageSubordinateAdmins(
 }
 
 /**
- * Enforces strict category and unit-code scoping for administrators.
- * - Super Admin: can manage all units.
- * - GROUP_SUPERVISOR or unverified/non-admin: cannot manage any unit in the Admin Portal.
- * - Admin with specific unitCode: can ONLY manage units matching that exact unitCode.
- * - Admin with specific institutionType (e.g. GUVENLIK, CAGRI_ALICI, IDARI_BURO, TEKNIK):
- *   can ONLY manage units of that exact institutionType.
- * - Admin with institutionType === 'ALL' and empty unitCode: can manage all units.
+ * Enforces role-based institution/unit scoping for administrators:
+ * - Super Admin (Ana Yönetici): manages all units and all software/system controls.
+ * - DIRECTOR (Kurum Müdürü), BUREAU_ADMIN (İdari Büro), QUALITY_COORD (Kalite Koordinasyon):
+ *   see & access ALL institutions/units.
+ * - UNIT_SUPERVISOR (Kurum Sorumlusu): strictly scoped to their own assigned unitCode or institutionType
+ *   (e.g. Güvenlik, Teknik) — writes and edits shifts/rosters for their own institution ONLY.
+ * - GROUP_SUPERVISOR or non-admin: cannot manage units in the Admin Portal.
+ * - Legacy ADMIN / TEST_ADMIN: scoped by unitCode or institutionType (or ALL if explicitly set to ALL).
  */
 export function canAdminManageUnit(
   unit: InstitutionUnitDoc | null | undefined,
@@ -206,12 +234,22 @@ export function canAdminManageUnit(
   if (!unit || !myAdminDoc) return false;
   if (myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return false;
 
+  if (myAdminDoc.adminRole && ALL_UNITS_ADMIN_ROLES.has(myAdminDoc.adminRole)) {
+    return true;
+  }
+
   const scopedUnitCode = sanitizeUnitCode(myAdminDoc.unitCode || '');
   if (scopedUnitCode) {
     return sanitizeUnitCode(unit.unitCode || '') === scopedUnitCode;
   }
 
   const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
+  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR') {
+    // Kurum Sorumlusu must match a specific institutionType (never wildcard ALL without a unit)
+    if (scopedType === 'ALL') return false;
+    return sanitizeInstitutionType(unit.institutionType, false) === scopedType;
+  }
+
   if (scopedType === 'ALL') {
     return true;
   }
@@ -227,7 +265,14 @@ export function canAdminCreateInstitutionCategory(
 ): boolean {
   if (isSuperAdmin) return true;
   if (!myAdminDoc || myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return false;
+  if (myAdminDoc.adminRole && ALL_UNITS_ADMIN_ROLES.has(myAdminDoc.adminRole)) {
+    return true;
+  }
   const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
+  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR') {
+    if (scopedType === 'ALL') return false;
+    return sanitizeInstitutionType(institutionType, false) === scopedType;
+  }
   if (scopedType === 'ALL') return true;
   return sanitizeInstitutionType(institutionType, false) === scopedType;
 }
@@ -238,7 +283,13 @@ export function getAdminAllowedInstitutionTypes(
 ): InstitutionTypeMeta[] {
   if (isSuperAdmin) return INSTITUTION_TYPES;
   if (!myAdminDoc || myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return [];
+  if (myAdminDoc.adminRole && ALL_UNITS_ADMIN_ROLES.has(myAdminDoc.adminRole)) {
+    return INSTITUTION_TYPES;
+  }
   const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
+  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR' && scopedType === 'ALL') {
+    return [];
+  }
   if (scopedType === 'ALL') return INSTITUTION_TYPES;
   const matched = INSTITUTION_TYPES.filter((it) => it.id === scopedType);
   return matched.length > 0 ? matched : [getInstitutionMeta(scopedType)];
@@ -2255,13 +2306,11 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
   signerRoleLabel?: string;
   signatureDataUrl?: string;
   forceFinalApprove?: boolean;
+  isAdminPortal?: boolean;
   overrideNextStatus?: LeaveRequestStatus;
   overrideApprovalKey?: keyof LeaveRequestApprovalsMap;
 }): Promise<{ nextStatus: LeaveRequestStatus; addedDays: number }> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Onay ve imza işlemi için Google oturumu gereklidir.');
-  }
 
   const {
     reqDoc,
@@ -2269,51 +2318,96 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     signerRoleLabel,
     signatureDataUrl,
     forceFinalApprove,
+    isAdminPortal = false,
     overrideNextStatus,
     overrideApprovalKey,
   } = params;
 
-  // Strict Anti-Self-Approval Guard
-  const isUidSelf = Boolean(reqDoc.requesterUid && user.uid === reqDoc.requesterUid);
+  const cleanSigner = (signerName || '').trim();
+  if (!user && !cleanSigner) {
+    throw new Error('Onay ve imza işlemi için personel veya yönetici oturumu gereklidir.');
+  }
+
+  // Strict Anti-Self-Approval Guard based on active signer identity
   const isSignerSelf = Boolean(
-    signerName && isSamePersonNameTR(signerName.trim(), reqDoc.personName)
+    cleanSigner && isSamePersonNameTR(cleanSigner, reqDoc.personName)
   );
-  const isGoogleSelf = verifyGoogleAccountMatchesPerson(reqDoc.personName, user).matched;
-  if (isUidSelf || isSignerSelf || isGoogleSelf) {
+  const isUidSelf = Boolean(
+    !cleanSigner && user?.uid && reqDoc.requesterUid && user.uid === reqDoc.requesterUid
+  );
+  const isGoogleSelf =
+    !cleanSigner && verifyGoogleAccountMatchesPerson(reqDoc.personName, user).matched;
+  if (isSignerSelf || isUidSelf || isGoogleSelf) {
     throw new Error(
       'Güvenlik kuralı gereği kendi oluşturduğunuz izin veya nöbet değişimi talebini kendiniz onaylayamazsınız.'
     );
   }
 
-  // Prevent skipping Partner or GS stage on official multi-stage forms
+  // Strict stage-by-stage enforcement for official multi-stage forms (İzin / Rapor & Nöbet Değişimi)
   const isOfficialForm = reqDoc.type === 'İzin / Rapor' || reqDoc.type === 'Nöbet Değişimi';
-  if (
-    isOfficialForm &&
-    forceFinalApprove &&
-    (reqDoc.status === 'PENDING_PARTNER' || reqDoc.status === 'PENDING_GS')
-  ) {
-    throw new Error(
-      reqDoc.status === 'PENDING_PARTNER'
-        ? 'Bu nöbet değişimi talebi henüz karşı personel tarafından kendi hesabıyla onaylanmamıştır.'
-        : 'Bu talep henüz Grup Sorumlusu (GS) tarafından kendi hesabıyla onaylanmamıştır.'
-    );
+  if (isOfficialForm) {
+    if (reqDoc.status === 'PENDING_PARTNER' && isAdminPortal) {
+      throw new Error(
+        'Bu nöbet değişimi talebi henüz karşı personel tarafından kendi bireysel sayfasından onaylanmamıştır.'
+      );
+    }
+    if (reqDoc.status === 'PENDING_BUREAU' && !isAdminPortal) {
+      throw new Error(
+        'Kalite Kontrol / İdari Büro onayı GS veya personel sayfasından verilemez; yetkili yönetici sisteminden giriş yapılmalıdır.'
+      );
+    }
+    if (reqDoc.status === 'PENDING_DIRECTOR' && !isAdminPortal) {
+      throw new Error(
+        'Kurum Müdürü son onayı GS veya personel sayfasından verilemez; yalnızca Kurum Müdürü sistemi ile giriş yapılarak onay verilebilir.'
+      );
+    }
+    if (
+      forceFinalApprove &&
+      (reqDoc.status === 'PENDING_PARTNER' ||
+        reqDoc.status === 'PENDING_GS' ||
+        reqDoc.status === 'PENDING_BUREAU')
+    ) {
+      throw new Error(
+        'Resmi izin ve nöbet değişimi taleplerinde ara onay aşamaları (GS ve Kalite / İdari Büro) atlanarak doğrudan son onay verilemez.'
+      );
+    }
   }
 
   const stageMeta = getRequestStageMeta(reqDoc);
-  const targetStatus: LeaveRequestStatus = forceFinalApprove
+  let targetStatus: LeaveRequestStatus = forceFinalApprove
     ? 'APPROVED'
     : overrideNextStatus || stageMeta.nextStatus;
-  const targetKey: keyof LeaveRequestApprovalsMap = forceFinalApprove
+  let targetKey: keyof LeaveRequestApprovalsMap = forceFinalApprove
     ? 'director'
     : overrideApprovalKey || stageMeta.approvalKey;
 
-  const stampCode = generateVerificationCode(`${reqDoc.id}:${targetKey}:${user.uid}`);
+  // Guarantee strict sequential progression on official forms
+  if (isOfficialForm) {
+    if (reqDoc.status === 'PENDING_PARTNER') {
+      targetStatus = 'PENDING_GS';
+      targetKey = 'partner';
+    } else if (reqDoc.status === 'PENDING_GS') {
+      targetStatus = 'PENDING_BUREAU';
+      targetKey = 'gs';
+    } else if (reqDoc.status === 'PENDING_BUREAU') {
+      targetStatus = 'PENDING_DIRECTOR';
+      targetKey = reqDoc.type === 'Nöbet Değişimi' ? 'bureau' : 'quality';
+    } else if (reqDoc.status === 'PENDING_DIRECTOR') {
+      targetStatus = 'APPROVED';
+      targetKey = 'director';
+    }
+  }
+
+  const signerUid = user?.uid || '';
+  const stampCode = generateVerificationCode(
+    `${reqDoc.id}:${targetKey}:${signerUid || cleanSigner}`
+  );
   const stamp = sanitizeApprovalStamp({
-    signedBy: signerName.trim() || user.displayName || user.email || 'Yetkili',
-    signerUid: user.uid,
+    signedBy: cleanSigner || user?.displayName || user?.email || 'Yetkili',
+    signerUid,
     roleLabel:
       signerRoleLabel?.trim() ||
-      (forceFinalApprove
+      (targetKey === 'director'
         ? 'Onaylayan · Kurum Müdürü'
         : targetKey === 'gs'
           ? 'Grup Sorumlusu (GS)'
@@ -2385,7 +2479,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
 }
 
 /**
- * Authorized Admin directly approves a worker's leave/icap/swap/note request:
+ * Authorized Admin directly approves a worker's auxiliary note request (e.g. İcap / Ek Nöbet):
  * 1. Writes the official record(s) into `/units/{unitId}/rosterNotes` across `startDate..endDate`.
  * 2. Marks the request as `'APPROVED'` and stamps the director/admin approval.
  */
@@ -2395,16 +2489,13 @@ export async function approveUnitLeaveRequestInCloud(
   signatureDataUrl?: string
 ): Promise<number> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Talebi onaylamak için yönetici girişi yapmalısınız.');
-  }
-
   const res = await advanceUnitLeaveRequestStageInCloud({
     reqDoc,
-    signerName: signerName || user.displayName || user.email || 'Yetkili Yönetici',
-    signerRoleLabel: 'Onaylayan · Kurum Müdürü / Yönetici',
+    signerName: signerName || user?.displayName || user?.email || 'Yetkili Yönetici',
+    signerRoleLabel: 'Onaylayan · Kurum Müdürü',
     signatureDataUrl,
     forceFinalApprove: true,
+    isAdminPortal: true,
   });
   return res.addedDays;
 }
@@ -2421,16 +2512,12 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
   rejectedByName?: string
 ): Promise<void> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Talebi reddetmek için Google oturumu gereklidir.');
-  }
-
   const path = `units/${unitId}/leaveRequests/${reqId}`;
   const cleanReason = (rejectionReason || '').trim();
   const payload: Record<string, unknown> = {
     status: 'REJECTED',
     rejectedBy: clampString(
-      rejectedByName || user.displayName || user.email || 'Yetkili',
+      rejectedByName || user?.displayName || user?.email || 'Yetkili',
       100,
       'Yetkili'
     ),
@@ -2612,13 +2699,26 @@ export async function addAuthorizedAdminToCloud(
   let safeInstType = sanitizeInstitutionType(params.institutionType, true);
   let safeUnitCode = clampString(params.unitCode, 40, '');
 
+  // All-institution oversight roles always store ALL scope cleanly
+  if (ALL_UNITS_ADMIN_ROLES.has(safeRole)) {
+    safeInstType = 'ALL';
+    safeUnitCode = '';
+  }
+
+  // Kurum Sorumlusu must be bound to a specific institution category or unit code
+  if (safeRole === 'UNIT_SUPERVISOR' && safeInstType === 'ALL' && !safeUnitCode) {
+    throw new Error(
+      'Kurum Sorumlusu için sorumlu olacağı birimi (ör. Güvenlik, Teknik) veya kurum kodunu seçmelisiniz.'
+    );
+  }
+
   if (isTestAdmin) {
     if (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail) {
       throw new Error('Test Admini kendi yetkisini veya Ana Yönetici kaydını değiştiremez.');
     }
     if (!TEST_ADMIN_ASSIGNABLE_ROLES.includes(safeRole)) {
       throw new Error(
-        'Test Admini yalnızca kendi alt statüsünde Kurum Admini veya Grup Sorumlusu ekleyebilir (Müdür, İdari Büro, Kalite Koord. veya Test Admini tanımlayamaz).'
+        'Test Admini yalnızca kendi alt statüsünde Kurum Sorumlusu, Kurum Admini veya Grup Sorumlusu ekleyebilir (Müdür, İdari Büro, Kalite Koord. veya Test Admini tanımlayamaz).'
       );
     }
     const callerUnitCode = sanitizeUnitCode(callerAdminDoc?.unitCode || '');

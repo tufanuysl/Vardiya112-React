@@ -2,7 +2,7 @@ import React from 'react';
 import { X } from 'lucide-react';
 import { AppSettings } from '../types';
 
-export const APP_VERSION_LABEL = 'v3.8';
+export const APP_VERSION_LABEL = 'v3.9.5';
 
 export interface AppReleaseBullet {
   lead?: string;
@@ -18,9 +18,97 @@ export interface AppReleaseNote {
 
 export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
   {
+    version: 'v3.9.5',
+    title: 'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi',
+    isLatest: true,
+    items: [
+      {
+        lead: 'Personel Bazlı Kutucuklarda İsim Gösterimi:',
+        text: 'Personel bazlı çalışan birimlerin (Güvenlik, Teknik vb.) ana sayfadaki nöbet kutucuklarında grup numarası yerine ilgili personellerin ad ve soyadları düzenli ve okunaklı biçimde gösteriliyor.',
+      },
+      {
+        lead: 'Diğer Kurumların Günlük Çalışanları ve Sade Nöbet Etiketi:',
+        text: 'Dünya üzerinde aynı ildeki diğer kurumlarda o gün görev yapan personeller listeleniyor; anlık nöbetçi bulunmadığında "Nöbetçi Yok" kutucuğu kaldırılıyor, aktif nöbetçi varsa vardiya etiketi korunuyor.',
+      },
+    ],
+  },
+  {
+    version: 'v3.9.4',
+    title: 'Ana Yönetici ve Test Admini İçin Personel Paneli Girişi',
+    items: [
+      {
+        lead: 'Kayıtlı Personel Bireysel Paneline Doğrudan Giriş:',
+        text: 'Ana Yönetici ve Test Admini hesapları için yetkili oldukları kurumlardaki kayıtlı personellerin bireysel panellerini arama, seçme ve tek dokunuşla açıp görüntüleme özelliği eklendi.',
+      },
+      {
+        lead: 'Hızlı Geçiş ve Yöneticiye Dönüş Şeridi:',
+        text: 'Personel paneli incelenirken üst kısımda aktif personel bilgisi, başka personele hızlı geçiş ve tek dokunuşla yönetici paneline dönüş düğmesi eklendi.',
+      },
+    ],
+  },
+  {
+    version: 'v3.9.3',
+    title: 'Personel Bazlı Kurumlar İçin Sade Dünya Nöbet Görünümü',
+    items: [
+      {
+        lead: 'Grup Numarası Olmadan Doğrudan Personel Gösterimi:',
+        text: 'Güvenlik, Teknik ve diğer personel bazlı çalışan birimlerin personel sayfasında dünya üzerindeki nöbet alanında aktif grup numarası kaldırıldı; yalnızca görevdeki personeller gösteriliyor.',
+      },
+    ],
+  },
+  {
+    version: 'v3.9.2',
+    title: 'GPS İyileştirmesi, Takvim/Çıktı Düzeltmeleri ve Kurum Sorumlusu Yetkisi',
+    items: [
+      {
+        lead: 'Hızlı GPS ve Yedek Konum Tespiti:',
+        text: 'Web ve APK ortamlarında GPS konum alma mekanizması sunucu destekli IP yedeği ile güçlendirildi.',
+      },
+      {
+        lead: 'Personel Takvimi ve Çıktı İyileştirmeleri:',
+        text: 'Takvim üst butonları dengelendi, personel takvimindeki grup kutucukları kaldırıldı; nöbet çizelgesi PDF/PNG indirme ve paylaşım düğmeleri ile birime özel çıktı formatları düzeltildi.',
+      },
+      {
+        lead: 'Yeni Kurum Sorumlusu Rolü ve Yetki Hiyerarşisi:',
+        text: 'Kendi kurumunu yöneten Kurum Sorumlusu rolü eklendi; İdari Büro, Kalite Koordinasyon ve Kurum Müdürü yetkileri ile yönetici/personel geçiş kuralları ve veritabanı yedekleme konumu güncellendi.',
+      },
+    ],
+  },
+  {
+    version: 'v3.9.1',
+    title: 'Doğrudan Paylaşım, Tek Seferlik Drive Bağlantısı ve APK İmza Koruması',
+    items: [
+      {
+        lead: 'Drive Olmadan Doğrudan Dosya Paylaşımı:',
+        text: 'Takvim görseli ve belge paylaşımlarında Google Drive kayıt onayı ve link paylaşımı kaldırıldı; dosyalar doğrudan gerçek dosya olarak paylaşılıyor.',
+      },
+      {
+        lead: 'APK Yayın Ayrımı ve Tek Seferlik Drive Bağlantısı:',
+        text: 'Güncelleme yayınlama araçları APK içinden gizlendi; web yönetim panelinde tek seferlik Google Drive bağlantısı ve imza çakışmasını önleyen sabit APK sertifika doğrulaması eklendi.',
+      },
+    ],
+  },
+  {
+    version: 'v3.9',
+    title: 'Erişilebilirlik, 3B Performans, Durum Çubuğu Uyumu ve Nöbet Ekranı Güncellemesi',
+    items: [
+      {
+        lead: 'Tam Ekran Gökyüzü ve Durum Çubuğu Uyumu:',
+        text: 'Nöbet sekmesindeki kenar boşlukları kaldırılarak gökyüzü arka planı kenardan kenara genişletildi; üst sistem durum çubuğu rengi Gece Uzay ve Gündüz Açık temalarıyla kesintisiz bütünleştirildi.',
+      },
+      {
+        lead: 'Yenilenen Nöbet Özeti ve Haftalık Çizgi:',
+        text: 'Durum kartı doğal Türkçe ifadelerle sadeleştirildi, alt kısma bugünü vurgulayan tek çizgi haftalık nöbet şeridi, grup kutucuğuna "Sen" etiketi ve dinamik gün numaralı takvim ikonu eklendi.',
+      },
+      {
+        lead: '3B Performans, Pil Tasarrufu ve Erişilebilirlik:',
+        text: 'Arka planda render durdurma, "3B animasyonu kapat" seçeneği, kontrast ve dokunma alanı iyileştirmeleri ile Türkçe giriş/çevrimdışı hata ekranları eklendi.',
+      },
+    ],
+  },
+  {
     version: 'v3.8',
     title: 'Test Admini Yetki Sistemi, Duyuru İyileştirmeleri ve Mobil Yönetim Güncellemesi',
-    isLatest: true,
     items: [
       {
         lead: 'Test Admini Rolü ve Yetki Koruması:',

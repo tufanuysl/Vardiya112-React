@@ -854,8 +854,9 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                     onClick={() => scrollToPage(currentPage - 1)}
                     className={`w-7.5 h-7.5 rounded-lg border flex items-center justify-center disabled:opacity-35 transition cursor-pointer ${toolbarBtnClass}`}
                     title="Önceki Sayfa"
+                    aria-label="Önceki Sayfa"
                   >
-                    <ChevronLeft className="w-4 h-4" />
+                    <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                   </button>
                   <span className="text-xs font-bold tabular-nums px-1.5">
                     {currentPage} / {numPages}
@@ -866,12 +867,13 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                     onClick={() => scrollToPage(currentPage + 1)}
                     className={`w-7.5 h-7.5 rounded-lg border flex items-center justify-center disabled:opacity-35 transition cursor-pointer ${toolbarBtnClass}`}
                     title="Sonraki Sayfa"
+                    aria-label="Sonraki Sayfa"
                   >
-                    <ChevronRight className="w-4 h-4" />
+                    <ChevronRight className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </>
               ) : (
-                <span className="text-[11px] font-semibold text-slate-400">
+                <span className={`text-[11px] font-semibold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
                   {documentItem.title || 'Uygulama içi önizleme'}
                 </span>
               )}
@@ -885,8 +887,9 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 onClick={() => setZoom((z) => clampZoom(z - 0.25))}
                 className={`w-7.5 h-7.5 rounded-lg border flex items-center justify-center disabled:opacity-35 transition cursor-pointer ${toolbarBtnClass}`}
                 title="Uzaklaştır"
+                aria-label="Uzaklaştır"
               >
-                <ZoomOut className="w-3.5 h-3.5" />
+                <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
 
               <button
@@ -894,6 +897,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 onClick={() => setZoom(1)}
                 className={`h-7.5 px-2 rounded-lg border text-[11px] font-bold tabular-nums transition cursor-pointer ${toolbarBtnClass}`}
                 title="Ekrana Sığdır (%100)"
+                aria-label="Ekrana Sığdır (%100)"
               >
                 %{Math.round(displayedZoom * 100)}
               </button>
@@ -904,8 +908,9 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 onClick={() => setZoom((z) => clampZoom(z + 0.25))}
                 className={`w-7.5 h-7.5 rounded-lg border flex items-center justify-center disabled:opacity-35 transition cursor-pointer ${toolbarBtnClass}`}
                 title="Yakınlaştır"
+                aria-label="Yakınlaştır"
               >
-                <ZoomIn className="w-3.5 h-3.5" />
+                <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
 
               <button
@@ -917,7 +922,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 className={`h-7.5 px-2 rounded-lg border text-[11px] font-semibold hidden sm:inline-flex items-center gap-1 transition cursor-pointer ${toolbarBtnClass}`}
                 title="Sığdır"
               >
-                <Maximize2 className="w-3 h-3" />
+                <Maximize2 className="w-3 h-3" aria-hidden="true" />
                 <span>Sığdır</span>
               </button>
 
@@ -926,8 +931,9 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 onClick={() => setRotation((r) => (r + 90) % 360)}
                 className={`w-7.5 h-7.5 rounded-lg border flex items-center justify-center transition cursor-pointer ${toolbarBtnClass}`}
                 title="90° Döndür"
+                aria-label="90 Derece Döndür"
               >
-                <RotateCw className="w-3.5 h-3.5" />
+                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>

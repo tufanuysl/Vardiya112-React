@@ -31,11 +31,69 @@ import {
 import {
   applyUnitDocToLocalState,
   convertCloudNotesToLocalNotes,
+  getInstitutionMeta,
   isKutahyaSecurityGuardName,
   isLeakedSecurityRosterOnNonSecurityUnit,
   resolveSlotPersonnelList,
   subscribeToUnitRosterNotes,
 } from '../services/institutionUnitService';
+
+const formatCompactPersonCardName = (
+  fullName: string
+): { primary: string; secondary?: string } => {
+  const clean = (fullName || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return { primary: '—' };
+  const parts = clean.split(' ');
+  if (parts.length === 1) {
+    return { primary: parts[0] };
+  }
+  return {
+    primary: parts.slice(0, -1).join(' '),
+    secondary: parts[parts.length - 1],
+  };
+};
+
+const TR_SHORT_DAYS = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
+
+function getTurkishLocativeSuffix(num: number): string {
+  const n = Math.abs(Math.floor(num));
+  const last = n % 10;
+  if (last === 0) {
+    if (n === 40) return "'ta";
+    if (n === 20 || n === 50) return "'de";
+    return "'da";
+  }
+  switch (last) {
+    case 1:
+    case 2:
+    case 7:
+    case 8:
+      return "'de";
+    case 3:
+    case 4:
+    case 5:
+      return "'te";
+    default:
+      return "'da";
+  }
+}
+
+function formatTRClockPhrase(dt: Date): string {
+  const hh = dt.getHours();
+  const mm = dt.getMinutes();
+  const period =
+    hh >= 5 && hh < 12
+      ? 'sabah'
+      : hh >= 12 && hh < 17
+      ? 'öğleden sonra'
+      : hh >= 17 && hh < 22
+      ? 'akşam'
+      : 'gece';
+  const timePart =
+    mm === 0 ? `${hh}` : `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  const suffix = getTurkishLocativeSuffix(mm === 0 ? hh : mm);
+  return `${period} ${timePart}${suffix}`;
+}
 
 interface HomeTabProps {
   settings: AppSettings;
@@ -266,91 +324,155 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     [effectiveQueryDate, settings, refHistory, securityAwareNotes]
   );
 
-  // Next upcoming shift for the bottom card
+  const isOnLeaveToday = myInfo.statusText.startsWith('🟪 İzinli');
+  const isIcapToday = myInfo.statusText.startsWith('🟨 İcap Nöbeti');
+
+  const myActiveShift = useMemo(() => {
+    if (!isConfigured || isOnLeaveToday) return null;
+    const nowMs = queryDT.getTime();
+    const candidates = [myInfo.morningCarryover, myInfo.dayShift, myInfo.nightShift];
+    return (
+      candidates.find(
+        (sh) => sh && nowMs >= sh.startDT.getTime() && nowMs < sh.endDT.getTime()
+      ) || null
+    );
+  }, [isConfigured, isOnLeaveToday, queryDT, myInfo]);
+
+  // Natural Turkish guidance for the bottom card (when current shift ends or when next shift starts)
   const nextShiftText = useMemo(() => {
     if (!isConfigured) return 'Kurulum bekleniyor';
-    for (let offset = 1; offset <= 14; offset++) {
-      const nextISO = toISODate(addDays(queryD, offset));
-      const info = querySingleDayForGroup(nextISO, null, settings, refHistory, securityAwareNotes);
-      if (info.dayShift || info.nightShift) {
-        const typeLbl = settings.is24HourSystem
-          ? '24s'
-          : info.dayShift
-          ? '☀️ Gündüz'
-          : '🌙 Gece';
-        const dayLbl = offset === 1 ? 'Yarın' : `${offset} gün sonra`;
-        return `${dayLbl} • ${typeLbl}`;
+    if (myActiveShift) {
+      const endPhrase = formatTRClockPhrase(myActiveShift.endDT);
+      const capitalized =
+        endPhrase.charAt(0).toLocaleUpperCase('tr-TR') + endPhrase.slice(1);
+      return `${capitalized} nöbetten çıkıyorsun`;
+    }
+    const nowMs = queryDT.getTime();
+    for (let offset = 0; offset <= 14; offset++) {
+      const info =
+        offset === 0
+          ? myInfo
+          : querySingleDayForGroup(
+              toISODate(addDays(queryD, offset)),
+              null,
+              settings,
+              refHistory,
+              securityAwareNotes
+            );
+      if (info.statusText.startsWith('🟪 İzinli')) continue;
+      const candidates = [info.dayShift, info.nightShift].filter(
+        (sh): sh is NonNullable<typeof sh> => Boolean(sh)
+      );
+      const upcoming = candidates.find((sh) => sh.startDT.getTime() > nowMs);
+      if (upcoming) {
+        const dayLbl =
+          offset === 0 ? 'Bugün' : offset === 1 ? 'Yarın' : `${offset} gün sonra`;
+        const clockPhrase = formatTRClockPhrase(upcoming.startDT);
+        const shiftTypePhrase = settings.is24HourSystem
+          ? '24 saat nöbetine'
+          : upcoming.shiftType === 'AKSAM'
+          ? 'gece nöbetine'
+          : 'gündüz nöbetine';
+        return `${dayLbl} ${clockPhrase} ${shiftTypePhrase} gideceksin`;
       }
     }
-    return 'Planlı nöbet yok';
-  }, [queryD, settings, refHistory, securityAwareNotes, isConfigured]);
+    return 'Yakın zamanda planlı nöbetin yok';
+  }, [isConfigured, myActiveShift, queryDT, queryD, myInfo, settings, refHistory, securityAwareNotes]);
 
-  // User's primary status text for the bottom split card (only the user's status, no extra description line)
-  const { bigStatus, accentBarColor } = useMemo(() => {
+  // 7-day weekly strip starting from today for the user's own schedule
+  const myWeekStrip = useMemo(() => {
+    if (!isConfigured) return [];
+    return Array.from({ length: 7 }, (_, offset) => {
+      const d = addDays(queryD, offset);
+      const iso = toISODate(d);
+      const info =
+        offset === 0
+          ? myInfo
+          : querySingleDayForGroup(iso, null, settings, refHistory, securityAwareNotes);
+
+      let code: 'G' | 'A' | '24' | 'İ' = 'İ';
+      let label = 'İstirahat';
+      let colorVar = 'var(--week-rest)';
+
+      if (!info.statusText.startsWith('🟪 İzinli')) {
+        if (info.dayShift && settings.is24HourSystem) {
+          code = '24';
+          label = '24 Saat Nöbeti';
+          colorVar = 'var(--week-24)';
+        } else if (info.dayShift) {
+          code = 'G';
+          label = 'Gündüz Nöbeti';
+          colorVar = 'var(--week-day)';
+        } else if (info.nightShift) {
+          code = 'A';
+          label = 'Akşam Nöbeti';
+          colorVar = 'var(--week-night)';
+        }
+      }
+
+      return {
+        iso,
+        dayShort: TR_SHORT_DAYS[d.getDay()],
+        dayNum: d.getDate(),
+        isToday: offset === 0,
+        code,
+        label,
+        colorVar,
+      };
+    });
+  }, [isConfigured, queryD, myInfo, settings, refHistory, securityAwareNotes]);
+
+  // User's primary status text for the bottom split card (natural second-person Turkish)
+  const { bigStatus, accentBarColor, statusIcon } = useMemo(() => {
     if (!isConfigured) {
       return {
-        bigStatus: 'Kurulum Bekleniyor',
+        bigStatus: 'Kurulum bekleniyor',
         accentBarColor: 'bg-rose-500',
+        statusIcon: '⚙️',
       };
     }
-    if (myInfo.statusText.startsWith('🟪 İzinli')) {
+    if (isOnLeaveToday) {
+      const isReport = myInfo.statusText.toLocaleLowerCase('tr-TR').includes('rapor');
       return {
-        bigStatus: 'İzinli / Raporlu',
+        bigStatus: isReport ? 'Raporlusun' : 'İzinlisin',
         accentBarColor: 'bg-purple-500',
+        statusIcon: '🟪',
       };
     }
-    if (myInfo.statusText.startsWith('🟨 İcap Nöbeti')) {
-      const isAksam = myInfo.statusText.includes('(A)');
+    if (isIcapToday) {
       return {
-        bigStatus: isAksam ? 'İcap Nöbeti (A)' : 'İcap Nöbeti (S)',
+        bigStatus: 'İcap nöbetindesin',
         accentBarColor: 'bg-yellow-400',
+        statusIcon: '🟨',
       };
     }
-    const hasSwap =
-      myInfo.statusText.includes('🔄') ||
-      myInfo.statusText.includes('Becayiş') ||
-      myInfo.statusText.includes('ile değişti');
-    if (hasSwap) {
-      if (myInfo.dayShift) {
+    if (myActiveShift) {
+      if (settings.is24HourSystem) {
         return {
-          bigStatus: 'Gündüz (Becayiş)',
+          bigStatus: '24 saat nöbetindesin',
           accentBarColor: 'bg-amber-500',
+          statusIcon: '⏰',
         };
       }
-      if (myInfo.nightShift) {
+      if (myActiveShift.shiftType === 'AKSAM') {
         return {
-          bigStatus: 'Akşam (Becayiş)',
+          bigStatus: 'Akşam nöbetindesin',
           accentBarColor: 'bg-rose-500',
+          statusIcon: '🌙',
         };
       }
       return {
-        bigStatus: 'Becayiş İzinli',
-        accentBarColor: 'bg-sky-500',
-      };
-    }
-    if (myInfo.dayShift) {
-      return {
-        bigStatus: 'Gündüz Nöbeti',
+        bigStatus: 'Gündüz nöbetindesin',
         accentBarColor: 'bg-amber-500',
-      };
-    }
-    if (myInfo.nightShift) {
-      return {
-        bigStatus: 'Akşam Nöbeti',
-        accentBarColor: 'bg-rose-500',
-      };
-    }
-    if (myInfo.morningCarryover) {
-      return {
-        bigStatus: 'Sabah Çıkışı',
-        accentBarColor: 'bg-sky-400',
+        statusIcon: '☀️',
       };
     }
     return {
-      bigStatus: 'İstirahat',
+      bigStatus: 'İstirahattesin',
       accentBarColor: 'bg-slate-500',
+      statusIcon: '🛋️',
     };
-  }, [myInfo, isConfigured]);
+  }, [isConfigured, isOnLeaveToday, isIcapToday, myInfo.statusText, myActiveShift, settings.is24HourSystem]);
 
   const activeGroupMemberDetails = useMemo(() => {
     if (!currentSh) {
@@ -371,7 +493,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const activeGroupMembers = activeGroupMemberDetails.membersText;
   const activeGroupMemberItems = activeGroupMemberDetails.memberItems;
 
-  // Locate Teknik and Güvenlik units in the selected province for the personnel home screen globe
+  // Locate other institutions in the same province (Teknik, Güvenlik, 112 Çağrı, etc.) for the globe & admin summary
   const citySupportUnits = useMemo(() => {
     const units = allUnits || [];
     const sameCityUnits = units.filter((u) =>
@@ -391,50 +513,94 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         `${u.name || ''} ${u.unitCode || ''} ${u.institutionType || ''}`
       );
 
+    const matchCagri = (u: InstitutionUnitDoc) =>
+      u.institutionType === 'CAGRI_ALICI' ||
+      /çağrı|cagri|ckm/i.test(`${u.name || ''} ${u.unitCode || ''}`);
+
     const teknikUnit = sameCityUnits.find(matchTeknik) || units.find(matchTeknik) || null;
     const guvenlikUnit = sameCityUnits.find(matchGuvenlik) || units.find(matchGuvenlik) || null;
+    const cagriUnit = sameCityUnits.find(matchCagri) || null;
 
-    return { teknikUnit, guvenlikUnit };
-  }, [allUnits, selectedCityName]);
-
-  const [teknikCloudNotes, setTeknikCloudNotes] = useState<NoteItem[]>([]);
-  const [guvenlikCloudNotes, setGuvenlikCloudNotes] = useState<NoteItem[]>([]);
-
-  useEffect(() => {
-    const tUnit = citySupportUnits.teknikUnit;
-    if (!tUnit || tUnit.id === activeUnit?.id) {
-      setTeknikCloudNotes([]);
-      return;
-    }
-    const unsub = subscribeToUnitRosterNotes(tUnit.id, (rawNotes) => {
-      const validMembers: string[] = [];
-      for (let g = 0; g < tUnit.numGroups; g++) {
-        validMembers.push(...resolveSlotPersonnelList(tUnit.groupNames[g], tUnit.groupMembers[g]));
+    // Collect all other institutions in the same province (excluding activeUnit)
+    const otherSameCityMap = new Map<string, InstitutionUnitDoc>();
+    const pushOtherUnit = (u: InstitutionUnitDoc | null) => {
+      if (!u || u.id === activeUnit?.id) return;
+      if (!otherSameCityMap.has(u.id)) {
+        otherSameCityMap.set(u.id, u);
       }
-      const filtered = rawNotes.filter(
-        (cn) =>
-          !isKutahyaSecurityGuardName(cn.personName) ||
-          validMembers.some((m) => isSamePersonNameTR(m, cn.personName))
-      );
-      setTeknikCloudNotes(convertCloudNotesToLocalNotes(filtered));
-    });
-    return () => unsub();
-  }, [citySupportUnits.teknikUnit, activeUnit?.id]);
+    };
+
+    pushOtherUnit(teknikUnit);
+    pushOtherUnit(guvenlikUnit);
+    pushOtherUnit(cagriUnit);
+    for (const u of sameCityUnits) {
+      if (otherSameCityMap.size >= 4) break;
+      pushOtherUnit(u);
+    }
+
+    return {
+      teknikUnit,
+      guvenlikUnit,
+      cagriUnit,
+      otherUnits: Array.from(otherSameCityMap.values()),
+    };
+  }, [allUnits, selectedCityName, activeUnit?.id]);
+
+  const [otherUnitsCloudNotes, setOtherUnitsCloudNotes] = useState<Record<string, NoteItem[]>>({});
+
+  const otherUnitIdsKey = useMemo(
+    () => citySupportUnits.otherUnits.map((u) => u.id).join('|'),
+    [citySupportUnits.otherUnits]
+  );
 
   useEffect(() => {
-    const gUnit = citySupportUnits.guvenlikUnit;
-    if (!gUnit || gUnit.id === activeUnit?.id) {
-      setGuvenlikCloudNotes([]);
+    const unitsToWatch = citySupportUnits.otherUnits;
+    if (unitsToWatch.length === 0) {
+      setOtherUnitsCloudNotes({});
       return;
     }
-    const unsub = subscribeToUnitRosterNotes(gUnit.id, (rawNotes) => {
-      setGuvenlikCloudNotes(convertCloudNotesToLocalNotes(rawNotes));
-    });
-    return () => unsub();
-  }, [citySupportUnits.guvenlikUnit, activeUnit?.id]);
+
+    const unsubs: Array<() => void> = [];
+    for (const targetUnit of unitsToWatch) {
+      const isSecurityUnit =
+        targetUnit.institutionType === 'GUVENLIK' ||
+        targetUnit.groupCycleMode === 'SECURITY_NWH' ||
+        /güvenlik|guvenlik|koruma/i.test(`${targetUnit.name || ''} ${targetUnit.unitCode || ''}`);
+      const validMembers: string[] = [];
+      for (let g = 0; g < targetUnit.numGroups; g++) {
+        validMembers.push(
+          ...resolveSlotPersonnelList(targetUnit.groupNames[g], targetUnit.groupMembers[g])
+        );
+      }
+
+      const unsub = subscribeToUnitRosterNotes(targetUnit.id, (rawNotes) => {
+        const filtered = isSecurityUnit
+          ? rawNotes
+          : rawNotes.filter(
+              (cn) =>
+                !isKutahyaSecurityGuardName(cn.personName) ||
+                validMembers.some((m) => isSamePersonNameTR(m, cn.personName))
+            );
+        setOtherUnitsCloudNotes((prev) => ({
+          ...prev,
+          [targetUnit.id]: convertCloudNotesToLocalNotes(filtered),
+        }));
+      });
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [otherUnitIdsKey]);
 
   const resolveSupportUnitDutyNames = useCallback(
-    (rawUnit: InstitutionUnitDoc | null, externalNotes: NoteItem[]): string => {
+    (
+      rawUnit: InstitutionUnitDoc | null,
+      externalNotes: NoteItem[],
+      includeTodayScheduledFallback = false
+    ): string => {
       if (!rawUnit) return '';
       let unitDoc = rawUnit;
       if (isLeakedSecurityRosterOnNonSecurityUnit(unitDoc)) {
@@ -559,28 +725,214 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         }
       }
 
+      // 3. When requested for other same-city institutions on the globe, fall back to today's scheduled shifts
+      if (includeTodayScheduledFallback && liveNames.length === 0) {
+        const dayShifts = getDayShifts(queryD, uSettings, uRefs, secNotes);
+        const scheduledCandidates = [dayShifts.dayShift, dayShifts.nightShift].filter(
+          (sh): sh is NonNullable<typeof sh> => Boolean(sh)
+        );
+        for (const sh of scheduledCandidates) {
+          const res = getEffectiveGroupMembersForShift(
+            toISODate(sh.startDT),
+            sh.groupIdx,
+            uSettings.is24HourSystem ? 'GUNDUZ' : sh.shiftType,
+            uSettings,
+            uRefs,
+            unitNotes
+          );
+          for (const item of res.memberItems) {
+            pushUniqueName(item.name);
+          }
+        }
+        for (const n of unitNotes) {
+          if (!n.swapMyPerson || n.date !== queryTodayISO) continue;
+          if (n.type !== '24 Saat Nöbet' && n.type !== 'Ek Nöbet' && n.type !== 'İcap Nöbeti') {
+            continue;
+          }
+          const person = n.swapMyPerson.trim();
+          if (person && !isPersonOffOnDate(person, n.date)) {
+            pushUniqueName(person);
+          }
+        }
+      }
+
       return liveNames.join(', ');
     },
-    [settings, activeUnit?.id, allNotes, notes, queryDT]
+    [settings, activeUnit?.id, allNotes, notes, queryDT, queryD]
   );
 
   const teknikOnDutyText = useMemo(
-    () => resolveSupportUnitDutyNames(citySupportUnits.teknikUnit, teknikCloudNotes),
-    [resolveSupportUnitDutyNames, citySupportUnits.teknikUnit, teknikCloudNotes]
+    () =>
+      resolveSupportUnitDutyNames(
+        citySupportUnits.teknikUnit,
+        citySupportUnits.teknikUnit
+          ? otherUnitsCloudNotes[citySupportUnits.teknikUnit.id] || []
+          : [],
+        false
+      ),
+    [resolveSupportUnitDutyNames, citySupportUnits.teknikUnit, otherUnitsCloudNotes]
   );
 
   const guvenlikOnDutyText = useMemo(
-    () => resolveSupportUnitDutyNames(citySupportUnits.guvenlikUnit, guvenlikCloudNotes),
-    [resolveSupportUnitDutyNames, citySupportUnits.guvenlikUnit, guvenlikCloudNotes]
+    () =>
+      resolveSupportUnitDutyNames(
+        citySupportUnits.guvenlikUnit,
+        citySupportUnits.guvenlikUnit
+          ? otherUnitsCloudNotes[citySupportUnits.guvenlikUnit.id] || []
+          : [],
+        false
+      ),
+    [resolveSupportUnitDutyNames, citySupportUnits.guvenlikUnit, otherUnitsCloudNotes]
   );
+
+  const isCurrentUnitTeknik =
+    activeUnit?.institutionType === 'TEKNIK' ||
+    isTechnicalTeamMode(settings) ||
+    (Boolean(activeUnit?.id) && activeUnit?.id === citySupportUnits.teknikUnit?.id);
+  const isCurrentUnitGuvenlik =
+    activeUnit?.institutionType === 'GUVENLIK' ||
+    isSecurityNwhMode(settings) ||
+    (Boolean(activeUnit?.id) && activeUnit?.id === citySupportUnits.guvenlikUnit?.id);
+
+  const isPersonBasedUnit = useMemo(() => {
+    if (isCurrentUnitTeknik || isCurrentUnitGuvenlik) {
+      return true;
+    }
+    const slotCounts: number[] = [];
+    for (let g = 0; g < settings.numGroups; g++) {
+      const slotMembers = resolveSlotPersonnelList(
+        settings.groupNames[g],
+        settings.groupMembers[g]
+      );
+      if (slotMembers.length > 0) {
+        slotCounts.push(slotMembers.length);
+      }
+    }
+    return slotCounts.length > 0 && slotCounts.every((c) => c === 1);
+  }, [isCurrentUnitTeknik, isCurrentUnitGuvenlik, settings]);
+
+  const globeOtherUnitDutyRows = useMemo(() => {
+    const rows: Array<{ id: string; label: string; text: string }> = [];
+    const seenLabels = new Set<string>();
+
+    for (const unit of citySupportUnits.otherUnits) {
+      if (unit.id === activeUnit?.id) continue;
+      const isUnitTeknik =
+        unit.institutionType === 'TEKNIK' ||
+        /teknik|bilişim|bilisim|sistem|bakım|bakim/i.test(
+          `${unit.name || ''} ${unit.unitCode || ''} ${unit.institutionType || ''}`
+        );
+      const isUnitGuvenlik =
+        unit.institutionType === 'GUVENLIK' ||
+        unit.groupCycleMode === 'SECURITY_NWH' ||
+        /güvenlik|guvenlik|koruma/i.test(`${unit.name || ''} ${unit.unitCode || ''}`);
+      const isUnitCagri =
+        unit.institutionType === 'CAGRI_ALICI' ||
+        /çağrı|cagri|ckm/i.test(`${unit.name || ''} ${unit.unitCode || ''}`);
+
+      if (isCurrentUnitTeknik && isUnitTeknik) continue;
+      if (isCurrentUnitGuvenlik && isUnitGuvenlik) continue;
+
+      const label = isUnitTeknik
+        ? 'Teknik'
+        : isUnitGuvenlik
+        ? 'Güvenlik'
+        : isUnitCagri
+        ? '112 Çağrı'
+        : getInstitutionMeta(unit.institutionType).shortLabel || unit.name;
+
+      if (seenLabels.has(label)) continue;
+
+      const dutyNames = resolveSupportUnitDutyNames(
+        unit,
+        otherUnitsCloudNotes[unit.id] || [],
+        true
+      );
+      if (!dutyNames) continue;
+
+      seenLabels.add(label);
+      rows.push({ id: unit.id, label, text: dutyNames });
+    }
+
+    return rows;
+  }, [
+    citySupportUnits.otherUnits,
+    activeUnit?.id,
+    isCurrentUnitTeknik,
+    isCurrentUnitGuvenlik,
+    resolveSupportUnitDutyNames,
+    otherUnitsCloudNotes,
+  ]);
+
+  const activePersonBasedOnDutyText = useMemo(() => {
+    if (!isConfigured || !isPersonBasedUnit) return '';
+    const liveNames: string[] = [];
+    const pushUnique = (raw: string) => {
+      const clean = raw.trim();
+      if (!clean) return;
+      if (liveNames.some((existing) => isSamePersonNameTR(existing, clean))) return;
+      liveNames.push(clean);
+    };
+
+    if (currentShifts.length > 0) {
+      for (const sh of currentShifts) {
+        const res = getEffectiveGroupMembersForShift(
+          toISODate(sh.startDT),
+          sh.groupIdx,
+          settings.is24HourSystem ? 'GUNDUZ' : sh.shiftType,
+          settings,
+          refHistory,
+          allNotes || notes,
+          activeProfileName
+        );
+        for (const item of res.memberItems) {
+          pushUnique(item.name);
+        }
+      }
+    } else if (currentSh) {
+      for (const item of activeGroupMemberItems) {
+        pushUnique(item.name);
+      }
+    }
+
+    if (liveNames.length === 0 && activeUnit) {
+      const fallback = resolveSupportUnitDutyNames(activeUnit, allNotes || notes, false);
+      if (fallback) {
+        fallback.split(/[,;\n]+/).forEach(pushUnique);
+      }
+    }
+
+    return liveNames.join(', ');
+  }, [
+    isConfigured,
+    isPersonBasedUnit,
+    currentShifts,
+    currentSh,
+    activeGroupMemberItems,
+    settings,
+    refHistory,
+    allNotes,
+    notes,
+    activeProfileName,
+    activeUnit,
+    resolveSupportUnitDutyNames,
+  ]);
+
+  const hasLivePrimaryDuty = !isConfigured
+    ? false
+    : isPersonBasedUnit
+    ? Boolean(activePersonBasedOnDutyText.trim())
+    : Boolean(currentSh && (currentShifts.length > 0 || activeGroupMembers.trim()));
 
   const shiftLabel = !isConfigured
     ? 'Hazır'
-    : currentSh
-    ? curIsNight
+    : hasLivePrimaryDuty
+    ? settings.is24HourSystem
+      ? '24 Saat Nöbeti'
+      : curIsNight
       ? 'Akşam Nöbeti'
       : 'Gündüz Nöbeti'
-    : 'Nöbetçi Yok';
+    : '';
 
   const isTodaySelected = isAdminBureauMode ? singleQueryDate === liveTodayISO : true;
 
@@ -592,132 +944,17 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           i,
           settings,
           refHistory,
-          isSecurityNwhMode(settings) ? allNotes || notes : []
+          isSecurityNwhMode(settings) || isTechnicalTeamMode(settings) ? allNotes || notes : []
         )
       ),
     [effectiveQueryDate, settings, refHistory, allNotes, notes]
   );
 
-  // General institution summary for Admin (İdari Büro) mode on singleQueryDate
-  const adminDailySummary = useMemo(() => {
-    const sourceNotes = allNotes || notes;
-    let dayGroupIdx = -1;
-    let nightGroupIdx = -1;
-    groupStatusList.forEach((gInfo, idx) => {
-      if (gInfo.dayShift) dayGroupIdx = idx;
-      if (gInfo.nightShift) nightGroupIdx = idx;
-    });
-
-    const formatShortGroup = (gIdx: number) => {
-      if (gIdx < 0) return '-';
-      const raw = (settings.groupNames[gIdx] || `${gIdx + 1}. Grup`).trim();
-      return raw;
-    };
-
-    const countGroupMembers = (gIdx: number) => {
-      if (gIdx < 0) return 0;
-      return (settings.groupMembers[gIdx] || '')
-        .split(/[,;\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean).length;
-    };
-
-    const dayMembersCount = countGroupMembers(dayGroupIdx);
-    const nightMembersCount =
-      settings.is24HourSystem || nightGroupIdx === dayGroupIdx
-        ? 0
-        : countGroupMembers(nightGroupIdx);
-    const totalDutyMembers = dayMembersCount + nightMembersCount;
-
-    const totalUnitMembers = Array.from({ length: settings.numGroups }, (_, g) =>
-      countGroupMembers(g)
-    ).reduce((a, b) => a + b, 0);
-
-    const dayNotes = sourceNotes.filter((n) => n.date === singleQueryDate);
-    let leaveCount = 0;
-    let icapCount = 0;
-    let swapCount = 0;
-    for (const n of dayNotes) {
-      const lower = `${n.type} ${n.desc}`.toLocaleLowerCase('tr-TR');
-      if (
-        n.type === 'İzin / Rapor' ||
-        lower.includes('izin') ||
-        lower.includes('rapor')
-      ) {
-        leaveCount++;
-      } else if (n.type === 'İcap Nöbeti' || lower.includes('icap')) {
-        icapCount++;
-      } else if (n.type === 'Nöbet Değişimi') {
-        swapCount++;
-      }
-    }
-
-    const headline = !isConfigured
-      ? 'Kurum Kurulumu Bekleniyor'
-      : settings.is24HourSystem
-      ? `24s: ${formatShortGroup(dayGroupIdx)}`
-      : dayGroupIdx < 0 && nightGroupIdx >= 0
-      ? `🌙 ${formatShortGroup(nightGroupIdx)} (Hafta İçi Gece)`
-      : `☀️ ${formatShortGroup(dayGroupIdx)} · 🌙 ${formatShortGroup(nightGroupIdx)}`;
-
-    const subParts: string[] = [];
-    if (totalDutyMembers > 0) {
-      subParts.push(`Nöbette ${totalDutyMembers} kişi`);
-    } else if (totalUnitMembers > 0) {
-      subParts.push(`Toplam ${totalUnitMembers} personel`);
-    } else {
-      subParts.push(`${settings.numGroups} Grup Aktif`);
-    }
-
-    if (leaveCount > 0) {
-      subParts.push(`${leaveCount} İzinli`);
-    } else {
-      subParts.push('İzinli yok');
-    }
-
-    if (icapCount > 0) {
-      subParts.push(`${icapCount} İcap`);
-    }
-    if (swapCount > 0) {
-      subParts.push(`${swapCount} Değişim`);
-    }
-    if (pendingLeaveRequestsCount > 0) {
-      subParts.push(`${pendingLeaveRequestsCount} Onay Bekliyor`);
-    }
-
-    return {
-      headline,
-      subline: subParts.join(' · '),
-      leaveCount,
-      icapCount,
-      swapCount,
-    };
-  }, [
-    allNotes,
-    notes,
-    groupStatusList,
-    settings.groupNames,
-    settings.groupMembers,
-    settings.is24HourSystem,
-    settings.numGroups,
-    singleQueryDate,
-    isConfigured,
-    pendingLeaveRequestsCount,
-  ]);
-
-  const effectiveBigStatus = isAdminBureauMode ? adminDailySummary.headline : bigStatus;
-  const effectiveSubStatus = isAdminBureauMode ? adminDailySummary.subline : nextShiftText;
-  const effectiveAccentBarColor = isAdminBureauMode
-    ? pendingLeaveRequestsCount > 0
-      ? 'bg-amber-400'
-      : 'bg-rose-500'
-    : accentBarColor;
-
   const pctNum = Math.round(Math.min(100, Math.max(0, progressFrac * 100)));
 
   if (isAdminBureauMode) {
     return (
-      <div className="h-full max-h-full w-full flex flex-col items-center justify-start gap-2.5 pt-3 sm:pt-4 pb-2 px-2.5 overflow-y-auto overflow-x-hidden select-none">
+      <div className="h-full max-h-full w-full flex flex-col items-center justify-start gap-2.5 pt-3 sm:pt-4 pb-2 px-2.5 overflow-y-auto overflow-x-hidden">
         {/* 1. TOP ADMIN HEADER: Framed Miniature 3D Rotating Earth on Left + Flush-Aligned Horizontal Bar Column on Right */}
         <div className="w-full max-w-[400px] flex items-stretch gap-2 shrink-0">
           {/* Top-Left Framed 112 Acil Çağrı Merkezi & Selected Province Badge Card (No 3D Earth in Admin Mode) */}
@@ -779,6 +1016,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
                     style={{ backgroundColor: themePreset.accentHex }}
+                    aria-hidden="true"
                   />
                   <span
                     className={`font-display text-[13.5px] sm:text-[14.5px] font-black tracking-tight leading-none truncate min-w-0 ${
@@ -798,11 +1036,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                           ? 'bg-indigo-100/90 hover:bg-indigo-200 border-indigo-300 text-indigo-800'
                           : 'bg-indigo-950/80 hover:bg-indigo-900 border-indigo-400/40 text-indigo-200'
                         : isLight
-                        ? 'bg-amber-100/90 hover:bg-amber-200 border-amber-300 text-amber-800'
+                        ? 'bg-amber-100/90 hover:bg-amber-200 border-amber-300 text-amber-900'
                         : 'bg-amber-950/80 hover:bg-amber-900 border-amber-400/40 text-amber-200'
                     }`}
                   >
-                    {curIsNight ? '🌙 Gece' : '☀️ Gündüz'}
+                    {settings.is24HourSystem ? '⏰ 24 Saat' : curIsNight ? '🌙 Gece' : '☀️ Gündüz'}
                   </button>
                 </div>
 
@@ -814,8 +1052,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                         : 'bg-slate-900/75 text-slate-200'
                     }`}
                   >
-                    <span style={{ color: themePreset.accentHex }}>%{pctNum}</span>
-                    <span className="mx-0.5 opacity-50">•</span>
+                    <span className="text-[var(--highlight-text,var(--accent))]">%{pctNum}</span>
+                    <span className="mx-0.5 opacity-60" aria-hidden="true">•</span>
                     <span>{remainText}</span>
                   </div>
                 ) : null}
@@ -948,39 +1186,39 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     );
   }
 
-  const isCurrentUnitTeknik =
-    activeUnit?.institutionType === 'TEKNIK' ||
-    (Boolean(activeUnit?.id) && activeUnit?.id === citySupportUnits.teknikUnit?.id);
-  const isCurrentUnitGuvenlik =
-    activeUnit?.institutionType === 'GUVENLIK' ||
-    (Boolean(activeUnit?.id) && activeUnit?.id === citySupportUnits.guvenlikUnit?.id);
-
   const globeGroupName = !isConfigured
     ? '112'
-    : !currentSh
-    ? '--'
-    : isCurrentUnitTeknik && isSamePersonNameTR(currentSh.groupName, activeGroupMembers)
-    ? `${currentSh.groupIdx + 1}. Grup`
+    : isPersonBasedUnit
+    ? ''
+    : !hasLivePrimaryDuty || !currentSh
+    ? ''
     : currentSh.groupName;
 
   const globePrimaryMembers = !isConfigured
     ? ''
-    : isCurrentUnitTeknik || isCurrentUnitGuvenlik
-    ? ''
-    : activeGroupMembers;
+    : isPersonBasedUnit
+    ? activePersonBasedOnDutyText
+    : hasLivePrimaryDuty
+    ? activeGroupMembers
+    : '';
 
-  const globeTeknikOnDuty = isCurrentUnitTeknik
-    ? activeGroupMembers || teknikOnDutyText
-    : teknikOnDutyText;
-
-  const globeGuvenlikOnDuty = isCurrentUnitGuvenlik
-    ? activeGroupMembers || guvenlikOnDutyText
-    : guvenlikOnDutyText;
+  const groupGridCols = isPersonBasedUnit
+    ? settings.numGroups <= 4
+      ? Math.max(1, settings.numGroups)
+      : settings.numGroups === 5
+      ? 5
+      : settings.numGroups === 6
+      ? 3
+      : 4
+    : Math.min(5, Math.max(1, settings.numGroups));
 
   return (
-    <div className="h-full max-h-full w-full flex flex-col items-center justify-center gap-3 pt-2 pb-0.5 px-3 select-none">
+    <div
+      data-home-scroll="true"
+      className="h-full max-h-full w-full flex flex-col items-center justify-center gap-2.5 pt-0 pb-1 px-0 overflow-y-auto overflow-x-hidden"
+    >
       {/* 1. 3D EARTH HERO WITH CENTERED OVERLAY & CURVED ARC */}
-      <div className="w-full flex-shrink-0 flex items-center justify-center relative z-0">
+      <div className="w-full flex-shrink-0 flex items-center justify-center relative z-0 safe-pt pt-3">
         <Real3DEarth
           groupName={globeGroupName}
           shiftType={shiftLabel}
@@ -988,11 +1226,12 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           isLight={isLight}
           themeId={settings.theme}
           members={globePrimaryMembers}
-          teknikOnDuty={globeTeknikOnDuty}
-          guvenlikOnDuty={globeGuvenlikOnDuty}
-          remainText={remainText}
-          progressFrac={progressFrac}
+          otherUnitDutyRows={globeOtherUnitDutyRows}
+          remainText={hasLivePrimaryDuty ? remainText : ''}
+          progressFrac={hasLivePrimaryDuty ? progressFrac : 0}
           isPaused={!isActive}
+          isActive={isActive}
+          disable3DAnimation={Boolean(settings.disable3DAnimation)}
           cityName={selectedCityName}
           topDateText={todayDisplayText}
         />
@@ -1016,27 +1255,24 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         )}
       </div>
 
-      {/* 2. FIVE VERTICAL GROUP CARDS WITH EXPRESSIVE ICONS (1, 2, 3, 4, 5) */}
-      <div className="w-full max-w-sm mt-[15px] relative z-30">
+      <div className="w-full px-4 flex flex-col items-center gap-2.5 shrink-0">
+      {/* 2. VERTICAL GROUP / PERSONNEL CARDS WITH EXPRESSIVE ICONS */}
+      <div className="w-full max-w-sm mt-[10px] relative z-30 shrink-0">
         <div
           className="grid gap-2"
           style={{
-            gridTemplateColumns: `repeat(${Math.min(5, settings.numGroups)}, minmax(0, 1fr))`,
+            gridTemplateColumns: `repeat(${groupGridCols}, minmax(0, 1fr))`,
           }}
         >
           {groupStatusList.map((gInfo, i) => {
-            const isHighlighted = isAdminBureauMode
-              ? currentSh
-                ? i === currentSh.groupIdx
-                : Boolean(gInfo.dayShift)
-              : i === effectiveMyGroupIdx;
+            const isHighlighted = i === effectiveMyGroupIdx;
 
             let statusLabel = 'İstirahat';
             let iconEmoji = '🛋️';
             let cardBgClass = isLight
-              ? 'bg-slate-100/95 border-slate-200/90 text-slate-600'
-              : 'bg-[#101521]/95 border-slate-800/90 text-slate-400';
-            let labelColorClass = isLight ? 'text-slate-500' : 'text-slate-400';
+              ? 'bg-slate-100/95 border-slate-200/90 text-slate-700'
+              : 'bg-[#101521]/95 border-slate-800/90 text-slate-300';
+            let labelColorClass = isLight ? 'text-slate-700' : 'text-slate-300';
 
             if (isConfigured) {
               if (gInfo.nightShift) {
@@ -1045,55 +1281,121 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 cardBgClass = isLight
                   ? 'bg-indigo-50/95 border-indigo-300'
                   : 'bg-[#13162b]/95 border-indigo-500/40';
-                labelColorClass = isLight ? 'text-indigo-700' : 'text-indigo-300';
+                labelColorClass = isLight ? 'text-indigo-800' : 'text-indigo-200';
               } else if (gInfo.dayShift) {
-                statusLabel = 'Gündüz';
-                iconEmoji = '☀️';
+                statusLabel = settings.is24HourSystem ? '24 Saat' : 'Gündüz';
+                iconEmoji = settings.is24HourSystem ? '⏰' : '☀️';
                 cardBgClass = isLight
                   ? 'bg-amber-50/95 border-amber-300'
                   : 'bg-[#1f1912]/95 border-amber-500/45';
-                labelColorClass = isLight ? 'text-amber-700' : 'text-amber-300';
+                labelColorClass = isLight ? 'text-amber-800' : 'text-amber-200';
               } else if (gInfo.morningCarryover) {
                 statusLabel = 'Sabah çıkış';
                 iconEmoji = '🌅';
                 cardBgClass = isLight
                   ? 'bg-sky-50/95 border-sky-300'
                   : 'bg-[#0f1d27]/95 border-sky-500/45';
-                labelColorClass = isLight ? 'text-sky-700' : 'text-sky-300';
+                labelColorClass = isLight ? 'text-sky-800' : 'text-sky-200';
               }
             }
 
             const highlightFrameClass = isHighlighted
-              ? themePreset.highlightFrameClass
+              ? 'border-2 !border-[var(--highlight-border,var(--accent))] ring-1 ring-[var(--highlight-ring,var(--accent-soft))] [box-shadow:var(--highlight-shadow,0_0_15px_var(--accent-soft))]'
               : 'border';
 
             const rawName = settings.groupNames[i] || `${i + 1}. Grup`;
             const shortHeader = rawName === `${i + 1}. Grup` ? `${i + 1}` : rawName.replace('. Grup', '');
+            const slotMembers = isPersonBasedUnit
+              ? resolveSlotPersonnelList(settings.groupNames[i], settings.groupMembers[i])
+              : [];
+            const personFullName = isPersonBasedUnit ? slotMembers[0] || rawName : rawName;
+            const personNameLines = isPersonBasedUnit
+              ? formatCompactPersonCardName(personFullName)
+              : null;
 
             return (
               <button
                 key={i}
                 type="button"
                 onClick={() => setSelectedGroupIdx(selectedGroupIdx === i ? null : i)}
-                className={`py-2 px-1 rounded-2xl flex flex-col items-center justify-between min-h-[88px] transition-all duration-150 active:scale-95 cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
+                title={isPersonBasedUnit ? `${personFullName} · ${statusLabel}` : undefined}
+                aria-label={`${personFullName}${
+                  isHighlighted ? (isPersonBasedUnit ? ' (Sen)' : ' (Senin grubun)') : ''
+                } - ${statusLabel}`}
+                aria-expanded={selectedGroupIdx === i}
+                className={`relative py-2 ${
+                  isPersonBasedUnit ? 'px-1.5 min-h-[92px]' : 'px-1 min-h-[88px]'
+                } rounded-2xl flex flex-col items-center justify-between min-w-[44px] transition-all duration-150 active:scale-95 cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
               >
-                <span
-                  className={`font-display text-[15px] font-extrabold tracking-tight leading-none truncate max-w-full ${
-                    isHighlighted
-                      ? themePreset.highlightTextClass
-                      : isLight
-                      ? 'text-slate-800'
-                      : 'text-white'
-                  }`}
-                >
-                  {shortHeader}
-                </span>
+                {isPersonBasedUnit && personNameLines ? (
+                  <>
+                    {isHighlighted && (
+                      <span className="absolute -top-2 right-1.5 px-1.5 py-[1.5px] rounded-full text-[8px] font-extrabold leading-none shadow-xs bg-[var(--self-badge-bg)] text-[var(--self-badge-text)]">
+                        Sen
+                      </span>
+                    )}
+                    <div className="w-full flex flex-col items-center justify-center min-h-[24px] px-0.5">
+                      <span
+                        className={`w-full text-center font-display text-[10.5px] sm:text-[11px] font-extrabold tracking-tight leading-[1.15] truncate ${
+                          isHighlighted
+                            ? 'text-[var(--highlight-text,var(--accent))]'
+                            : isLight
+                            ? 'text-slate-900'
+                            : 'text-white'
+                        }`}
+                      >
+                        {personNameLines.primary}
+                      </span>
+                      {personNameLines.secondary && (
+                        <span
+                          className={`w-full text-center font-display text-[9.5px] sm:text-[10px] font-bold tracking-tight leading-[1.15] truncate opacity-90 ${
+                            isHighlighted
+                              ? 'text-[var(--highlight-text,var(--accent))]'
+                              : isLight
+                              ? 'text-slate-700'
+                              : 'text-slate-200'
+                          }`}
+                        >
+                          {personNameLines.secondary}
+                        </span>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-center gap-1 max-w-full px-0.5">
+                    <span
+                      className={`font-display text-[15px] font-extrabold tracking-tight leading-none truncate ${
+                        isHighlighted
+                          ? 'text-[var(--highlight-text,var(--accent))]'
+                          : isLight
+                          ? 'text-slate-800'
+                          : 'text-white'
+                      }`}
+                    >
+                      {shortHeader}
+                    </span>
+                    {isHighlighted && (
+                      <span className="px-1 py-[1.5px] rounded text-[8.5px] font-extrabold leading-none bg-[var(--self-badge-bg)] text-[var(--self-badge-text)] shrink-0">
+                        Sen
+                      </span>
+                    )}
+                  </div>
+                )}
 
-                <span className="text-2xl leading-none my-1 select-none" aria-hidden="true">
+                <span
+                  className={`${
+                    isPersonBasedUnit ? 'text-xl my-0.5' : 'text-2xl my-1'
+                  } leading-none select-none`}
+                  aria-hidden="true"
+                >
                   {iconEmoji}
                 </span>
 
-                <span className={`text-[10px] font-semibold leading-none tracking-[-0.01em] whitespace-nowrap ${labelColorClass}`}>
+                <span
+                  className={`${
+                    isPersonBasedUnit ? 'text-[9.5px] sm:text-[10px]' : 'text-[10px]'
+                  } font-semibold leading-none tracking-[-0.01em] whitespace-nowrap ${labelColorClass}`}
+                >
                   {statusLabel}
                 </span>
               </button>
@@ -1108,7 +1410,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             selectedGroupIdx,
             settings,
             refHistory,
-            []
+            isSecurityNwhMode(settings) || isTechnicalTeamMode(settings) ? allNotes || notes : []
           );
           const effDateISO = selGroupInfo.dayShift
             ? effectiveQueryDate
@@ -1135,6 +1437,18 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             activeProfileName
           );
 
+          const selectedSlotMembers = isPersonBasedUnit
+            ? resolveSlotPersonnelList(
+                settings.groupNames[selectedGroupIdx],
+                settings.groupMembers[selectedGroupIdx]
+              )
+            : [];
+          const popoverTitle = isPersonBasedUnit
+            ? selectedSlotMembers[0] ||
+              settings.groupNames[selectedGroupIdx] ||
+              `${selectedGroupIdx + 1}. Personel`
+            : `${settings.groupNames[selectedGroupIdx] || `${selectedGroupIdx + 1}. Grup`} Personelleri`;
+
           let popoverMemberRows = [memberItems];
           if (memberItems.length === 5) {
             popoverMemberRows = [memberItems.slice(0, 3), memberItems.slice(3, 5)];
@@ -1146,16 +1460,16 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
           return (
             <div
-              className={`absolute left-0 right-0 top-full mt-2 z-40 p-3 rounded-2xl border shadow-2xl backdrop-blur-md animate-fade-in flex flex-col gap-2 ${themePreset.popoverBorderClass}`}
+              className="absolute left-0 right-0 top-full mt-2 z-40 p-3 rounded-2xl border shadow-2xl backdrop-blur-md animate-fade-in flex flex-col gap-2 bg-[var(--popover-bg,var(--surface-2))] border-[var(--popover-border,var(--border))] text-[var(--popover-text,var(--text))] [box-shadow:var(--popover-shadow,0_25px_50px_-12px_rgba(0,0,0,0.6))]"
             >
               <div className="flex items-center justify-between gap-2 border-b pb-1.5 border-slate-500/15">
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs leading-none">👥</span>
-                  <span className={`text-xs font-extrabold ${themePreset.highlightTextClass}`}>
-                    {settings.groupNames[selectedGroupIdx] || `${selectedGroupIdx + 1}. Grup`} Personelleri
+                  <span className="text-xs font-extrabold text-[var(--highlight-text,var(--accent))]">
+                    {popoverTitle}
                   </span>
-                  {memberItems.length > 0 && (
-                    <span className="text-[10px] font-bold text-slate-400">
+                  {!isPersonBasedUnit && memberItems.length > 0 && (
+                    <span className={`text-[10px] font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
                       ({memberItems.length} Kişi)
                     </span>
                   )}
@@ -1163,7 +1477,12 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedGroupIdx(null)}
-                  className="text-[11px] font-bold text-slate-400 hover:text-rose-400 px-1.5 py-0.5 rounded-lg cursor-pointer"
+                  className={`min-h-[44px] min-w-[44px] -my-2 -mr-1.5 text-[11px] font-bold px-2.5 rounded-lg cursor-pointer inline-flex items-center justify-center ${
+                    isLight
+                      ? 'text-slate-600 hover:text-rose-700'
+                      : 'text-slate-300 hover:text-rose-300'
+                  }`}
+                  aria-label="Personel listesini kapat"
                 >
                   Kapat ✕
                 </button>
@@ -1204,7 +1523,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   ))}
                 </div>
               ) : (
-                <div className="text-xs text-slate-400 py-1">
+                <div className={`text-xs py-1 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
                   Bu grup için henüz personel tanımlanmamış.
                 </div>
               )}
@@ -1213,138 +1532,220 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         })()}
       </div>
 
-      {/* 4. BOTTOM SPLIT STATUS & LIVE WEATHER CARD */}
+      {/* 3. BOTTOM SPLIT STATUS & LIVE WEATHER CARD */}
       <div
-        className={`w-full max-w-sm rounded-3xl border p-3.5 sm:p-4 overflow-hidden transition ${themePreset.summaryCardClass}`}
+        className="w-full max-w-sm rounded-3xl border p-3.5 sm:p-4 overflow-hidden transition shrink-0 [background-image:var(--summary-bg,linear-gradient(to_right,var(--surface),var(--surface-2)))] border-[var(--summary-border,var(--border))] [box-shadow:var(--summary-shadow,0_10px_15px_-3px_rgba(0,0,0,0.1))]"
       >
-        <div className="grid grid-cols-[1.12fr_auto_0.95fr] items-center gap-2.5 sm:gap-3">
-          {/* Left Column: Today's Status & Next Shift (or General Institution Summary in Admin Mode) */}
-          <div
-            onClick={() => {
-              if (isAdminBureauMode && onOpenBureauModal) {
-                onOpenBureauModal();
-              }
-            }}
-            className={`flex flex-col justify-center text-left min-w-0 overflow-hidden ${
-              isAdminBureauMode && onOpenBureauModal ? 'cursor-pointer' : ''
-            }`}
-          >
-            <div
-              className={`text-[10px] font-extrabold uppercase tracking-[0.12em] truncate ${themePreset.summaryKickerClass}`}
-            >
-              {isAdminBureauMode
-                ? isTodaySelected
-                  ? 'Bugünün Durumu · İdari Büro'
-                  : `${trDateFormatter(effectiveQueryDate)} · İdari Büro`
-                : `Bugün · ${trDateFormatter(effectiveQueryDate)}`}
+        {!isConfigured ? (
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 text-left">
+              <div
+                className={`text-xs sm:text-sm font-extrabold tracking-tight ${
+                  isLight ? 'text-slate-900' : 'text-white'
+                }`}
+              >
+                Henüz nöbet çizelgesi yok
+              </div>
+              <p
+                className={`mt-0.5 text-[11px] leading-snug ${
+                  isLight ? 'text-slate-600' : 'text-slate-300'
+                }`}
+              >
+                Nöbet döngüsünü ve başlangıç tarihini ekleyin.
+              </p>
             </div>
-
-            <div
-              className={`font-display mt-1 font-extrabold tracking-[-0.02em] leading-snug break-words ${
-                effectiveBigStatus.length > 18
-                  ? 'text-[13px] sm:text-[14.5px]'
-                  : effectiveBigStatus.length > 14
-                  ? 'text-[14.5px] sm:text-[16px]'
-                  : effectiveBigStatus.length > 11
-                  ? 'text-[16.5px] sm:text-[18px]'
-                  : 'text-[19px] sm:text-[21px]'
-              } ${isLight ? 'text-slate-900' : 'text-white'}`}
-              title={effectiveBigStatus}
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenRosterTable) {
+                  onOpenRosterTable();
+                } else {
+                  onOpenSettings();
+                }
+              }}
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer shadow-sm"
             >
-              {effectiveBigStatus}
-            </div>
-
-            <div className="mt-1.5 flex items-center gap-1.5 min-w-0 overflow-hidden">
-              <span className={`w-2 h-2 rounded-full shrink-0 ${effectiveAccentBarColor}`} />
-              {!isAdminBureauMode && myInfo.notes.length > 0 ? (
-                <span
-                  className="text-[10px] sm:text-[10.5px] font-bold text-amber-400 truncate min-w-0 flex-1"
-                  title={`${myInfo.notes.length} Not • ${effectiveSubStatus}`}
-                >
-                  {myInfo.notes.length} Not • {effectiveSubStatus}
+              Çizelge ekle
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-[1.24fr_auto_0.88fr] items-center gap-2.5 sm:gap-3">
+            {/* Left Column: Today's Status & Next Shift (no Bugün/date row) */}
+            <div className="flex flex-col justify-center text-left min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-sm leading-none shrink-0" aria-hidden="true">
+                  {statusIcon}
                 </span>
-              ) : (
+                <div
+                  className={`font-display font-extrabold tracking-[-0.02em] leading-snug break-words ${
+                    bigStatus.length > 17
+                      ? 'text-[14.5px] sm:text-[16px]'
+                      : bigStatus.length > 14
+                      ? 'text-[16px] sm:text-[17.5px]'
+                      : 'text-[18px] sm:text-[20px]'
+                  } ${isLight ? 'text-slate-900' : 'text-white'}`}
+                  title={bigStatus}
+                >
+                  {bigStatus}
+                </div>
+              </div>
+
+              <div className="mt-1.5 flex items-start gap-1.5 min-w-0">
                 <span
-                  className={`text-[10px] sm:text-[10.5px] font-semibold truncate min-w-0 flex-1 ${
-                    isAdminBureauMode && pendingLeaveRequestsCount > 0
-                      ? 'text-amber-400 font-bold'
-                      : isLight
-                      ? 'text-slate-600'
-                      : 'text-slate-300/95'
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${accentBarColor}`}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <p
+                    className={`text-[11px] sm:text-[11.5px] font-semibold leading-snug ${
+                      isLight ? 'text-slate-700' : 'text-slate-200'
+                    }`}
+                  >
+                    {nextShiftText}
+                  </p>
+                  {myInfo.notes.length > 0 && (
+                    <span
+                      className={`mt-0.5 inline-block text-[10px] font-bold ${
+                        isLight ? 'text-amber-800' : 'text-amber-300'
+                      }`}
+                    >
+                      {myInfo.notes.length} notun var
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Vertical Divider */}
+            <div className="w-px h-14 shrink-0 bg-[var(--summary-divider,var(--border))]" aria-hidden="true" />
+
+            {/* Right Column: Selected Province Live Weather */}
+            <div className="flex flex-col justify-center text-left min-w-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-1 min-w-0">
+                <div className="flex items-center gap-1 min-w-0">
+                  <span className="text-[10px] leading-none shrink-0" aria-hidden="true">📍</span>
+                  <span className="text-[10px] font-extrabold uppercase tracking-[0.1em] truncate text-[var(--summary-kicker,var(--accent))]">
+                    {selectedCityName}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void refreshWeather(selectedCityName, true);
+                  }}
+                  className={`min-w-[44px] min-h-[44px] -mr-2.5 -my-3 rounded-lg text-xs font-bold transition cursor-pointer shrink-0 flex items-center justify-center ${
+                    weatherLoading ? 'animate-spin opacity-70' : ''
+                  } ${
+                    isLight
+                      ? 'text-slate-600 hover:text-slate-900 hover:bg-black/5'
+                      : 'text-slate-300 hover:text-white hover:bg-white/10'
                   }`}
-                  title={effectiveSubStatus}
+                  title="Hava Durumunu Güncelle"
+                  aria-label="Hava Durumunu Güncelle"
                 >
-                  {effectiveSubStatus}
-                </span>
-              )}
+                  ↻
+                </button>
+              </div>
+
+              <div
+                className={`font-display mt-1 flex items-center gap-1.5 text-[19px] sm:text-[21px] font-extrabold tracking-[-0.02em] leading-tight tabular-nums ${
+                  isLight ? 'text-slate-900' : 'text-white'
+                }`}
+              >
+                {weather ? (
+                  <>
+                    <span className="text-[18px] leading-none shrink-0">{weather.emoji}</span>
+                    <span>{weather.temp}°</span>
+                  </>
+                ) : (
+                  <span className="text-[16px] opacity-60">
+                    {weatherLoading ? '...' : '--°'}
+                  </span>
+                )}
+              </div>
+
+              <div
+                className={`mt-1.5 text-[10px] sm:text-[10.5px] font-semibold leading-tight truncate ${
+                  isLight ? 'text-slate-600' : 'text-slate-300/95'
+                }`}
+                title={weather ? `${weather.label} · His. ${weather.feelsLike}°` : undefined}
+              >
+                {weather
+                  ? `${weather.label} · His. ${weather.feelsLike}°`
+                  : weatherLoading
+                  ? 'Hava durumu alınıyor...'
+                  : 'Hava durumu alınamadı'}
+              </div>
             </div>
           </div>
+        )}
+      </div>
 
-          {/* Vertical Divider */}
-          <div className={`w-px h-14 shrink-0 ${themePreset.summaryDividerClass}`} />
-
-          {/* Right Column: Selected Province Live Weather */}
-          <div className="flex flex-col justify-center text-left min-w-0 overflow-hidden">
-            <div className="flex items-center justify-between gap-1 min-w-0">
-              <div className="flex items-center gap-1 min-w-0">
-                <span className="text-[10px] leading-none shrink-0">📍</span>
-                <span
-                  className={`text-[10px] font-extrabold uppercase tracking-[0.1em] truncate ${themePreset.summaryKickerClass}`}
-                >
-                  {selectedCityName}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void refreshWeather(selectedCityName, true);
-                }}
-                className={`px-1 py-0.5 rounded-md text-[10px] font-bold transition cursor-pointer shrink-0 ${
-                  weatherLoading ? 'animate-spin opacity-70' : ''
-                } ${
-                  isLight
-                    ? 'text-slate-500 hover:text-slate-900 hover:bg-black/5'
-                    : 'text-slate-400 hover:text-white hover:bg-white/10'
-                }`}
-                title="Hava Durumunu Güncelle"
-                aria-label="Hava Durumunu Güncelle"
+      {/* 4. FRAMELESS SINGLE-LINE 7-DAY WEEKLY SHIFT STRIP */}
+      {isConfigured && myWeekStrip.length > 0 && (
+        <div
+          className="w-full max-w-sm px-2 pt-1 shrink-0"
+          role="list"
+          aria-label="Bu hafta nöbet dağılımı"
+        >
+          <div className="relative grid grid-cols-7 items-center">
+            <div
+              className="pointer-events-none absolute left-3 right-3 top-1/2 -translate-y-1/2 h-px bg-[var(--border)]"
+              aria-hidden="true"
+            />
+            {myWeekStrip.map((day) => (
+              <div
+                key={day.iso}
+                role="listitem"
+                aria-current={day.isToday ? 'date' : undefined}
+                aria-label={`${day.isToday ? 'Bugün ' : ''}${day.dayShort} ${day.dayNum}: ${day.label}`}
+                title={`${day.isToday ? 'Bugün · ' : ''}${day.dayShort} ${day.dayNum} · ${day.label}`}
+                className="relative z-10 flex flex-col items-center"
               >
-                ↻
-              </button>
-            </div>
-
-            <div
-              className={`font-display mt-1 flex items-center gap-1.5 text-[19px] sm:text-[21px] font-extrabold tracking-[-0.02em] leading-tight tabular-nums ${
-                isLight ? 'text-slate-900' : 'text-white'
-              }`}
-            >
-              {weather ? (
-                <>
-                  <span className="text-[18px] leading-none shrink-0">{weather.emoji}</span>
-                  <span>{weather.temp}°</span>
-                </>
-              ) : (
-                <span className="text-[16px] opacity-60">
-                  {weatherLoading ? '...' : '--°'}
-                </span>
-              )}
-            </div>
-
-            <div
-              className={`mt-1.5 text-[10px] sm:text-[10.5px] font-semibold leading-tight truncate ${
-                isLight ? 'text-slate-600' : 'text-slate-300/95'
-              }`}
-              title={weather ? `${weather.label} · His. ${weather.feelsLike}°` : undefined}
-            >
-              {weather
-                ? `${weather.label} · His. ${weather.feelsLike}°`
-                : weatherLoading
-                ? 'Hava durumu alınıyor...'
-                : 'Hava durumu alınamadı'}
-            </div>
+                <div className="h-4 flex items-end justify-center pb-0.5">
+                  <span
+                    className={`leading-none ${
+                      day.isToday
+                        ? 'text-[11px] font-black text-[var(--highlight-text,var(--accent))]'
+                        : 'text-[10px] font-semibold text-[var(--text-muted)] opacity-75'
+                    }`}
+                  >
+                    {day.dayShort}
+                  </span>
+                </div>
+                <div className="h-5 flex items-center justify-center">
+                  <span
+                    className={`rounded-full shrink-0 ${
+                      day.isToday
+                        ? 'w-3.5 h-3.5 border-2 border-[var(--bg)] ring-4 ring-[var(--accent-soft)]'
+                        : 'w-1.5 h-1.5 opacity-80'
+                    }`}
+                    style={{ backgroundColor: day.isToday ? 'var(--accent)' : day.colorVar }}
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="h-4 flex flex-col items-center justify-start pt-0.5 gap-0.5">
+                  <span
+                    className={`font-mono leading-none tabular-nums ${
+                      day.isToday ? 'text-[12.5px] font-black' : 'text-[11px] font-bold opacity-80'
+                    }`}
+                    style={{ color: day.isToday ? 'var(--text)' : day.colorVar }}
+                  >
+                    {day.code}
+                  </span>
+                  {day.isToday && (
+                    <span
+                      className="w-4 h-[2px] rounded-full bg-[var(--accent)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
+      )}
       </div>
     </div>
   );

@@ -52,6 +52,7 @@ interface RequestApprovalDrawerModalProps {
   myAdminDoc?: AuthorizedAdminDoc | null;
   isSuperAdmin?: boolean;
   isAuthorizedAdmin?: boolean;
+  isAdminPortal?: boolean;
   fallbackGroupMembers?: string[] | null;
   fallbackGroupNames?: string[] | null;
   onTriggerToast?: (title: string, message: string) => void;
@@ -68,6 +69,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
   myAdminDoc = null,
   isSuperAdmin = false,
   isAuthorizedAdmin = false,
+  isAdminPortal = false,
   fallbackGroupMembers = null,
   fallbackGroupNames = null,
   onTriggerToast,
@@ -75,7 +77,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
 }) => {
   const paperRef = useRef<HTMLDivElement | null>(null);
   const [signatureDataUrl, setSignatureDataUrl] = useState<string>(() =>
-    getSavedSignatureFromStorage()
+    getSavedSignatureFromStorage(currentSignerName)
   );
   const [showDigitalSignatures, setShowDigitalSignatures] = useState<boolean>(true);
   const [showRejectBox, setShowRejectBox] = useState<boolean>(false);
@@ -95,6 +97,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         myAdminDoc,
         isSuperAdmin,
         isAuthorizedAdmin,
+        isAdminPortal,
         unit,
         fallbackGroupMembers,
         fallbackGroupNames,
@@ -105,6 +108,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
       myAdminDoc,
       isSuperAdmin,
       isAuthorizedAdmin,
+      isAdminPortal,
       unit,
       fallbackGroupMembers,
       fallbackGroupNames,
@@ -129,6 +133,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         signerName: currentSignerName || 'Yetkili',
         signatureDataUrl: signatureDataUrl || undefined,
         forceFinalApprove: forceFinal,
+        isAdminPortal,
         overrideNextStatus: !forceFinal ? permission.personalNextStatus : undefined,
         overrideApprovalKey: !forceFinal ? permission.personalApprovalKey : undefined,
       });

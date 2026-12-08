@@ -475,8 +475,9 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
               onClick={handleReset}
               className="p-1 rounded-lg text-slate-400 hover:text-slate-200 transition cursor-pointer"
               title="Temizle"
+              aria-label="Yüklenen dosyayı temizle"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         )}

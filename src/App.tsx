@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { auth, getLastGoogleIdToken, signInBureauWithGoogle, signOutBureau } from './firebase';
+import { auth, signOutBureau } from './firebase';
 import {
   AppRoleMode,
   AppSettings,
@@ -21,12 +21,16 @@ import {
   saveStoredRefHistory,
   loadStoredNotes,
   saveStoredNotes,
+  loadStoredNotesForWorker,
+  saveStoredNotesForWorker,
   loadStoredConfigured,
   saveStoredConfigured,
   loadStoredProfiles,
   saveStoredProfiles,
   loadActiveProfileId,
   saveActiveProfileId,
+  loadLastSyncTimestamp,
+  saveLastSyncTimestamp,
   findMatchingGroupByName,
   resetAllStorage,
   DEFAULT_SETTINGS,
@@ -39,8 +43,6 @@ import {
   formatTimeHHMM,
   isSamePersonNameTR,
   verifyGoogleAccountMatchesPerson,
-  trDateFormatter,
-  countInclusiveDays,
 } from './shiftEngine';
 import { HomeTab } from './components/HomeTab';
 import { CalendarTab } from './components/CalendarTab';
@@ -59,27 +61,31 @@ import {
 import { DocumentViewerModal, PreviewDocumentItem } from './components/DocumentViewerModal';
 import { NativeApkFileSheet } from './components/NativeApkFileSheet';
 import { FirstLaunchAuthScreen } from './components/FirstLaunchAuthScreen';
-import { ToastNotification, ToastMessage } from './components/ToastNotification';
+import {
+  ToastNotification,
+  ToastMessage,
+  SwipeableTimedTopPill,
+} from './components/ToastNotification';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { MainAppSkeleton } from './components/AppSkeletonScreen';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { useAppUpdate } from './hooks/useAppUpdate';
-import { getThemePreset, resolveEffectiveThemeId } from './themes';
-import { saveOrShareFile } from './services/files/fileService';
+import { getThemePreset, normalizeThemeId, resolveEffectiveThemeId } from './themes';
 import { syncSystemChrome } from './services/platform/platformService';
 import {
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
-import { useAndroidBackButton } from './hooks/useAppLifecycle';
+import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
+import { useSwipeTabs } from './hooks/useSwipeTabs';
+import { usePersonalInbox } from './hooks/usePersonalInbox';
+import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
+import { PersonalInboxAnnouncementsModal } from './components/roster/PersonalInboxAnnouncementsModal';
 import {
-  addUnitAnnouncementToCloud,
-  advanceUnitLeaveRequestStageInCloud,
   applyUnitDocToLocalState,
   canAccessAdminPortal,
   canAdminManageUnit,
-  clearUnitAnnouncementSummaryInCloud,
   convertCloudNotesToLocalNotes,
-  deleteUnitAnnouncementFromCloud,
   deleteUnitRosterNoteFromCloud,
   fetchAllUnitsFromServer,
   findMemberInUnit,
@@ -90,12 +96,9 @@ import {
   isLeakedSecurityRosterOnNonSecurityUnit,
   isTestAdminRole,
   isUserSuperAdmin,
-  parseAnnouncementMeta,
   pickTestAdminPersonnelFallback,
-  rejectOrDeleteUnitLeaveRequestInCloud,
   resolveSlotPersonnelList,
   saveUserCloudProfileToCloud,
-  saveUserInboxDeletionsToCloud,
   subscribeToActiveUnit,
   subscribeToAllUnits,
   subscribeToMyAdminDoc,
@@ -104,29 +107,58 @@ import {
 } from './services/institutionUnitService';
 import {
   AlertCircle,
+  ArrowLeft,
   Bell,
   Building2,
-  Check,
   CheckCircle2,
   Crown,
-  Download,
   Eye,
-  FileText,
   Megaphone,
-  Paperclip,
   Settings,
-  ShieldCheck,
-  Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { RequestApprovalDrawerModal } from './components/RequestApprovalDrawerModal';
-import { getSavedSignatureFromStorage } from './components/SignaturePadBox';
 import {
-  canUserSignCurrentStage,
-  getRequestStageMeta,
-  getUserSupervisedGroupIndices,
-  isLeaveRequestPendingStatus,
-} from './utils/approvalWorkflow';
+  PersonnelInspectionTarget,
+  PersonnelPanelPickerModal,
+} from './components/PersonnelPanelPickerModal';
+import { isLeaveRequestPendingStatus } from './utils/approvalWorkflow';
+
+const IMPERSONATED_PERSONNEL_STORAGE_KEY = 'VARDIYA_112_IMPERSONATED_PERSONNEL';
+
+interface ImpersonatedPersonnelSession {
+  unitId: string;
+  unitName: string;
+  groupIdx: number;
+  personName: string;
+}
+
+const loadStoredImpersonatedPersonnel = (): ImpersonatedPersonnelSession | null => {
+  try {
+    const raw = sessionStorage.getItem(IMPERSONATED_PERSONNEL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ImpersonatedPersonnelSession> | null;
+    if (
+      parsed &&
+      typeof parsed.unitId === 'string' &&
+      parsed.unitId &&
+      typeof parsed.personName === 'string' &&
+      parsed.personName.trim() &&
+      typeof parsed.groupIdx === 'number'
+    ) {
+      return {
+        unitId: parsed.unitId,
+        unitName: typeof parsed.unitName === 'string' ? parsed.unitName : '',
+        groupIdx: parsed.groupIdx,
+        personName: parsed.personName.trim(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
 
 export const App: React.FC = () => {
   // Read localStorage once on initial boot (instead of parsing JSON redundantly across 6 hooks)
@@ -169,20 +201,6 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'home' | 'calendar'>(() =>
     boot.settings.defaultStartTab === 'calendar' ? 'calendar' : 'home'
   );
-  const swipeOffsetRef = React.useRef<number>(0);
-  const carouselTrackRef = React.useRef<HTMLDivElement | null>(null);
-  const swipeStartRef = React.useRef<{
-    x: number;
-    y: number;
-    startTime: number;
-    lastX: number;
-    lastTime: number;
-    velocity: number;
-    width: number;
-    active: boolean;
-    locked: 'x' | 'y' | null;
-  } | null>(null);
-  const didSwipeDragRef = React.useRef<boolean>(false);
   const dockLongPressTimerRef = React.useRef<number | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
 
@@ -218,7 +236,6 @@ export const App: React.FC = () => {
   const [showTestModal, setShowTestModal] = useState<boolean>(false);
   const [showRosterTable, setShowRosterTable] = useState<boolean>(false);
   const [hasMountedRoster, setHasMountedRoster] = useState<boolean>(false);
-  const [skipSlideTransition, setSkipSlideTransition] = useState<boolean>(false);
   const [showBureauModal, setShowBureauModal] = useState<boolean>(false);
   const [bureauInitialSection, setBureauInitialSection] = useState<AdminSection>('overview');
   const [adminWorkspaceView, setAdminWorkspaceView] = useState<AdminWorkspaceView>('roster');
@@ -235,6 +252,12 @@ export const App: React.FC = () => {
   const [sunClockNow, setSunClockNow] = useState<Date>(() => new Date());
 
   // Multi-Institution Cloud Server State (Firestore) & Role State (Yönetici / Admin / Çalışan)
+  const isOnline = useOnlineStatus();
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(() => loadLastSyncTimestamp());
+  const markShiftDataSynced = useCallback(() => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    setLastSyncAt(saveLastSyncTimestamp(Date.now()));
+  }, []);
   const [allUnits, setAllUnits] = useState<InstitutionUnitDoc[]>([]);
   const [unitsLoaded, setUnitsLoaded] = useState<boolean>(false);
   const [activeUnit, setActiveUnit] = useState<InstitutionUnitDoc | null>(null);
@@ -242,7 +265,6 @@ export const App: React.FC = () => {
   const [activeUnitLeaveRequests, setActiveUnitLeaveRequests] = useState<UnitLeaveRequestDoc[]>([]);
   const [activeUnitAnnouncements, setActiveUnitAnnouncements] = useState<UnitAnnouncementDoc[]>([]);
   const [announcementsLoadedUnitId, setAnnouncementsLoadedUnitId] = useState<string | null>(null);
-  const cleanedStaleAnnouncementUnitsRef = React.useRef<Set<string>>(new Set());
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
   const [authResolved, setAuthResolved] = useState<boolean>(() => Boolean(auth.currentUser));
   const [myAdminDoc, setMyAdminDoc] = useState<AuthorizedAdminDoc | null>(() => {
@@ -261,6 +283,9 @@ export const App: React.FC = () => {
   const [adminDocResolved, setAdminDocResolved] = useState<boolean>(false);
   const [cloudUserProfile, setCloudUserProfile] = useState<UserCloudProfileDoc | null>(null);
   const [cloudUserProfileResolved, setCloudUserProfileResolved] = useState<boolean>(false);
+  const [impersonatedPersonnel, setImpersonatedPersonnel] =
+    useState<ImpersonatedPersonnelSession | null>(() => loadStoredImpersonatedPersonnel());
+  const [showPersonnelPickerModal, setShowPersonnelPickerModal] = useState<boolean>(false);
 
   // Refs to prevent echo loops & stale closures during real-time Firestore sync
   const settingsRef = React.useRef<AppSettings>(settings);
@@ -268,6 +293,19 @@ export const App: React.FC = () => {
   const configuredRef = React.useRef<boolean>(configured);
   const applyingCloudUnitRef = React.useRef<boolean>(false);
   const unitSettingsSyncTimerRef = React.useRef<number | null>(null);
+  const impersonatedPersonnelRef = React.useRef<ImpersonatedPersonnelSession | null>(
+    impersonatedPersonnel
+  );
+
+  const clearImpersonatedPersonnel = useCallback(() => {
+    impersonatedPersonnelRef.current = null;
+    setImpersonatedPersonnel(null);
+    try {
+      sessionStorage.removeItem(IMPERSONATED_PERSONNEL_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -301,12 +339,6 @@ export const App: React.FC = () => {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('android_auth') === '1';
   });
-  const [androidBridgeToken, setAndroidBridgeToken] = useState<string>(
-    () => getLastGoogleIdToken() || ''
-  );
-  const [androidBridgeCopied, setAndroidBridgeCopied] = useState<boolean>(false);
-  const [androidBridgeBusy, setAndroidBridgeBusy] = useState<boolean>(false);
-  const [androidBridgeError, setAndroidBridgeError] = useState<string>('');
 
   useEffect(() => {
     let settled = false;
@@ -321,14 +353,16 @@ export const App: React.FC = () => {
       setCurrentUser(u);
       setAuthResolved(true);
       if (!u) {
+        impersonatedPersonnelRef.current = null;
+        setImpersonatedPersonnel(null);
+        setShowPersonnelPickerModal(false);
         try {
           localStorage.removeItem('VARDIYA_112_CACHED_ADMIN_DOC');
+          sessionStorage.removeItem(IMPERSONATED_PERSONNEL_STORAGE_KEY);
         } catch {
           // ignore
         }
       }
-      const tok = getLastGoogleIdToken();
-      if (tok) setAndroidBridgeToken(tok);
     });
     return () => {
       window.clearTimeout(safetyTimer);
@@ -616,6 +650,7 @@ export const App: React.FC = () => {
       targetRefs: RefRecord[]
     ) => {
       if (!auth.currentUser) return;
+      if (impersonatedPersonnelRef.current) return;
       const isAdminRole = nextSettings.appRoleMode === 'admin';
       // Never overwrite the personnel's bound institution in Firestore when an admin inspects another unit
       const preservedPersonnelUnitId = isAdminRole
@@ -733,28 +768,8 @@ export const App: React.FC = () => {
       ) {
         persistUserCloudProfile(newSettings, activeUnitRef.current, refHistoryRef.current);
       }
-
-      // Check if active profile's name now matches a group in updated groupMembers
-      const activeProf = profiles.find((p) => p.id === activeProfileId);
-      if (activeProf && activeProf.name && activeProf.name !== 'Ana Profilim') {
-        const match = findMatchingGroupByName(
-          activeProf.name,
-          newSettings.groupMembers,
-          newSettings.groupNames
-        );
-        if (match && match.groupIdx !== activeProf.groupIdx) {
-          triggerShiftToast(
-            'Otomatik Grup Eşleşmesi Tespit Edildi',
-            `${activeProf.name} ismi ${match.groupName} personel listesinde bulundu. Profil ekranından onaylayabilirsiniz.`,
-            'custom'
-          );
-        }
-      }
     },
     [
-      profiles,
-      activeProfileId,
-      triggerShiftToast,
       scheduleAdminUnitSettingsSync,
       persistUserCloudProfile,
     ]
@@ -764,14 +779,25 @@ export const App: React.FC = () => {
     (newNotes: NoteItem[], newRefs: RefRecord[]) => {
       const localOnlyNotes = newNotes.filter((n) => !n.cloudNoteId);
       const currentUnitId = activeUnitRef.current?.id;
-      const scopedNotes = currentUnitId
-        ? localOnlyNotes.map((n) => (n.unitId ? n : { ...n, unitId: currentUnitId }))
-        : localOnlyNotes;
+      const activeWorker =
+        (impersonatedPersonnelRef.current?.personName || '').trim() ||
+        (settingsRef.current.activeWorkerName || '').trim();
+      const scopedNotes = localOnlyNotes.map((n) => ({
+        ...n,
+        unitId: n.unitId || currentUnitId,
+        swapMyPerson:
+          settingsRef.current.appRoleMode !== 'admin' && activeWorker
+            ? n.swapMyPerson || activeWorker
+            : n.swapMyPerson,
+      }));
       const prevPrimaryRef = refHistoryRef.current[0];
       const nextPrimaryRef = newRefs[0];
       setNotes(scopedNotes);
       setRefHistory(newRefs);
       refHistoryRef.current = newRefs;
+      if (activeWorker) {
+        saveStoredNotesForWorker(scopedNotes, activeWorker, currentUnitId);
+      }
       saveStoredNotes(scopedNotes);
       saveStoredRefHistory(newRefs);
       if (newRefs.length > 0 && !configuredRef.current) {
@@ -1148,6 +1174,7 @@ export const App: React.FC = () => {
           }, 0);
         }
       }
+      markShiftDataSynced();
       triggerShiftToast(
         'Sunucu Verileri Yenilendi',
         `${freshUnits.length} kurum ve güncel vardiya kayıtları sunucudan tekrar yüklendi.`,
@@ -1160,7 +1187,7 @@ export const App: React.FC = () => {
         'custom'
       );
     }
-  }, [triggerShiftToast]);
+  }, [triggerShiftToast, markShiftDataSynced]);
 
   useEffect(() => {
     if (!settings.autoThemeEnabled) return;
@@ -1185,9 +1212,12 @@ export const App: React.FC = () => {
     const unsub = subscribeToAllUnits((units) => {
       setAllUnits(units);
       setUnitsLoaded(true);
+      if (units.length > 0) {
+        markShiftDataSynced();
+      }
     });
     return () => unsub();
-  }, []);
+  }, [markShiftDataSynced]);
 
   // 2. Subscribe to the worker's currently active InstitutionUnit & its official bureau roster notes + leave requests + announcements
   useEffect(() => {
@@ -1331,6 +1361,7 @@ export const App: React.FC = () => {
             configuredRef.current = true;
             saveStoredConfigured(true);
           }
+          markShiftDataSynced();
           window.setTimeout(() => {
             applyingCloudUnitRef.current = false;
           }, 0);
@@ -1662,6 +1693,8 @@ export const App: React.FC = () => {
 
   const enterLoginGate = useCallback(
     async (shouldSignOut = false) => {
+      clearImpersonatedPersonnel();
+      setShowPersonnelPickerModal(false);
       setShowSettingsModal(false);
       setShowBureauModal(false);
       setShowProfileModal(false);
@@ -1676,7 +1709,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [invalidateLocalLoginSession]
+    [clearImpersonatedPersonnel, invalidateLocalLoginSession]
   );
 
   const activeProfileForAuthGuard =
@@ -1715,7 +1748,47 @@ export const App: React.FC = () => {
   );
 
   const isTestAdminUser = isTestAdminRole(isSuperAdmin, myAdminDoc);
-  const canDualPortalAccess = isTestAdminUser || isSuperAdmin;
+  const canInspectPersonnelPanels = Boolean(isSuperAdmin || isTestAdminUser);
+  const isImpersonatingPersonnel = Boolean(impersonatedPersonnel && canInspectPersonnelPanels);
+  const canBypassPersonnelRosterCheck = isSuperAdmin || isImpersonatingPersonnel;
+
+  useEffect(() => {
+    if (adminDocResolved && impersonatedPersonnel && !canInspectPersonnelPanels) {
+      clearImpersonatedPersonnel();
+    }
+  }, [adminDocResolved, impersonatedPersonnel, canInspectPersonnelPanels, clearImpersonatedPersonnel]);
+
+  const adminPersonnelRosterMatch = useMemo(() => {
+    if (!currentUser || !isAuthorizedAdmin) return null;
+    return findPersonnelUnitMatch(
+      allUnits,
+      settings.personnelUnitId || settings.activeUnitId || '',
+      [settings.personnelWorkerName, myAdminDoc?.name, currentUser.displayName],
+      currentUser
+    );
+  }, [
+    allUnits,
+    currentUser,
+    isAuthorizedAdmin,
+    myAdminDoc?.name,
+    settings.activeUnitId,
+    settings.personnelUnitId,
+    settings.personnelWorkerName,
+  ]);
+
+  const isAdminRegisteredAsPersonnel = Boolean(
+    adminPersonnelRosterMatch?.matchedByMember &&
+      adminPersonnelRosterMatch.unit &&
+      adminPersonnelRosterMatch.memberName
+  );
+
+  // Only authorized admins can quick-switch between Admin and Personnel portals.
+  // Non-Super-Admin admins can switch to Personnel ONLY if they are registered in a unit's shift roster.
+  // Ana Yönetici (isSuperAdmin) can enter and exit everywhere freely.
+  const canSwitchToPersonnelPortal = Boolean(
+    isSuperAdmin || (isAuthorizedAdmin && isAdminRegisteredAsPersonnel)
+  );
+  const canSwitchToAdminPortal = Boolean(isSuperAdmin || isAuthorizedAdmin);
 
   const isAuthSessionChecking =
     !showFirstLaunchAuth &&
@@ -1728,8 +1801,9 @@ export const App: React.FC = () => {
     (workerName: string, user: User | null): boolean => {
       const cleanName = (workerName || '').trim();
       if (!user || !cleanName || cleanName === '112 Personeli') return false;
-      if (canDualPortalAccess) return true;
+      if (canBypassPersonnelRosterCheck) return true;
       if (verifyGoogleAccountMatchesPerson(cleanName, user).matched) return true;
+      if (myAdminDoc?.name && isSamePersonNameTR(cleanName, myAdminDoc.name)) return true;
       const emailLocal = (user.email || '')
         .split('@')[0]
         .replace(/[._-]+/g, ' ')
@@ -1739,57 +1813,68 @@ export const App: React.FC = () => {
       if (emailLocal && isSamePersonNameTR(cleanName, emailLocal)) return true;
       return false;
     },
-    [canDualPortalAccess]
+    [canBypassPersonnelRosterCheck, myAdminDoc?.name]
   );
 
   const isRegisteredPersonnelInLoadedUnits = useMemo(() => {
     if (currentRoleMode === 'admin') return true;
-    if (canDualPortalAccess) return true;
+    if (canBypassPersonnelRosterCheck) return true;
     if (!hasPersonnelUnitBinding) return false;
     if (!unitsLoaded || allUnits.length === 0) return true;
     const match = findPersonnelUnitMatch(
       allUnits,
       settings.personnelUnitId || settings.activeUnitId,
-      [guardWorkerName, currentUser?.displayName],
+      [guardWorkerName, myAdminDoc?.name, currentUser?.displayName],
       currentUser
     );
     return Boolean(match && match.matchedByMember && match.unit);
   }, [
     currentRoleMode,
-    canDualPortalAccess,
+    canBypassPersonnelRosterCheck,
     hasPersonnelUnitBinding,
     unitsLoaded,
     allUnits,
     settings.personnelUnitId,
     settings.activeUnitId,
     guardWorkerName,
+    myAdminDoc?.name,
     currentUser,
   ]);
 
-  const isSessionVerifiedForMainUI = Boolean(
-    !showFirstLaunchAuth &&
+  const canUseOfflineCachedShiftData = Boolean(
+    !isOnline &&
+      !showFirstLaunchAuth &&
       hasCompletedLocalLogin &&
-      ((!authResolved && (hasOptimisticPersonnelSession || hasOptimisticAdminSession)) ||
-        (authResolved &&
-          currentUser &&
-          (currentRoleMode === 'admin'
-            ? adminDocResolved
-              ? isAuthorizedAdmin
-              : hasOptimisticAdminSession
-            : Boolean(settings.kvkkAccepted) &&
-              Boolean(guardWorkerName) &&
-              (!adminDocResolved
-                ? hasOptimisticPersonnelSession || hasPersonnelUnitBinding
-                : canDualPortalAccess ||
-                  (hasPersonnelUnitBinding &&
-                    isRegisteredPersonnelInLoadedUnits &&
-                    isWorkerIdentityValidForUser(guardWorkerName, currentUser))))))
+      (hasOptimisticPersonnelSession || hasOptimisticAdminSession || refHistory.length > 0)
+  );
+
+  const isSessionVerifiedForMainUI = Boolean(
+    canUseOfflineCachedShiftData ||
+      (!showFirstLaunchAuth &&
+        hasCompletedLocalLogin &&
+        ((!authResolved && (hasOptimisticPersonnelSession || hasOptimisticAdminSession)) ||
+          (authResolved &&
+            currentUser &&
+            (currentRoleMode === 'admin'
+              ? adminDocResolved
+                ? isAuthorizedAdmin
+                : hasOptimisticAdminSession
+              : Boolean(settings.kvkkAccepted) &&
+                Boolean(guardWorkerName) &&
+                (!adminDocResolved
+                  ? hasOptimisticPersonnelSession || hasPersonnelUnitBinding
+                  : canBypassPersonnelRosterCheck ||
+                    (hasPersonnelUnitBinding &&
+                      isRegisteredPersonnelInLoadedUnits &&
+                      isWorkerIdentityValidForUser(guardWorkerName, currentUser)))))))
   );
 
   // Enforce mandatory authentication (Google or Username/Password), explicit completed login,
   // registered personnel roster membership, separate role authorization, & KVKK acceptance
   useEffect(() => {
     if (!authResolved) return;
+    // When offline, preserve access to the user's last saved shift data instead of locking them out
+    if (!isOnline && canUseOfflineCachedShiftData) return;
     if (!currentUser) {
       setShowBureauModal(false);
       setShowSettingsModal(false);
@@ -1810,12 +1895,12 @@ export const App: React.FC = () => {
       return;
     }
     if (currentRoleMode !== 'admin') {
-      // Wait for adminDocResolved so Test Admin / Super Admin accounts in Personnel mode are never prematurely signed out
+      // Wait for adminDocResolved so Ana Yönetici in Personnel mode is never prematurely signed out
       if (!adminDocResolved) return;
       if (
         !settings.kvkkAccepted ||
         !guardWorkerName ||
-        (!canDualPortalAccess &&
+        (!canBypassPersonnelRosterCheck &&
           (!hasPersonnelUnitBinding ||
             !isRegisteredPersonnelInLoadedUnits ||
             !isWorkerIdentityValidForUser(guardWorkerName, currentUser)))
@@ -1824,7 +1909,7 @@ export const App: React.FC = () => {
         setShowSettingsModal(false);
         invalidateLocalLoginSession();
         setShowFirstLaunchAuth(true);
-        if (!canDualPortalAccess && (!hasPersonnelUnitBinding || !isRegisteredPersonnelInLoadedUnits)) {
+        if (!canBypassPersonnelRosterCheck && (!hasPersonnelUnitBinding || !isRegisteredPersonnelInLoadedUnits)) {
           void signOutBureau().catch(() => {});
         }
       }
@@ -1832,9 +1917,11 @@ export const App: React.FC = () => {
   }, [
     authResolved,
     adminDocResolved,
+    isOnline,
+    canUseOfflineCachedShiftData,
     currentUser,
     isAuthorizedAdmin,
-    canDualPortalAccess,
+    canBypassPersonnelRosterCheck,
     currentRoleMode,
     hasCompletedLocalLogin,
     settings.kvkkAccepted,
@@ -2005,9 +2092,7 @@ export const App: React.FC = () => {
       }
 
       const isBypassAllowedForPersonnel =
-        canDualPortalAccess ||
-        isUserSuperAdmin(activeAuthUser.email) ||
-        isTestAdminRole(isSuperAdmin, myAdminDoc);
+        isSuperAdmin || isUserSuperAdmin(activeAuthUser.email);
 
       if (roleMode === 'personnel' && !isBypassAllowedForPersonnel) {
         const verifiedMember = selectedUnit
@@ -2075,7 +2160,7 @@ export const App: React.FC = () => {
         const finalizedSettings: AppSettings = {
           ...nextSettings,
           weatherCity: selectedCity || selectedUnit.city || nextSettings.weatherCity,
-          theme: cloudUserProfile?.theme || nextSettings.theme,
+          theme: normalizeThemeId(cloudUserProfile?.theme || nextSettings.theme),
           defaultStartTab: cloudUserProfile?.defaultStartTab || nextSettings.defaultStartTab,
           personnelUnitId:
             roleMode === 'personnel' ? selectedUnit.id : settingsRef.current.personnelUnitId,
@@ -2129,7 +2214,7 @@ export const App: React.FC = () => {
         const finalizedSettings: AppSettings = {
           ...settingsRef.current,
           weatherCity: selectedCity || settingsRef.current.weatherCity,
-          theme: cloudUserProfile?.theme || settingsRef.current.theme,
+          theme: normalizeThemeId(cloudUserProfile?.theme || settingsRef.current.theme),
           defaultStartTab:
             cloudUserProfile?.defaultStartTab || settingsRef.current.defaultStartTab,
           activeUnitId: undefined,
@@ -2182,14 +2267,6 @@ export const App: React.FC = () => {
       } else if (roleMode !== 'admin') {
         setShowBureauModal(false);
       }
-
-      triggerShiftToast(
-        roleMode === 'admin' ? 'İdari Büro Girişi Yapıldı' : 'Personel Girişi Yapıldı',
-        roleMode === 'admin'
-          ? 'Genel kurum takvimi ve günlük idari büro özeti aktif edildi.'
-          : `${workerName || 'Personel'} olarak nöbet takviminiz hazırlandı.`,
-        'custom'
-      );
     },
     [
       currentUser,
@@ -2204,16 +2281,143 @@ export const App: React.FC = () => {
     ]
   );
 
+  const handleInspectPersonnelPanel = useCallback(
+    ({ unit, groupIdx, personName }: PersonnelInspectionTarget) => {
+      if (!currentUser || !canInspectPersonnelPanels) return;
+      if (!isSuperAdmin && !canAdminManageUnit(unit, myAdminDoc, false)) {
+        triggerShiftToast(
+          'Yetki Sınırı',
+          'Yalnızca yetkili olduğunuz kurumlardaki kayıtlı personellerin panellerine girebilirsiniz.',
+          'custom'
+        );
+        return;
+      }
+
+      const cleanName = (personName || '').trim();
+      if (!cleanName) return;
+
+      // Verify target person exists in this unit's registered roster
+      let resolvedGroupIdx = Math.max(0, Math.min(groupIdx, Math.max(0, (unit.numGroups || 1) - 1)));
+      let canonicalName = '';
+      for (let g = 0; g < Math.max(unit.numGroups || 0, (unit.groupNames || []).length); g++) {
+        const members = resolveSlotPersonnelList(unit.groupNames?.[g], unit.groupMembers?.[g]);
+        const hit = members.find((m) => isSamePersonNameTR(m, cleanName));
+        if (hit) {
+          canonicalName = hit;
+          resolvedGroupIdx = g;
+          break;
+        }
+      }
+      if (!canonicalName) {
+        triggerShiftToast(
+          'Personel Bulunamadı',
+          `${cleanName} seçili kurumun kayıtlı vardiya listesinde bulunamadı.`,
+          'custom'
+        );
+        return;
+      }
+
+      const nextSession: ImpersonatedPersonnelSession = {
+        unitId: unit.id,
+        unitName: unit.name,
+        groupIdx: resolvedGroupIdx,
+        personName: canonicalName,
+      };
+      impersonatedPersonnelRef.current = nextSession;
+      setImpersonatedPersonnel(nextSession);
+      try {
+        sessionStorage.setItem(IMPERSONATED_PERSONNEL_STORAGE_KEY, JSON.stringify(nextSession));
+      } catch {
+        // ignore storage errors
+      }
+
+      const prevSettings = settingsRef.current;
+      const consentTimestamp = prevSettings.kvkkAcceptedAt || new Date().toISOString();
+
+      setActiveUnit(unit);
+      activeUnitRef.current = unit;
+      const { nextSettings, nextRefs } = applyUnitDocToLocalState(
+        unit,
+        prevSettings,
+        refHistoryRef.current,
+        resolvedGroupIdx,
+        canonicalName
+      );
+
+      // Preserve the admin's own personnel/admin bindings while inspecting another employee's panel
+      const inspectedSettings: AppSettings = {
+        ...nextSettings,
+        weatherCity: unit.city || nextSettings.weatherCity,
+        personnelUnitId: prevSettings.personnelUnitId,
+        personnelWorkerName: prevSettings.personnelWorkerName,
+        personnelGroupIdx: prevSettings.personnelGroupIdx,
+        adminUnitId: prevSettings.adminUnitId || unit.id,
+        activeWorkerName: canonicalName,
+        appRoleMode: 'personnel',
+        verifiedAuthRole: 'personnel',
+        onboardingCompleted: true,
+        kvkkAccepted: true,
+        kvkkAcceptedAt: consentTimestamp,
+      };
+
+      setSettings(inspectedSettings);
+      settingsRef.current = inspectedSettings;
+      saveStoredSettings(inspectedSettings);
+      setRefHistory(nextRefs);
+      refHistoryRef.current = nextRefs;
+      saveStoredRefHistory(nextRefs);
+      setConfigured(true);
+      configuredRef.current = true;
+      saveStoredConfigured(true);
+
+      activateOrCreateIsolatedWorkerProfile(
+        canonicalName,
+        resolvedGroupIdx,
+        nextRefs,
+        unit.name,
+        '112 Personeli'
+      );
+
+      setCalendarGroupIdx(-1);
+      setShowFirstLaunchAuth(false);
+      setShowBureauModal(false);
+      setShowSettingsModal(false);
+      setShowPersonnelPickerModal(false);
+      setShowRosterTable(false);
+      setActiveTab('home');
+    },
+    [
+      activateOrCreateIsolatedWorkerProfile,
+      canInspectPersonnelPanels,
+      currentUser,
+      isSuperAdmin,
+      myAdminDoc,
+      triggerShiftToast,
+    ]
+  );
+
   const handleSwitchPortalRole = useCallback(
     (targetRole: AppRoleMode) => {
-      if (!canDualPortalAccess || !currentUser) return;
+      if (!currentUser || !isAuthorizedAdmin) return;
+      clearImpersonatedPersonnel();
+      setShowPersonnelPickerModal(false);
       if (targetRole === 'personnel') {
-        const matched = findPersonnelUnitMatch(
-          allUnits,
-          settingsRef.current.personnelUnitId || settingsRef.current.activeUnitId || '',
-          [settingsRef.current.personnelWorkerName, currentUser.displayName],
-          currentUser
-        );
+        if (!canSwitchToPersonnelPortal) {
+          triggerShiftToast(
+            'Personel Geçişi Kapalı',
+            'Yönetici hesabınız herhangi bir vardiya listesinde kayıtlı personel olmadığı için personel sayfasına geçiş yapılamaz.',
+            'custom'
+          );
+          return;
+        }
+        const matched =
+          adminPersonnelRosterMatch ||
+          findPersonnelUnitMatch(
+            allUnits,
+            settingsRef.current.personnelUnitId || settingsRef.current.activeUnitId || '',
+            [settingsRef.current.personnelWorkerName, myAdminDoc?.name, currentUser.displayName],
+            currentUser
+          );
         if (matched && matched.matchedByMember && matched.unit && matched.memberName) {
           handleCompleteFirstLaunchLogin({
             roleMode: 'personnel',
@@ -2221,11 +2425,17 @@ export const App: React.FC = () => {
             selectedCity: matched.unit.city,
             groupIdx: matched.groupIdx,
             workerName: matched.memberName,
-            workerRole: isTestAdminUser
+            workerRole: isSuperAdmin
+              ? 'Ana Yönetici (Personel Modu)'
+              : isTestAdminUser
               ? 'Test Admini (Personel Modu)'
-              : 'Ana Yönetici (Personel Önizleme)',
+              : '112 Personeli',
             kvkkAccepted: true,
           });
+          return;
+        }
+        // Only Ana Yönetici (isSuperAdmin) may enter Personnel preview without being listed in a roster
+        if (!isSuperAdmin) {
           return;
         }
         const fallback = pickTestAdminPersonnelFallback(
@@ -2240,14 +2450,13 @@ export const App: React.FC = () => {
           selectedCity: fallback.unit?.city || settingsRef.current.weatherCity,
           groupIdx: fallback.groupIdx,
           workerName: fallback.workerName,
-          workerRole: isTestAdminUser
-            ? 'Test Admini (Personel Modu)'
-            : 'Ana Yönetici (Personel Önizleme)',
+          workerRole: 'Ana Yönetici (Personel Önizleme)',
           kvkkAccepted: true,
         });
         return;
       }
 
+      if (!canSwitchToAdminPortal) return;
       const targetAdminUnit =
         accessibleAdminUnits.find((u) => u.id === settingsRef.current.adminUnitId) ||
         accessibleAdminUnits[0] ||
@@ -2265,13 +2474,18 @@ export const App: React.FC = () => {
     },
     [
       accessibleAdminUnits,
+      adminPersonnelRosterMatch,
       allUnits,
-      canDualPortalAccess,
+      canSwitchToAdminPortal,
+      canSwitchToPersonnelPortal,
+      clearImpersonatedPersonnel,
       currentUser,
       handleCompleteFirstLaunchLogin,
+      isAuthorizedAdmin,
       isSuperAdmin,
       isTestAdminUser,
       myAdminDoc,
+      triggerShiftToast,
     ]
   );
 
@@ -2351,8 +2565,9 @@ export const App: React.FC = () => {
       profileName === 'Profil 1';
 
     const candidates = [
+      isImpersonatingPersonnel ? (impersonatedPersonnel?.personName || '').trim() : '',
       (settings.activeWorkerName || '').trim(),
-      (cloudUserProfile?.workerName || '').trim(),
+      isImpersonatingPersonnel ? '' : (cloudUserProfile?.workerName || '').trim(),
       isGenericProfileName ? '' : profileName,
     ].filter(Boolean);
 
@@ -2369,7 +2584,7 @@ export const App: React.FC = () => {
     }
 
     // 2. Next, check if the signed-in Google account matches an official member in settings.groupMembers
-    if (currentUser && allMembers.length > 0) {
+    if (!isImpersonatingPersonnel && currentUser && allMembers.length > 0) {
       const googleMatched = allMembers.find(
         (m) => verifyGoogleAccountMatchesPerson(m, currentUser).matched
       );
@@ -2385,6 +2600,8 @@ export const App: React.FC = () => {
     // 3. Fallback to first candidate if present
     return candidates[0] || '';
   }, [
+    isImpersonatingPersonnel,
+    impersonatedPersonnel?.personName,
     settings.activeWorkerName,
     settings.numGroups,
     settings.groupNames,
@@ -2393,6 +2610,13 @@ export const App: React.FC = () => {
     cloudUserProfile?.workerName,
     currentUser,
   ]);
+
+  // Load strictly isolated local notes whenever the active personnel or active unit changes
+  useEffect(() => {
+    if (settings.appRoleMode === 'admin') return;
+    const workerNotes = loadStoredNotesForWorker(effectiveWorkerName, activeUnit?.id);
+    setNotes(workerNotes);
+  }, [effectiveWorkerName, activeUnit?.id, settings.appRoleMode]);
 
   // Strictly personal notes for individual calendar / home / quick-note views:
   // 1) Logging in as another personnel MUST NEVER show the previous personnel's leaves/swaps/notes!
@@ -2480,8 +2704,19 @@ export const App: React.FC = () => {
   const themePreset = getThemePreset(effectiveThemeId);
   const isLight = themePreset.isLight;
 
+  const isPersonnelHomeSkyVisible =
+    isSessionVerifiedForMainUI &&
+    !isAdminBureauMode &&
+    !showRosterTable &&
+    activeTab === 'home' &&
+    !effectiveSettings.disable3DAnimation;
+  const activeStatusBarHex = isPersonnelHomeSkyVisible
+    ? themePreset.homeStatusBarHex
+    : themePreset.bgPrimary;
+
   useEffect(() => {
     const root = document.documentElement;
+    root.setAttribute('data-theme', themePreset.id);
     if (themePreset.isLight) {
       root.classList.add('light');
       root.classList.remove('dark');
@@ -2489,17 +2724,19 @@ export const App: React.FC = () => {
       root.classList.add('dark');
       root.classList.remove('light');
     }
-    root.style.setProperty('--bg-primary', themePreset.bgPrimary);
-    root.style.setProperty('--text-primary', themePreset.textPrimary);
     void syncSystemChrome({
       isLight: themePreset.isLight,
-      themeColorHex: themePreset.bgPrimary,
+      themeColorHex: activeStatusBarHex,
     });
-  }, [themePreset]);
+  }, [themePreset, activeStatusBarHex]);
 
   // Android hardware back button support (Capacitor App plugin) — closes active overlays step-by-step
   useAndroidBackButton(
     useCallback(() => {
+      if (showPersonnelPickerModal) {
+        setShowPersonnelPickerModal(false);
+        return true;
+      }
       if (previewDocument) {
         setPreviewDocument(null);
         return true;
@@ -2542,6 +2779,7 @@ export const App: React.FC = () => {
       }
       return false;
     }, [
+      showPersonnelPickerModal,
       previewDocument,
       selectedCalendarDateForNote,
       showAnnouncementModal,
@@ -2568,1151 +2806,96 @@ export const App: React.FC = () => {
     }
   }, [showRosterTable, hasMountedRoster]);
 
-  const switchPersonnelTab = (targetTab: 'home' | 'calendar') => {
-    if (showRosterTable) {
-      setSkipSlideTransition(true);
-      setShowRosterTable(false);
-      setActiveTab(targetTab);
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          setSkipSlideTransition(false);
-        });
-      });
-    } else {
-      setActiveTab(targetTab);
-    }
-  };
-
-  const setGlobalSwipingFlag = (swiping: boolean) => {
-    (window as Window & { __vardiyaSwiping?: boolean }).__vardiyaSwiping = swiping;
-  };
-
-  const finishHorizontalSwipe = () => {
-    const state = swipeStartRef.current;
-    if (!state || !state.active) return;
-    const offset = swipeOffsetRef.current;
-    const velocity = state.velocity;
-    const slideWidth = Math.max(240, state.width || window.innerWidth || 360);
-    const distThreshold = slideWidth * 0.18;
-    let nextTab = activeTab;
-    if (!isAdminBureauMode && state.locked === 'x') {
-      if (
-        activeTab === 'home' &&
-        (offset < -distThreshold || (offset < -18 && velocity < -0.28))
-      ) {
-        nextTab = 'calendar';
-      } else if (
-        activeTab === 'calendar' &&
-        (offset > distThreshold || (offset > 18 && velocity > 0.28))
-      ) {
-        nextTab = 'home';
-      }
-    }
-    swipeStartRef.current = null;
-    swipeOffsetRef.current = 0;
-    setGlobalSwipingFlag(false);
-    const track = carouselTrackRef.current;
-    if (track) {
-      track.style.transition = 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)';
-      track.style.transform = `translate3d(${
-        isAdminBureauMode || nextTab === 'home' ? '0%' : '-50%'
-      }, 0, 0)`;
-    }
-    if (nextTab !== activeTab) {
-      setActiveTab(nextTab);
-    }
-  };
-
-  // General Announcement Notification State for Personnel (Server-persisted + Dismissible once read)
-  const activeUnitKeyForAnnouncement = activeUnit?.id || settings.activeUnitId || 'default';
-
-  const activePersonnelIdentity = useMemo(() => {
-    const w = (
-      effectiveWorkerName ||
-      settings.activeWorkerName ||
-      settings.personnelWorkerName ||
-      ''
-    ).trim();
-    if (w) return w;
-    if (activeProfile?.name && activeProfile.name.trim() !== 'Ana Profilim') {
-      return activeProfile.name.trim();
-    }
-    return '';
-  }, [
-    effectiveWorkerName,
-    settings.activeWorkerName,
-    settings.personnelWorkerName,
-    activeProfile?.name,
-  ]);
-
-  // Auto-clean pre-existing stale parent unit.announcement summary once real subcollection confirms 0 general announcements
-  useEffect(() => {
-    if (
-      !isAdminBureauMode ||
-      !(isSuperAdmin || isAuthorizedAdmin) ||
-      !activeUnit?.id ||
-      announcementsLoadedUnitId !== activeUnit.id
-    ) {
-      return;
-    }
-    if (!(activeUnit.announcement || '').trim()) return;
-    const hasRealGeneralAnnouncement = activeUnitAnnouncements.some((a) => {
-      const meta = parseAnnouncementMeta(a);
-      return !meta.isGroupChange && !meta.isPersonal;
-    });
-    if (hasRealGeneralAnnouncement) return;
-    if (cleanedStaleAnnouncementUnitsRef.current.has(activeUnit.id)) return;
-    cleanedStaleAnnouncementUnitsRef.current.add(activeUnit.id);
-    void clearUnitAnnouncementSummaryInCloud(activeUnit.id);
-  }, [
+  const {
+    carouselTrackRef,
+    skipSlideTransition,
+    switchPersonnelTab,
+    swipeHandlers,
+  } = useSwipeTabs({
+    activeTab,
+    setActiveTab,
     isAdminBureauMode,
-    isSuperAdmin,
-    isAuthorizedAdmin,
-    activeUnit?.id,
-    activeUnit?.announcement,
-    announcementsLoadedUnitId,
-    activeUnitAnnouncements,
-  ]);
+    showRosterTable,
+    setShowRosterTable,
+  });
 
-  // Real non-group-change announcements for Admin view (subcollection is the single source of truth)
-  const adminNonGroupAnnouncements = useMemo<UnitAnnouncementDoc[]>(() => {
-    return activeUnitAnnouncements.filter((a) => !parseAnnouncementMeta(a).isGroupChange);
-  }, [activeUnitAnnouncements]);
-
-  // Build unified list of general public announcements + individual (bireysel) announcements addressed to this personnel
-  // Never fabricate synthetic legacy_ announcements from stale unit.announcement banners.
-  const unifiedAnnouncements = useMemo<UnitAnnouncementDoc[]>(() => {
-    return activeUnitAnnouncements.filter((a) => {
-      const meta = parseAnnouncementMeta(a);
-      if (meta.isGroupChange) return false;
-      if (meta.isPersonal) {
-        if (!meta.targetPersonName) return false;
-        if (activePersonnelIdentity) {
-          return isSamePersonNameTR(meta.targetPersonName, activePersonnelIdentity);
-        }
-        return isSuperAdmin || isAuthorizedAdmin;
-      }
-      return true;
-    });
-  }, [
-    activeUnitAnnouncements,
+  const {
     activePersonnelIdentity,
-    isSuperAdmin,
-    isAuthorizedAdmin,
-  ]);
-
-  const personalInboxStorageKey = useMemo(() => {
-    const normalizedPerson = activePersonnelIdentity
-      .trim()
-      .replace(/\s+/g, ' ')
-      .toLocaleLowerCase('tr-TR')
-      .replace(/\s+/g, '_');
-    const personPart = normalizedPerson || activeProfile?.id || 'default_user';
-    return `${activeUnitKeyForAnnouncement}__${personPart}`;
-  }, [activeUnitKeyForAnnouncement, activePersonnelIdentity, activeProfile?.id]);
-
-  const personalInboxUidKey = useMemo(() => {
-    if (!currentUser?.uid || activeUnitKeyForAnnouncement === 'default') return '';
-    return `${activeUnitKeyForAnnouncement}__uid_${currentUser.uid}`;
-  }, [activeUnitKeyForAnnouncement, currentUser?.uid]);
-
-  const readMergedStoredIdList = useCallback((keys: string[]): string[] => {
-    const merged = new Set<string>();
-    for (const key of keys) {
-      if (!key) continue;
-      try {
-        const raw = window.localStorage.getItem(key);
-        if (!raw) continue;
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          for (const item of parsed) {
-            if (typeof item === 'string' && item) {
-              merged.add(item);
-            }
-          }
-        }
-      } catch {
-        // ignore storage parse errors
-      }
-    }
-    return Array.from(merged);
-  }, []);
-
-  const writeStoredIdListToKeys = useCallback((keys: string[], nextIds: string[]) => {
-    const payload = JSON.stringify(nextIds);
-    for (const key of keys) {
-      if (!key) continue;
-      try {
-        window.localStorage.setItem(key, payload);
-      } catch {
-        // ignore storage write errors
-      }
-    }
-  }, []);
-
-  const personalInboxGlobalUidKey = useMemo(() => {
-    if (!currentUser?.uid) return '';
-    return `uid_${currentUser.uid}`;
-  }, [currentUser?.uid]);
-
-  const dismissedAnnStorageKeys = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          [
-            `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
-            personalInboxUidKey ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxUidKey}` : '',
-            personalInboxGlobalUidKey
-              ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxGlobalUidKey}`
-              : '',
-            `VARDIYA_112_DISMISSED_ANNS_${activeUnitKeyForAnnouncement}`,
-          ].filter(Boolean)
-        )
-      ),
-    [
-      personalInboxStorageKey,
-      personalInboxUidKey,
-      personalInboxGlobalUidKey,
-      activeUnitKeyForAnnouncement,
-    ]
-  );
-
-  const deletedAnnStorageKeys = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          [
-            `VARDIYA_112_DELETED_ANNS_${personalInboxStorageKey}`,
-            personalInboxUidKey ? `VARDIYA_112_DELETED_ANNS_${personalInboxUidKey}` : '',
-            personalInboxGlobalUidKey
-              ? `VARDIYA_112_DELETED_ANNS_${personalInboxGlobalUidKey}`
-              : '',
-          ].filter(Boolean)
-        )
-      ),
-    [personalInboxStorageKey, personalInboxUidKey, personalInboxGlobalUidKey]
-  );
-
-  const dismissedRejectedStorageKeys = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          [
-            `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
-            personalInboxUidKey ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxUidKey}` : '',
-            personalInboxGlobalUidKey
-              ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxGlobalUidKey}`
-              : '',
-            `VARDIYA_112_DISMISSED_REJECTED_REQS_${activeUnitKeyForAnnouncement}`,
-          ].filter(Boolean)
-        )
-      ),
-    [
-      personalInboxStorageKey,
-      personalInboxUidKey,
-      personalInboxGlobalUidKey,
-      activeUnitKeyForAnnouncement,
-    ]
-  );
-
-  const deletedRejectedStorageKeys = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          [
-            `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxStorageKey}`,
-            personalInboxUidKey ? `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxUidKey}` : '',
-            personalInboxGlobalUidKey
-              ? `VARDIYA_112_DELETED_REJECTED_REQS_${personalInboxGlobalUidKey}`
-              : '',
-          ].filter(Boolean)
-        )
-      ),
-    [personalInboxStorageKey, personalInboxUidKey, personalInboxGlobalUidKey]
-  );
-
-  const [inboxStorageRevision, setInboxStorageRevision] = useState<number>(0);
-  const syncedLocalInboxBackfillRef = React.useRef<string>('');
-
-  const localDeletedPersonalAnnIds = useMemo(
-    () => readMergedStoredIdList(deletedAnnStorageKeys),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [deletedAnnStorageKeys, readMergedStoredIdList, inboxStorageRevision]
-  );
-  const localDeletedPersonalRejectedReqIds = useMemo(
-    () => readMergedStoredIdList(deletedRejectedStorageKeys),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [deletedRejectedStorageKeys, readMergedStoredIdList, inboxStorageRevision]
-  );
-
-  const cloudDeletedPersonalAnnIds = useMemo(
-    () =>
-      Array.isArray(cloudUserProfile?.deletedAnnouncementIds)
-        ? cloudUserProfile.deletedAnnouncementIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-        : [],
-    [cloudUserProfile?.deletedAnnouncementIds]
-  );
-  const cloudDeletedPersonalRejectedReqIds = useMemo(
-    () =>
-      Array.isArray(cloudUserProfile?.deletedRejectedReqIds)
-        ? cloudUserProfile.deletedRejectedReqIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-        : [],
-    [cloudUserProfile?.deletedRejectedReqIds]
-  );
-
-  const dismissedAnnouncementIds = useMemo(
-    () => readMergedStoredIdList(dismissedAnnStorageKeys),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [dismissedAnnStorageKeys, readMergedStoredIdList, inboxStorageRevision]
-  );
-  const deletedPersonalAnnIds = useMemo(
-    () => Array.from(new Set([...localDeletedPersonalAnnIds, ...cloudDeletedPersonalAnnIds])),
-    [localDeletedPersonalAnnIds, cloudDeletedPersonalAnnIds]
-  );
-  const dismissedRejectedReqIds = useMemo(
-    () => readMergedStoredIdList(dismissedRejectedStorageKeys),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [dismissedRejectedStorageKeys, readMergedStoredIdList, inboxStorageRevision]
-  );
-  const deletedPersonalRejectedReqIds = useMemo(
-    () =>
-      Array.from(
-        new Set([...localDeletedPersonalRejectedReqIds, ...cloudDeletedPersonalRejectedReqIds])
-      ),
-    [localDeletedPersonalRejectedReqIds, cloudDeletedPersonalRejectedReqIds]
-  );
-  const toastedRejectedReqIdsRef = React.useRef<Set<string>>(new Set());
-
-  const buildInboxCloudFallbackProfile = useCallback(
-    () => ({
-      activeUnitId:
-        activeUnitRef.current?.id ||
-        settingsRef.current.personnelUnitId ||
-        settingsRef.current.activeUnitId ||
-        '',
-      activeUnitCity:
-        activeUnitRef.current?.city || settingsRef.current.weatherCity || '',
-      appRoleMode:
-        settingsRef.current.appRoleMode === 'admin'
-          ? ('admin' as const)
-          : ('personnel' as const),
-      workerName:
-        activePersonnelIdentity ||
-        settingsRef.current.activeWorkerName ||
-        cloudUserProfile?.workerName ||
-        '',
-      myGroupIdx: refHistoryRef.current[0]?.myGroupIdx ?? cloudUserProfile?.myGroupIdx ?? 0,
-      kvkkAccepted: Boolean(settingsRef.current.kvkkAccepted),
-      theme: settingsRef.current.theme || 'dark',
-      defaultStartTab:
-        settingsRef.current.defaultStartTab === 'calendar'
-          ? ('calendar' as const)
-          : ('home' as const),
-    }),
-    [activePersonnelIdentity, cloudUserProfile?.myGroupIdx, cloudUserProfile?.workerName]
-  );
-
-  // Mirror cloud-saved inbox deletions into localStorage and backfill any local-only deletions once to Firestore
-  useEffect(() => {
-    if (!currentUser?.uid || !cloudUserProfileResolved) return;
-
-    const missingLocalAnns = cloudDeletedPersonalAnnIds.filter(
-      (id) => !localDeletedPersonalAnnIds.includes(id)
-    );
-    if (missingLocalAnns.length > 0) {
-      writeStoredIdListToKeys(
-        deletedAnnStorageKeys,
-        Array.from(new Set([...localDeletedPersonalAnnIds, ...cloudDeletedPersonalAnnIds]))
-      );
-    }
-
-    const missingLocalReqs = cloudDeletedPersonalRejectedReqIds.filter(
-      (id) => !localDeletedPersonalRejectedReqIds.includes(id)
-    );
-    if (missingLocalReqs.length > 0) {
-      writeStoredIdListToKeys(
-        deletedRejectedStorageKeys,
-        Array.from(
-          new Set([...localDeletedPersonalRejectedReqIds, ...cloudDeletedPersonalRejectedReqIds])
-        )
-      );
-    }
-
-    const missingCloudAnns = localDeletedPersonalAnnIds.filter(
-      (id) => !cloudDeletedPersonalAnnIds.includes(id)
-    );
-    const missingCloudReqs = localDeletedPersonalRejectedReqIds.filter(
-      (id) => !cloudDeletedPersonalRejectedReqIds.includes(id)
-    );
-    if (missingCloudAnns.length === 0 && missingCloudReqs.length === 0) return;
-
-    const sig = `${currentUser.uid}|a:${missingCloudAnns.join(',')}|r:${missingCloudReqs.join(',')}`;
-    if (syncedLocalInboxBackfillRef.current === sig) return;
-    syncedLocalInboxBackfillRef.current = sig;
-
-    void saveUserInboxDeletionsToCloud({
-      deletedAnnouncementIds: deletedPersonalAnnIds,
-      deletedRejectedReqIds: deletedPersonalRejectedReqIds,
-      fallbackProfile: buildInboxCloudFallbackProfile(),
-    }).catch(() => {
-      // Non-blocking background sync
-    });
-  }, [
-    currentUser?.uid,
-    cloudUserProfileResolved,
-    cloudDeletedPersonalAnnIds,
-    cloudDeletedPersonalRejectedReqIds,
-    localDeletedPersonalAnnIds,
-    localDeletedPersonalRejectedReqIds,
-    deletedPersonalAnnIds,
-    deletedPersonalRejectedReqIds,
-    deletedAnnStorageKeys,
-    deletedRejectedStorageKeys,
-    writeStoredIdListToKeys,
-    buildInboxCloudFallbackProfile,
-  ]);
-
-  const persistDismissedAnnouncementIds = useCallback(
-    (nextIds: string[]) => {
-      const targetKeys = [
-        `VARDIYA_112_DISMISSED_ANNS_${personalInboxStorageKey}`,
-        personalInboxUidKey ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxUidKey}` : '',
-        personalInboxGlobalUidKey ? `VARDIYA_112_DISMISSED_ANNS_${personalInboxGlobalUidKey}` : '',
-      ].filter(Boolean);
-      writeStoredIdListToKeys(targetKeys, nextIds);
-      setInboxStorageRevision((v) => v + 1);
-    },
-    [personalInboxStorageKey, personalInboxUidKey, personalInboxGlobalUidKey, writeStoredIdListToKeys]
-  );
-
-  const persistDeletedPersonalAnnIds = useCallback(
-    (nextIds: string[], skipCloudSync = false) => {
-      const deduped = Array.from(new Set(nextIds));
-      writeStoredIdListToKeys(deletedAnnStorageKeys, deduped);
-      setInboxStorageRevision((v) => v + 1);
-      if (!skipCloudSync && auth.currentUser) {
-        void saveUserInboxDeletionsToCloud({
-          deletedAnnouncementIds: deduped,
-          deletedRejectedReqIds: deletedPersonalRejectedReqIds,
-          fallbackProfile: buildInboxCloudFallbackProfile(),
-        }).catch(() => {
-          // Non-blocking cloud sync
-        });
-      }
-    },
-    [
-      deletedAnnStorageKeys,
-      writeStoredIdListToKeys,
-      deletedPersonalRejectedReqIds,
-      buildInboxCloudFallbackProfile,
-    ]
-  );
-
-  const persistDismissedRejectedReqIds = useCallback(
-    (nextIds: string[]) => {
-      const targetKeys = [
-        `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxStorageKey}`,
-        personalInboxUidKey ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxUidKey}` : '',
-        personalInboxGlobalUidKey
-          ? `VARDIYA_112_DISMISSED_REJECTED_REQS_${personalInboxGlobalUidKey}`
-          : '',
-      ].filter(Boolean);
-      writeStoredIdListToKeys(targetKeys, nextIds);
-      setInboxStorageRevision((v) => v + 1);
-    },
-    [personalInboxStorageKey, personalInboxUidKey, personalInboxGlobalUidKey, writeStoredIdListToKeys]
-  );
-
-  const persistDeletedPersonalRejectedReqIds = useCallback(
-    (nextIds: string[], skipCloudSync = false) => {
-      const deduped = Array.from(new Set(nextIds));
-      writeStoredIdListToKeys(deletedRejectedStorageKeys, deduped);
-      setInboxStorageRevision((v) => v + 1);
-      if (!skipCloudSync && auth.currentUser) {
-        void saveUserInboxDeletionsToCloud({
-          deletedAnnouncementIds: deletedPersonalAnnIds,
-          deletedRejectedReqIds: deduped,
-          fallbackProfile: buildInboxCloudFallbackProfile(),
-        }).catch(() => {
-          // Non-blocking cloud sync
-        });
-      }
-    },
-    [
-      deletedRejectedStorageKeys,
-      writeStoredIdListToKeys,
-      deletedPersonalAnnIds,
-      buildInboxCloudFallbackProfile,
-    ]
-  );
-
-  const isInboxCloudReady = !currentUser?.uid || cloudUserProfileResolved;
-
-  // Personnel-only visible lists (individual deletions sync to user's own cloud profile, never touching other users)
-  const personnelVisibleAnnouncements = useMemo(
-    () =>
-      isInboxCloudReady
-        ? unifiedAnnouncements.filter((a) => !deletedPersonalAnnIds.includes(a.id))
-        : [],
-    [isInboxCloudReady, unifiedAnnouncements, deletedPersonalAnnIds]
-  );
-
-  const adminGroupChangeNotifications = useMemo<UnitAnnouncementDoc[]>(
-    () =>
-      activeUnitAnnouncements.filter(
-        (ann) => ann.attachmentType === 'GROUP_CHANGE_NOTIF' && Boolean(ann.attachmentName)
-      ),
-    [activeUnitAnnouncements]
-  );
-
-  // Targeted group-change notifications addressed to the logged-in personnel
-  // (Also visible to authorized admins/super admins testing in Personnel mode or when no specific worker name is locked yet)
-  const personnelGroupChangeNotifications = useMemo<UnitAnnouncementDoc[]>(() => {
-    if (isAdminBureauMode || !isSessionVerifiedForMainUI || !isInboxCloudReady) {
-      return [];
-    }
-    return activeUnitAnnouncements.filter((ann) => {
-      if (ann.attachmentType !== 'GROUP_CHANGE_NOTIF' || !ann.attachmentName) {
-        return false;
-      }
-      if (deletedPersonalAnnIds.includes(ann.id)) {
-        return false;
-      }
-      if (!activePersonnelIdentity || isSuperAdmin || isAuthorizedAdmin) {
-        return true;
-      }
-      return isSamePersonNameTR(ann.attachmentName, activePersonnelIdentity);
-    });
-  }, [
-    isAdminBureauMode,
-    isSessionVerifiedForMainUI,
-    isInboxCloudReady,
-    activePersonnelIdentity,
-    isSuperAdmin,
-    isAuthorizedAdmin,
-    activeUnitAnnouncements,
-    deletedPersonalAnnIds,
-  ]);
-
-  const personnelVisibleRejectedRequests = useMemo(() => {
-    if (
-      isAdminBureauMode ||
-      !isSessionVerifiedForMainUI ||
-      !activePersonnelIdentity ||
-      !isInboxCloudReady
-    ) {
-      return [];
-    }
-    return activeUnitLeaveRequests.filter(
-      (req) =>
-        req.status === 'REJECTED' &&
-        isSamePersonNameTR(req.personName, activePersonnelIdentity) &&
-        !deletedPersonalRejectedReqIds.includes(req.id)
-    );
-  }, [
-    isAdminBureauMode,
-    isSessionVerifiedForMainUI,
-    activePersonnelIdentity,
-    isInboxCloudReady,
-    activeUnitLeaveRequests,
-    deletedPersonalRejectedReqIds,
-  ]);
-
-  const unreadAnnouncements = useMemo(
-    () => personnelVisibleAnnouncements.filter((a) => !dismissedAnnouncementIds.includes(a.id)),
-    [personnelVisibleAnnouncements, dismissedAnnouncementIds]
-  );
-
-  const unreadGroupChangeNotifications = useMemo(
-    () =>
-      personnelGroupChangeNotifications.filter(
-        (a) => !dismissedAnnouncementIds.includes(a.id)
-      ),
-    [personnelGroupChangeNotifications, dismissedAnnouncementIds]
-  );
-
-  const unreadRejectedLeaveRequests = useMemo(
-    () =>
-      personnelVisibleRejectedRequests.filter(
-        (req) => !dismissedRejectedReqIds.includes(req.id)
-      ),
-    [personnelVisibleRejectedRequests, dismissedRejectedReqIds]
-  );
-
-  const userSupervisedGroups = useMemo(() => {
-    const signerIdentity = activePersonnelIdentity || myAdminDoc?.name || '';
-    return getUserSupervisedGroupIndices(
-      signerIdentity,
-      myAdminDoc,
-      activeUnit,
-      settings.groupMembers,
-      settings.groupNames
-    );
-  }, [
-    activePersonnelIdentity,
-    myAdminDoc,
-    activeUnit,
-    settings.groupMembers,
-    settings.groupNames,
-  ]);
-
-  // Requests awaiting THIS personnel's signature (Swap Partner on PENDING_PARTNER or GS on PENDING_GS / PENDING)
-  const personnelActionableRequests = useMemo(() => {
-    if (isAdminBureauMode || !isSessionVerifiedForMainUI) return [];
-    const signerIdentity = activePersonnelIdentity || myAdminDoc?.name || '';
-    if (!signerIdentity && !myAdminDoc) return [];
-    return activeUnitLeaveRequests.filter((req) => {
-      if (!isLeaveRequestPendingStatus(req.status)) return false;
-      const perm = canUserSignCurrentStage({
-        req,
-        workerName: signerIdentity,
-        myAdminDoc,
-        isSuperAdmin,
-        isAuthorizedAdmin,
-        unit: activeUnit,
-        fallbackGroupMembers: settings.groupMembers,
-        fallbackGroupNames: settings.groupNames,
-      });
-      return perm.canSign;
-    });
-  }, [
-    isAdminBureauMode,
-    isSessionVerifiedForMainUI,
-    activePersonnelIdentity,
-    myAdminDoc,
-    isSuperAdmin,
-    isAuthorizedAdmin,
-    activeUnit,
-    settings.groupMembers,
-    settings.groupNames,
-    activeUnitLeaveRequests,
-  ]);
-
-  const [busyInboxApprovalId, setBusyInboxApprovalId] = useState<string | null>(null);
-  const [inboxRejectingId, setInboxRejectingId] = useState<string | null>(null);
-  const [inboxRejectReason, setInboxRejectReason] = useState<string>('');
-  const toastedActionableReqIdsRef = React.useRef<Set<string>>(new Set());
-  const toastedGroupChangeIdsRef = React.useRef<Set<string>>(new Set());
-
-  // Approved official leave / report / shift swap petitions stored in Settings → Dilekçelerim
-  const personnelApprovedPetitions = useMemo(() => {
-    if (!isSessionVerifiedForMainUI || !activePersonnelIdentity) return [];
-    return activeUnitLeaveRequests
-      .filter(
-        (req) =>
-          (req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi') &&
-          req.status === 'APPROVED' &&
-          (isSamePersonNameTR(req.personName, activePersonnelIdentity) ||
-            (req.swapWithPerson && isSamePersonNameTR(req.swapWithPerson, activePersonnelIdentity)))
-      )
-      .sort((a, b) => {
-        const toMs = (v: unknown): number =>
-          typeof v === 'number'
-            ? v
-            : typeof (v as { toMillis?: () => number } | null)?.toMillis === 'function'
-            ? (v as { toMillis: () => number }).toMillis()
-            : 0;
-        const diff = (toMs(b.updatedAt) || toMs(b.createdAt)) - (toMs(a.updatedAt) || toMs(a.createdAt));
-        return diff !== 0 ? diff : (b.startDate || '').localeCompare(a.startDate || '');
-      });
-  }, [
-    isSessionVerifiedForMainUI,
-    activePersonnelIdentity,
-    activeUnitLeaveRequests,
-  ]);
-
-  const hasUnreadAnnouncement =
-    unreadAnnouncements.length > 0 || unreadGroupChangeNotifications.length > 0;
-  const hasUnreadRejectedLeaveRequest = unreadRejectedLeaveRequests.length > 0;
-  const totalPersonnelInboxCount =
-    personnelActionableRequests.length +
-    personnelGroupChangeNotifications.length +
-    personnelVisibleAnnouncements.length +
-    personnelVisibleRejectedRequests.length;
-  const totalUnreadPersonalNotifCount =
-    personnelActionableRequests.length +
-    unreadGroupChangeNotifications.length +
-    unreadAnnouncements.length +
-    unreadRejectedLeaveRequests.length;
-  const hasUnreadPersonalNotif = totalUnreadPersonalNotifCount > 0;
-
-  const handleOpenAnnouncementModal = useCallback(() => {
-    if (!isAdminBureauMode) {
-      if (
-        personnelVisibleAnnouncements.length > 0 ||
-        personnelGroupChangeNotifications.length > 0
-      ) {
-        const allAnnIds = Array.from(
-          new Set([
-            ...dismissedAnnouncementIds,
-            ...personnelVisibleAnnouncements.map((a) => a.id),
-            ...personnelGroupChangeNotifications.map((a) => a.id),
-          ])
-        );
-        persistDismissedAnnouncementIds(allAnnIds);
-      }
-      if (personnelVisibleRejectedRequests.length > 0) {
-        const allReqIds = Array.from(
-          new Set([
-            ...dismissedRejectedReqIds,
-            ...personnelVisibleRejectedRequests.map((r) => r.id),
-          ])
-        );
-        persistDismissedRejectedReqIds(allReqIds);
-      }
-    }
-    setShowAnnouncementModal(true);
-  }, [
-    isAdminBureauMode,
+    adminNonGroupAnnouncements,
+    adminGroupChangeNotifications,
     personnelVisibleAnnouncements,
     personnelGroupChangeNotifications,
     personnelVisibleRejectedRequests,
-    dismissedAnnouncementIds,
-    dismissedRejectedReqIds,
-    persistDismissedAnnouncementIds,
-    persistDismissedRejectedReqIds,
-  ]);
-
-  const handleDeletePersonalAnnouncement = useCallback(
-    (annId: string) => {
-      const nextDeleted = Array.from(new Set([...deletedPersonalAnnIds, annId]));
-      persistDeletedPersonalAnnIds(nextDeleted);
-      const nextDismissed = Array.from(new Set([...dismissedAnnouncementIds, annId]));
-      persistDismissedAnnouncementIds(nextDismissed);
-    },
-    [
-      deletedPersonalAnnIds,
-      dismissedAnnouncementIds,
-      persistDeletedPersonalAnnIds,
-      persistDismissedAnnouncementIds,
-    ]
-  );
-
-  const handleDeletePersonalRejectedRequest = useCallback(
-    (reqId: string) => {
-      const nextDeleted = Array.from(new Set([...deletedPersonalRejectedReqIds, reqId]));
-      persistDeletedPersonalRejectedReqIds(nextDeleted);
-      const nextDismissed = Array.from(new Set([...dismissedRejectedReqIds, reqId]));
-      persistDismissedRejectedReqIds(nextDismissed);
-    },
-    [
-      deletedPersonalRejectedReqIds,
-      dismissedRejectedReqIds,
-      persistDeletedPersonalRejectedReqIds,
-      persistDismissedRejectedReqIds,
-    ]
-  );
-
-  const handleClearAllPersonalNotifications = useCallback(() => {
-    let nextAnnIds = deletedPersonalAnnIds;
-    let nextReqIds = deletedPersonalRejectedReqIds;
-
-    if (
-      personnelVisibleAnnouncements.length > 0 ||
-      personnelGroupChangeNotifications.length > 0
-    ) {
-      nextAnnIds = Array.from(
-        new Set([
-          ...deletedPersonalAnnIds,
-          ...personnelVisibleAnnouncements.map((a) => a.id),
-          ...personnelGroupChangeNotifications.map((a) => a.id),
-        ])
-      );
-      persistDeletedPersonalAnnIds(nextAnnIds, true);
-      persistDismissedAnnouncementIds(
-        Array.from(new Set([...dismissedAnnouncementIds, ...nextAnnIds]))
-      );
-    }
-    if (personnelVisibleRejectedRequests.length > 0) {
-      nextReqIds = Array.from(
-        new Set([
-          ...deletedPersonalRejectedReqIds,
-          ...personnelVisibleRejectedRequests.map((r) => r.id),
-        ])
-      );
-      persistDeletedPersonalRejectedReqIds(nextReqIds, true);
-      persistDismissedRejectedReqIds(
-        Array.from(new Set([...dismissedRejectedReqIds, ...nextReqIds]))
-      );
-    }
-    if (auth.currentUser) {
-      void saveUserInboxDeletionsToCloud({
-        deletedAnnouncementIds: nextAnnIds,
-        deletedRejectedReqIds: nextReqIds,
-        fallbackProfile: buildInboxCloudFallbackProfile(),
-      }).catch(() => {
-        // Non-blocking cloud sync
-      });
-    }
-    triggerShiftToast(
-      'Bildirim Kutusu Temizlendi',
-      'Tüm bildirimler hesabınız için kalıcı olarak silindi.',
-      'custom'
-    );
-  }, [
-    personnelVisibleAnnouncements,
-    personnelGroupChangeNotifications,
-    personnelVisibleRejectedRequests,
-    deletedPersonalAnnIds,
-    dismissedAnnouncementIds,
-    deletedPersonalRejectedReqIds,
-    dismissedRejectedReqIds,
-    persistDeletedPersonalAnnIds,
-    persistDismissedAnnouncementIds,
-    persistDeletedPersonalRejectedReqIds,
-    persistDismissedRejectedReqIds,
-    buildInboxCloudFallbackProfile,
-    triggerShiftToast,
-  ]);
-
-  const handleMarkAllAnnouncementsReadAndClose = useCallback(() => {
-    const allIds = Array.from(
-      new Set([
-        ...dismissedAnnouncementIds,
-        ...personnelVisibleAnnouncements.map((a) => a.id),
-        ...personnelGroupChangeNotifications.map((a) => a.id),
-      ])
-    );
-    persistDismissedAnnouncementIds(allIds);
-    setShowAnnouncementModal(false);
-  }, [
-    dismissedAnnouncementIds,
-    personnelVisibleAnnouncements,
-    personnelGroupChangeNotifications,
-    persistDismissedAnnouncementIds,
-  ]);
-
-  const handleMarkAllRejectedRequestsReadAndClose = useCallback(() => {
-    if (unreadRejectedLeaveRequests.length > 0) {
-      const allIds = Array.from(
-        new Set([...dismissedRejectedReqIds, ...unreadRejectedLeaveRequests.map((r) => r.id)])
-      );
-      persistDismissedRejectedReqIds(allIds);
-    }
-  }, [dismissedRejectedReqIds, unreadRejectedLeaveRequests, persistDismissedRejectedReqIds]);
-
-  const handleQuickApproveFromPersonalInbox = useCallback(
-    async (req: UnitLeaveRequestDoc) => {
-      const signerIdentity =
-        activePersonnelIdentity || myAdminDoc?.name || currentUser?.displayName || 'Yetkili';
-      const perm = canUserSignCurrentStage({
-        req,
-        workerName: signerIdentity,
-        myAdminDoc,
-        isSuperAdmin,
-        isAuthorizedAdmin,
-        unit: activeUnit,
-        fallbackGroupMembers: settings.groupMembers,
-        fallbackGroupNames: settings.groupNames,
-      });
-      setBusyInboxApprovalId(req.id);
-      try {
-        const savedSig = getSavedSignatureFromStorage();
-        const res = await advanceUnitLeaveRequestStageInCloud({
-          reqDoc: req,
-          signerName: signerIdentity,
-          signatureDataUrl: savedSig || undefined,
-          overrideNextStatus: perm.personalNextStatus,
-          overrideApprovalKey: perm.personalApprovalKey,
-        });
-        if (perm.personalApprovalKey === 'gs' || res.nextStatus === 'PENDING_BUREAU') {
-          triggerShiftToast(
-            '👑 Grup Sorumlusu (GS) Onayı Verildi',
-            `${req.personName} (${req.type}) talebi onaylandı ve İdari Büroya iletildi.`,
-            'custom'
-          );
-        } else if (perm.personalApprovalKey === 'partner' || res.nextStatus === 'PENDING_GS') {
-          triggerShiftToast(
-            '✓ Karşı Personel Onayı Verildi',
-            `${req.personName} nöbet değişimi talebi onaylandı ve Grup Sorumlusuna (GS) iletildi.`,
-            'custom'
-          );
-        } else {
-          triggerShiftToast(
-            '✓ Talep Onaylandı',
-            `${req.personName} (${req.type}) talebi bir sonraki aşamaya iletildi.`,
-            'custom'
-          );
-        }
-      } catch (err) {
-        triggerShiftToast(
-          'Onay İşlemi Tamamlanamadı',
-          err instanceof Error ? err.message : 'Talep onaylanırken bir hata oluştu.',
-          'custom'
-        );
-      } finally {
-        setBusyInboxApprovalId(null);
-      }
-    },
-    [
-      activePersonnelIdentity,
-      myAdminDoc,
-      currentUser?.displayName,
-      isSuperAdmin,
-      isAuthorizedAdmin,
-      activeUnit,
-      settings.groupMembers,
-      settings.groupNames,
-      triggerShiftToast,
-    ]
-  );
-
-  const handleQuickRejectFromPersonalInbox = useCallback(
-    async (req: UnitLeaveRequestDoc) => {
-      const signerIdentity =
-        activePersonnelIdentity || myAdminDoc?.name || currentUser?.displayName || 'Grup Sorumlusu';
-      setBusyInboxApprovalId(req.id);
-      try {
-        await rejectOrDeleteUnitLeaveRequestInCloud(
-          req.unitId,
-          req.id,
-          inboxRejectReason.trim() || undefined,
-          req.desc,
-          signerIdentity
-        );
-        setInboxRejectingId(null);
-        setInboxRejectReason('');
-        triggerShiftToast(
-          'Talep Reddedildi',
-          `${req.personName} personeline ret bildirimi gönderildi.`,
-          'custom'
-        );
-      } catch (err) {
-        triggerShiftToast(
-          'İşlem Başarısız',
-          err instanceof Error ? err.message : 'Talep reddedilemedi.',
-          'custom'
-        );
-      } finally {
-        setBusyInboxApprovalId(null);
-      }
-    },
-    [
-      activePersonnelIdentity,
-      myAdminDoc?.name,
-      currentUser?.displayName,
-      inboxRejectReason,
-      triggerShiftToast,
-    ]
-  );
-
-  // Trigger instant in-app notification whenever a new GS / Partner approval request arrives in the user's personal inbox
-  useEffect(() => {
-    if (isAdminBureauMode || personnelActionableRequests.length === 0) return;
-    const newlyArrived = personnelActionableRequests.filter(
-      (req) => !toastedActionableReqIdsRef.current.has(`${req.id}:${req.status}`)
-    );
-    if (newlyArrived.length === 0) return;
-    newlyArrived.forEach((req) =>
-      toastedActionableReqIdsRef.current.add(`${req.id}:${req.status}`)
-    );
-    const latest = newlyArrived[0];
-    const isGsStage = latest.status === 'PENDING_GS' || userSupervisedGroups.includes(latest.groupIdx);
-    triggerShiftToast(
-      isGsStage
-        ? '👑 GS Onay Talebi Bildirim Kutunuzda'
-        : '✍️ Nöbet Değişimi Onay Talebi',
-      `${latest.personName} · ${latest.type} (${trDateFormatter(
-        latest.startDate
-      )}) bildirim kutunuzdan onayınızı bekliyor.`,
-      'custom'
-    );
-  }, [
-    isAdminBureauMode,
-    personnelActionableRequests,
+    unreadAnnouncements,
+    unreadGroupChangeNotifications,
+    unreadRejectedLeaveRequests,
     userSupervisedGroups,
-    triggerShiftToast,
-  ]);
-
-  // Trigger instant in-app notification whenever the admin changes this worker's shift group
-  useEffect(() => {
-    if (isAdminBureauMode || unreadGroupChangeNotifications.length === 0) return;
-    const newlyChanged = unreadGroupChangeNotifications.filter(
-      (ann) => !toastedGroupChangeIdsRef.current.has(ann.id)
-    );
-    if (newlyChanged.length === 0) return;
-    newlyChanged.forEach((ann) => toastedGroupChangeIdsRef.current.add(ann.id));
-    const latest = newlyChanged[0];
-    triggerShiftToast(
-      '🔄 Vardiya Grubunuz Değiştirildi',
-      latest.content,
-      'custom'
-    );
-  }, [isAdminBureauMode, unreadGroupChangeNotifications, triggerShiftToast]);
-
-  // Trigger instant in-app + OS notification & tone whenever a new rejection arrives for this worker
-  useEffect(() => {
-    if (unreadRejectedLeaveRequests.length === 0) return;
-    const newlyRejected = unreadRejectedLeaveRequests.filter(
-      (req) => !toastedRejectedReqIdsRef.current.has(req.id)
-    );
-    if (newlyRejected.length === 0) return;
-
-    newlyRejected.forEach((req) => toastedRejectedReqIdsRef.current.add(req.id));
-    const latest = newlyRejected[0];
-    const dateRange =
-      latest.endDate && latest.endDate !== latest.startDate
-        ? `${trDateFormatter(latest.startDate)} – ${trDateFormatter(latest.endDate)}`
-        : trDateFormatter(latest.startDate);
-    const reasonText =
-      latest.desc && latest.desc.includes('Red Nedeni:')
-        ? ` (${latest.desc.slice(latest.desc.indexOf('Red Nedeni:'))})`
-        : '';
-
-    triggerShiftToast(
-      'Talebiniz Yönetici Tarafından Reddedildi',
-      `${latest.type} (${dateRange}) talebiniz reddedildi.${reasonText}`,
-      'rejected'
-    );
-  }, [unreadRejectedLeaveRequests, triggerShiftToast]);
-
-  const handleDownloadAnnouncementAttachment = useCallback(
-    async (ann: UnitAnnouncementDoc) => {
-      if (!ann.attachmentDataUrl) return;
-      const meta = parseAnnouncementMeta(ann);
-      const fileName = meta.cleanAttachmentName || 'resmi_yazi.pdf';
-      const mimeType = meta.cleanAttachmentType || 'application/pdf';
-      const res = await saveOrShareFile({
-        fileName,
-        mimeType,
-        dataUrl: ann.attachmentDataUrl,
-        mode: 'download',
-        title: ann.title || 'Resmi Duyuru Eki',
-        text: fileName,
-        dialogTitle: 'Duyuru Ekini Kaydet / Aç',
-        preferFileOpener: true,
-      });
-
-      if (!res.ok) {
-        triggerShiftToast(
-          'Dosya İndirilemedi',
-          res.error || 'Duyuru eki cihazınıza kaydedilemedi. Lütfen önizleme üzerinden Paylaş seçeneğini deneyin.',
-          'custom'
-        );
-      }
-    },
-    [triggerShiftToast]
-  );
-
-  // Admin Quick Announcement Publisher State
-  const [adminAnnTitle, setAdminAnnTitle] = useState<string>('');
-  const [adminAnnContent, setAdminAnnContent] = useState<string>('');
-  const [adminAnnAttachName, setAdminAnnAttachName] = useState<string>('');
-  const [adminAnnAttachType, setAdminAnnAttachType] = useState<string>('');
-  const [adminAnnAttachDataUrl, setAdminAnnAttachDataUrl] = useState<string>('');
-  const [publishingAdminAnn, setPublishingAdminAnn] = useState<boolean>(false);
-
-  const handleSelectAdminAnnouncementFile = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      if (file.size > 5 * 1024 * 1024) {
-        triggerShiftToast(
-          'Dosya Boyutu Sınırı',
-          'Eklenen resmi yazı veya PDF dosyası en fazla 5 MB olabilir.',
-          'custom'
-        );
-        e.target.value = '';
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        if (result) {
-          setAdminAnnAttachName(file.name);
-          setAdminAnnAttachType(file.type || 'application/pdf');
-          setAdminAnnAttachDataUrl(result);
-        }
-      };
-      reader.readAsDataURL(file);
-      e.target.value = '';
-    },
-    [triggerShiftToast]
-  );
-
-  const handlePublishAdminAnnouncement = useCallback(async () => {
-    const targetUnitId = activeUnit?.id || settings.activeUnitId;
-    if (!targetUnitId) {
-      triggerShiftToast(
-        'Aktif Kurum Seçilmedi',
-        'Duyuru yayınlamak için önce Yönetici Panelinden bir kurum seçmeli veya oluşturmalısınız.',
-        'custom'
-      );
-      return;
-    }
-    const cleanContent = adminAnnContent.trim();
-    if (!cleanContent) {
-      triggerShiftToast('Duyuru Metni Boş', 'Lütfen yayınlanacak duyuru metnini yazın.', 'custom');
-      return;
-    }
-    setPublishingAdminAnn(true);
-    try {
-      await addUnitAnnouncementToCloud({
-        unitId: targetUnitId,
-        title: adminAnnTitle.trim() || 'Resmi Kurum Duyurusu',
-        content: cleanContent,
-        attachmentName: adminAnnAttachName,
-        attachmentType: adminAnnAttachType,
-        attachmentDataUrl: adminAnnAttachDataUrl,
-      });
-      setAdminAnnTitle('');
-      setAdminAnnContent('');
-      setAdminAnnAttachName('');
-      setAdminAnnAttachType('');
-      setAdminAnnAttachDataUrl('');
-      triggerShiftToast(
-        'Duyuru Sunucuya Kaydedildi',
-        'Yeni kurum duyurusu tüm personellere bildirim olarak yayınlandı.',
-        'custom'
-      );
-    } catch (err) {
-      triggerShiftToast(
-        'Duyuru Yayınlanamadı',
-        err instanceof Error ? err.message : 'Sunucu bağlantı hatası oluştu.',
-        'custom'
-      );
-    } finally {
-      setPublishingAdminAnn(false);
-    }
-  }, [
-    activeUnit?.id,
-    settings.activeUnitId,
+    personnelActionableRequests,
+    personnelApprovedPetitions,
+    hasUnreadAnnouncement,
+    hasUnreadRejectedLeaveRequest,
+    totalPersonnelInboxCount,
+    totalUnreadPersonalNotifCount,
+    hasUnreadPersonalNotif,
+    busyInboxApprovalId,
+    inboxRejectingId,
+    setInboxRejectingId,
+    inboxRejectReason,
+    setInboxRejectReason,
     adminAnnTitle,
+    setAdminAnnTitle,
     adminAnnContent,
+    setAdminAnnContent,
     adminAnnAttachName,
+    setAdminAnnAttachName,
     adminAnnAttachType,
+    setAdminAnnAttachType,
     adminAnnAttachDataUrl,
+    setAdminAnnAttachDataUrl,
+    publishingAdminAnn,
+    handleOpenAnnouncementModal,
+    handleDeletePersonalAnnouncement,
+    handleDeletePersonalRejectedRequest,
+    handleClearAllPersonalNotifications,
+    handleMarkAllAnnouncementsReadAndClose,
+    handleMarkAllRejectedRequestsReadAndClose,
+    handleQuickApproveFromPersonalInbox,
+    handleQuickRejectFromPersonalInbox,
+    handleDownloadAnnouncementAttachment,
+    handleSelectAdminAnnouncementFile,
+    handlePublishAdminAnnouncement,
+    handleDeleteAdminAnnouncement,
+  } = usePersonalInbox({
+    activeUnit,
+    activeUnitRef,
+    settings,
+    settingsRef,
+    refHistoryRef,
+    activeProfile,
+    effectiveWorkerName,
+    currentUser,
+    myAdminDoc,
+    isAdminBureauMode,
+    isSuperAdmin,
+    isAuthorizedAdmin,
+    isSessionVerifiedForMainUI,
+    activeUnitAnnouncements,
+    announcementsLoadedUnitId,
+    activeUnitLeaveRequests,
+    cloudUserProfile,
+    cloudUserProfileResolved,
+    setShowAnnouncementModal,
     triggerShiftToast,
-  ]);
-
-  const handleDeleteAdminAnnouncement = useCallback(
-    async (annId: string) => {
-      const targetUnitId = activeUnit?.id || settings.activeUnitId;
-      if (!targetUnitId) return;
-      try {
-        await deleteUnitAnnouncementFromCloud(targetUnitId, annId);
-        triggerShiftToast('Duyuru Silindi', 'Seçilen duyuru sunucudan kaldırıldı.', 'custom');
-      } catch (err) {
-        triggerShiftToast(
-          'Silinemedi',
-          err instanceof Error ? err.message : 'Duyuru silinirken hata oluştu.',
-          'custom'
-        );
-      }
-    },
-    [activeUnit?.id, settings.activeUnitId, triggerShiftToast]
-  );
+  });
 
   return (
     <div
-      style={{
-        backgroundColor: themePreset.bgPrimary,
-        color: themePreset.textPrimary,
-      }}
-      className="relative w-full h-dvh max-h-screen safe-pt transition-colors duration-200 overflow-hidden flex flex-col justify-between"
+      className={`relative w-full h-dvh max-h-screen ${
+        isPersonnelHomeSkyVisible ? '' : 'safe-pt'
+      } transition-colors duration-200 overflow-hidden flex flex-col justify-between bg-[var(--bg)] text-[var(--text)]`}
     >
       {/* Offline Connection Indicator (Web/PWA & Mobile) */}
-      <OfflineIndicator />
+      <OfflineIndicator lastUpdatedAt={lastSyncAt} />
 
       {/* Server-Connected In-App Live Update Banner / Mandatory Update Modal */}
       <AppUpdateBanner update={appUpdate} isLight={isLight} />
@@ -3725,12 +2908,7 @@ export const App: React.FC = () => {
 
       {/* FIRST-LAUNCH FULL-SCREEN LOGIN & ROLE SELECTION GATE (Strict Fail-Closed Guard) */}
       {isAuthSessionChecking && !isAndroidAuthBridge ? (
-        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-[#090a0d] text-zinc-200 select-none">
-          <div className="w-8 h-8 rounded-full border-2 border-red-500/30 border-t-red-500 animate-spin" />
-          <div className="text-xs font-semibold tracking-wide text-zinc-400">
-            Oturum doğrulanıyor...
-          </div>
-        </div>
+        <MainAppSkeleton isLight={isLight} label="Oturum ve nöbet verileri hazırlanıyor..." />
       ) : !isSessionVerifiedForMainUI && !isAndroidAuthBridge ? (
         <FirstLaunchAuthScreen
           settings={effectiveSettings}
@@ -3752,13 +2930,40 @@ export const App: React.FC = () => {
         />
       ) : (
         <>
-          {/* FLOATING NOTIFICATION BUTTONS STAYING DIRECTLY ON TOP OF THE THEME */}
+          {/* FLOATING NOTIFICATION BUTTONS STAYING DIRECTLY ON TOP OF THE THEME (TIMED + SWIPE TO DISMISS) */}
           {!isAdminBureauMode &&
             !showRosterTable &&
-            (hasUnreadAnnouncement || hasUnreadRejectedLeaveRequest) && (
+            (personnelActionableRequests.length > 0 ||
+              hasUnreadAnnouncement ||
+              hasUnreadRejectedLeaveRequest) && (
               <div className="fixed top-3 right-3 z-40 pointer-events-none flex flex-col items-end gap-1.5">
+                {personnelActionableRequests.length > 0 && (
+                  <SwipeableTimedTopPill
+                    pillKey={`act-${personnelActionableRequests.map((r) => `${r.id}:${r.status}`).join(',')}`}
+                    durationMs={5000}
+                  >
+                    <button
+                      type="button"
+                      onClick={handleOpenAnnouncementModal}
+                      title="Onayınızı Bekleyen Talep"
+                      aria-label="Onayınızı Bekleyen Talep"
+                      className="relative flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-extrabold shadow-xl transition cursor-pointer bg-amber-500 text-slate-950 border-amber-300 hover:bg-amber-400"
+                    >
+                      <Crown className="w-3.5 h-3.5 shrink-0" />
+                      <span className="max-w-[165px] truncate">Onay Bekleyen Talep</span>
+                      <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-black leading-none bg-slate-950 text-amber-300">
+                        {personnelActionableRequests.length}
+                      </span>
+                    </button>
+                  </SwipeableTimedTopPill>
+                )}
+
                 {hasUnreadRejectedLeaveRequest && (
-                  <div className="pointer-events-auto flex items-center gap-1 animate-fade-in">
+                  <SwipeableTimedTopPill
+                    pillKey={`rej-${unreadRejectedLeaveRequests.map((r) => r.id).join(',')}`}
+                    durationMs={4500}
+                    onDismiss={handleMarkAllRejectedRequestsReadAndClose}
+                  >
                     <button
                       type="button"
                       onClick={handleOpenAnnouncementModal}
@@ -3785,11 +2990,15 @@ export const App: React.FC = () => {
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
-                  </div>
+                  </SwipeableTimedTopPill>
                 )}
 
                 {hasUnreadAnnouncement && (
-                  <div className="pointer-events-auto flex items-center gap-1">
+                  <SwipeableTimedTopPill
+                    pillKey={`ann-${unreadAnnouncements.map((a) => a.id).join(',')}-${unreadGroupChangeNotifications.map((g) => g.id).join(',')}`}
+                    durationMs={4500}
+                    onDismiss={handleMarkAllAnnouncementsReadAndClose}
+                  >
                     <button
                       type="button"
                       onClick={handleOpenAnnouncementModal}
@@ -3816,7 +3025,7 @@ export const App: React.FC = () => {
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
-                  </div>
+                  </SwipeableTimedTopPill>
                 )}
               </div>
             )}
@@ -3861,16 +3070,22 @@ export const App: React.FC = () => {
                   ? 'İdari Büro'
                   : myAdminDoc?.adminRole === 'QUALITY_COORD'
                   ? 'Kalite Koord.'
+                  : myAdminDoc?.adminRole === 'UNIT_SUPERVISOR'
+                  ? 'Kurum Sorumlusu'
                   : 'Yetkili Kurum Admini'
               }
               isSuperAdmin={effectiveIsSuperAdmin}
+              onOpenPersonnelPanelPicker={
+                canInspectPersonnelPanels ? () => setShowPersonnelPickerModal(true) : undefined
+              }
               onSwitchToPersonnelMode={
-                canDualPortalAccess ? () => handleSwitchPortalRole('personnel') : undefined
+                canSwitchToPersonnelPortal ? () => handleSwitchPortalRole('personnel') : undefined
               }
               onOpenFirstLaunchScreen={() => {
                 void enterLoginGate(false);
               }}
               onSignOut={() => {
+                clearImpersonatedPersonnel();
                 void signOutBureau();
               }}
             >
@@ -3903,6 +3118,7 @@ export const App: React.FC = () => {
                   }}
                   onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
                   allUnits={accessibleAdminUnits}
+                  unitsLoaded={unitsLoaded}
                   activeUnit={activeUnit}
                   isAdminBureauMode={true}
                   embeddedAsAdminHome={true}
@@ -3966,8 +3182,14 @@ export const App: React.FC = () => {
                     setAdminWorkspaceView('roster');
                   }}
                   onPreviewDocument={(doc) => setPreviewDocument(doc)}
+                  onOpenPersonnelPanelPicker={
+                    canInspectPersonnelPanels ? () => setShowPersonnelPickerModal(true) : undefined
+                  }
+                  onInspectPersonnelPanel={
+                    canInspectPersonnelPanels ? handleInspectPersonnelPanel : undefined
+                  }
                   onSwitchToPersonnelMode={
-                    canDualPortalAccess ? () => handleSwitchPortalRole('personnel') : undefined
+                    canSwitchToPersonnelPortal ? () => handleSwitchPortalRole('personnel') : undefined
                   }
                   onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
                   onOpenFirstLaunchScreen={() => {
@@ -3980,6 +3202,67 @@ export const App: React.FC = () => {
             </AdminWorkspaceShell>
           ) : (
             <>
+              {isImpersonatingPersonnel && impersonatedPersonnel && (
+                <div
+                  className={`w-full shrink-0 z-30 border-b px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 ${
+                    isPersonnelHomeSkyVisible ? 'safe-pt' : ''
+                  } ${
+                    isLight
+                      ? 'bg-[#dbeafe]/95 border-indigo-200/90 text-slate-900'
+                      : 'bg-[#081024]/95 border-indigo-500/30 text-slate-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                        isLight
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-indigo-500/25 text-indigo-300 border border-indigo-400/35'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 leading-tight">
+                      <div className="text-[11px] sm:text-xs font-extrabold truncate">
+                        {impersonatedPersonnel.personName}
+                      </div>
+                      <div
+                        className={`text-[10px] truncate ${
+                          isLight ? 'text-slate-600' : 'text-slate-400'
+                        }`}
+                      >
+                        {impersonatedPersonnel.unitName} · Personel Paneli
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowPersonnelPickerModal(true)}
+                      className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
+                        isLight
+                          ? 'bg-white hover:bg-indigo-50 border-indigo-200 text-indigo-700'
+                          : 'bg-indigo-950/60 hover:bg-indigo-900/70 border-indigo-500/40 text-indigo-200'
+                      }`}
+                      title="Başka Personel Seç"
+                    >
+                      <Users className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>Değiştir</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchPortalRole('admin')}
+                      className="h-7 px-2.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                      title="Yönetici Paneline Dön"
+                    >
+                      <ArrowLeft className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>Yönetici</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {showRosterTable && (
                 <main className="flex-1 w-full min-h-0 overflow-hidden relative z-10 flex flex-col">
                   <ShiftRosterTableModal
@@ -3994,7 +3277,7 @@ export const App: React.FC = () => {
                     onUpdateSettings={handleUpdateSettings}
                     onSaveReference={handleSaveDirectReference}
                     onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
-                    activeProfileName={activeProfile?.name}
+                    activeProfileName={effectiveWorkerName || activeProfile?.name}
                     calendarYear={calendarYear}
                     calendarMonth={calendarMonth}
                     onMonthChange={(y, m) => {
@@ -4003,6 +3286,7 @@ export const App: React.FC = () => {
                     }}
                     onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
                     allUnits={allUnits}
+                    unitsLoaded={unitsLoaded}
                     activeUnit={activeUnit}
                     isAdminBureauMode={false}
                     embeddedInViewport={true}
@@ -4016,138 +3300,10 @@ export const App: React.FC = () => {
                 className={
                   showRosterTable
                     ? 'hidden'
-                    : 'flex-1 max-w-md mx-auto w-full pb-1 overflow-hidden relative z-10 flex flex-col justify-center touch-pan-y select-none'
+                    : 'flex-1 w-full pb-1 overflow-hidden relative z-10 flex flex-col justify-center touch-pan-y'
                 }
-            onTouchStart={(e) => {
-              if (isAdminBureauMode || e.touches.length !== 1) return;
-              const target = e.target as HTMLElement | null;
-              if (target?.closest('input, select, textarea, [data-no-swipe]')) return;
-              const touch = e.touches[0];
-              const nowTs = performance.now();
-              const slideWidth =
-                carouselTrackRef.current?.parentElement?.clientWidth || window.innerWidth || 360;
-              swipeOffsetRef.current = 0;
-              didSwipeDragRef.current = false;
-              swipeStartRef.current = {
-                x: touch.clientX,
-                y: touch.clientY,
-                startTime: nowTs,
-                lastX: touch.clientX,
-                lastTime: nowTs,
-                velocity: 0,
-                width: slideWidth,
-                active: true,
-                locked: null,
-              };
-            }}
-            onTouchMove={(e) => {
-              if (isAdminBureauMode) return;
-              const state = swipeStartRef.current;
-              if (!state || !state.active) return;
-              const touch = e.touches[0];
-              const dx = touch.clientX - state.x;
-              const dy = touch.clientY - state.y;
-
-              if (!state.locked) {
-                if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-                state.locked = Math.abs(dx) > Math.abs(dy) * 1.08 ? 'x' : 'y';
-                if (state.locked === 'x') {
-                  setGlobalSwipingFlag(true);
-                }
-              }
-
-              if (state.locked === 'x') {
-                didSwipeDragRef.current = true;
-                const nowTs = performance.now();
-                const dt = Math.max(1, nowTs - state.lastTime);
-                const instVel = (touch.clientX - state.lastX) / dt;
-                state.velocity = state.velocity * 0.45 + instVel * 0.55;
-                state.lastX = touch.clientX;
-                state.lastTime = nowTs;
-
-                const effOffset =
-                  (activeTab === 'home' && dx > 0) || (activeTab === 'calendar' && dx < 0)
-                    ? dx * 0.22
-                    : Math.max(-state.width, Math.min(state.width, dx));
-                swipeOffsetRef.current = effOffset;
-                const track = carouselTrackRef.current;
-                if (track) {
-                  const basePx = activeTab === 'home' ? 0 : -state.width;
-                  track.style.transition = 'none';
-                  track.style.transform = `translate3d(${basePx + effOffset}px, 0, 0)`;
-                }
-              }
-            }}
-            onTouchEnd={finishHorizontalSwipe}
-            onTouchCancel={finishHorizontalSwipe}
-            onMouseDown={(e) => {
-              if (isAdminBureauMode || e.button !== 0) return;
-              const target = e.target as HTMLElement | null;
-              if (target?.closest('canvas, input, select, textarea, [data-no-swipe]')) return;
-              const nowTs = performance.now();
-              const slideWidth =
-                carouselTrackRef.current?.parentElement?.clientWidth || window.innerWidth || 360;
-              swipeOffsetRef.current = 0;
-              swipeStartRef.current = {
-                x: e.clientX,
-                y: e.clientY,
-                startTime: nowTs,
-                lastX: e.clientX,
-                lastTime: nowTs,
-                velocity: 0,
-                width: slideWidth,
-                active: true,
-                locked: null,
-              };
-              didSwipeDragRef.current = false;
-            }}
-            onMouseMove={(e) => {
-              if (isAdminBureauMode) return;
-              const state = swipeStartRef.current;
-              if (!state || !state.active) return;
-              const dx = e.clientX - state.x;
-              const dy = e.clientY - state.y;
-
-              if (!state.locked) {
-                if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-                state.locked = Math.abs(dx) > Math.abs(dy) * 1.08 ? 'x' : 'y';
-                if (state.locked === 'x') {
-                  setGlobalSwipingFlag(true);
-                }
-              }
-
-              if (state.locked === 'x') {
-                didSwipeDragRef.current = true;
-                const nowTs = performance.now();
-                const dt = Math.max(1, nowTs - state.lastTime);
-                const instVel = (e.clientX - state.lastX) / dt;
-                state.velocity = state.velocity * 0.45 + instVel * 0.55;
-                state.lastX = e.clientX;
-                state.lastTime = nowTs;
-
-                const effOffset =
-                  (activeTab === 'home' && dx > 0) || (activeTab === 'calendar' && dx < 0)
-                    ? dx * 0.22
-                    : Math.max(-state.width, Math.min(state.width, dx));
-                swipeOffsetRef.current = effOffset;
-                const track = carouselTrackRef.current;
-                if (track) {
-                  const basePx = activeTab === 'home' ? 0 : -state.width;
-                  track.style.transition = 'none';
-                  track.style.transform = `translate3d(${basePx + effOffset}px, 0, 0)`;
-                }
-              }
-            }}
-            onMouseUp={finishHorizontalSwipe}
-            onMouseLeave={finishHorizontalSwipe}
-            onClickCapture={(e) => {
-              if (didSwipeDragRef.current) {
-                e.stopPropagation();
-                e.preventDefault();
-                didSwipeDragRef.current = false;
-              }
-            }}
-          >
+                {...swipeHandlers}
+              >
             <div
               ref={carouselTrackRef}
               className={`flex w-[200%] h-full will-change-transform ${
@@ -4164,7 +3320,7 @@ export const App: React.FC = () => {
               {/* Slide 1: Nöbet (or Unified Admin Dashboard with miniature top-left 3D Earth + Embedded Calendar) */}
               <div
                 className={`w-1/2 h-full ${
-                  isAdminBureauMode ? 'px-1.5 pt-3.5 sm:pt-4 pb-2.5' : 'px-4 pt-3'
+                  isAdminBureauMode ? 'px-1.5 pt-3.5 sm:pt-4 pb-2.5' : 'p-0'
                 } flex flex-col justify-center overflow-visible flex-shrink-0`}
               >
                 <HomeTab
@@ -4242,7 +3398,7 @@ export const App: React.FC = () => {
               </div>
 
               {/* Slide 2: Takvim (Personnel Mode) */}
-              <div className="w-1/2 h-full px-2.5 pt-3 flex flex-col justify-center overflow-hidden flex-shrink-0">
+              <div className="w-1/2 h-full px-2.5 pt-3 safe-pt flex flex-col justify-center overflow-hidden flex-shrink-0">
                 <CalendarTab
                   settings={effectiveSettings}
                   refHistory={refHistory}
@@ -4347,7 +3503,8 @@ export const App: React.FC = () => {
             </button>
           )}
           <nav
-            className={`w-full max-w-md flex items-center justify-between gap-1 p-1.5 rounded-full border shadow-lg transition-all ${themePreset.dockBgClass}`}
+            aria-label="Ana gezinme"
+            className="w-full max-w-md flex items-center justify-between gap-1 p-1.5 rounded-full border shadow-lg transition-all select-none bg-[var(--dock-bg,var(--surface-2))] border-[var(--dock-border,var(--border))] [box-shadow:var(--dock-shadow,0_10px_15px_-3px_rgba(0,0,0,0.4))]"
           >
             <button
               type="button"
@@ -4375,18 +3532,27 @@ export const App: React.FC = () => {
               }}
               onClick={() => switchPersonnelTab('home')}
               title="Nöbet Ana Ekranı"
-              className={`flex-1 py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
+              className={`flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
                 !showRosterTable && activeTab === 'home'
-                  ? themePreset.dockActiveBtnClass
+                  ? 'bg-[var(--dock-active-bg,var(--accent))] text-[var(--dock-active-text,var(--bg))] shadow-xs'
                   : isLight
-                  ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                  ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
               }`}
             >
-              <span className="text-sm leading-none">🚨</span>
+              <span className="text-sm leading-none" aria-hidden="true">🚨</span>
               <span>Nöbet</span>
               {(settings.defaultStartTab || 'home') === 'home' && (
-                <span className="text-[9px] text-amber-400 leading-none" title="Varsayılan Ana Sayfa">
+                <span
+                  className={`text-[10px] leading-none ${
+                    !showRosterTable && activeTab === 'home'
+                      ? 'text-amber-200'
+                      : isLight
+                      ? 'text-amber-700'
+                      : 'text-amber-300'
+                  }`}
+                  title="Varsayılan Ana Sayfa"
+                >
                   ★
                 </span>
               )}
@@ -4417,30 +3583,63 @@ export const App: React.FC = () => {
               }}
               onClick={() => switchPersonnelTab('calendar')}
               title="Takvim Ekranı (Ana sayfa yapmak için basılı tutun)"
-              className={`flex-1 py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
+              className={`flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer ${
                 !showRosterTable && activeTab === 'calendar'
-                  ? themePreset.dockActiveBtnClass
+                  ? 'bg-[var(--dock-active-bg,var(--accent))] text-[var(--dock-active-text,var(--bg))] shadow-xs'
                   : isLight
-                  ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                  ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
               }`}
             >
-              <span className="text-sm leading-none">📅</span>
+              <svg
+                viewBox="0 0 24 24"
+                className="w-[17px] h-[17px] shrink-0"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="4" width="18" height="17" rx="3" />
+                <path d="M8 2v4M16 2v4M3 9h18" />
+                <text
+                  x="12"
+                  y="17.8"
+                  textAnchor="middle"
+                  fill="currentColor"
+                  stroke="none"
+                  fontSize="9.5"
+                  fontWeight="800"
+                  fontFamily="var(--font-sans)"
+                >
+                  {new Date().getDate()}
+                </text>
+              </svg>
               <span>Takvim</span>
               {settings.defaultStartTab === 'calendar' && (
-                <span className="text-[9px] text-amber-400 leading-none" title="Varsayılan Ana Sayfa">
+                <span
+                  className={`text-[10px] leading-none ${
+                    !showRosterTable && activeTab === 'calendar'
+                      ? 'text-amber-200'
+                      : isLight
+                      ? 'text-amber-700'
+                      : 'text-amber-300'
+                  }`}
+                  title="Varsayılan Ana Sayfa"
+                >
                   ★
                 </span>
               )}
             </button>
 
-            <div className={`w-px h-5 ${isLight ? 'bg-slate-200' : 'bg-slate-800'}`} />
+            <div className={`w-px h-5 ${isLight ? 'bg-slate-200' : 'bg-slate-800'}`} aria-hidden="true" />
 
             {/* Personnel Individual Notification Inbox Button */}
             <button
               type="button"
               onClick={handleOpenAnnouncementModal}
-              className={`relative h-9 px-3 rounded-full flex items-center justify-center gap-1.5 text-xs font-extrabold transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
+              className={`relative min-h-[44px] min-w-[44px] h-11 px-3 rounded-full flex items-center justify-center gap-1.5 text-xs font-extrabold transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
                 hasUnreadRejectedLeaveRequest
                   ? 'bg-rose-600 text-white shadow-xs hover:bg-rose-500'
                   : hasUnreadPersonalNotif
@@ -4452,7 +3651,7 @@ export const App: React.FC = () => {
               title="Bireysel Bildirim Kutusu"
               aria-label="Bireysel Bildirim Kutusu"
             >
-              <Bell className="w-4 h-4 shrink-0" />
+              <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Bildirimler</span>
               {hasUnreadPersonalNotif && (
                 <span
@@ -4473,7 +3672,7 @@ export const App: React.FC = () => {
                 setSettingsInitialPage('main');
                 setShowSettingsModal(true);
               }}
-              className={`h-9 px-2.5 rounded-full flex items-center justify-center gap-1 text-xs font-bold transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
+              className={`min-h-[44px] min-w-[44px] h-11 px-3 rounded-full flex items-center justify-center gap-1 text-xs font-bold transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
                 isLight
                   ? 'bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900'
                   : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700 hover:text-white'
@@ -4481,7 +3680,7 @@ export const App: React.FC = () => {
               title="Ayarlar"
               aria-label="Ayarlar"
             >
-              <Settings className="w-4 h-4" />
+              <Settings className="w-4 h-4" aria-hidden="true" />
               <span className="hidden sm:inline">Ayarlar</span>
             </button>
           </nav>
@@ -4515,6 +3714,15 @@ export const App: React.FC = () => {
             }
           }}
           onPreviewDocument={(doc) => setPreviewDocument(doc)}
+          onOpenPersonnelPanelPicker={
+            canInspectPersonnelPanels ? () => setShowPersonnelPickerModal(true) : undefined
+          }
+          onInspectPersonnelPanel={
+            canInspectPersonnelPanels ? handleInspectPersonnelPanel : undefined
+          }
+          onSwitchToPersonnelMode={
+            canSwitchToPersonnelPortal ? () => handleSwitchPortalRole('personnel') : undefined
+          }
           onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
           onOpenFirstLaunchScreen={() => {
             void enterLoginGate(false);
@@ -4538,14 +3746,6 @@ export const App: React.FC = () => {
           onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
           onSelectProfile={(id) => {
             handleSelectProfile(id);
-            const prof = profiles.find((p) => p.id === id);
-            if (prof) {
-              triggerShiftToast(
-                `${prof.name} Profili Aktif`,
-                `${settings.groupNames[prof.groupIdx] || `${prof.groupIdx + 1}. Grup`} nöbet düzeni yüklendi.`,
-                'custom'
-              );
-            }
           }}
           onSaveProfile={(prof, updatedSettings, makeActive) => {
             handleSaveProfile(prof, updatedSettings, makeActive);
@@ -4571,7 +3771,7 @@ export const App: React.FC = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-3xl h-[88vh] max-h-[760px] rounded-2xl sm:rounded-3xl border overflow-hidden shadow-2xl flex flex-col cursor-default ${themePreset.modalBgClass}`}
+            className="w-full max-w-3xl h-[88vh] max-h-[760px] rounded-2xl sm:rounded-3xl border overflow-hidden shadow-2xl flex flex-col cursor-default bg-[var(--surface)] border-[var(--border)]"
           >
             <SettingsTab
               settings={effectiveSettings}
@@ -4585,7 +3785,7 @@ export const App: React.FC = () => {
               currentUser={currentUser}
               isAuthorizedAdmin={effectiveIsAdmin}
               onSwitchToAdminMode={
-                canDualPortalAccess && !isAdminBureauMode
+                canSwitchToAdminPortal && !isAdminBureauMode
                   ? () => handleSwitchPortalRole('admin')
                   : undefined
               }
@@ -4638,114 +3838,30 @@ export const App: React.FC = () => {
       )}
 
       {/* ANDROID APK CHROME GOOGLE AUTH BRIDGE OVERLAY (?android_auth=1) */}
-      {isAndroidAuthBridge && (
-        <div className="fixed inset-0 z-[90] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-3xl border border-emerald-500/40 bg-slate-900 text-white shadow-2xl p-5 space-y-4">
-            <div className="flex items-center gap-3">
-              <img
-                src="/vardiya112logo.png"
-                alt="Vardiya 112"
-                className="w-12 h-12 rounded-2xl border border-rose-500/50 object-cover shrink-0"
-              />
-              <div>
-                <div className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
-                  VARDİYA 112 · ANDROID APK GİRİŞ KÖPRÜSÜ
-                </div>
-                <h2 className="text-base font-black">Chrome Üzerinden APK Giriş Kodu Al</h2>
-              </div>
-            </div>
+      <AndroidChromeAuthBridgeOverlay
+        isOpen={isAndroidAuthBridge}
+        currentUser={currentUser}
+        onClose={() => setIsAndroidAuthBridge(false)}
+      />
 
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Android APK içindeki WebView Google açılır penceresini engellediğinde, burada Chrome
-              ile giriş yapıp oluşturulan tek seferlik <strong>Vardiya 112 Giriş Anahtarını</strong>{' '}
-              kopyalayarak uygulamadaki alana yapıştırabilirsiniz.
-            </p>
-
-            {androidBridgeError && (
-              <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold">
-                {androidBridgeError}
-              </div>
-            )}
-
-            <button
-              type="button"
-              disabled={androidBridgeBusy}
-              onClick={async () => {
-                setAndroidBridgeBusy(true);
-                setAndroidBridgeError('');
-                try {
-                  await signInBureauWithGoogle();
-                  const tok = getLastGoogleIdToken();
-                  if (tok) {
-                    setAndroidBridgeToken(tok);
-                  } else {
-                    setAndroidBridgeError(
-                      'Giriş yapıldı ancak tarayıcı ID Token dönmedi. Lütfen tekrar deneyin.'
-                    );
-                  }
-                } catch (err) {
-                  setAndroidBridgeError(
-                    err instanceof Error ? err.message : 'Google girişi yapılamadı.'
-                  );
-                } finally {
-                  setAndroidBridgeBusy(false);
+      {canInspectPersonnelPanels && showPersonnelPickerModal && (
+        <PersonnelPanelPickerModal
+          isOpen={showPersonnelPickerModal}
+          isLight={isLight}
+          accessibleUnits={isSuperAdmin ? allUnits : accessibleAdminUnits}
+          activeUnitId={activeUnit?.id}
+          currentInspected={
+            isImpersonatingPersonnel && impersonatedPersonnel
+              ? {
+                  unitId: impersonatedPersonnel.unitId,
+                  personName: impersonatedPersonnel.personName,
                 }
-              }}
-              className="w-full py-2.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-extrabold transition cursor-pointer"
-            >
-              {androidBridgeBusy
-                ? 'Google Hesabı Doğrulanıyor...'
-                : '1. Vardiya 112 — Google ile Giriş Yap'}
-            </button>
-
-            {androidBridgeToken && (
-              <div className="p-3 rounded-2xl bg-emerald-950/50 border border-emerald-500/40 space-y-2">
-                <div className="text-[11px] font-extrabold text-emerald-300">
-                  ✅ Giriş Kodu Hazır ({currentUser?.email || 'Doğrulandı'})
-                </div>
-                <textarea
-                  readOnly
-                  rows={3}
-                  value={androidBridgeToken}
-                  className="w-full p-2 rounded-xl bg-slate-950 border border-slate-800 text-[10px] font-mono text-emerald-200 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(androidBridgeToken);
-                      setAndroidBridgeCopied(true);
-                      setTimeout(() => setAndroidBridgeCopied(false), 3000);
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition cursor-pointer"
-                >
-                  {androidBridgeCopied
-                    ? '✓ Kopyalandı! Şimdi Vardiya 112 APK Uygulamasına Dönün'
-                    : '2. Giriş Kodunu Kopyala (APK İçine Yapıştırın)'}
-                </button>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setIsAndroidAuthBridge(false);
-                try {
-                  const cleanUrl = window.location.pathname;
-                  window.history.replaceState({}, '', cleanUrl);
-                } catch {
-                  // ignore
-                }
-              }}
-              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition cursor-pointer"
-            >
-              Web Uygulamasına Geç
-            </button>
-          </div>
-        </div>
+              : null
+          }
+          roleLabel={isSuperAdmin ? 'Ana Yönetici' : 'Test Admini'}
+          onSelectPersonnel={handleInspectPersonnelPanel}
+          onClose={() => setShowPersonnelPickerModal(false)}
+        />
       )}
 
       {selectedCalendarDateForNote && (
@@ -4755,7 +3871,7 @@ export const App: React.FC = () => {
           refHistory={refHistory}
           notes={isAdminBureauMode ? combinedNotes : personalCombinedNotes}
           allNotes={combinedNotes}
-          activeProfileName={activeProfile?.name}
+          activeProfileName={effectiveWorkerName || activeProfile?.name}
           activeUnit={activeUnit}
           activeUnitLeaveRequests={activeUnitLeaveRequests}
           myAdminDoc={myAdminDoc}
@@ -4801,854 +3917,54 @@ export const App: React.FC = () => {
       )}
 
       {/* GENERAL ANNOUNCEMENTS MODAL (Personnel Reader + Admin Direct Publisher & Manager) */}
-      {showAnnouncementModal && (
-        <div
-          onClick={() => setShowAnnouncementModal(false)}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-lg rounded-3xl border shadow-2xl overflow-hidden flex flex-col ${
-              isLight
-                ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-[#111622] border-slate-800 text-white'
-            }`}
-          >
-            {/* Header */}
-            <div
-              className={`px-5 py-4 border-b flex items-center justify-between gap-3 ${
-                isLight ? 'border-slate-100 bg-amber-50/60' : 'border-slate-800/80 bg-amber-950/20'
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
-                  {isAdminBureauMode ? (
-                    <Megaphone className="w-5 h-5" />
-                  ) : (
-                    <Bell className="w-5 h-5" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[10px] font-black uppercase tracking-wider text-amber-500 truncate">
-                    {activeUnit?.name || settings.activeUnitName || 'Kurum Bildirimi'}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm sm:text-base font-black truncate">
-                      {isAdminBureauMode
-                        ? 'Kurum Duyurusu Ekle & Yönet'
-                        : 'Bireysel Bildirim Kutusu'}
-                    </h3>
-                    {!isAdminBureauMode && totalPersonnelInboxCount > 0 && (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
-                          isLight
-                            ? 'bg-amber-200/80 text-amber-900'
-                            : 'bg-amber-500/20 text-amber-300'
-                        }`}
-                      >
-                        {totalPersonnelInboxCount}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAnnouncementModal(false)}
-                className={`w-8 h-8 rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
-                  isLight
-                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-600'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-                }`}
-                aria-label="Kapat"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Body */}
-            <div className="p-4 sm:p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-              {/* ADMIN ANNOUNCEMENT CREATOR FORM */}
-              {isAdminBureauMode && (
-                <div
-                  className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 ${
-                    isLight
-                      ? 'bg-amber-50/50 border-amber-200/90'
-                      : 'bg-slate-900/80 border-amber-500/30'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black uppercase tracking-wide text-amber-500 flex items-center gap-1.5">
-                      <Megaphone className="w-3.5 h-3.5" />
-                      <span>Yeni Genel Duyuru Yayınla</span>
-                    </span>
-                    <span
-                      className={`text-[10.5px] font-semibold ${
-                        isLight ? 'text-slate-500' : 'text-slate-400'
-                      }`}
-                    >
-                      Sunucuya Kaydedilir · PDF Eklenebilir
-                    </span>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    <div>
-                      <label
-                        className={`block text-[11px] font-extrabold mb-1 ${
-                          isLight ? 'text-slate-700' : 'text-slate-300'
-                        }`}
-                      >
-                        Duyuru Başlığı (İsteğe Bağlı)
-                      </label>
-                      <input
-                        type="text"
-                        value={adminAnnTitle}
-                        onChange={(e) => setAdminAnnTitle(e.target.value)}
-                        maxLength={140}
-                        placeholder="Örn: Kasım Ayı Resmi Nöbet Çizelgesi ve Resmi Yazı"
-                        className={`w-full h-9.5 px-3 rounded-xl border text-xs font-semibold outline-none transition ${
-                          isLight
-                            ? 'bg-white border-slate-300 text-slate-900 focus:border-amber-500'
-                            : 'bg-slate-950 border-slate-700 text-white focus:border-amber-400'
-                        }`}
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        className={`block text-[11px] font-extrabold mb-1 ${
-                          isLight ? 'text-slate-700' : 'text-slate-300'
-                        }`}
-                      >
-                        Duyuru Metni
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={adminAnnContent}
-                        onChange={(e) => setAdminAnnContent(e.target.value)}
-                        maxLength={1800}
-                        placeholder="Tüm personellere bildirim olarak gösterilecek duyuru metnini buraya yazın..."
-                        className={`w-full p-2.5 rounded-xl border text-xs font-semibold outline-none transition resize-none ${
-                          isLight
-                            ? 'bg-white border-slate-300 text-slate-900 focus:border-amber-500'
-                            : 'bg-slate-950 border-slate-700 text-white focus:border-amber-400'
-                        }`}
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <div className="flex items-center gap-2 flex-wrap min-w-0">
-                        <label
-                          className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
-                            isLight
-                              ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                          }`}
-                        >
-                          <Paperclip className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                          <span>Resmi Yazı / PDF Ekle (Maks. 5 MB)</span>
-                          <input
-                            type="file"
-                            accept=".pdf,application/pdf,image/*,.doc,.docx"
-                            onChange={handleSelectAdminAnnouncementFile}
-                            className="hidden"
-                          />
-                        </label>
-
-                        {adminAnnAttachName && (
-                          <div
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-bold ${
-                              isLight
-                                ? 'bg-amber-100 border-amber-300 text-amber-900'
-                                : 'bg-amber-950/50 border-amber-500/40 text-amber-200'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewDocument({
-                                  title: adminAnnTitle.trim() || 'Taslak Ekli Belge',
-                                  fileName: adminAnnAttachName,
-                                  mimeType: adminAnnAttachType,
-                                  dataUrl: adminAnnAttachDataUrl,
-                                })
-                              }
-                              className="inline-flex items-center gap-1.5 min-w-0 hover:underline cursor-pointer"
-                              title="Belgeyi Önizle"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                              <span className="max-w-[160px] truncate">{adminAnnAttachName}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAdminAnnAttachName('');
-                                setAdminAnnAttachType('');
-                                setAdminAnnAttachDataUrl('');
-                              }}
-                              className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
-                              title="Eki Kaldır"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={publishingAdminAnn || !adminAnnContent.trim()}
-                        onClick={() => void handlePublishAdminAnnouncement()}
-                        className="h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 shadow-xs"
-                      >
-                        <Megaphone className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {publishingAdminAnn ? 'Yayınlanıyor...' : 'Duyuruyu Yayınla'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* ADMIN LIST VS PERSONNEL INDIVIDUAL NOTIFICATION INBOX */}
-              {isAdminBureauMode ? (
-                <div className="space-y-3">
-                  {adminGroupChangeNotifications.length > 0 && (
-                    <div className="space-y-2">
-                      <div className="text-xs font-extrabold text-purple-500">
-                        🔄 Gönderilen Personel Grup Değişikliği Bildirimleri (
-                        {adminGroupChangeNotifications.length})
-                      </div>
-                      {adminGroupChangeNotifications.map((ann) => (
-                        <div
-                          key={`adm_grp_${ann.id}`}
-                          className={`p-3.5 rounded-2xl border space-y-1.5 transition ${
-                            isLight
-                              ? 'bg-purple-50/85 border-purple-300 text-slate-900'
-                              : 'bg-purple-950/30 border-purple-500/40 text-slate-100'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                              <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider bg-purple-600 text-white shrink-0">
-                                🔄 Grup Değişikliği
-                              </span>
-                              <span className="text-xs font-extrabold truncate">
-                                Alıcı: {ann.attachmentName}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteAdminAnnouncement(ann.id)}
-                              className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 transition cursor-pointer shrink-0"
-                              title="Bildirimi Sil"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                          <div className="text-xs font-semibold leading-relaxed whitespace-pre-wrap break-words">
-                            {ann.content}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div
-                    className={`text-xs font-extrabold ${
-                      isLight ? 'text-slate-700' : 'text-slate-300'
-                    }`}
-                  >
-                    Yayınlanan Kurum Duyuruları ({adminNonGroupAnnouncements.length})
-                  </div>
-
-                  {adminNonGroupAnnouncements.length > 0 ? (
-                    adminNonGroupAnnouncements.map((ann) => (
-                      <div
-                        key={ann.id}
-                        className={`p-3.5 sm:p-4 rounded-2xl border space-y-2 transition ${
-                          isLight
-                            ? 'bg-amber-50/70 border-amber-300 text-slate-900'
-                            : 'bg-amber-950/25 border-amber-500/40 text-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="text-xs font-extrabold truncate flex-1 min-w-0">
-                            {ann.title || 'Resmi Kurum Duyurusu'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteAdminAnnouncement(ann.id)}
-                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 transition cursor-pointer shrink-0"
-                            title="Duyuruyu Tüm Personellerden Sil"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        <div className="text-xs sm:text-sm font-semibold leading-relaxed whitespace-pre-wrap break-words">
-                          {ann.content}
-                        </div>
-
-                        {ann.attachmentDataUrl && (
-                          <div className="pt-1 flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewDocument({
-                                  title: ann.title || 'Resmi Kurum Duyurusu',
-                                  fileName: ann.attachmentName || 'resmi_yazi.pdf',
-                                  mimeType: ann.attachmentType,
-                                  dataUrl: ann.attachmentDataUrl!,
-                                })
-                              }
-                              className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer ${
-                                isLight
-                                  ? 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-white shadow-2xs'
-                                  : 'bg-amber-500 hover:bg-amber-400 border-amber-400 text-slate-950'
-                              }`}
-                            >
-                              <Eye className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate max-w-[200px]">
-                                {ann.attachmentName || 'Resmi Yazı / PDF Dosyası'}
-                              </span>
-                              <span className="text-[10px] font-black uppercase tracking-wide opacity-90 shrink-0">
-                                Görüntüle
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadAnnouncementAttachment(ann)}
-                              className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                                isLight
-                                  ? 'bg-white hover:bg-amber-50 border-amber-300 text-amber-900'
-                                  : 'bg-slate-900 hover:bg-slate-800 border-amber-500/40 text-amber-200'
-                              }`}
-                              title="Dosyayı Cihaza İndir"
-                            >
-                              <Download className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                              <span>İndir</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))
-                  ) : (
-                    <div
-                      className={`p-5 rounded-2xl border text-center space-y-1.5 ${
-                        isLight
-                          ? 'bg-slate-50 border-slate-200 text-slate-600'
-                          : 'bg-slate-900/60 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      <Bell className="w-6 h-6 mx-auto opacity-50" />
-                      <div className="text-xs font-extrabold">
-                        Aktif Genel Duyuru Bulunmuyor
-                      </div>
-                      <p className="text-[11px] leading-relaxed">
-                        Yukarıdaki alandan yeni bir duyuru metni veya resmi yazı PDF dosyası
-                        ekleyerek tüm personellere yayınlayabilirsiniz.
-                      </p>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {userSupervisedGroups.length > 0 && (
-                    <div
-                      className={`p-3 rounded-2xl border flex items-center gap-2.5 ${
-                        isLight
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                          : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
-                      }`}
-                    >
-                      <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
-                        <Crown className="w-4 h-4 text-emerald-500" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-black">
-                          {userSupervisedGroups
-                            .map((g) => settings.groupNames[g] || `${g + 1}. Grup`)
-                            .join(', ')}{' '}
-                          Grup Sorumlusu (GS) Yetkiniz Aktif
-                        </div>
-                        <div className="text-[10.5px] opacity-80 leading-snug">
-                          Yönetici ekranına girmenize gerek kalmadan grubunuzun izin ve nöbet değişimi
-                          taleplerini doğrudan bu bildirim kutusundan onaylayabilirsiniz.
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {totalPersonnelInboxCount > 0 ? (
-                    <>
-                      <p
-                        className={`text-[11px] font-medium ${
-                          isLight ? 'text-slate-500' : 'text-slate-400'
-                        }`}
-                      >
-                        Sildiğiniz bildirimler yalnızca sizin bireysel kutunuzdan kaldırılır.
-                      </p>
-
-                      {/* ACTIONABLE REQUESTS AWAITING THIS USER'S SIGNATURE (PARTNER / GS / BUREAU / DIRECTOR) */}
-                      {personnelActionableRequests.length > 0 && (
-                        <div className="space-y-2.5">
-                          <div className="text-[11px] font-black uppercase tracking-wider text-emerald-500 flex items-center gap-1.5">
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>
-                              {userSupervisedGroups.length > 0
-                                ? `Grup Sorumlusu (GS) & Değişim Onayınızı Bekleyen Talepler (${personnelActionableRequests.length})`
-                                : `Onayınızı & İmzanızı Bekleyen Formlar (${personnelActionableRequests.length})`}
-                            </span>
-                          </div>
-                          {personnelActionableRequests.map((req) => {
-                            const stageInfo = getRequestStageMeta(req);
-                            const signerIdentity =
-                              activePersonnelIdentity ||
-                              myAdminDoc?.name ||
-                              currentUser?.displayName ||
-                              '';
-                            const perm = canUserSignCurrentStage({
-                              req,
-                              workerName: signerIdentity,
-                              myAdminDoc,
-                              isSuperAdmin,
-                              isAuthorizedAdmin,
-                              unit: activeUnit,
-                              fallbackGroupMembers: settings.groupMembers,
-                              fallbackGroupNames: settings.groupNames,
-                            });
-                            const isBusyThis = busyInboxApprovalId === req.id;
-                            const isRejectingThis = inboxRejectingId === req.id;
-                            const groupLabel =
-                              activeUnit?.groupNames?.[req.groupIdx] ||
-                              settings.groupNames[req.groupIdx] ||
-                              `${req.groupIdx + 1}. Grup`;
-
-                            return (
-                              <div
-                                key={`act_${req.id}`}
-                                className={`p-3.5 rounded-2xl border space-y-2.5 ${
-                                  isLight
-                                    ? 'bg-emerald-50/85 border-emerald-200 text-slate-900'
-                                    : 'bg-emerald-950/30 border-emerald-500/40 text-slate-100'
-                                }`}
-                              >
-                                <div className="flex items-start justify-between gap-2 flex-wrap">
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="text-xs font-extrabold">
-                                        {req.personName}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
-                                          isLight
-                                            ? 'bg-white border border-emerald-200 text-emerald-800'
-                                            : 'bg-slate-900 border border-emerald-500/30 text-emerald-300'
-                                        }`}
-                                      >
-                                        {groupLabel}
-                                      </span>
-                                      <span className="text-xs font-bold text-emerald-500">
-                                        · {req.type}
-                                      </span>
-                                    </div>
-                                    <div className="text-[11px] font-mono font-bold opacity-85 mt-0.5">
-                                      {trDateFormatter(req.startDate)}
-                                      {req.swapTargetDate
-                                        ? ` ⇄ ${trDateFormatter(req.swapTargetDate)}`
-                                        : req.endDate && req.endDate !== req.startDate
-                                        ? ` – ${trDateFormatter(req.endDate)} (${countInclusiveDays(
-                                            req.startDate,
-                                            req.endDate
-                                          )} Gün)`
-                                        : ''}
-                                      {req.swapWithPerson ? ` · Karşı: ${req.swapWithPerson}` : ''}
-                                    </div>
-                                    {req.desc && (
-                                      <div
-                                        className={`text-[11px] mt-1 leading-snug ${
-                                          isLight ? 'text-slate-600' : 'text-slate-300'
-                                        }`}
-                                      >
-                                        {req.desc}
-                                      </div>
-                                    )}
-                                  </div>
-                                  <span
-                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold shrink-0 ${stageInfo.colorClass}`}
-                                  >
-                                    {perm.personalActionRole === 'GS'
-                                      ? '👑 GS Onayı Bekliyor'
-                                      : stageInfo.label}
-                                  </span>
-                                </div>
-
-                                {isRejectingThis && (
-                                  <div className="space-y-2 pt-1">
-                                    <input
-                                      type="text"
-                                      value={inboxRejectReason}
-                                      onChange={(e) => setInboxRejectReason(e.target.value)}
-                                      maxLength={160}
-                                      placeholder="Reddetme gerekçesi (isteğe bağlı)..."
-                                      className={`w-full h-8.5 px-3 rounded-xl border text-xs font-medium outline-none ${
-                                        isLight
-                                          ? 'bg-white border-rose-300 text-slate-900'
-                                          : 'bg-slate-950 border-rose-500/40 text-white'
-                                      }`}
-                                    />
-                                    <div className="flex items-center justify-end gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setInboxRejectingId(null);
-                                          setInboxRejectReason('');
-                                        }}
-                                        className="px-2.5 py-1 rounded-lg text-xs font-semibold opacity-75 cursor-pointer"
-                                      >
-                                        Vazgeç
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusyThis}
-                                        onClick={() => void handleQuickRejectFromPersonalInbox(req)}
-                                        className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
-                                      >
-                                        {isBusyThis ? 'İşleniyor...' : 'Reddetmeyi Onayla'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
-
-                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={isBusyThis}
-                                      onClick={() => {
-                                        if (isRejectingThis) {
-                                          setInboxRejectingId(null);
-                                          setInboxRejectReason('');
-                                        } else {
-                                          setInboxRejectingId(req.id);
-                                          setInboxRejectReason('');
-                                        }
-                                      }}
-                                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
-                                        isLight
-                                          ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
-                                          : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/35 text-rose-300'
-                                      }`}
-                                    >
-                                      Reddet
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isBusyThis}
-                                      onClick={() => {
-                                        setShowAnnouncementModal(false);
-                                        setSelectedFormRequestModal(req);
-                                      }}
-                                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
-                                        isLight
-                                          ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                          : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                                      }`}
-                                      title="Resmi A4 kağıdını incele ve ıslak imza çiz"
-                                    >
-                                      <FileText className="w-3.5 h-3.5" />
-                                      <span>Formu & İmzayı Gör</span>
-                                    </button>
-                                  </div>
-
-                                  <button
-                                    type="button"
-                                    disabled={isBusyThis}
-                                    onClick={() => void handleQuickApproveFromPersonalInbox(req)}
-                                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>
-                                      {isBusyThis
-                                        ? 'Onaylanıyor...'
-                                        : perm.personalButtonLabel ||
-                                          'GS Olarak Onayla (İdari Büroya İlet)'}
-                                    </span>
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {/* TARGETED GROUP CHANGE NOTIFICATIONS FOR THIS PERSONNEL */}
-                      {personnelGroupChangeNotifications.length > 0 && (
-                        <div className="space-y-2">
-                          <div className="text-[11px] font-black uppercase tracking-wider text-indigo-500 flex items-center gap-1.5">
-                            <Bell className="w-3.5 h-3.5" />
-                            <span>
-                              Vardiya Grubu Değişikliği Bildirimleri ({personnelGroupChangeNotifications.length})
-                            </span>
-                          </div>
-                          {personnelGroupChangeNotifications.map((ann) => (
-                            <div
-                              key={`grpchg_${ann.id}`}
-                              className={`p-3.5 sm:p-4 rounded-2xl border space-y-2 transition ${
-                                isLight
-                                  ? 'bg-indigo-50/80 border-indigo-200 text-slate-900'
-                                  : 'bg-indigo-950/30 border-indigo-500/40 text-slate-100'
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                                  <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider bg-indigo-600 text-white shrink-0">
-                                    🔄 Grup Değişikliği
-                                  </span>
-                                  <span className="text-xs font-extrabold truncate">
-                                    {ann.title || 'Vardiya Grubu Değişikliği Bildirimi'}
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeletePersonalAnnouncement(ann.id)}
-                                  className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
-                                    isLight
-                                      ? 'text-rose-600 hover:bg-rose-100'
-                                      : 'text-rose-400 hover:bg-rose-500/20'
-                                  }`}
-                                  title="Bu bildirimi sil"
-                                  aria-label="Bu bildirimi sil"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Sil</span>
-                                </button>
-                              </div>
-                              <div className="text-xs sm:text-sm font-semibold leading-relaxed whitespace-pre-wrap break-words">
-                                {ann.content}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* REJECTED LEAVE / REPORT REQUEST NOTIFICATIONS */}
-                      {personnelVisibleRejectedRequests.map((req) => {
-                        const days = countInclusiveDays(req.startDate, req.endDate || req.startDate);
-                        return (
-                          <div
-                            key={`rej_${req.id}`}
-                            className={`p-3.5 sm:p-4 rounded-2xl border space-y-2 transition ${
-                              isLight
-                                ? 'bg-rose-50/75 border-rose-200 text-slate-900'
-                                : 'bg-rose-950/25 border-rose-500/35 text-slate-100'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                                <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider bg-rose-600 text-white inline-flex items-center gap-1 shrink-0">
-                                  <AlertCircle className="w-3 h-3" />
-                                  <span>Talep Reddedildi</span>
-                                </span>
-                                <span className="text-xs font-extrabold text-rose-500 truncate">
-                                  {req.type} · {days} Gün
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => handleDeletePersonalRejectedRequest(req.id)}
-                                className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
-                                  isLight
-                                    ? 'text-rose-600 hover:bg-rose-100'
-                                    : 'text-rose-400 hover:bg-rose-500/20'
-                                }`}
-                                title="Bu bildirimi sil"
-                                aria-label="Bu bildirimi sil"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Sil</span>
-                              </button>
-                            </div>
-
-                            <div className="text-xs font-mono font-bold tabular-nums">
-                              {trDateFormatter(req.startDate)}
-                              {req.endDate && req.endDate !== req.startDate
-                                ? ` – ${trDateFormatter(req.endDate)}`
-                                : ''}
-                            </div>
-
-                            {req.desc && (
-                              <div
-                                className={`text-xs leading-relaxed whitespace-pre-wrap break-words ${
-                                  isLight ? 'text-slate-700' : 'text-slate-300'
-                                }`}
-                              >
-                                {req.desc}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      {/* GENERAL & INDIVIDUAL INSTITUTIONAL ANNOUNCEMENTS */}
-                      {personnelVisibleAnnouncements.map((ann) => {
-                        const annMeta = parseAnnouncementMeta(ann);
-                        return (
-                        <div
-                          key={ann.id}
-                          className={`p-3.5 sm:p-4 rounded-2xl border space-y-2 transition ${
-                            annMeta.isPersonal
-                              ? isLight
-                                ? 'bg-indigo-50/70 border-indigo-200 text-slate-900'
-                                : 'bg-indigo-950/35 border-indigo-500/40 text-slate-100'
-                              : isLight
-                              ? 'bg-amber-50/60 border-amber-200 text-slate-900'
-                              : 'bg-slate-900/70 border-slate-700/80 text-slate-100'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
-                              <span
-                                className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider shrink-0 ${
-                                  annMeta.isPersonal
-                                    ? isLight
-                                      ? 'bg-indigo-200/90 text-indigo-900'
-                                      : 'bg-indigo-500/25 text-indigo-200'
-                                    : isLight
-                                    ? 'bg-amber-200/80 text-amber-900'
-                                    : 'bg-amber-500/20 text-amber-300'
-                                }`}
-                              >
-                                {annMeta.isPersonal ? 'Bireysel Duyuru · Size Özel' : 'Kurum Duyurusu'}
-                              </span>
-                              <span className="text-xs font-extrabold truncate">
-                                {ann.title || (annMeta.isPersonal ? 'Bireysel Duyuru' : 'Resmi Kurum Duyurusu')}
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePersonalAnnouncement(ann.id)}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
-                                isLight
-                                  ? 'text-rose-600 hover:bg-rose-100'
-                                  : 'text-rose-400 hover:bg-rose-500/20'
-                              }`}
-                              title="Bu bildirimi sil"
-                              aria-label="Bu bildirimi sil"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Sil</span>
-                            </button>
-                          </div>
-
-                          <div className="text-xs sm:text-sm font-semibold leading-relaxed whitespace-pre-wrap break-words">
-                            {ann.content}
-                          </div>
-
-                          {annMeta.hasFileAttachment && ann.attachmentDataUrl && (
-                            <div className="pt-1 flex flex-wrap items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPreviewDocument({
-                                    title: ann.title || 'Resmi Kurum Duyurusu',
-                                    fileName: annMeta.cleanAttachmentName || 'resmi_yazi.pdf',
-                                    mimeType: annMeta.cleanAttachmentType,
-                                    dataUrl: ann.attachmentDataUrl!,
-                                  })
-                                }
-                                className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer ${
-                                  isLight
-                                    ? 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-white shadow-2xs'
-                                    : 'bg-amber-500 hover:bg-amber-400 border-amber-400 text-slate-950'
-                                }`}
-                              >
-                                <Eye className="w-3.5 h-3.5 shrink-0" />
-                                <span className="truncate max-w-[200px]">
-                                  {annMeta.cleanAttachmentName || 'Resmi Yazı / PDF Dosyası'}
-                                </span>
-                                <span className="text-[10px] font-black uppercase tracking-wide opacity-90 shrink-0">
-                                  Görüntüle
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDownloadAnnouncementAttachment(ann)}
-                                className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                                  isLight
-                                    ? 'bg-white hover:bg-amber-50 border-amber-300 text-amber-900'
-                                    : 'bg-slate-900 hover:bg-slate-800 border-amber-500/40 text-amber-200'
-                                }`}
-                                title="Dosyayı Cihaza İndir"
-                              >
-                                <Download className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                                <span>İndir</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                        );
-                      })}
-                    </>
-                  ) : (
-                    <div
-                      className={`p-6 rounded-2xl border text-center space-y-1.5 ${
-                        isLight
-                          ? 'bg-slate-50 border-slate-200 text-slate-600'
-                          : 'bg-slate-900/60 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      <Bell className="w-6 h-6 mx-auto opacity-50" />
-                      <div className="text-xs font-extrabold">Bildirim Kutunuz Boş</div>
-                      <p className="text-[11px] leading-relaxed">
-                        Yeni bir kurum duyurusu veya izin/rapor talep bildirimi geldiğinde burada
-                        görünecektir.
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div
-              className={`px-5 py-3 border-t flex items-center gap-2 ${
-                !isAdminBureauMode && totalPersonnelInboxCount > 0
-                  ? 'justify-between'
-                  : 'justify-end'
-              } ${
-                isLight ? 'border-slate-100 bg-slate-50/60' : 'border-slate-800/80 bg-slate-950/40'
-              }`}
-            >
-              {!isAdminBureauMode && totalPersonnelInboxCount > 0 && (
-                <button
-                  type="button"
-                  onClick={handleClearAllPersonalNotifications}
-                  className={`px-3.5 py-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer ${
-                    isLight
-                      ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
-                      : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/35 text-rose-300'
-                  }`}
-                >
-                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Tümünü Sil</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setShowAnnouncementModal(false)}
-                className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition cursor-pointer"
-              >
-                Kapat
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PersonalInboxAnnouncementsModal
+        isOpen={showAnnouncementModal}
+        onClose={() => setShowAnnouncementModal(false)}
+        isLight={isLight}
+        isAdminBureauMode={isAdminBureauMode}
+        activeUnit={activeUnit}
+        settings={settings}
+        currentUser={currentUser}
+        myAdminDoc={myAdminDoc}
+        isSuperAdmin={isSuperAdmin}
+        isAuthorizedAdmin={isAuthorizedAdmin}
+        activePersonnelIdentity={activePersonnelIdentity}
+        totalPersonnelInboxCount={totalPersonnelInboxCount}
+        userSupervisedGroups={userSupervisedGroups}
+        adminNonGroupAnnouncements={adminNonGroupAnnouncements}
+        adminGroupChangeNotifications={adminGroupChangeNotifications}
+        personnelActionableRequests={personnelActionableRequests}
+        personnelGroupChangeNotifications={personnelGroupChangeNotifications}
+        personnelVisibleRejectedRequests={personnelVisibleRejectedRequests}
+        personnelVisibleAnnouncements={personnelVisibleAnnouncements}
+        busyInboxApprovalId={busyInboxApprovalId}
+        inboxRejectingId={inboxRejectingId}
+        setInboxRejectingId={setInboxRejectingId}
+        inboxRejectReason={inboxRejectReason}
+        setInboxRejectReason={setInboxRejectReason}
+        adminAnnTitle={adminAnnTitle}
+        setAdminAnnTitle={setAdminAnnTitle}
+        adminAnnContent={adminAnnContent}
+        setAdminAnnContent={setAdminAnnContent}
+        adminAnnAttachName={adminAnnAttachName}
+        setAdminAnnAttachName={setAdminAnnAttachName}
+        adminAnnAttachType={adminAnnAttachType}
+        setAdminAnnAttachType={setAdminAnnAttachType}
+        adminAnnAttachDataUrl={adminAnnAttachDataUrl}
+        setAdminAnnAttachDataUrl={setAdminAnnAttachDataUrl}
+        publishingAdminAnn={publishingAdminAnn}
+        handleSelectAdminAnnouncementFile={handleSelectAdminAnnouncementFile}
+        handlePublishAdminAnnouncement={handlePublishAdminAnnouncement}
+        handleDeleteAdminAnnouncement={handleDeleteAdminAnnouncement}
+        handleDownloadAnnouncementAttachment={handleDownloadAnnouncementAttachment}
+        handleQuickApproveFromPersonalInbox={handleQuickApproveFromPersonalInbox}
+        handleQuickRejectFromPersonalInbox={handleQuickRejectFromPersonalInbox}
+        handleDeletePersonalAnnouncement={handleDeletePersonalAnnouncement}
+        handleDeletePersonalRejectedRequest={handleDeletePersonalRejectedRequest}
+        handleClearAllPersonalNotifications={handleClearAllPersonalNotifications}
+        setPreviewDocument={setPreviewDocument}
+        setSelectedFormRequestModal={setSelectedFormRequestModal}
+      />
 
       {previewDocument && (
         <DocumentViewerModal
@@ -5674,6 +3990,7 @@ export const App: React.FC = () => {
           myAdminDoc={myAdminDoc}
           isSuperAdmin={isSuperAdmin}
           isAuthorizedAdmin={isAuthorizedAdmin}
+          isAdminPortal={isAdminBureauMode}
           fallbackGroupMembers={settings.groupMembers}
           fallbackGroupNames={settings.groupNames}
           onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}

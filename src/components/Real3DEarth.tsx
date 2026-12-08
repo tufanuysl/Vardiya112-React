@@ -5,6 +5,12 @@ import { AppThemeId } from '../types';
 import { getThemePreset } from '../themes';
 import { getProvinceByName } from '../utils/weather';
 
+interface GlobeOtherUnitDutyRow {
+  id: string;
+  label: string;
+  text: string;
+}
+
 interface Real3DEarthProps {
   groupName: string;
   shiftType: string;
@@ -14,9 +20,12 @@ interface Real3DEarthProps {
   members: string;
   teknikOnDuty?: string;
   guvenlikOnDuty?: string;
+  otherUnitDutyRows?: GlobeOtherUnitDutyRow[];
   remainText: string;
   progressFrac: number;
   isPaused?: boolean;
+  isActive?: boolean;
+  disable3DAnimation?: boolean;
   compact?: boolean;
   cityName?: string;
   topDateText?: string;
@@ -74,6 +83,21 @@ function getEarthTextures() {
     nightTexture: cachedNightTexture,
     cloudTexture: cachedCloudTexture,
   };
+}
+
+function disposeEarthTextures() {
+  if (cachedDayTexture) {
+    cachedDayTexture.dispose();
+    cachedDayTexture = null;
+  }
+  if (cachedNightTexture) {
+    cachedNightTexture.dispose();
+    cachedNightTexture = null;
+  }
+  if (cachedCloudTexture) {
+    cachedCloudTexture.dispose();
+    cachedCloudTexture = null;
+  }
 }
 
 let cachedMoonSprite: HTMLCanvasElement | null = null;
@@ -290,9 +314,12 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   members,
   teknikOnDuty,
   guvenlikOnDuty,
+  otherUnitDutyRows,
   remainText,
   progressFrac,
   isPaused = false,
+  isActive = true,
+  disable3DAnimation = false,
   compact = false,
   cityName,
   topDateText,
@@ -304,8 +331,11 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   const isDraggingRef = useRef<boolean>(false);
   const prevMouseXRef = useRef<number>(0);
   const dragVelocityRef = useRef<number>(0);
-  const isPausedRef = useRef<boolean>(isPaused);
-  isPausedRef.current = isPaused;
+  const effectivePaused = Boolean(isPaused || !isActive || disable3DAnimation);
+  const isPausedRef = useRef<boolean>(effectivePaused);
+  isPausedRef.current = effectivePaused;
+  const syncSkyLoopRef = useRef<(() => void) | null>(null);
+  const syncGlobeLoopRef = useRef<(() => void) | null>(null);
   const cityNameRef = useRef<string | undefined>(cityName);
   cityNameRef.current = cityName;
   const updateProvincePinRef = useRef<((nextCity?: string) => void) | null>(null);
@@ -314,29 +344,51 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   const themePreset = getThemePreset(activeThemeId);
   const isDarkTheme = !themePreset.isLight;
 
+  useEffect(() => {
+    syncSkyLoopRef.current?.();
+    syncGlobeLoopRef.current?.();
+  }, [effectivePaused]);
+
   // ============================================================================
   // 1. THEME-SPECIFIC UPPER-SCREEN SKY CANVAS & CELESTIAL ARTIFACTS
   // ============================================================================
   useEffect(() => {
-    if (compact) return;
+    if (compact || disable3DAnimation) return;
     const skyCanvas = skyCanvasRef.current;
     const wrapper = wrapperRef.current;
     if (!skyCanvas || !wrapper) return;
     const ctx = skyCanvas.getContext('2d');
     if (!ctx) return;
 
-    let animId: number;
+    const isLowHardware =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.hardwareConcurrency === 'number' &&
+      navigator.hardwareConcurrency <= 4;
+    const reducedMotionMq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let prefersReducedMotion = Boolean(reducedMotionMq?.matches);
+    const isLowEnd = isLowHardware || prefersReducedMotion;
+
+    let animId: number | null = null;
+    let hasDrawnInitialSky = false;
     let width = 430;
     let height = 400;
     let earthCenterY = 220;
     let timeTick = 0;
 
+    const parentScroll = wrapper.closest('[data-home-scroll]') as HTMLElement | null;
+
     const updateSize = () => {
       const rect = wrapper.getBoundingClientRect();
-      const topGap = Math.max(0, Math.round(rect.top));
+      const rawTopGap = parentScroll
+        ? rect.top - parentScroll.getBoundingClientRect().top + parentScroll.scrollTop
+        : rect.top;
+      const topGap = Math.max(0, Math.round(rawTopGap)) + 2;
       const bottomExtend = 21;
       const totalH = Math.max(320, Math.round(rect.height + topGap + bottomExtend));
-      const totalW = Math.max(360, Math.round(rect.width + 56));
+      const totalW = Math.max(320, Math.round(rect.width));
 
       skyCanvas.style.top = `-${topGap}px`;
       skyCanvas.style.height = `${totalH}px`;
@@ -345,7 +397,8 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       height = totalH;
       earthCenterY = topGap + rect.height * 0.5;
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      const maxDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(maxDpr, 1.25);
       skyCanvas.width = Math.round(width * dpr);
       skyCanvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -358,12 +411,6 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     const themeStarPalette: Record<AppThemeId, [string, string, string]> = {
       dark: ['#FFFFFF', '#E0F2FE', '#FEF3C7'],
       light: ['#FFFFFF', '#E0F2FE', '#FEF08A'],
-      emerald: ['#ECFDF5', '#6EE7B7', '#A7F3D0'],
-      ocean: ['#F0F9FF', '#7DD3FC', '#38BDF8'],
-      sunset: ['#FFF7ED', '#FDE68A', '#FDBA74'],
-      amethyst: ['#FAF5FF', '#E9D5FF', '#F5D0FE'],
-      amoled: ['#FFFFFF', '#F43F5E', '#E2E8F0'],
-      sand: ['#FEF3C7', '#FDE68A', '#F59E0B'],
     };
     const [c1, c2, c3] = themeStarPalette[activeThemeId] || themeStarPalette.dark;
 
@@ -399,13 +446,17 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       [0.93, 0.91, 0.90, 0.62, c2],
     ];
 
-    const stars: Star[] = starSeeds.map(([nx, ny, radius, baseAlpha, color], idx) => ({
+    const activeStarSeeds = isLowEnd
+      ? starSeeds.filter((_, idx) => idx % 2 === 0)
+      : starSeeds;
+
+    const stars: Star[] = activeStarSeeds.map(([nx, ny, radius, baseAlpha, color], idx) => ({
       nx,
       ny,
       radius,
       baseAlpha,
       phase: idx * 1.37,
-      speed: 0.009 + (idx % 5) * 0.003,
+      speed: (0.009 + (idx % 5) * 0.003) * (prefersReducedMotion ? 0 : isLowHardware ? 0.45 : 1),
       color,
     }));
 
@@ -416,51 +467,35 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       return t * t * (3 - 2 * t);
     };
 
-    const drawCrescentMoon = (
-      cx: number,
-      cy: number,
-      r: number,
-      bodyColor: string,
-      glowRgba: string,
-      shadowBgHex: string
-    ) => {
-      const halo = ctx.createRadialGradient(cx, cy, r * 0.5, cx, cy, r * 3.2);
-      halo.addColorStop(0, glowRgba);
-      halo.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = halo;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 3.2, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.save();
-      ctx.fillStyle = bodyColor;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = shadowBgHex;
-      ctx.beginPath();
-      ctx.arc(cx - r * 0.38, cy - r * 0.18, r * 0.86, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    };
-
     let lastSkyDrawTs = 0;
 
+    const shouldRunSkyLoop = () =>
+      !document.hidden && !isPausedRef.current && !prefersReducedMotion;
+
     const renderSky = (nowTs: number) => {
-      animId = requestAnimationFrame(renderSky);
+      animId = null;
+      if (hasDrawnInitialSky && !shouldRunSkyLoop()) {
+        return;
+      }
       if (
-        document.hidden ||
-        isPausedRef.current ||
+        hasDrawnInitialSky &&
         (window as Window & { __vardiyaSwiping?: boolean }).__vardiyaSwiping
       ) {
+        if (shouldRunSkyLoop()) {
+          animId = requestAnimationFrame(renderSky);
+        }
         return;
       }
       // Throttle decorative 2D sky canvas to ~22fps to keep 60fps headroom for WebGL & touch swipes
-      if (lastSkyDrawTs !== 0 && nowTs - lastSkyDrawTs < 45) return;
+      if (hasDrawnInitialSky && lastSkyDrawTs !== 0 && nowTs - lastSkyDrawTs < 45) {
+        if (shouldRunSkyLoop()) {
+          animId = requestAnimationFrame(renderSky);
+        }
+        return;
+      }
       lastSkyDrawTs = nowTs;
 
-      timeTick += 0.042;
+      timeTick += prefersReducedMotion ? 0 : isLowHardware ? 0.018 : 0.042;
       ctx.clearRect(0, 0, width, height);
       const earthCenterX = width * 0.5;
       const earthRadius = 148;
@@ -490,129 +525,12 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         ctx.fillStyle = zenithGlow;
         ctx.fillRect(0, 0, width, height);
 
-        // -------------------------------------------------------------------
-        // THEME-SPECIFIC SKY BACKGROUND ARTIFACTS (BEFORE STARS)
-        // -------------------------------------------------------------------
-        if (activeThemeId === 'emerald') {
-          // 🚑 112 ZÜMRÜT: Waving Aurora Borealis (Kuzey Işıkları) ribbons across upper sky
-          ctx.save();
-          for (let band = 0; band < 2; band++) {
-            ctx.beginPath();
-            const baseY = 34 + band * 22;
-            ctx.moveTo(0, baseY);
-            for (let x = 0; x <= width; x += 12) {
-              const wave =
-                Math.sin(x * 0.018 + timeTick * (1.1 + band * 0.3) + band * 2) * 14 +
-                Math.cos(x * 0.032 - timeTick * 0.7) * 6;
-              ctx.lineTo(x, baseY + wave);
-            }
-            ctx.lineTo(width, 0);
-            ctx.lineTo(0, 0);
-            ctx.closePath();
-            const aurGrad = ctx.createLinearGradient(0, 0, width, baseY + 30);
-            aurGrad.addColorStop(0, 'rgba(16, 185, 129, 0)');
-            aurGrad.addColorStop(0.25, band === 0 ? 'rgba(16, 185, 129, 0.24)' : 'rgba(45, 212, 191, 0.18)');
-            aurGrad.addColorStop(0.55, band === 0 ? 'rgba(52, 211, 153, 0.30)' : 'rgba(16, 185, 129, 0.22)');
-            aurGrad.addColorStop(0.85, 'rgba(20, 184, 166, 0.18)');
-            aurGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
-            ctx.fillStyle = aurGrad;
-            ctx.fill();
-          }
-          ctx.restore();
-        } else if (activeThemeId === 'ocean') {
-          // 🌊 OKYANUS MAVİSİ: Deep Abyssal Caustic Wave Ripples & Rising Bioluminescent Motes
-          ctx.save();
-          for (let w = 0; w < 3; w++) {
-            ctx.beginPath();
-            const y0 = 24 + w * 18;
-            for (let x = 0; x <= width; x += 10) {
-              const y = y0 + Math.sin(x * 0.022 + timeTick * 1.3 + w) * 6;
-              if (x === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-            }
-            ctx.strokeStyle = `rgba(56, 189, 248, ${0.14 - w * 0.03})`;
-            ctx.lineWidth = 2;
-            ctx.stroke();
-          }
-          // Bioluminescent floating water motes on left/right flanks
-          for (let b = 0; b < 10; b++) {
-            const side = b % 2 === 0 ? 0.08 + (b * 0.015) : 0.84 + ((b % 5) * 0.022);
-            const bx = side * width + Math.sin(timeTick + b) * 6;
-            const by = ((height * 0.85 - ((timeTick * 14 + b * 37) % (height * 0.8))));
-            const br = 1.6 + (b % 3) * 0.8;
-            const bGlow = ctx.createRadialGradient(bx, by, 0, bx, by, br * 4);
-            bGlow.addColorStop(0, 'rgba(34, 211, 238, 0.65)');
-            bGlow.addColorStop(1, 'rgba(34, 211, 238, 0)');
-            ctx.fillStyle = bGlow;
-            ctx.beginPath();
-            ctx.arc(bx, by, br * 4, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          ctx.restore();
-        } else if (activeThemeId === 'amethyst') {
-          // 🔮 KOZMİK MOR: Spiral Nebula / Galaxy in upper-left sky
-          const galX = width * 0.18;
-          const galY = Math.max(42, earthCenterY - 118);
-          ctx.save();
-          ctx.translate(galX, galY);
-          ctx.rotate(-0.35);
-          const nebGlow = ctx.createRadialGradient(0, 0, 2, 0, 0, 46);
-          nebGlow.addColorStop(0, 'rgba(245, 208, 254, 0.75)');
-          nebGlow.addColorStop(0.35, 'rgba(192, 132, 252, 0.38)');
-          nebGlow.addColorStop(0.7, 'rgba(126, 34, 206, 0.14)');
-          nebGlow.addColorStop(1, 'rgba(13, 8, 24, 0)');
-          ctx.scale(1.6, 0.65);
-          ctx.fillStyle = nebGlow;
-          ctx.beginPath();
-          ctx.arc(0, 0, 46, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Spiral arms
-          ctx.strokeStyle = 'rgba(233, 213, 255, 0.42)';
-          ctx.lineWidth = 1.4;
-          for (let arm = 0; arm < 2; arm++) {
-            ctx.beginPath();
-            for (let t = 0; t < 3.6; t += 0.15) {
-              const r = t * 7.5;
-              const ang = t + arm * Math.PI + timeTick * 0.25;
-              const px = Math.cos(ang) * r;
-              const py = Math.sin(ang) * r;
-              if (t === 0) ctx.moveTo(px, py);
-              else ctx.lineTo(px, py);
-            }
-            ctx.stroke();
-          }
-          ctx.restore();
-        } else if (activeThemeId === 'sunset') {
-          // 🌅 KIZIL ŞAFAK: Warm Twilight Horizon Orb in upper-left + floating solar embers
-          const dawnX = width * 0.17;
-          const dawnY = Math.max(44, earthCenterY - 116);
-          const dawnGlow = ctx.createRadialGradient(dawnX, dawnY, 4, dawnX, dawnY, 64);
-          dawnGlow.addColorStop(0, 'rgba(254, 215, 170, 0.75)');
-          dawnGlow.addColorStop(0.35, 'rgba(249, 115, 22, 0.36)');
-          dawnGlow.addColorStop(0.7, 'rgba(225, 29, 72, 0.14)');
-          dawnGlow.addColorStop(1, 'rgba(19, 11, 9, 0)');
-          ctx.fillStyle = dawnGlow;
-          ctx.beginPath();
-          ctx.arc(dawnX, dawnY, 64, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Sunset striped solar disc
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(dawnX, dawnY, 15, 0, Math.PI * 2);
-          ctx.clip();
-          const sunGrad = ctx.createLinearGradient(dawnX, dawnY - 15, dawnX, dawnY + 15);
-          sunGrad.addColorStop(0, '#FEF08A');
-          sunGrad.addColorStop(0.55, '#F97316');
-          sunGrad.addColorStop(1, '#E11D48');
-          ctx.fillStyle = sunGrad;
-          ctx.fillRect(dawnX - 16, dawnY - 16, 32, 32);
-          ctx.fillStyle = 'rgba(19, 11, 9, 0.55)';
-          ctx.fillRect(dawnX - 16, dawnY + 4, 32, 2);
-          ctx.fillRect(dawnX - 16, dawnY + 9, 32, 2.5);
-          ctx.restore();
-        }
+        // Seamless top edge blend into the system status bar color
+        const topSeamGrad = ctx.createLinearGradient(0, 0, 0, 28);
+        topSeamGrad.addColorStop(0, themePreset.homeStatusBarHex);
+        topSeamGrad.addColorStop(1, 'rgba(11, 17, 42, 0)');
+        ctx.fillStyle = topSeamGrad;
+        ctx.fillRect(0, 0, width, 28);
 
         // -------------------------------------------------------------------
         // STARS AROUND AND ABOVE THE 3D GLOBE
@@ -632,7 +550,8 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
             sy = earthCenterY + dy * push;
           }
 
-          const fade = getBottomSkyFade(sy);
+          const topFade = sy < 24 ? Math.max(0, (sy - 6) / 18) : 1;
+          const fade = getBottomSkyFade(sy) * topFade;
           if (fade <= 0.02) continue;
 
           const twinkle = 0.78 + 0.22 * Math.sin(s.phase);
@@ -646,22 +565,6 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
             ctx.beginPath();
             ctx.arc(sx, sy, s.radius * 4.2, 0, Math.PI * 2);
             ctx.fill();
-
-            // 4-point diamond star cross on Amethyst & Emerald themes
-            if (activeThemeId === 'amethyst' || activeThemeId === 'emerald') {
-              ctx.save();
-              ctx.strokeStyle = s.color;
-              ctx.globalAlpha = alpha * 0.65;
-              ctx.lineWidth = 0.8;
-              const armLen = s.radius * 3.6;
-              ctx.beginPath();
-              ctx.moveTo(sx - armLen, sy);
-              ctx.lineTo(sx + armLen, sy);
-              ctx.moveTo(sx, sy - armLen);
-              ctx.lineTo(sx, sy + armLen);
-              ctx.stroke();
-              ctx.restore();
-            }
           }
 
           ctx.globalAlpha = alpha;
@@ -673,180 +576,72 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         ctx.globalAlpha = 1;
 
         // -------------------------------------------------------------------
-        // UPPER-RIGHT CELESTIAL ARTIFACT PER DARK THEME
+        // UPPER-RIGHT CELESTIAL ARTIFACT (GECE UZAY)
         // -------------------------------------------------------------------
         const moonX = width * 0.83;
-        const moonY = Math.max(38, earthCenterY - 122);
+        const moonY = Math.max(46, earthCenterY - 122);
         const moonR = 16;
 
-        if (activeThemeId === 'amoled') {
-          // 🖤 OLED TAM SİYAH: Total Solar Eclipse (Tam Tutulma & Elmas Halka Koronası)
-          const corona = ctx.createRadialGradient(moonX, moonY, moonR * 0.85, moonX, moonY, moonR * 3.6);
-          corona.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
-          corona.addColorStop(0.22, 'rgba(244, 63, 94, 0.45)');
-          corona.addColorStop(0.55, 'rgba(255, 255, 255, 0.12)');
-          corona.addColorStop(1, 'rgba(0, 0, 0, 0)');
-          ctx.fillStyle = corona;
-          ctx.beginPath();
-          ctx.arc(moonX, moonY, moonR * 3.6, 0, Math.PI * 2);
-          ctx.fill();
+        // Classic Realistic Lunar Moon + Shooting Star
+        const lunarHalo = ctx.createRadialGradient(
+          moonX,
+          moonY,
+          moonR * 0.7,
+          moonX,
+          moonY,
+          moonR * 3.5
+        );
+        lunarHalo.addColorStop(0, 'rgba(255, 251, 235, 0.28)');
+        lunarHalo.addColorStop(0.5, 'rgba(203, 213, 225, 0.09)');
+        lunarHalo.addColorStop(1, 'rgba(9, 13, 22, 0)');
+        ctx.fillStyle = lunarHalo;
+        ctx.beginPath();
+        ctx.arc(moonX, moonY, moonR * 3.5, 0, Math.PI * 2);
+        ctx.fill();
 
-          // Pitch-black eclipsing disc
-          ctx.fillStyle = '#000000';
-          ctx.beginPath();
-          ctx.arc(moonX, moonY, moonR * 0.95, 0, Math.PI * 2);
-          ctx.fill();
+        if (cachedMoonSprite) {
+          ctx.save();
+          ctx.globalAlpha = 0.94;
+          ctx.drawImage(
+            cachedMoonSprite,
+            moonX - moonR,
+            moonY - moonR,
+            moonR * 2,
+            moonR * 2
+          );
+          ctx.restore();
+        }
 
-          // Razor-thin glowing rim
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-          ctx.lineWidth = 1.2;
+        // Periodic subtle Shooting Star in upper-left sky
+        const shootCycle = timeTick % 7.5;
+        if (shootCycle < 1.1) {
+          const p = shootCycle / 1.1;
+          const sx = width * 0.14 + p * 95;
+          const sy = 22 + p * 42;
+          const tailGrad = ctx.createLinearGradient(sx, sy, sx - 38, sy - 17);
+          tailGrad.addColorStop(0, `rgba(255, 255, 255, ${(1 - p) * 0.9})`);
+          tailGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          ctx.strokeStyle = tailGrad;
+          ctx.lineWidth = 1.6;
           ctx.beginPath();
-          ctx.arc(moonX, moonY, moonR * 0.96, 0, Math.PI * 2);
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - 38, sy - 17);
           ctx.stroke();
-
-          // Diamond ring flare on the upper-left edge of the eclipse
-          const flareAngle = -Math.PI * 0.72 + Math.sin(timeTick * 0.6) * 0.08;
-          const fx = moonX + Math.cos(flareAngle) * (moonR * 0.96);
-          const fy = moonY + Math.sin(flareAngle) * (moonR * 0.96);
-          const dFlare = ctx.createRadialGradient(fx, fy, 0, fx, fy, 14);
-          dFlare.addColorStop(0, '#FFFFFF');
-          dFlare.addColorStop(0.4, 'rgba(254, 205, 211, 0.75)');
-          dFlare.addColorStop(1, 'rgba(244, 63, 94, 0)');
-          ctx.fillStyle = dFlare;
-          ctx.beginPath();
-          ctx.arc(fx, fy, 14, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (activeThemeId === 'emerald') {
-          // 🚑 112 ZÜMRÜT: Glowing Emerald Crescent Moon
-          drawCrescentMoon(
-            moonX,
-            moonY,
-            moonR,
-            '#A7F3D0',
-            'rgba(16, 185, 129, 0.35)',
-            '#07221B'
-          );
-        } else if (activeThemeId === 'ocean') {
-          // 🌊 OKYANUS MAVİSİ: Ice-Blue Moon with Double Atmospheric Halo Ring
-          const halo = ctx.createRadialGradient(moonX, moonY, moonR * 0.7, moonX, moonY, moonR * 3.8);
-          halo.addColorStop(0, 'rgba(186, 230, 253, 0.42)');
-          halo.addColorStop(0.5, 'rgba(56, 189, 248, 0.16)');
-          halo.addColorStop(1, 'rgba(6, 16, 30, 0)');
-          ctx.fillStyle = halo;
-          ctx.beginPath();
-          ctx.arc(moonX, moonY, moonR * 3.8, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Outer ice halo ring
-          ctx.strokeStyle = 'rgba(125, 211, 252, 0.26)';
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.arc(moonX, moonY, moonR * 2.15, 0, Math.PI * 2);
-          ctx.stroke();
-
-          if (cachedMoonSprite) {
-            ctx.save();
-            ctx.globalAlpha = 0.95;
-            ctx.drawImage(cachedMoonSprite, moonX - moonR, moonY - moonR, moonR * 2, moonR * 2);
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
-            ctx.beginPath();
-            ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
-          }
-        } else if (activeThemeId === 'amethyst') {
-          // 🔮 KOZMİK MOR: Mystic Twin Moons (Large Violet Moon + Small Silver Crescent)
-          drawCrescentMoon(
-            moonX,
-            moonY,
-            moonR * 0.95,
-            '#E9D5FF',
-            'rgba(168, 85, 247, 0.38)',
-            '#180C2E'
-          );
-          drawCrescentMoon(
-            moonX - 24,
-            moonY + 14,
-            7,
-            '#F5D0FE',
-            'rgba(217, 70, 239, 0.32)',
-            '#180C2E'
-          );
-        } else if (activeThemeId === 'sunset') {
-          // 🌅 KIZIL ŞAFAK: Warm Amber Crescent Moon in upper-right
-          drawCrescentMoon(
-            moonX,
-            moonY,
-            13,
-            '#FDE68A',
-            'rgba(245, 158, 11, 0.34)',
-            '#24110C'
-          );
-        } else {
-          // 🌙 GECE UZAY (Default Dark): Classic Realistic Lunar Moon + Shooting Star
-          const lunarHalo = ctx.createRadialGradient(
-            moonX,
-            moonY,
-            moonR * 0.7,
-            moonX,
-            moonY,
-            moonR * 3.5
-          );
-          lunarHalo.addColorStop(0, 'rgba(255, 251, 235, 0.28)');
-          lunarHalo.addColorStop(0.5, 'rgba(203, 213, 225, 0.09)');
-          lunarHalo.addColorStop(1, 'rgba(9, 13, 22, 0)');
-          ctx.fillStyle = lunarHalo;
-          ctx.beginPath();
-          ctx.arc(moonX, moonY, moonR * 3.5, 0, Math.PI * 2);
-          ctx.fill();
-
-          if (cachedMoonSprite) {
-            ctx.save();
-            ctx.globalAlpha = 0.94;
-            ctx.drawImage(
-              cachedMoonSprite,
-              moonX - moonR,
-              moonY - moonR,
-              moonR * 2,
-              moonR * 2
-            );
-            ctx.restore();
-          }
-
-          // Periodic subtle Shooting Star in upper-left sky
-          const shootCycle = timeTick % 7.5;
-          if (shootCycle < 1.1) {
-            const p = shootCycle / 1.1;
-            const sx = width * 0.14 + p * 95;
-            const sy = 22 + p * 42;
-            const tailGrad = ctx.createLinearGradient(sx, sy, sx - 38, sy - 17);
-            tailGrad.addColorStop(0, `rgba(255, 255, 255, ${(1 - p) * 0.9})`);
-            tailGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-            ctx.strokeStyle = tailGrad;
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.moveTo(sx, sy);
-            ctx.lineTo(sx - 38, sy - 17);
-            ctx.stroke();
-          }
         }
       } else {
         // ===================================================================
-        // LIGHT THEMES ('light' & 'sand'): DAY SKY & SUN ARTIFACTS
+        // LIGHT THEME ('light'): DAY SKY & SUN ARTIFACTS
         // ===================================================================
         const daySkyGrad = ctx.createLinearGradient(0, 0, 0, height);
         daySkyGrad.addColorStop(0, themePreset.skyTopRgba);
         daySkyGrad.addColorStop(0.38, themePreset.skyMidRgba);
-        daySkyGrad.addColorStop(
-          0.75,
-          activeThemeId === 'sand' ? 'rgba(254, 243, 199, 0.16)' : 'rgba(186, 230, 253, 0.14)'
-        );
+        daySkyGrad.addColorStop(0.75, 'rgba(186, 230, 253, 0.14)');
         daySkyGrad.addColorStop(1, 'rgba(248, 250, 252, 0)');
         ctx.fillStyle = daySkyGrad;
         ctx.fillRect(0, 0, width, height);
 
         const sunX = width * 0.17;
-        const sunY = Math.max(40, earthCenterY - 120);
+        const sunY = Math.max(48, earthCenterY - 120);
         const sunR = 16;
 
         // Wide warm atmospheric sunlight scatter
@@ -858,81 +653,36 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
           sunY,
           sunR * 11
         );
-        outerSolarScatter.addColorStop(
-          0,
-          activeThemeId === 'sand' ? 'rgba(251, 191, 36, 0.65)' : 'rgba(254, 240, 138, 0.68)'
-        );
-        outerSolarScatter.addColorStop(
-          0.32,
-          activeThemeId === 'sand' ? 'rgba(234, 88, 12, 0.24)' : 'rgba(251, 191, 36, 0.28)'
-        );
-        outerSolarScatter.addColorStop(
-          0.68,
-          activeThemeId === 'sand' ? 'rgba(253, 230, 138, 0.12)' : 'rgba(125, 211, 252, 0.14)'
-        );
+        outerSolarScatter.addColorStop(0, 'rgba(254, 240, 138, 0.68)');
+        outerSolarScatter.addColorStop(0.32, 'rgba(251, 191, 36, 0.28)');
+        outerSolarScatter.addColorStop(0.68, 'rgba(125, 211, 252, 0.14)');
         outerSolarScatter.addColorStop(1, 'rgba(248, 250, 252, 0)');
         ctx.fillStyle = outerSolarScatter;
         ctx.beginPath();
         ctx.arc(sunX, sunY, sunR * 11, 0, Math.PI * 2);
         ctx.fill();
 
-        if (activeThemeId === 'sand') {
-          // 🏜️ SICAK KUM: Ornate Compass Rose / Astrolabe Sunburst Rays around the Desert Sun
-          ctx.save();
-          ctx.translate(sunX, sunY);
-          ctx.rotate(timeTick * 0.15);
-          ctx.strokeStyle = 'rgba(217, 119, 6, 0.35)';
-          ctx.lineWidth = 1.1;
-          ctx.beginPath();
-          ctx.arc(0, 0, sunR * 1.65, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(0, 0, sunR * 2.35, 0, Math.PI * 2);
-          ctx.stroke();
+        // Seamless top edge blend into the system status bar color
+        const topSeamGrad = ctx.createLinearGradient(0, 0, 0, 28);
+        topSeamGrad.addColorStop(0, themePreset.homeStatusBarHex);
+        topSeamGrad.addColorStop(1, 'rgba(148, 218, 250, 0)');
+        ctx.fillStyle = topSeamGrad;
+        ctx.fillRect(0, 0, width, 28);
 
-          for (let rIdx = 0; rIdx < 12; rIdx++) {
-            const ang = (rIdx * Math.PI) / 6;
-            const inner = sunR * 1.25;
-            const outer = rIdx % 3 === 0 ? sunR * 2.85 : sunR * 2.15;
-            ctx.beginPath();
-            ctx.moveTo(Math.cos(ang) * inner, Math.sin(ang) * inner);
-            ctx.lineTo(Math.cos(ang) * outer, Math.sin(ang) * outer);
-            ctx.stroke();
-          }
-          ctx.restore();
-
-          // Warm golden desert breeze waves in upper-right sky
+        // Soft drifting cumulus clouds in upper-right sky
+        const drawSoftCloud = (cx: number, cy: number, scale: number, alpha: number) => {
           ctx.save();
-          ctx.strokeStyle = 'rgba(217, 119, 6, 0.18)';
-          ctx.lineWidth = 1.5;
-          for (let d = 0; d < 2; d++) {
-            ctx.beginPath();
-            const startX = width * 0.68;
-            const baseY = 36 + d * 14;
-            for (let x = 0; x <= 90; x += 6) {
-              const y = baseY + Math.sin(x * 0.08 - timeTick * 1.5 + d) * 3.5;
-              if (x === 0) ctx.moveTo(startX + x, y);
-              else ctx.lineTo(startX + x, y);
-            }
-            ctx.stroke();
-          }
+          ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 12 * scale, 0, Math.PI * 2);
+          ctx.arc(cx + 10 * scale, cy - 3 * scale, 14 * scale, 0, Math.PI * 2);
+          ctx.arc(cx + 22 * scale, cy + 1 * scale, 11 * scale, 0, Math.PI * 2);
+          ctx.fill();
           ctx.restore();
-        } else {
-          // ☀️ GÜNDÜZ AÇIK: Soft drifting cumulus clouds in upper-right sky
-          const drawSoftCloud = (cx: number, cy: number, scale: number, alpha: number) => {
-            ctx.save();
-            ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-            ctx.beginPath();
-            ctx.arc(cx, cy, 12 * scale, 0, Math.PI * 2);
-            ctx.arc(cx + 10 * scale, cy - 3 * scale, 14 * scale, 0, Math.PI * 2);
-            ctx.arc(cx + 22 * scale, cy + 1 * scale, 11 * scale, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
-          };
-          const drift = Math.sin(timeTick * 0.35) * 8;
-          drawSoftCloud(width * 0.76 + drift, Math.max(36, earthCenterY - 124), 0.95, 0.72);
-          drawSoftCloud(width * 0.85 - drift * 0.6, Math.max(58, earthCenterY - 96), 0.7, 0.52);
-        }
+        };
+        const drift = Math.sin(timeTick * 0.35) * 8;
+        drawSoftCloud(width * 0.76 + drift, Math.max(42, earthCenterY - 124), 0.95, 0.72);
+        drawSoftCloud(width * 0.85 - drift * 0.6, Math.max(64, earthCenterY - 96), 0.7, 0.52);
 
         // Mid solar corona
         const midCorona = ctx.createRadialGradient(
@@ -955,32 +705,84 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         // Crisp bright solar disc
         const sunDisc = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, sunR);
         sunDisc.addColorStop(0, '#FFFFFF');
-        sunDisc.addColorStop(0.65, activeThemeId === 'sand' ? '#FDE68A' : '#FEF08A');
-        sunDisc.addColorStop(1, activeThemeId === 'sand' ? '#F59E0B' : 'rgba(250, 204, 21, 0.9)');
+        sunDisc.addColorStop(0.65, '#FEF08A');
+        sunDisc.addColorStop(1, 'rgba(250, 204, 21, 0.9)');
         ctx.fillStyle = sunDisc;
         ctx.beginPath();
         ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
         ctx.fill();
       }
+
+      hasDrawnInitialSky = true;
+      if (shouldRunSkyLoop() && animId === null) {
+        animId = requestAnimationFrame(renderSky);
+      }
     };
 
-    animId = requestAnimationFrame(renderSky);
+    const syncSkyLoop = () => {
+      if (!hasDrawnInitialSky || shouldRunSkyLoop()) {
+        if (animId === null) {
+          animId = requestAnimationFrame(renderSky);
+        }
+      } else if (animId !== null) {
+        cancelAnimationFrame(animId);
+        animId = null;
+      }
+    };
 
-    const ro = new ResizeObserver(updateSize);
+    syncSkyLoopRef.current = syncSkyLoop;
+    const onSkyReducedMotionChange = (ev: MediaQueryListEvent) => {
+      prefersReducedMotion = ev.matches;
+      syncSkyLoop();
+    };
+    reducedMotionMq?.addEventListener?.('change', onSkyReducedMotionChange);
+    document.addEventListener('visibilitychange', syncSkyLoop);
+    const redrawNow = () => {
+      if (animId !== null) {
+        cancelAnimationFrame(animId);
+        animId = null;
+      }
+      hasDrawnInitialSky = false;
+      renderSky(performance.now());
+    };
+
+    redrawNow();
+    const rafResizeId = requestAnimationFrame(() => {
+      updateSize();
+      redrawNow();
+    });
+
+    const handleResizeRedraw = () => {
+      updateSize();
+      redrawNow();
+    };
+
+    const ro = new ResizeObserver(handleResizeRedraw);
     ro.observe(wrapper);
-    window.addEventListener('resize', updateSize);
+    if (parentScroll) {
+      ro.observe(parentScroll);
+    }
+    window.addEventListener('resize', handleResizeRedraw);
 
     return () => {
-      cancelAnimationFrame(animId);
+      cancelAnimationFrame(rafResizeId);
+      if (animId !== null) {
+        cancelAnimationFrame(animId);
+        animId = null;
+      }
+      syncSkyLoopRef.current = null;
+      reducedMotionMq?.removeEventListener?.('change', onSkyReducedMotionChange);
+      document.removeEventListener('visibilitychange', syncSkyLoop);
       ro.disconnect();
-      window.removeEventListener('resize', updateSize);
+      window.removeEventListener('resize', handleResizeRedraw);
     };
-  }, [isDarkTheme, activeThemeId, themePreset, compact]);
+  }, [isDarkTheme, activeThemeId, themePreset, compact, disable3DAnimation]);
 
   // ============================================================================
   // 2. THREE.JS 3D GLOBE & THEME-SPECIFIC 3D ORBITAL ARTIFACTS
   // ============================================================================
   useEffect(() => {
+    if (disable3DAnimation) return;
     const container = earthStageRef.current;
     if (!container) return;
 
@@ -1002,14 +804,28 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
     camera.position.set(0, 0, 2.82);
 
+    const isLowHardware =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.hardwareConcurrency === 'number' &&
+      navigator.hardwareConcurrency <= 4;
+    const reducedMotionMq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let prefersReducedMotion = Boolean(reducedMotionMq?.matches);
+    const isLowEnd = isLowHardware || prefersReducedMotion;
+
     const renderer = new THREE.WebGLRenderer({
       alpha: true,
-      antialias: !isSoftwareGl,
+      antialias: !isSoftwareGl && !isLowHardware,
       powerPreference: 'default',
       preserveDrawingBuffer: false,
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    const maxDpr = Math.min(window.devicePixelRatio || 1, 2);
+    renderer.setPixelRatio(
+      isSoftwareGl ? 1 : isLowHardware ? Math.min(maxDpr, 1.5) : maxDpr
+    );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
@@ -1325,394 +1141,38 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         satGroup.position.set(Math.cos(angle) * r, 0, Math.sin(angle) * r);
         satGroup.lookAt(0, 0, 0);
       };
-    } else if (activeThemeId === 'emerald') {
-      // 🌌 112 ZÜMRÜT: 3D Polar Aurora Borealis Crowns + Emergency Pulse Ring
-      const auroraShaderMat = registerMat(
-        new THREE.ShaderMaterial({
-          vertexShader: `
-            varying vec2 vUv;
-            uniform float uTime;
-            void main() {
-              vUv = uv;
-              vec3 pos = position;
-              float wave = sin(uv.x * 18.0 + uTime * 2.2) * 0.014;
-              pos.x += normal.x * wave;
-              pos.z += normal.z * wave;
-              gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-            }
-          `,
-          fragmentShader: `
-            varying vec2 vUv;
-            uniform float uTime;
-            void main() {
-              float verticalFade = sin(vUv.y * 3.14159);
-              float curtains = 0.55 + 0.45 * sin(vUv.x * 28.0 + uTime * 1.8) * cos(vUv.x * 12.0 - uTime);
-              vec3 col1 = vec3(0.06, 0.72, 0.50);
-              vec3 col2 = vec3(0.20, 0.83, 0.60);
-              vec3 col = mix(col1, col2, vUv.y);
-              float alpha = verticalFade * curtains * 0.52;
-              gl_FragColor = vec4(col, alpha);
-            }
-          `,
-          uniforms: {
-            uTime: { value: 0 },
-          },
-          transparent: true,
-          side: THREE.DoubleSide,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-
-      // North & South Polar Aurora Curtains attached to the globe's tilt
-      const northAurora = new THREE.Mesh(
-        registerGeo(new THREE.CylinderGeometry(0.54, 0.68, 0.16, 48, 1, true)),
-        auroraShaderMat
-      );
-      northAurora.position.y = 0.84;
-      earthMesh.add(northAurora);
-
-      const southAurora = new THREE.Mesh(
-        registerGeo(new THREE.CylinderGeometry(0.68, 0.54, 0.15, 48, 1, true)),
-        auroraShaderMat
-      );
-      southAurora.position.y = -0.84;
-      earthMesh.add(southAurora);
-
-      // Inclined 112 Emerald Rescue Beacon Ring
-      const pulsePivot = new THREE.Group();
-      pulsePivot.rotation.z = -0.32;
-      pulsePivot.rotation.x = 0.25;
-      artifactGroup.add(pulsePivot);
-
-      const ringMat = registerMat(
-        new THREE.MeshBasicMaterial({
-          color: 0x10b981,
-          transparent: true,
-          opacity: 0.34,
-        })
-      );
-      const ringMesh = new THREE.Mesh(
-        registerGeo(new THREE.TorusGeometry(1.03, 0.004, 12, 96)),
-        ringMat
-      );
-      ringMesh.rotation.x = Math.PI / 2;
-      pulsePivot.add(ringMesh);
-
-      const nodeGeo = registerGeo(new THREE.OctahedronGeometry(0.02, 0));
-      const nodeMat = registerMat(
-        new THREE.MeshStandardMaterial({
-          color: 0x6ee7b7,
-          emissive: 0x10b981,
-          emissiveIntensity: 0.9,
-          roughness: 0.15,
-          metalness: 0.8,
-        })
-      );
-      for (let i = 0; i < 4; i++) {
-        const node = new THREE.Mesh(nodeGeo, nodeMat);
-        const ang = (i * Math.PI) / 2;
-        node.position.set(Math.cos(ang) * 1.03, 0, Math.sin(ang) * 1.03);
-        pulsePivot.add(node);
-      }
-
-      customUpdateArtifact = (elapsed) => {
-        auroraShaderMat.uniforms.uTime.value = elapsed;
-        pulsePivot.rotation.y = elapsed * 0.38;
-      };
-    } else if (activeThemeId === 'ocean') {
-      // 🌊 OKYANUS MAVİSİ: Counter-Rotating Bioluminescent Hydro Rings & 3 Aqua Probes
-      const ring1Pivot = new THREE.Group();
-      ring1Pivot.rotation.z = 0.35;
-      ring1Pivot.rotation.x = 0.22;
-      artifactGroup.add(ring1Pivot);
-
-      const ring2Pivot = new THREE.Group();
-      ring2Pivot.rotation.z = -0.38;
-      ring2Pivot.rotation.x = 0.28;
-      artifactGroup.add(ring2Pivot);
-
-      const cyanRingMat = registerMat(
-        new THREE.MeshBasicMaterial({
-          color: 0x22d3ee,
-          transparent: true,
-          opacity: 0.36,
-        })
-      );
-      const skyRingMat = registerMat(
-        new THREE.MeshBasicMaterial({
-          color: 0x38bdf8,
-          transparent: true,
-          opacity: 0.26,
-        })
-      );
-
-      const r1 = new THREE.Mesh(
-        registerGeo(new THREE.TorusGeometry(1.028, 0.0045, 12, 96)),
-        cyanRingMat
-      );
-      r1.rotation.x = Math.PI / 2;
-      ring1Pivot.add(r1);
-
-      const r2 = new THREE.Mesh(
-        registerGeo(new THREE.TorusGeometry(1.036, 0.003, 12, 96)),
-        skyRingMat
-      );
-      r2.rotation.x = Math.PI / 2;
-      ring2Pivot.add(r2);
-
-      const probeGeo = registerGeo(new THREE.SphereGeometry(0.018, 16, 16));
-      const probeMat = registerMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xe0f2fe,
-          emissive: 0x06b6d4,
-          emissiveIntensity: 1.1,
-          roughness: 0.1,
-          metalness: 0.5,
-        })
-      );
-      for (let i = 0; i < 3; i++) {
-        const probe = new THREE.Mesh(probeGeo, probeMat);
-        const ang = (i * Math.PI * 2) / 3;
-        probe.position.set(Math.cos(ang) * 1.028, 0, Math.sin(ang) * 1.028);
-        ring1Pivot.add(probe);
-      }
-
-      customUpdateArtifact = (elapsed) => {
-        ring1Pivot.rotation.y = elapsed * 0.45;
-        ring2Pivot.rotation.y = -elapsed * 0.32;
-      };
-    } else if (activeThemeId === 'sunset') {
-      // 🪐 KIZIL ŞAFAK: Saturn-Style Multi-Band Golden Planetary Rings & 2 Orbiting Moons
-      const saturnPivot = new THREE.Group();
-      saturnPivot.rotation.x = 1.18;
-      saturnPivot.rotation.y = 0.28;
-      artifactGroup.add(saturnPivot);
-
-      const ringSpecs: Array<[number, number, number, number]> = [
-        [1.015, 1.026, 0xfde68a, 0.52],
-        [1.029, 1.041, 0xf59e0b, 0.42],
-        [1.043, 1.049, 0xfb7185, 0.32],
-      ];
-
-      for (const [innerR, outerR, hex, alpha] of ringSpecs) {
-        const rMat = registerMat(
-          new THREE.MeshBasicMaterial({
-            color: hex,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: alpha,
-          })
-        );
-        const rMesh = new THREE.Mesh(
-          registerGeo(new THREE.RingGeometry(innerR, outerR, 96)),
-          rMat
-        );
-        saturnPivot.add(rMesh);
-      }
-
-      // 2 Orbiting Rocky Moons (Phobos & Deimos)
-      const moonMat = registerMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xfed7aa,
-          roughness: 0.78,
-          metalness: 0.1,
-        })
-      );
-      const phobos = new THREE.Mesh(
-        registerGeo(new THREE.SphereGeometry(0.026, 16, 16)),
-        moonMat
-      );
-      const deimos = new THREE.Mesh(
-        registerGeo(new THREE.SphereGeometry(0.017, 16, 16)),
-        moonMat
-      );
-      artifactGroup.add(phobos);
-      artifactGroup.add(deimos);
-
-      customUpdateArtifact = (elapsed) => {
-        saturnPivot.rotation.z = elapsed * 0.2;
-        const a1 = elapsed * 0.55;
-        phobos.position.set(
-          Math.cos(a1) * 1.035,
-          Math.sin(a1) * 0.32,
-          Math.sin(a1) * 0.98
-        );
-        const a2 = -elapsed * 0.38 + 2.1;
-        deimos.position.set(
-          Math.cos(a2) * 1.04,
-          -Math.sin(a2) * 0.28,
-          Math.sin(a2) * 0.98
-        );
-      };
-    } else if (activeThemeId === 'amethyst') {
-      // 🔮 KOZMİK MOR: Dual Intersecting Gyroscopic Astrolabe Rings + 6 Floating Amethyst Crystals
-      const gyroA = new THREE.Group();
-      gyroA.rotation.z = 0.52;
-      artifactGroup.add(gyroA);
-
-      const gyroB = new THREE.Group();
-      gyroB.rotation.z = -0.52;
-      artifactGroup.add(gyroB);
-
-      const ringMatA = registerMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xe9d5ff,
-          emissive: 0xa855f7,
-          emissiveIntensity: 0.75,
-          roughness: 0.2,
-          metalness: 0.85,
-        })
-      );
-      const ringMatB = registerMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xf5d0fe,
-          emissive: 0xd946ef,
-          emissiveIntensity: 0.65,
-          roughness: 0.2,
-          metalness: 0.85,
-        })
-      );
-
-      const torusA = new THREE.Mesh(
-        registerGeo(new THREE.TorusGeometry(1.03, 0.004, 12, 96)),
-        ringMatA
-      );
-      torusA.rotation.x = Math.PI / 2;
-      gyroA.add(torusA);
-
-      const torusB = new THREE.Mesh(
-        registerGeo(new THREE.TorusGeometry(1.036, 0.0035, 12, 96)),
-        ringMatB
-      );
-      torusB.rotation.x = Math.PI / 2;
-      gyroB.add(torusB);
-
-      // 6 Floating Crystal Octahedrons
-      const crystalGeo = registerGeo(new THREE.OctahedronGeometry(0.022, 0));
-      const crystalMat = registerMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xf3e8ff,
-          emissive: 0xc084fc,
-          emissiveIntensity: 0.95,
-          roughness: 0.1,
-          metalness: 0.9,
-        })
-      );
-      const crystals: THREE.Mesh[] = [];
-      for (let i = 0; i < 6; i++) {
-        const c = new THREE.Mesh(crystalGeo, crystalMat);
-        const ang = (i * Math.PI) / 3;
-        c.position.set(Math.cos(ang) * 1.03, 0, Math.sin(ang) * 1.03);
-        gyroA.add(c);
-        crystals.push(c);
-      }
-
-      customUpdateArtifact = (elapsed) => {
-        gyroA.rotation.y = elapsed * 0.42;
-        gyroB.rotation.y = -elapsed * 0.34;
-        gyroB.rotation.x = Math.sin(elapsed * 0.4) * 0.25;
-        for (const c of crystals) {
-          c.rotation.x = elapsed * 1.5;
-          c.rotation.y = elapsed * 1.2;
-        }
-      };
-    } else if (activeThemeId === 'amoled') {
-      // 🖤 OLED TAM SİYAH: Crimson Radar Sweep Ring (no wireframe coating over the Earth surface)
-      const radarPivot = new THREE.Group();
-      radarPivot.rotation.z = 0.38;
-      radarPivot.rotation.x = 0.24;
-      artifactGroup.add(radarPivot);
-
-      const radarRingMat = registerMat(
-        new THREE.MeshBasicMaterial({
-          color: 0xf43f5e,
-          transparent: true,
-          opacity: 0.45,
-        })
-      );
-      const radarRing = new THREE.Mesh(
-        registerGeo(new THREE.TorusGeometry(1.032, 0.0035, 12, 96)),
-        radarRingMat
-      );
-      radarRing.rotation.x = Math.PI / 2;
-      radarPivot.add(radarRing);
-
-      const targetDot = new THREE.Mesh(
-        registerGeo(new THREE.SphereGeometry(0.016, 12, 12)),
-        registerMat(new THREE.MeshBasicMaterial({ color: 0xffffff }))
-      );
-      targetDot.position.set(1.032, 0, 0);
-      radarPivot.add(targetDot);
-
-      customUpdateArtifact = (elapsed) => {
-        radarPivot.rotation.y = elapsed * 0.65;
-      };
-    } else if (activeThemeId === 'sand') {
-      // 🏜️ SICAK KUM: Antique Brass Armillary Sphere / Compass Meridian & Equatorial Rings
-      const armillaryGroup = new THREE.Group();
-      armillaryGroup.rotation.z = 0.28;
-      armillaryGroup.rotation.x = 0.18;
-      artifactGroup.add(armillaryGroup);
-
-      const brassMat = registerMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xf59e0b,
-          metalness: 0.88,
-          roughness: 0.22,
-          emissive: 0xd97706,
-          emissiveIntensity: 0.2,
-        })
-      );
-
-      // Equatorial Brass Ring
-      const eqRing = new THREE.Mesh(
-        registerGeo(new THREE.TorusGeometry(1.032, 0.005, 12, 96)),
-        brassMat
-      );
-      eqRing.rotation.x = Math.PI / 2;
-      armillaryGroup.add(eqRing);
-
-      // Meridian Brass Ring
-      const merRing = new THREE.Mesh(
-        registerGeo(new THREE.TorusGeometry(1.036, 0.004, 12, 96)),
-        brassMat
-      );
-      armillaryGroup.add(merRing);
-
-      // 8 Cardinal Brass Compass Studs along the Equatorial Ring
-      const studGeo = registerGeo(new THREE.BoxGeometry(0.018, 0.018, 0.018));
-      for (let i = 0; i < 8; i++) {
-        const stud = new THREE.Mesh(studGeo, brassMat);
-        const ang = (i * Math.PI) / 4;
-        stud.position.set(Math.cos(ang) * 1.032, 0, Math.sin(ang) * 1.032);
-        stud.rotation.y = -ang;
-        armillaryGroup.add(stud);
-      }
-
-      customUpdateArtifact = (elapsed) => {
-        armillaryGroup.rotation.y = elapsed * 0.24;
-      };
     }
 
-    let animationFrameId: number;
+    let animationFrameId: number | null = null;
     const clock = new THREE.Clock();
     let hasRenderedInitialFrame = false;
     let lastGlobeRenderTs = 0;
 
+    const shouldRunGlobeLoop = () =>
+      !document.hidden &&
+      !isPausedRef.current &&
+      (!prefersReducedMotion || isDraggingRef.current);
+
     const animate = (nowTs: number) => {
-      animationFrameId = requestAnimationFrame(animate);
+      animationFrameId = null;
+      if (hasRenderedInitialFrame && !shouldRunGlobeLoop()) {
+        return;
+      }
       if (
-        (document.hidden ||
-          isPausedRef.current ||
-          (window as Window & { __vardiyaSwiping?: boolean }).__vardiyaSwiping) &&
-        hasRenderedInitialFrame
+        hasRenderedInitialFrame &&
+        (window as Window & { __vardiyaSwiping?: boolean }).__vardiyaSwiping
       ) {
         lastGlobeRenderTs = nowTs;
+        if (shouldRunGlobeLoop()) {
+          animationFrameId = requestAnimationFrame(animate);
+        }
         return;
       }
       // Smooth delta-timed 60fps loop (caps at ~60fps on 90/120Hz screens without stuttery 30fps throttling)
       if (hasRenderedInitialFrame && nowTs - lastGlobeRenderTs < 15) {
+        if (shouldRunGlobeLoop()) {
+          animationFrameId = requestAnimationFrame(animate);
+        }
         return;
       }
       const dtSec =
@@ -1722,11 +1182,12 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       const dtScale = dtSec * 60;
       lastGlobeRenderTs = nowTs;
 
-      const elapsed = clock.getElapsedTime();
+      const rotationSpeedMult = prefersReducedMotion ? 0 : isLowHardware ? 0.45 : 1;
+      const elapsed = prefersReducedMotion ? 0 : clock.getElapsedTime() * rotationSpeedMult;
 
-      if (!isDraggingRef.current) {
-        earthMesh.rotation.y += 0.00085 * dtScale + dragVelocityRef.current;
-        cloudMesh.rotation.y += 0.00115 * dtScale + dragVelocityRef.current;
+      if (!isDraggingRef.current && !prefersReducedMotion) {
+        earthMesh.rotation.y += 0.00085 * rotationSpeedMult * dtScale + dragVelocityRef.current;
+        cloudMesh.rotation.y += 0.00115 * rotationSpeedMult * dtScale + dragVelocityRef.current;
         dragVelocityRef.current *= Math.pow(0.92, dtScale);
       }
 
@@ -1759,9 +1220,34 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
 
       renderer.render(scene, camera);
       hasRenderedInitialFrame = true;
+
+      if (shouldRunGlobeLoop() && animationFrameId === null) {
+        animationFrameId = requestAnimationFrame(animate);
+      }
     };
 
-    animationFrameId = requestAnimationFrame(animate);
+    const syncGlobeLoop = () => {
+      if (!hasRenderedInitialFrame || shouldRunGlobeLoop()) {
+        if (animationFrameId === null) {
+          lastGlobeRenderTs = 0;
+          clock.getDelta();
+          animationFrameId = requestAnimationFrame(animate);
+        }
+      } else if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+      }
+    };
+
+    syncGlobeLoopRef.current = syncGlobeLoop;
+
+    const onReducedMotionChange = (ev: MediaQueryListEvent) => {
+      prefersReducedMotion = ev.matches;
+      syncGlobeLoop();
+    };
+    reducedMotionMq?.addEventListener?.('change', onReducedMotionChange);
+    document.addEventListener('visibilitychange', syncGlobeLoop);
+    syncGlobeLoop();
 
     const handleResize = () => {
       if (!container) return;
@@ -1772,6 +1258,9 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (!shouldRunGlobeLoop()) {
+        renderer.render(scene, camera);
+      }
     };
 
     const rafResizeId = requestAnimationFrame(handleResize);
@@ -1783,6 +1272,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       if (e.pointerType === 'touch') return;
       isDraggingRef.current = true;
       prevMouseXRef.current = e.clientX;
+      syncGlobeLoop();
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -1794,10 +1284,14 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       cloudMesh.rotation.y += spinDelta * 1.1;
       artifactGroup.rotation.y += spinDelta * 0.65;
       dragVelocityRef.current = spinDelta;
+      if (prefersReducedMotion) {
+        renderer.render(scene, camera);
+      }
     };
 
     const onPointerUp = () => {
       isDraggingRef.current = false;
+      syncGlobeLoop();
     };
 
     const domElement = renderer.domElement;
@@ -1806,12 +1300,38 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     window.addEventListener('pointerup', onPointerUp);
 
     return () => {
-      cancelAnimationFrame(animationFrameId);
+      if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+      }
+      syncGlobeLoopRef.current = null;
       cancelAnimationFrame(rafResizeId);
       resizeObserver.disconnect();
+      reducedMotionMq?.removeEventListener?.('change', onReducedMotionChange);
+      document.removeEventListener('visibilitychange', syncGlobeLoop);
       domElement.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+
+      scene.traverse((obj) => {
+        const meshOrSprite = obj as THREE.Mesh | THREE.Sprite;
+        if ('geometry' in meshOrSprite && meshOrSprite.geometry) {
+          meshOrSprite.geometry.dispose();
+        }
+        if ('material' in meshOrSprite && meshOrSprite.material) {
+          const mats = Array.isArray(meshOrSprite.material)
+            ? meshOrSprite.material
+            : [meshOrSprite.material];
+          for (const mat of mats) {
+            for (const val of Object.values(mat)) {
+              if (val && typeof val === 'object' && 'isTexture' in val && (val as THREE.Texture).isTexture) {
+                (val as THREE.Texture).dispose();
+              }
+            }
+            mat.dispose();
+          }
+        }
+      });
 
       earthGeometry.dispose();
       earthMaterial.dispose();
@@ -1824,13 +1344,18 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       updateProvincePinRef.current = null;
       for (const g of disposableGeometries) g.dispose();
       for (const m of disposableMaterials) m.dispose();
+      disposeEarthTextures();
+      scene.environment = null;
+      envTarget.texture.dispose();
       envTarget.dispose();
+      renderer.renderLists.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       if (domElement.parentElement) {
         domElement.parentElement.removeChild(domElement);
       }
     };
-  }, [isDarkTheme, isLight, activeThemeId, themePreset, compact]);
+  }, [isDarkTheme, isLight, activeThemeId, themePreset, compact, disable3DAnimation]);
 
   // Dynamically reposition the 3D province pin & update label text without recreating WebGL
   useEffect(() => {
@@ -1859,7 +1384,21 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         <div
           ref={earthStageRef}
           className="relative w-[86px] h-[86px] sm:w-[90px] sm:h-[90px] shrink-0 flex items-center justify-center z-5"
-        />
+        >
+          {disable3DAnimation && (
+            <div
+              className="w-[74px] h-[74px] rounded-full bg-cover bg-no-repeat shadow-inner"
+              style={{
+                backgroundImage: `radial-gradient(circle at 35% 32%, rgba(255,255,255,0.16) 0%, rgba(15,23,42,0.28) 58%, rgba(2,6,23,0.88) 100%), url(${
+                  isDarkTheme ? '/textures/earth-night.jpg' : '/textures/earth-day.jpg'
+                })`,
+                backgroundPosition: '58% 36%',
+                backgroundSize: '210% 105%',
+              }}
+              aria-hidden="true"
+            />
+          )}
+        </div>
         <svg
           className="absolute inset-0 w-full h-full pointer-events-none z-10"
           viewBox="0 0 332 332"
@@ -1912,23 +1451,56 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     );
   }
 
+  const staticProvince = getProvinceByName(cityName);
+
   return (
     <div
       ref={wrapperRef}
       className="relative w-full h-[304px] sm:h-[312px] -translate-y-[10px] mx-auto flex items-center justify-center select-none touch-pan-y"
     >
       {/* Full-Upper-Screen Sky Canvas (dynamically anchored from y=0 at the very top of the screen down to right above the 5 group boxes) */}
-      <canvas
-        ref={skyCanvasRef}
-        className="absolute -inset-x-7 w-[calc(100%+3.5rem)] pointer-events-none z-0"
-        aria-hidden="true"
-      />
+      {!disable3DAnimation && (
+        <canvas
+          ref={skyCanvasRef}
+          className="absolute inset-x-0 w-full pointer-events-none z-0"
+          aria-hidden="true"
+        />
+      )}
 
-      {/* Centered 332x332 Square WebGL Earth Stage */}
+      {/* Centered 332x332 Square WebGL Earth Stage (or Static Earth Image when 3D animation is disabled) */}
       <div
         ref={earthStageRef}
         className="relative w-[324px] h-[324px] sm:w-[332px] sm:h-[332px] shrink-0 flex items-center justify-center z-5"
-      />
+      >
+        {disable3DAnimation && (
+          <div
+            className="relative w-[290px] h-[290px] sm:w-[298px] sm:h-[298px] rounded-full overflow-hidden pointer-events-none select-none"
+            style={{
+              backgroundImage: `radial-gradient(circle at 36% 32%, rgba(255,255,255,0.16) 0%, rgba(15,23,42,0.22) 54%, rgba(2,6,23,0.9) 100%), url(${
+                isDarkTheme ? '/textures/earth-night.jpg' : '/textures/earth-day.jpg'
+              })`,
+              backgroundPosition: '58% 36%',
+              backgroundSize: '215% 108%',
+              boxShadow: isDarkTheme
+                ? `inset -18px -20px 38px rgba(0, 0, 0, 0.82), inset 10px 10px 26px rgba(255, 255, 255, 0.08), 0 0 28px ${themePreset.accentHex}22`
+                : 'inset -16px -18px 34px rgba(15, 23, 42, 0.45), inset 10px 10px 24px rgba(255, 255, 255, 0.35), 0 8px 28px rgba(15, 23, 42, 0.14)',
+            }}
+            aria-label={`${staticProvince.name} 112 AÇM Statik Dünya Görünümü`}
+            role="img"
+          >
+            {/* Static Province Location Pin Pill near upper-center Turkey coordinates */}
+            <div className="absolute top-[22%] left-1/2 -translate-x-1/2 flex flex-col items-center">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-950/90 border border-rose-400/80 shadow-md">
+                <span className="w-2 h-2 rounded-full bg-red-500 ring-2 ring-white/80 shrink-0" />
+                <span className="text-[10px] font-extrabold text-white tracking-tight whitespace-nowrap">
+                  {staticProvince.name} 112 AÇM
+                </span>
+              </div>
+              <span className="w-1.5 h-1.5 rounded-full bg-red-500 shadow-sm mt-0.5" />
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Matching 332x332 Outer Rim, Top Curved Date Arc & Bottom Curved Progress Arc hugging the outside of the globe */}
       <svg
@@ -2004,139 +1576,199 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       </svg>
 
       {/* Centered Overlay on the Globe */}
-      <div className="absolute inset-0 z-30 flex flex-col items-center justify-center text-center px-2.5 pointer-events-none">
-        {/* 1. Eyebrow Status Capsule (opaque fill avoids per-frame WebGL backdrop-blur stalls) */}
-        <div className="inline-flex items-center gap-2 px-3.5 py-0.5 rounded-full bg-slate-950/82 border border-white/20 shadow-md">
-          <span
-            className="w-2 h-2 rounded-full shrink-0"
-            style={{ backgroundColor: themePreset.accentHex }}
-          />
-          <span className="text-[9.5px] sm:text-[10px] font-extrabold uppercase tracking-[0.16em] text-white leading-normal">
-            ŞU AN NÖBETTE
-          </span>
-        </div>
+      {(() => {
+        const memberList = members
+          ? members
+              .split(/[,;\n•·]+/)
+              .map((name) => name.trim())
+              .filter(Boolean)
+          : [];
+        const resolvedOtherRows: GlobeOtherUnitDutyRow[] =
+          otherUnitDutyRows && otherUnitDutyRows.length > 0
+            ? otherUnitDutyRows.filter((row) => Boolean(row.text && row.text.trim()))
+            : [
+                ...(teknikOnDuty
+                  ? [{ id: 'teknik', label: 'Teknik', text: teknikOnDuty }]
+                  : []),
+                ...(guvenlikOnDuty
+                  ? [{ id: 'guvenlik', label: 'Güvenlik', text: guvenlikOnDuty }]
+                  : []),
+              ];
+        const hasOtherRows = resolvedOtherRows.length > 0;
+        const hasPrimaryDuty = Boolean(groupName || memberList.length > 0);
+        const cleanShiftType = (shiftType || '').trim();
+        const showShiftPill = Boolean(cleanShiftType && cleanShiftType !== 'Nöbetçi Yok');
+        const eyebrowText = hasPrimaryDuty
+          ? 'ŞU AN NÖBETTE'
+          : hasOtherRows
+          ? 'BUGÜN GÖREVDE'
+          : '';
 
-        {/* 2. Hero Group Title (solid white + textShadow, no bg-clip-text or overflow clipping) */}
-        <h2
-          className={`font-display mt-1 py-0.5 ${
-            teknikOnDuty || guvenlikOnDuty
-              ? 'text-[38px] sm:text-[42px]'
-              : 'text-[44px] sm:text-[48px]'
-          } font-black tracking-tight text-white leading-none`}
-          style={{ textShadow: '0 4px 18px rgba(0,0,0,0.92), 0 2px 5px rgba(0,0,0,0.98)' }}
-        >
-          {groupName}
-        </h2>
+        return (
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center text-center px-2.5 pointer-events-none">
+            {/* 1. Eyebrow Status Capsule (hidden only when no primary or other-unit duty is displayed) */}
+            {eyebrowText && (
+              <div className="inline-flex items-center gap-2 px-3.5 py-0.5 rounded-full bg-slate-950/82 border border-white/20 shadow-md">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: themePreset.accentHex }}
+                />
+                <span className="text-[9.5px] sm:text-[10px] font-extrabold uppercase tracking-[0.16em] text-white leading-normal">
+                  {eyebrowText}
+                </span>
+              </div>
+            )}
 
-        {/* 3. Personnel Names (5 people -> 3 top / 2 bottom; 4 people -> 2 top / 2 bottom) */}
-        {(() => {
-          const memberList = members
-            ? members
-                .split(/[,;\n•·]+/)
-                .map((name) => name.trim())
-                .filter(Boolean)
-            : [];
-          if (memberList.length === 0) return null;
+            {/* 2. Hero Group Title (hidden for person-based units so only on-duty personnel appear) */}
+            {groupName && (
+              <h2
+                className={`font-display mt-1 py-0.5 ${
+                  hasOtherRows
+                    ? 'text-[38px] sm:text-[42px]'
+                    : 'text-[44px] sm:text-[48px]'
+                } font-black tracking-tight text-white leading-none`}
+                style={{ textShadow: '0 4px 18px rgba(0,0,0,0.92), 0 2px 5px rgba(0,0,0,0.98)' }}
+              >
+                {groupName}
+              </h2>
+            )}
 
-          let memberRows: string[][] = [];
-          if (memberList.length === 5) {
-            memberRows = [memberList.slice(0, 3), memberList.slice(3, 5)];
-          } else if (memberList.length === 4) {
-            memberRows = [memberList.slice(0, 2), memberList.slice(2, 4)];
-          } else if (memberList.length === 6) {
-            memberRows = [memberList.slice(0, 3), memberList.slice(3, 6)];
-          } else if (memberList.length <= 3) {
-            memberRows = [memberList];
-          } else {
-            for (let i = 0; i < memberList.length; i += 3) {
-              memberRows.push(memberList.slice(i, i + 3));
-            }
-          }
-
-          return (
-            <div
-              className="mt-1 flex flex-col items-center justify-center gap-y-0.5 text-[9.5px] sm:text-[10.5px] font-medium tracking-tight text-slate-100/95 w-full max-w-[296px] sm:max-w-[308px] mx-auto text-center leading-tight"
-              style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)' }}
-            >
-              {memberRows.map((rowNames, rIdx) => (
+            {/* 3. Personnel Names (promoted to focal hero typography when groupName is hidden for person-based units) */}
+            {memberList.length > 0 &&
+              (!groupName ? (
                 <div
-                  key={`member-row-${rIdx}`}
-                  className="flex items-center justify-center gap-x-1 whitespace-nowrap max-w-full"
+                  className={`font-display flex flex-col items-center justify-center text-white w-full max-w-[276px] sm:max-w-[292px] mx-auto text-center ${
+                    memberList.length === 1
+                      ? hasOtherRows
+                        ? 'mt-1.5 text-[21px] sm:text-[24px] font-black leading-tight'
+                        : 'mt-2 text-[24px] sm:text-[27px] font-black leading-tight'
+                      : memberList.length === 2
+                      ? 'mt-1.5 gap-y-0.5 text-[18px] sm:text-[20px] font-extrabold leading-snug'
+                      : 'mt-1.5 gap-y-0.5 text-[14px] sm:text-[15px] font-bold leading-snug'
+                  }`}
+                  style={{
+                    textShadow: '0 4px 16px rgba(0,0,0,0.94), 0 2px 5px rgba(0,0,0,0.98)',
+                  }}
                 >
-                  {rowNames.map((name, nIdx) => {
-                    const isLastOverall =
-                      rIdx === memberRows.length - 1 && nIdx === rowNames.length - 1;
-                    return (
-                      <span
-                        key={`${name}-${rIdx}-${nIdx}`}
-                        className="inline-block whitespace-nowrap"
-                      >
-                        {name}
-                        {!isLastOverall ? ',' : ''}
-                      </span>
-                    );
-                  })}
+                  {memberList.map((name, idx) => (
+                    <span key={`${name}-${idx}`} className="break-words max-w-full">
+                      {name}
+                    </span>
+                  ))}
                 </div>
+              ) : (
+                (() => {
+                  let memberRows: string[][] = [];
+                  if (memberList.length === 5) {
+                    memberRows = [memberList.slice(0, 3), memberList.slice(3, 5)];
+                  } else if (memberList.length === 4) {
+                    memberRows = [memberList.slice(0, 2), memberList.slice(2, 4)];
+                  } else if (memberList.length === 6) {
+                    memberRows = [memberList.slice(0, 3), memberList.slice(3, 6)];
+                  } else if (memberList.length <= 3) {
+                    memberRows = [memberList];
+                  } else {
+                    for (let i = 0; i < memberList.length; i += 3) {
+                      memberRows.push(memberList.slice(i, i + 3));
+                    }
+                  }
+
+                  return (
+                    <div
+                      className="mt-1 flex flex-col items-center justify-center gap-y-0.5 text-[9.5px] sm:text-[10.5px] font-medium tracking-tight text-slate-100/95 w-full max-w-[296px] sm:max-w-[308px] mx-auto text-center leading-tight"
+                      style={{
+                        textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)',
+                      }}
+                    >
+                      {memberRows.map((rowNames, rIdx) => (
+                        <div
+                          key={`member-row-${rIdx}`}
+                          className="flex items-center justify-center gap-x-1 whitespace-nowrap max-w-full"
+                        >
+                          {rowNames.map((name, nIdx) => {
+                            const isLastOverall =
+                              rIdx === memberRows.length - 1 && nIdx === rowNames.length - 1;
+                            return (
+                              <span
+                                key={`${name}-${rIdx}-${nIdx}`}
+                                className="inline-block whitespace-nowrap"
+                              >
+                                {name}
+                                {!isLastOverall ? ',' : ''}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()
               ))}
-            </div>
-          );
-        })()}
 
-        {/* 3b. Subtle On-Duty Teknik & Güvenlik Personnel (stacked vertically / alt alta) */}
-        {(teknikOnDuty || guvenlikOnDuty) && (
-          <div
-            className="mt-1 flex flex-col items-center justify-center gap-y-0.5 text-[9.5px] sm:text-[10px] font-medium tracking-tight text-slate-200/90 max-w-[268px] sm:max-w-[284px] mx-auto text-center leading-tight"
-            style={{ textShadow: '0 2px 10px rgba(0,0,0,0.98), 0 1px 3px rgba(0,0,0,0.98)' }}
-          >
-            {teknikOnDuty && (
-              <div className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
-                <span className="text-slate-300/85 font-semibold">Teknik:</span>
-                <span className="text-slate-100 font-semibold">{teknikOnDuty}</span>
+            {/* 3b. On-Duty Personnel in Other Same-City Institutions (stacked vertically / wrapped cleanly) */}
+            {hasOtherRows && (
+              <div
+                className={`${
+                  hasPrimaryDuty
+                    ? 'mt-1.5 gap-y-0.5 text-[9.5px] sm:text-[10px]'
+                    : 'mt-2.5 gap-y-1.5 text-[10.5px] sm:text-[11.5px]'
+                } flex flex-col items-center justify-center font-medium tracking-tight text-slate-200/95 w-full max-w-[264px] sm:max-w-[280px] mx-auto text-center leading-tight`}
+                style={{
+                  textShadow: '0 2px 10px rgba(0,0,0,0.98), 0 1px 3px rgba(0,0,0,0.98)',
+                }}
+              >
+                {resolvedOtherRows.map((row) => (
+                  <div
+                    key={row.id}
+                    className="w-full text-center break-words leading-snug"
+                  >
+                    <span className="text-slate-300/85 font-semibold">{row.label}: </span>
+                    <span className="text-white font-semibold">{row.text}</span>
+                  </div>
+                ))}
               </div>
             )}
-            {guvenlikOnDuty && (
-              <div className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
-                <span className="text-slate-300/85 font-semibold">Güvenlik:</span>
-                <span className="text-slate-100 font-semibold">{guvenlikOnDuty}</span>
+
+            {/* 4. Shift Type Pill (only rendered when there is an active shift; hidden when no one is currently on duty) */}
+            {showShiftPill && (
+              <div
+                className={`${
+                  hasOtherRows ? 'mt-1.5' : 'mt-2.5'
+                } inline-flex items-center gap-1.5 px-3.5 py-0.5 rounded-full border shadow-md ${
+                  cleanShiftType.includes('Gündüz')
+                    ? 'bg-amber-950/85 border-amber-300/45 text-amber-50'
+                    : 'bg-indigo-950/85 border-indigo-300/45 text-indigo-50'
+                }`}
+              >
+                <span className="text-xs leading-normal">
+                  {cleanShiftType.includes('Gündüz') ? '☀️' : '🌙'}
+                </span>
+                <span className="text-[11px] sm:text-xs font-bold tracking-wide text-white leading-normal">
+                  {cleanShiftType}
+                </span>
+              </div>
+            )}
+
+            {/* 5. Progress % & Remaining Time */}
+            {showShiftPill && remainText && (
+              <div
+                className={`${
+                  hasOtherRows ? 'mt-1' : 'mt-2'
+                } inline-flex items-center gap-1.5 text-[11px] sm:text-xs tracking-wide tabular-nums leading-normal`}
+                style={{
+                  textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)',
+                }}
+              >
+                <span className="font-extrabold" style={{ color: themePreset.accentHex }}>
+                  %{progressPct}
+                </span>
+                <span className="text-white/60">•</span>
+                <span className="font-bold text-white">{remainText}</span>
               </div>
             )}
           </div>
-        )}
-
-        {/* 4. Shift Type Pill (opaque fill avoids per-frame WebGL backdrop-blur stalls) */}
-        <div
-          className={`${
-            teknikOnDuty || guvenlikOnDuty ? 'mt-1.5' : 'mt-2.5'
-          } inline-flex items-center gap-1.5 px-3.5 py-0.5 rounded-full border shadow-md ${
-            shiftType.includes('Gündüz')
-              ? 'bg-amber-950/85 border-amber-300/45 text-amber-50'
-              : 'bg-indigo-950/85 border-indigo-300/45 text-indigo-50'
-          }`}
-        >
-          <span className="text-xs leading-normal">
-            {shiftType.includes('Gündüz') ? '☀️' : '🌙'}
-          </span>
-          <span className="text-[11px] sm:text-xs font-bold tracking-wide text-white leading-normal">
-            {shiftType}
-          </span>
-        </div>
-
-        {/* 5. Progress % & Remaining Time */}
-        {remainText && (
-          <div
-            className={`${
-              teknikOnDuty || guvenlikOnDuty ? 'mt-1' : 'mt-2'
-            } inline-flex items-center gap-1.5 text-[11px] sm:text-xs tracking-wide tabular-nums leading-normal`}
-            style={{ textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)' }}
-          >
-            <span className="font-extrabold" style={{ color: themePreset.accentHex }}>
-              %{progressPct}
-            </span>
-            <span className="text-white/60">•</span>
-            <span className="font-bold text-white">{remainText}</span>
-          </div>
-        )}
-      </div>
+        );
+      })()}
     </div>
   );
 };

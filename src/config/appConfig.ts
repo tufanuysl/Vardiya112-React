@@ -25,6 +25,7 @@ export const API_ENDPOINTS = {
   CALENDAR_PDF: '/api/calendar/pdf',
   VOICE_TRANSCRIBE: '/api/voice/transcribe',
   WEATHER: '/api/weather',
+  GEO_IP: '/api/geo/ip',
   DEVELOPER_FEEDBACK: '/api/developer-feedback',
 } as const;
 

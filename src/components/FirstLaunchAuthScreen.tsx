@@ -49,6 +49,7 @@ import {
   LogOut,
   Moon,
   Palette,
+  RefreshCw,
   ShieldCheck,
   Sun,
   User as UserIcon,
@@ -289,6 +290,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   // Async & feedback state
   const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [canRetryGoogle, setCanRetryGoogle] = useState<boolean>(false);
   const [infoMsg, setInfoMsg] = useState<string>('');
 
   // Pending explicit auto-enter ref (ONLY armed when user clicks a login button!)
@@ -391,14 +393,14 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         }
       }
 
-      // Check if signed-in user is a Test Admin (or Super Admin) — allowed to enter BOTH Personnel & Admin sides!
+      // Only Ana Yönetici (Super Admin) can bypass shift roster registration to preview Personnel mode.
+      // All other admins/personnel must be registered in a unit's shift roster to enter Personnel mode.
       let effectiveAdminDoc = myAdminDoc;
       const effectiveIsSuperAdmin = isSuperAdmin || isUserSuperAdmin(user.email);
       if (!effectiveIsSuperAdmin && (!adminDocResolved || !effectiveAdminDoc)) {
         effectiveAdminDoc = await fetchMyAdminDocFromServer(user.email);
       }
-      const allowTestAdminPersonnelBypass =
-        effectiveIsSuperAdmin || isTestAdminRole(effectiveIsSuperAdmin, effectiveAdminDoc);
+      const allowSuperAdminPersonnelBypass = effectiveIsSuperAdmin;
 
       let resolvedUnit: InstitutionUnitDoc | null = null;
       let resolvedGroupIdx = 0;
@@ -408,7 +410,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         resolvedUnit = matched.unit;
         resolvedGroupIdx = matched.groupIdx;
         resolvedWorkerName = matched.memberName;
-      } else if (allowTestAdminPersonnelBypass) {
+      } else if (allowSuperAdminPersonnelBypass) {
         const fallback = pickTestAdminPersonnelFallback(
           unitsPool,
           effectiveAdminDoc,
@@ -419,12 +421,13 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         resolvedGroupIdx = fallback.groupIdx;
         resolvedWorkerName = fallback.workerName;
       } else {
-        // STRICT FAIL-CLOSED: Reject any non-admin account not explicitly registered in a 112 AÇM unit's personnel roster
+        // STRICT FAIL-CLOSED: Reject any account (including admins) not explicitly registered in a unit's shift roster
         pendingAutoEnterRef.current = null;
         setAuthBusy(false);
         setInfoMsg('');
+        setCanRetryGoogle(false);
         setErrorMsg(
-          'Bu hesap herhangi bir 112 AÇM biriminde kayıtlı personel olarak tanımlı değil. Personel ekranına yalnızca kurum yöneticisi tarafından vardiya listesine eklenen personeller giriş yapabilir.'
+          'Bu hesap herhangi bir birimin vardiya listesinde kayıtlı personel olarak bulunamadı. Personel sayfasına girmek için vardiya listesinde kayıtlı olmanız gerekir.'
         );
         try {
           await signOutBureau();
@@ -445,10 +448,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         selectedCity: resolvedUnit?.city || settings.weatherCity,
         groupIdx: resolvedGroupIdx,
         workerName: resolvedWorkerName,
-        workerRole: allowTestAdminPersonnelBypass
-          ? effectiveIsSuperAdmin
-            ? 'Ana Yönetici (Personel Önizleme)'
-            : 'Test Admini (Personel Modu)'
+        workerRole: allowSuperAdminPersonnelBypass
+          ? 'Ana Yönetici (Personel Önizleme)'
           : initialWorkerRole || '112 Personeli',
         avatarColor: initialAvatarColor,
         localRefDate: toISODate(new Date()),
@@ -567,10 +568,17 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
   const handleDirectGoogleLogin = async () => {
     setErrorMsg('');
+    setCanRetryGoogle(false);
     setInfoMsg('');
 
     if (selectedRole === 'personnel' && !kvkkAccepted) {
-      setErrorMsg('Giriş yapabilmek için KVKK Aydınlatma Metni ve Kullanım Koşullarını onaylayın.');
+      setErrorMsg('KVKK Aydınlatma Metni ve Kullanım Koşulları onaylanmadı. Kutuyu işaretleyip devam edin.');
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setCanRetryGoogle(true);
+      setErrorMsg('İnternet bağlantısı yok. Bağlantınızı açıp "Tekrar dene" düğmesine basın.');
       return;
     }
 
@@ -609,6 +617,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     } catch (err: unknown) {
       pendingAutoEnterRef.current = null;
       setAuthBusy(false);
+      setCanRetryGoogle(true);
       setErrorMsg(getTurkishAuthErrorMessage(err));
     }
   };
@@ -833,16 +842,18 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           <button
             type="button"
             onClick={() => setShowThemeMenu((prev) => !prev)}
-            className={`h-9 px-3 rounded-full border backdrop-blur-md flex items-center gap-1.5 text-[11px] font-bold transition-all cursor-pointer shadow-lg ${
+            aria-label={`Tema Seç (${activeThemePreset.name})`}
+            aria-expanded={showThemeMenu}
+            className={`min-h-[44px] min-w-[44px] px-3 rounded-full border backdrop-blur-md flex items-center justify-center gap-1.5 text-[11px] font-bold transition-all cursor-pointer shadow-lg ${
               isLight
                 ? 'bg-white/90 hover:bg-white border-zinc-300 text-zinc-800'
                 : 'bg-[#121319]/85 hover:bg-[#1a1c24] border-white/15 text-zinc-200'
             }`}
           >
             {isLight ? (
-              <Sun className="w-3.5 h-3.5 text-amber-500" />
+              <Sun className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
             ) : (
-              <Moon className="w-3.5 h-3.5 text-red-400" />
+              <Moon className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
             )}
             <span className="hidden sm:inline">{activeThemePreset.name}</span>
           </button>
@@ -1100,14 +1111,31 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
             {errorMsg && (
               <div
                 role="alert"
-                className={`px-3 py-2.5 rounded-xl border text-[11.5px] font-semibold flex items-start gap-2 leading-relaxed ${
+                className={`px-3.5 py-3 rounded-xl border text-[11.5px] font-semibold space-y-2.5 leading-relaxed ${
                   isLight
-                    ? 'bg-red-50 border-red-300 text-red-800'
-                    : 'bg-red-950/45 border-red-500/40 text-red-200'
+                    ? 'bg-red-50 border-red-300 text-red-900'
+                    : 'bg-red-950/45 border-red-500/40 text-red-100'
                 }`}
               >
-                <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{errorMsg}</span>
+                </div>
+                {canRetryGoogle && authMethod === 'google' && (
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => void handleDirectGoogleLogin()}
+                    className={`w-full min-h-[44px] px-3 py-2 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
+                      isLight
+                        ? 'bg-red-600 hover:bg-red-700 text-white'
+                        : 'bg-red-600 hover:bg-red-500 text-white'
+                    }`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Tekrar dene</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1133,6 +1161,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                       type="button"
                       role="checkbox"
                       aria-checked={kvkkAccepted}
+                      aria-label="KVKK Aydınlatma Metni ve Kullanım Koşullarını onayla"
                       onClick={() => {
                         setKvkkAccepted((prev) => !prev);
                         setErrorMsg('');
@@ -1322,6 +1351,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                       type="button"
                       role="checkbox"
                       aria-checked={kvkkAccepted}
+                      aria-label="KVKK Aydınlatma Metni ve Kullanım Koşullarını onayla"
                       onClick={() => {
                         setKvkkAccepted((prev) => !prev);
                         setErrorMsg('');

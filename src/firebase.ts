@@ -126,41 +126,164 @@ export const GOOGLE_DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive.scripts',
 ] as const;
 
+export const DEFAULT_DRIVE_PUBLISHER_EMAIL = 'hatucompany@gmail.com';
+
+const DRIVE_SESSION_STORAGE_KEY = 'VARDIYA_112_DRIVE_SESSION_V1';
+const DRIVE_ACCOUNT_STORAGE_KEY = 'VARDIYA_112_DRIVE_ACCOUNT_V1';
+const DRIVE_TOKEN_TTL_MS = 55 * 60 * 1000;
+
+interface StoredDriveSession {
+  accessToken: string;
+  email: string;
+  expiresAt: number;
+}
+
+interface StoredDriveAccount {
+  email: string;
+  authorizedOnce: boolean;
+}
+
+function isNativeRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  try {
+    if (cap?.isNativePlatform?.()) return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+function readStoredDriveAccount(): StoredDriveAccount | null {
+  if (typeof window === 'undefined' || isNativeRuntime()) return null;
+  try {
+    const raw = localStorage.getItem(DRIVE_ACCOUNT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDriveAccount>;
+    if (typeof parsed.email === 'string' && parsed.email.trim()) {
+      return {
+        email: parsed.email.trim(),
+        authorizedOnce: Boolean(parsed.authorizedOnce),
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeStoredDriveAccount(account: StoredDriveAccount | null): void {
+  if (typeof window === 'undefined' || isNativeRuntime()) return;
+  try {
+    if (!account) {
+      localStorage.removeItem(DRIVE_ACCOUNT_STORAGE_KEY);
+    } else {
+      localStorage.setItem(DRIVE_ACCOUNT_STORAGE_KEY, JSON.stringify(account));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readStoredDriveSession(): StoredDriveSession | null {
+  if (typeof window === 'undefined' || isNativeRuntime()) return null;
+  try {
+    const raw = localStorage.getItem(DRIVE_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDriveSession>;
+    if (
+      typeof parsed.accessToken === 'string' &&
+      parsed.accessToken.trim() &&
+      typeof parsed.expiresAt === 'number' &&
+      Date.now() < parsed.expiresAt
+    ) {
+      return {
+        accessToken: parsed.accessToken.trim(),
+        email:
+          typeof parsed.email === 'string' && parsed.email.trim()
+            ? parsed.email.trim()
+            : DEFAULT_DRIVE_PUBLISHER_EMAIL,
+        expiresAt: parsed.expiresAt,
+      };
+    }
+    localStorage.removeItem(DRIVE_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeStoredDriveSession(session: StoredDriveSession | null): void {
+  if (typeof window === 'undefined' || isNativeRuntime()) return;
+  try {
+    if (!session) {
+      localStorage.removeItem(DRIVE_SESSION_STORAGE_KEY);
+    } else {
+      localStorage.setItem(DRIVE_SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const googleDriveProvider = new GoogleAuthProvider();
 for (const scope of GOOGLE_DRIVE_SCOPES) {
   googleDriveProvider.addScope(scope);
 }
 googleDriveProvider.setCustomParameters({
-  prompt: 'consent select_account',
+  login_hint: DEFAULT_DRIVE_PUBLISHER_EMAIL,
   hl: 'tr',
 });
 
-// Google Drive OAuth access token is strictly in-memory (never persisted to localStorage/sessionStorage)
-let cachedDriveAccessToken: string | null = null;
-let cachedDriveAccountEmail: string | null = null;
+let cachedDriveAccessToken: string | null = readStoredDriveSession()?.accessToken || null;
+let cachedDriveExpiresAt: number = readStoredDriveSession()?.expiresAt || 0;
+let cachedDriveAccountEmail: string | null =
+  readStoredDriveSession()?.email || readStoredDriveAccount()?.email || null;
 
 onAuthStateChanged(auth, (currentUser) => {
   if (!currentUser) {
     cachedDriveAccessToken = null;
-    cachedDriveAccountEmail = null;
+    cachedDriveExpiresAt = 0;
+    writeStoredDriveSession(null);
   }
 });
 
 export function getDriveAccessToken(): string | null {
-  return cachedDriveAccessToken;
+  if (cachedDriveAccessToken && cachedDriveExpiresAt > Date.now()) {
+    return cachedDriveAccessToken;
+  }
+  const stored = readStoredDriveSession();
+  if (stored) {
+    cachedDriveAccessToken = stored.accessToken;
+    cachedDriveExpiresAt = stored.expiresAt;
+    cachedDriveAccountEmail = stored.email;
+    return stored.accessToken;
+  }
+  cachedDriveAccessToken = null;
+  cachedDriveExpiresAt = 0;
+  return null;
 }
 
 export function getDriveAccountEmail(): string | null {
-  return cachedDriveAccountEmail;
+  return cachedDriveAccountEmail || readStoredDriveAccount()?.email || null;
 }
 
-export function clearDriveAccessToken(): void {
+export function hasSavedDriveAuthorization(): boolean {
+  return Boolean(getDriveAccessToken() || readStoredDriveAccount()?.authorizedOnce);
+}
+
+export function clearDriveAccessToken(options?: { forgetAccount?: boolean }): void {
   cachedDriveAccessToken = null;
-  cachedDriveAccountEmail = null;
+  cachedDriveExpiresAt = 0;
+  writeStoredDriveSession(null);
+  if (options?.forgetAccount) {
+    cachedDriveAccountEmail = null;
+    writeStoredDriveAccount(null);
+  }
 }
 
 // Isolated memory-only Firebase Auth instance dedicated strictly to Google Drive OAuth.
-// This allows connecting any dedicated Google Drive storage account WITHOUT replacing
+// This allows connecting the dedicated Google Drive storage account WITHOUT replacing
 // or signing out the logged-in admin/personnel session.
 const DRIVE_OAUTH_APP_NAME = 'vardiya112-drive-oauth';
 const driveOAuthApp =
@@ -182,20 +305,46 @@ const driveOAuthAuth = (() => {
   }
 })();
 
-export async function connectGoogleDriveWithOAuth(): Promise<{
+export async function connectGoogleDriveWithOAuth(options?: {
+  loginHint?: string;
+  forceConsent?: boolean;
+}): Promise<{
   user: User;
   accessToken: string;
 }> {
+  const savedAccount = readStoredDriveAccount();
+  const preferredEmail =
+    options?.loginHint?.trim() ||
+    cachedDriveAccountEmail ||
+    savedAccount?.email ||
+    DEFAULT_DRIVE_PUBLISHER_EMAIL;
+
+  const provider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_DRIVE_SCOPES) {
+    provider.addScope(scope);
+  }
+
+  const customParams: Record<string, string> = {
+    hl: 'tr',
+    login_hint: preferredEmail,
+  };
+  if (options?.forceConsent) {
+    customParams.prompt = 'consent select_account';
+  } else if (!savedAccount?.authorizedOnce) {
+    customParams.prompt = 'consent';
+  }
+  provider.setCustomParameters(customParams);
+
   const result = await signInWithPopup(
     driveOAuthAuth,
-    googleDriveProvider,
+    provider,
     browserPopupRedirectResolver
   );
   const credential = GoogleAuthProvider.credentialFromResult(result);
   const accessToken = credential?.accessToken;
   const driveUser = result.user;
 
-  // Clear the ephemeral memory-only Drive auth user immediately; only keep the in-memory OAuth token.
+  // Clear the ephemeral memory-only Drive auth user immediately; only keep the OAuth token.
   void signOut(driveOAuthAuth).catch(() => {});
 
   if (!accessToken) {
@@ -203,9 +352,39 @@ export async function connectGoogleDriveWithOAuth(): Promise<{
       'Google Drive erişim anahtarı alınamadı. Lütfen açılan pencerede Drive izinlerini onaylayıp tekrar deneyin.'
     );
   }
+
+  const resolvedEmail = driveUser.email || preferredEmail;
+  const expiresAt = Date.now() + DRIVE_TOKEN_TTL_MS;
   cachedDriveAccessToken = accessToken;
-  cachedDriveAccountEmail = driveUser.email || null;
+  cachedDriveExpiresAt = expiresAt;
+  cachedDriveAccountEmail = resolvedEmail;
+  writeStoredDriveSession({ accessToken, email: resolvedEmail, expiresAt });
+  writeStoredDriveAccount({ email: resolvedEmail, authorizedOnce: true });
+
   return { user: driveUser, accessToken };
+}
+
+export async function ensureDriveAccessToken(options?: {
+  forceRefresh?: boolean;
+  loginHint?: string;
+}): Promise<{ accessToken: string; email: string }> {
+  if (!options?.forceRefresh) {
+    const existing = getDriveAccessToken();
+    if (existing) {
+      return {
+        accessToken: existing,
+        email: getDriveAccountEmail() || DEFAULT_DRIVE_PUBLISHER_EMAIL,
+      };
+    }
+  }
+  const { user, accessToken } = await connectGoogleDriveWithOAuth({
+    loginHint: options?.loginHint || getDriveAccountEmail() || DEFAULT_DRIVE_PUBLISHER_EMAIL,
+    forceConsent: false,
+  });
+  return {
+    accessToken,
+    email: user.email || getDriveAccountEmail() || DEFAULT_DRIVE_PUBLISHER_EMAIL,
+  };
 }
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
@@ -515,42 +694,118 @@ export async function sendPasswordResetForUser(identifier: string): Promise<void
 }
 
 export function getTurkishAuthErrorMessage(err: unknown): string {
-  const code = (err as { code?: string })?.code || '';
-  if (code === 'auth/operation-not-allowed') {
-    return 'Kullanıcı adı / Şifre ile giriş henüz Firebase Console üzerinden etkinleştirilmemiş. Lütfen Authentication → Sign-in method bölümünden "Email/Password" sağlayıcısını açın.';
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const lowerMsg = rawMessage.toLowerCase();
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'İnternet bağlantısı yok. Bağlantınızı açıp tekrar deneyin.';
   }
+
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    lowerMsg.includes('popup-closed-by-user') ||
+    lowerMsg.includes('cancelled-popup-request') ||
+    lowerMsg.includes('user cancelled') ||
+    lowerMsg.includes('user canceled')
+  ) {
+    return 'Google giriş penceresi kapatıldı. Giriş yapmak için "Tekrar dene" düğmesine basıp hesabınızı seçin.';
+  }
+
+  if (code === 'auth/popup-blocked' || lowerMsg.includes('popup-blocked')) {
+    return 'Tarayıcı Google giriş penceresini engelledi. Açılır pencerelere izin verip tekrar deneyin.';
+  }
+
+  if (
+    code === 'auth/network-request-failed' ||
+    code === 'auth/timeout' ||
+    lowerMsg.includes('network-request-failed') ||
+    lowerMsg.includes('failed to fetch') ||
+    lowerMsg.includes('network error') ||
+    lowerMsg.includes('client is offline') ||
+    lowerMsg.includes('offline')
+  ) {
+    return 'İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin.';
+  }
+
+  if (
+    code === 'auth/unauthorized-domain' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    code === 'auth/access-denied' ||
+    code === 'permission-denied' ||
+    lowerMsg.includes('access_denied') ||
+    lowerMsg.includes('access denied') ||
+    lowerMsg.includes('permission_denied') ||
+    lowerMsg.includes('insufficient permissions') ||
+    lowerMsg.includes('unauthorized-domain')
+  ) {
+    return 'Google giriş izni reddedildi. Açılan pencerede hesap erişimini onaylayıp tekrar deneyin.';
+  }
+
+  if (
+    code === 'auth/invalid-action-code' ||
+    code === 'auth/expired-action-code' ||
+    lowerMsg.includes('requested action is invalid') ||
+    lowerMsg.includes('action is invalid') ||
+    lowerMsg.includes('invalid-action-code')
+  ) {
+    return 'Giriş isteği geçersiz veya süresi doldu. Sayfayı yenileyip tekrar deneyin.';
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return 'Kullanıcı adı ve şifre ile giriş şu an etkin değil. Google ile giriş yapın veya sistem yöneticisine bildirin.';
+  }
+
   if (
     code === 'auth/invalid-credential' ||
     code === 'auth/wrong-password' ||
     code === 'auth/user-not-found'
   ) {
-    return 'Kullanıcı adı / e-posta veya şifre hatalı. Henüz hesabınız yoksa "Yeni Hesap Oluştur" seçeneğini kullanın.';
+    return 'Kullanıcı adı, e-posta veya şifre hatalı. Bilgilerinizi kontrol edip tekrar deneyin.';
   }
+
   if (code === 'auth/email-already-in-use') {
-    return 'Bu kullanıcı adı veya e-posta ile zaten bir hesap kayıtlı. "Giriş Yap" sekmesinden oturum açın.';
+    return 'Bu kullanıcı adı veya e-posta zaten kayıtlı. "Giriş Yap" sekmesinden oturum açın.';
   }
+
   if (code === 'auth/weak-password') {
-    return 'Şifre çok zayıf. En az 6 karakter uzunluğunda daha güçlü bir şifre belirleyin.';
+    return 'Şifre çok zayıf. En az 6 karakter uzunluğunda bir şifre girin.';
   }
+
   if (code === 'auth/invalid-email') {
-    return 'Geçersiz kullanıcı adı veya e-posta formatı.';
+    return 'E-posta veya kullanıcı adı biçimi geçersiz. Kontrol edip tekrar deneyin.';
   }
+
+  if (code === 'auth/user-disabled') {
+    return 'Bu hesap devre dışı bırakılmış. Birim yöneticinizle iletişime geçin.';
+  }
+
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'Bu e-posta başka bir giriş yöntemiyle kayıtlı. Daha önce kullandığınız yöntemle giriş yapın.';
+  }
+
   if (code === 'auth/too-many-requests') {
-    return 'Çok fazla başarısız deneme yapıldı. Lütfen birkaç dakika bekleyip tekrar deneyin.';
+    return 'Çok fazla başarısız deneme yapıldı. Birkaç dakika bekleyip tekrar deneyin.';
   }
-  if (code === 'auth/network-request-failed') {
-    return 'İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin.';
+
+  if (code === 'auth/internal-error' || lowerMsg.includes('internal-error')) {
+    return 'Kimlik doğrulama servisine ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.';
   }
-  if (code === 'auth/popup-closed-by-user') {
-    return 'Google giriş penceresi kapatıldı. Giriş yapmak için tekrar deneyin.';
+
+  // Only pass through custom Turkish validation messages authored inside this app;
+  // never expose raw English SDK/browser errors (e.g. "The requested action is invalid", "Firebase: Error...").
+  const looksLikeRawEnglishOrSdkError =
+    !rawMessage ||
+    /firebase:|auth\/|error\s*\(|invalid|failed|denied|network|timeout|request|token|credential|action|permission|cors|fetch|undefined|null/i.test(
+      rawMessage
+    );
+
+  if (!looksLikeRawEnglishOrSdkError && /[çğıöşüÇĞİÖŞÜ]/.test(rawMessage)) {
+    return rawMessage;
   }
-  if (code === 'auth/popup-blocked') {
-    return 'Tarayıcı açılır pencereyi engelledi. Açılır pencerelere izin verip tekrar deneyin.';
-  }
-  if (err instanceof Error && err.message) {
-    return err.message;
-  }
-  return 'Giriş işlemi tamamlanamadı. Lütfen bilgilerinizi kontrol edip tekrar deneyin.';
+
+  return 'Giriş tamamlanamadı. Bağlantınızı kontrol edip tekrar deneyin.';
 }
 
 export async function signOutBureau() {

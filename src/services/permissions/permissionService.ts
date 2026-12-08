@@ -1,6 +1,8 @@
 // Centralized Device Permissions Service (Web, PWA, Android & iOS via Capacitor)
 // Keeps permission queries, native plugin bridges, and user-facing Turkish denial messages in one place.
 
+import { API_ENDPOINTS } from '../../config/appConfig';
+import { toAbsoluteApiUrl } from '../api/apiClient';
 import { getNativePlugin, getPlatformInfo } from '../platform/platformService';
 
 export type PermissionKind = 'microphone' | 'camera' | 'geolocation' | 'notifications';
@@ -194,47 +196,130 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 4500): Promise<Reco
  * declared in the wrapper manifest and navigator.geolocation rejects immediately.
  */
 async function fetchApproximateLocationByIp(): Promise<CoordinatesResult | null> {
-  const providers = [
+  const endpoints = [
+    toAbsoluteApiUrl(API_ENDPOINTS.GEO_IP),
     'https://get.geojs.io/v1/ip/geo.json',
     'https://ipwho.is/',
-    'https://ipapi.co/json/',
+    'https://freeipapi.com/api/json',
   ];
 
-  for (const endpoint of providers) {
-    const data = await fetchJsonWithTimeout(endpoint, 4500);
-    if (!data) continue;
+  const attempts = endpoints.map(async (endpoint) => {
+    const data = await fetchJsonWithTimeout(endpoint, 4800);
+    if (!data || data.success === false || data.status === 'fail') {
+      throw new Error('geo-empty');
+    }
     const rawLat = data.latitude ?? data.lat;
     const rawLng = data.longitude ?? data.lon ?? data.lng;
     const lat = typeof rawLat === 'number' ? rawLat : parseFloat(String(rawLat ?? ''));
     const lng = typeof rawLng === 'number' ? rawLng : parseFloat(String(rawLng ?? ''));
-    if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
-      return { lat, lng, source: 'ip' };
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      Math.abs(lat) <= 90 &&
+      Math.abs(lng) <= 180 &&
+      (lat !== 0 || lng !== 0)
+    ) {
+      return { lat, lng, source: 'ip' as const };
     }
-  }
-  return null;
+    throw new Error('geo-invalid');
+  });
+
+  return new Promise<{ lat: number; lng: number; source: 'ip' } | null>((resolve) => {
+    let settled = false;
+    let remaining = attempts.length;
+    if (remaining === 0) {
+      resolve(null);
+      return;
+    }
+    attempts.forEach((attempt) => {
+      attempt.then(
+        (result) => {
+          if (!settled) {
+            settled = true;
+            resolve(result);
+          }
+        },
+        () => {
+          remaining -= 1;
+          if (!settled && remaining <= 0) {
+            settled = true;
+            resolve(null);
+          }
+        }
+      );
+    });
+  });
 }
 
-export async function requestCurrentLocation(timeoutMs = 10_000): Promise<CoordinatesResult> {
-  const platform = getPlatformInfo();
+export async function requestLocationPermissionExplicitly(): Promise<'granted' | 'denied' | 'prompt'> {
   const CapGeo = getNativePlugin('Geolocation');
-
-  if (CapGeo && typeof CapGeo.getCurrentPosition === 'function') {
+  if (CapGeo) {
     try {
       if (typeof CapGeo.checkPermissions === 'function') {
         const status = await CapGeo.checkPermissions();
         const locState = status?.location || status?.coarseLocation;
-        if (locState !== 'granted' && typeof CapGeo.requestPermissions === 'function') {
-          const req = await CapGeo.requestPermissions();
-          const afterState = req?.location || req?.coarseLocation;
-          if (afterState === 'denied') {
-            throw new Error('PERMISSION_DENIED');
-          }
-        }
+        if (locState === 'granted') return 'granted';
       }
+      if (typeof CapGeo.requestPermissions === 'function') {
+        const req = await CapGeo.requestPermissions();
+        const afterState = req?.location || req?.coarseLocation;
+        if (afterState === 'granted') return 'granted';
+        if (afterState === 'denied') return 'denied';
+      }
+    } catch {
+      // Fall through to standard WebView / browser permission check
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && 'permissions' in navigator && navigator.permissions?.query) {
+    try {
+      const permStatus = await navigator.permissions.query({
+        name: 'geolocation' as PermissionName,
+      });
+      if (permStatus.state === 'denied') return 'denied';
+      if (permStatus.state === 'granted') return 'granted';
+    } catch {
+      // ignore permissions API quirks
+    }
+  }
+
+  return 'prompt';
+}
+
+function queryBrowserGeolocation(options: PositionOptions): Promise<CoordinatesResult> {
+  return new Promise<CoordinatesResult>((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          source: 'gps',
+        });
+      },
+      (err) => {
+        reject(err);
+      },
+      options
+    );
+  });
+}
+
+export async function requestCurrentLocation(
+  timeoutMs = 15_000,
+  allowIpFallback = false
+): Promise<CoordinatesResult> {
+  const permState = await requestLocationPermissionExplicitly();
+  if (permState === 'denied') {
+    throw new Error(getPermissionDeniedGuide('geolocation'));
+  }
+
+  const CapGeo = getNativePlugin('Geolocation');
+  if (CapGeo && typeof CapGeo.getCurrentPosition === 'function') {
+    try {
       const pos = await CapGeo.getCurrentPosition({
-        enableHighAccuracy: false,
-        timeout: timeoutMs,
-        maximumAge: 5 * 60 * 1000,
+        enableHighAccuracy: true,
+        timeout: Math.max(8000, timeoutMs),
+        maximumAge: 0,
       });
       if (pos?.coords && typeof pos.coords.latitude === 'number') {
         return {
@@ -244,57 +329,65 @@ export async function requestCurrentLocation(timeoutMs = 10_000): Promise<Coordi
         };
       }
     } catch {
-      // Fall through to standard WebView navigator.geolocation and IP fallback
+      // Fall through to standard navigator.geolocation
     }
   }
 
   let primaryError: Error | null = null;
 
   if (typeof navigator !== 'undefined' && navigator.geolocation) {
-    const webTimeoutMs = platform.isNative ? Math.min(timeoutMs, 3500) : timeoutMs;
     try {
-      const gpsCoords = await new Promise<CoordinatesResult>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            resolve({
-              lat: pos.coords.latitude,
-              lng: pos.coords.longitude,
-              source: 'gps',
-            });
-          },
-          (err) => {
-            if (err.code === 1) {
-              reject(new Error(getPermissionDeniedGuide('geolocation')));
-            } else if (err.code === 2) {
-              reject(
-                new Error('GPS / Konum bilgisi alınamadı. Konum servisinizin açık olduğundan emin olun.')
-              );
-            } else {
-              reject(new Error('Konum alma süresi doldu.'));
-            }
-          },
-          {
-            enableHighAccuracy: false,
-            timeout: webTimeoutMs,
-            maximumAge: 5 * 60 * 1000,
-          }
-        );
+      // 1st pass: Explicit high-accuracy fresh GPS fix (prevents stale or ISP-routed Bursa coordinates)
+      const highAccCoords = await queryBrowserGeolocation({
+        enableHighAccuracy: true,
+        timeout: Math.max(10000, timeoutMs),
+        maximumAge: 0,
       });
-      return gpsCoords;
-    } catch (err: unknown) {
-      primaryError =
-        err instanceof Error ? err : new Error('GPS / Konum bilgisi alınamadı.');
+      return highAccCoords;
+    } catch (firstErr: unknown) {
+      const geoErr = firstErr as { code?: number } | null;
+      if (geoErr && geoErr.code === 1) {
+        primaryError = new Error(getPermissionDeniedGuide('geolocation'));
+      } else {
+        // 2nd pass: Fresh device location with standard accuracy if high-accuracy GPS satellite lock timed out indoors
+        try {
+          const standardCoords = await queryBrowserGeolocation({
+            enableHighAccuracy: false,
+            timeout: 10000,
+            maximumAge: 0,
+          });
+          return standardCoords;
+        } catch (secondErr: unknown) {
+          const err2 = secondErr as { code?: number } | null;
+          if (err2 && err2.code === 1) {
+            primaryError = new Error(getPermissionDeniedGuide('geolocation'));
+          } else if (err2 && err2.code === 2) {
+            primaryError = new Error(
+              'GPS / Konum bilgisi alınamadı. Cihazınızın GPS / Konum servisinin açık olduğundan emin olun.'
+            );
+          } else {
+            primaryError = new Error(
+              'GPS sinyali zaman aşımına uğradı. Cihaz konum servisini ve uygulama konum iznini kontrol edip tekrar deneyin.'
+            );
+          }
+        }
+      }
     }
   } else {
-    primaryError = new Error('Cihazınızda konum servisi desteklenmiyor.');
+    primaryError = new Error('Cihazınızda GPS konum servisi desteklenmiyor.');
   }
 
-  // Seamless network-based geolocation fallback (works inside Android APK WebView & denied browser GPS)
-  const ipCoords = await fetchApproximateLocationByIp();
-  if (ipCoords) {
-    return ipCoords;
+  // Only use ISP IP fallback when explicitly allowed (never override real GPS button clicks with Bursa ISP gateway)
+  if (allowIpFallback) {
+    const ipCoords = await fetchApproximateLocationByIp();
+    if (ipCoords) {
+      return ipCoords;
+    }
   }
 
-  throw primaryError || new Error('Konum tespit edilemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyin.');
+  throw (
+    primaryError ||
+    new Error('GPS konum izni alınamadı. Cihaz konum servisini ve uygulama konum iznini açıp tekrar deneyin.')
+  );
 }
 

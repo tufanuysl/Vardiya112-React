@@ -290,7 +290,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
   };
 
   const content = (
-    <div className="flex flex-col gap-4 select-none">
+    <div className="flex flex-col gap-4">
       {/* HEADER (Only shown when in modal mode) */}
       {!inlineMode && (
         <div className="flex items-center justify-between border-b pb-3 border-slate-500/15">
@@ -317,13 +317,14 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
             <button
               type="button"
               onClick={onClose}
+              aria-label="Kapat"
               className={`p-1.5 rounded-xl transition cursor-pointer ${
                 isLight
                   ? 'text-slate-500 hover:bg-slate-200/70'
                   : 'text-slate-400 hover:bg-slate-800'
               }`}
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -446,8 +447,9 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                             : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
                         }`}
                         title="Profili Düzenle"
+                        aria-label={`${prof.name} profilini düzenle`}
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
+                        <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                       {profiles.length > 1 && (
                         <button
@@ -455,8 +457,9 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                           onClick={() => onDeleteProfile(prof.id)}
                           className="p-1.5 rounded-xl text-rose-400 hover:bg-rose-500/15 transition cursor-pointer"
                           title="Profili Sil"
+                          aria-label={`${prof.name} profilini sil`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </div>
@@ -671,6 +674,8 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                     key={col}
                     type="button"
                     onClick={() => setAvatarColor(col)}
+                    aria-label={`Profil rengi: ${col}`}
+                    aria-pressed={avatarColor === col}
                     className={`w-7 h-7 rounded-full flex items-center justify-center transition cursor-pointer ${
                       AVATAR_BG_CLASSES[col]
                     } ${

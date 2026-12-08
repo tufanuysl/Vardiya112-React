@@ -13,24 +13,73 @@ export interface SavedSignatureItem {
   isDefault: boolean;
 }
 
+function normalizeSignatureOwnerKey(rawName?: string | null): string {
+  const clean = (rawName || '')
+    .trim()
+    .toLocaleUpperCase('tr-TR')
+    .replace(/\s+/g, '_');
+  if (!clean || clean === 'ANA_PROFILIM' || clean === 'PERSONEL') return '';
+  return clean;
+}
+
+function resolveActiveSignatureOwnerKey(explicitOwner?: string): string {
+  const fromArg = normalizeSignatureOwnerKey(explicitOwner);
+  if (fromArg) return fromArg;
+
+  if (typeof window !== 'undefined') {
+    try {
+      const impRaw = sessionStorage.getItem('VARDIYA_112_IMPERSONATED_PERSONNEL_V1');
+      if (impRaw) {
+        const parsedImp = JSON.parse(impRaw);
+        const fromImp = normalizeSignatureOwnerKey(parsedImp?.personName);
+        if (fromImp) return fromImp;
+      }
+    } catch {
+      // ignore
+    }
+
+    try {
+      const settingsRaw = localStorage.getItem('VARDIYA_112_SETTINGS');
+      if (settingsRaw) {
+        const parsedSettings = JSON.parse(settingsRaw);
+        const fromSettings = normalizeSignatureOwnerKey(parsedSettings?.activeWorkerName);
+        if (fromSettings) return fromSettings;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return 'DEFAULT_USER';
+}
+
+function getSignatureStorageKeys(ownerName?: string): { listKey: string; singleKey: string } {
+  const ownerKey = resolveActiveSignatureOwnerKey(ownerName);
+  return {
+    listKey: `${SAVED_SIG_LIST_KEY}__${ownerKey}`,
+    singleKey: `${SAVED_SIG_STORAGE_KEY}__${ownerKey}`,
+  };
+}
+
 function notifySignaturesUpdated(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(SIGNATURES_UPDATED_EVENT));
   }
 }
 
-function persistSignatureList(list: SavedSignatureItem[]): SavedSignatureItem[] {
+function persistSignatureList(list: SavedSignatureItem[], ownerName?: string): SavedSignatureItem[] {
+  const { listKey, singleKey } = getSignatureStorageKeys(ownerName);
   let normalized = list.filter((item) => Boolean(item && item.dataUrl));
   if (normalized.length > 0 && !normalized.some((item) => item.isDefault)) {
     normalized = normalized.map((item, idx) => ({ ...item, isDefault: idx === 0 }));
   }
   const defaultItem = normalized.find((item) => item.isDefault) || normalized[0];
   try {
-    localStorage.setItem(SAVED_SIG_LIST_KEY, JSON.stringify(normalized));
+    localStorage.setItem(listKey, JSON.stringify(normalized));
     if (defaultItem?.dataUrl) {
-      localStorage.setItem(SAVED_SIG_STORAGE_KEY, defaultItem.dataUrl);
+      localStorage.setItem(singleKey, defaultItem.dataUrl);
     } else {
-      localStorage.removeItem(SAVED_SIG_STORAGE_KEY);
+      localStorage.removeItem(singleKey);
     }
   } catch {
     // ignore storage quota errors
@@ -39,9 +88,10 @@ function persistSignatureList(list: SavedSignatureItem[]): SavedSignatureItem[] 
   return normalized;
 }
 
-export function getSavedSignaturesFromStorage(): SavedSignatureItem[] {
+export function getSavedSignaturesFromStorage(ownerName?: string): SavedSignatureItem[] {
+  const { listKey, singleKey } = getSignatureStorageKeys(ownerName);
   try {
-    const rawList = localStorage.getItem(SAVED_SIG_LIST_KEY);
+    const rawList = localStorage.getItem(listKey);
     if (rawList) {
       const parsed = JSON.parse(rawList);
       if (Array.isArray(parsed)) {
@@ -59,8 +109,7 @@ export function getSavedSignaturesFromStorage(): SavedSignatureItem[] {
       }
     }
 
-    // Backwards-compatible migration from single v1 signature key
-    const legacySingle = localStorage.getItem(SAVED_SIG_STORAGE_KEY) || '';
+    const legacySingle = localStorage.getItem(singleKey) || '';
     if (legacySingle) {
       const migrated: SavedSignatureItem[] = [
         {
@@ -71,7 +120,7 @@ export function getSavedSignaturesFromStorage(): SavedSignatureItem[] {
           isDefault: true,
         },
       ];
-      localStorage.setItem(SAVED_SIG_LIST_KEY, JSON.stringify(migrated));
+      localStorage.setItem(listKey, JSON.stringify(migrated));
       return migrated;
     }
     return [];
@@ -80,12 +129,13 @@ export function getSavedSignaturesFromStorage(): SavedSignatureItem[] {
   }
 }
 
-export function getSavedSignatureFromStorage(): string {
-  const list = getSavedSignaturesFromStorage();
+export function getSavedSignatureFromStorage(ownerName?: string): string {
+  const list = getSavedSignaturesFromStorage(ownerName);
   const def = list.find((item) => item.isDefault) || list[0];
   if (def?.dataUrl) return def.dataUrl;
+  const { singleKey } = getSignatureStorageKeys(ownerName);
   try {
-    return localStorage.getItem(SAVED_SIG_STORAGE_KEY) || '';
+    return localStorage.getItem(singleKey) || '';
   } catch {
     return '';
   }
@@ -94,12 +144,13 @@ export function getSavedSignatureFromStorage(): string {
 export function addSavedSignatureToStorage(
   dataUrl: string,
   name?: string,
-  setAsDefault = true
+  setAsDefault = true,
+  ownerName?: string
 ): SavedSignatureItem[] {
   const cleanUrl = (dataUrl || '').trim();
-  if (!cleanUrl) return getSavedSignaturesFromStorage();
+  if (!cleanUrl) return getSavedSignaturesFromStorage(ownerName);
 
-  const existing = getSavedSignaturesFromStorage();
+  const existing = getSavedSignaturesFromStorage(ownerName);
   const duplicate = existing.find((item) => item.dataUrl === cleanUrl);
   if (duplicate) {
     const updated = existing.map((item) => ({
@@ -107,7 +158,7 @@ export function addSavedSignatureToStorage(
       name: name?.trim() && item.id === duplicate.id ? name.trim() : item.name,
       isDefault: setAsDefault ? item.id === duplicate.id : item.isDefault,
     }));
-    return persistSignatureList(updated);
+    return persistSignatureList(updated, ownerName);
   }
 
   const label =
@@ -128,26 +179,26 @@ export function addSavedSignatureToStorage(
     })),
   ].slice(0, 10);
 
-  return persistSignatureList(nextList);
+  return persistSignatureList(nextList, ownerName);
 }
 
-export function setDefaultSavedSignatureInStorage(id: string): SavedSignatureItem[] {
-  const existing = getSavedSignaturesFromStorage();
+export function setDefaultSavedSignatureInStorage(id: string, ownerName?: string): SavedSignatureItem[] {
+  const existing = getSavedSignaturesFromStorage(ownerName);
   const updated = existing.map((item) => ({
     ...item,
     isDefault: item.id === id,
   }));
-  return persistSignatureList(updated);
+  return persistSignatureList(updated, ownerName);
 }
 
-export function deleteSavedSignatureFromStorage(id: string): SavedSignatureItem[] {
-  const existing = getSavedSignaturesFromStorage();
+export function deleteSavedSignatureFromStorage(id: string, ownerName?: string): SavedSignatureItem[] {
+  const existing = getSavedSignaturesFromStorage(ownerName);
   const filtered = existing.filter((item) => item.id !== id);
-  return persistSignatureList(filtered);
+  return persistSignatureList(filtered, ownerName);
 }
 
-export function saveSignatureToStorage(dataUrl: string, name?: string): void {
-  addSavedSignatureToStorage(dataUrl, name, true);
+export function saveSignatureToStorage(dataUrl: string, name?: string, ownerName?: string): void {
+  addSavedSignatureToStorage(dataUrl, name, true, ownerName);
 }
 
 interface SignaturePadBoxProps {
@@ -163,7 +214,7 @@ interface SignaturePadBoxProps {
 /**
  * Hybrid Digital Signature Capture Box:
  * - Touch & mouse smooth ink stroke canvas (320x84/104 compact PNG, < 10 KB)
- * - 1-tap recall from saved signatures list in localStorage
+ * - 1-tap recall from saved signatures list in localStorage (isolated per personnel)
  * - Clear / E-Paraf fallback (if left blank, verified digital seal still proves identity + timestamp)
  */
 export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
@@ -179,7 +230,7 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
   const drawingRef = useRef(false);
   const hasStrokeRef = useRef(false);
   const [savedList, setSavedList] = useState<SavedSignatureItem[]>(() =>
-    getSavedSignaturesFromStorage()
+    getSavedSignaturesFromStorage(signerName)
   );
   const [justSavedLocal, setJustSavedLocal] = useState(false);
 
@@ -189,10 +240,11 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
   const defaultSavedSig = savedList.find((item) => item.isDefault) || savedList[0] || null;
 
   useEffect(() => {
-    const refresh = () => setSavedList(getSavedSignaturesFromStorage());
+    setSavedList(getSavedSignaturesFromStorage(signerName));
+    const refresh = () => setSavedList(getSavedSignaturesFromStorage(signerName));
     window.addEventListener(SIGNATURES_UPDATED_EVENT, refresh);
     return () => window.removeEventListener(SIGNATURES_UPDATED_EVENT, refresh);
-  }, []);
+  }, [signerName]);
 
   // Draw existing value into canvas when external value is recalled
   useEffect(() => {
@@ -290,7 +342,7 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
 
   const handleSaveForReuse = () => {
     if (!value) return;
-    const nextList = addSavedSignatureToStorage(value, undefined, true);
+    const nextList = addSavedSignatureToStorage(value, undefined, true, signerName);
     setSavedList(nextList);
     setJustSavedLocal(true);
     window.setTimeout(() => setJustSavedLocal(false), 1800);

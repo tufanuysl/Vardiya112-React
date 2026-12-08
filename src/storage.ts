@@ -104,6 +104,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoThemeDay: 'light',
   autoThemeNight: 'dark',
   defaultStartTab: 'home',
+  disable3DAnimation: false,
   weatherCity: 'İstanbul',
   reminderMinutesBefore: 30,
   autoPhoneAlarmSync: true,
@@ -115,6 +116,34 @@ const PREF_KEY_SETTINGS = 'VARDIYA_112_SETTINGS';
 const PREF_KEY_REFS = 'VARDIYA_112_REFS';
 const PREF_KEY_NOTES = 'VARDIYA_112_NOTES';
 const PREF_KEY_CONFIGURED = 'VARDIYA_112_CONFIGURED';
+const PREF_KEY_LAST_SYNC_AT = 'VARDIYA_112_LAST_SYNC_AT';
+
+export const loadLastSyncTimestamp = (): number | null => {
+  try {
+    const raw = localStorage.getItem(PREF_KEY_LAST_SYNC_AT);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+export const saveLastSyncTimestamp = (ts: number = Date.now()): number => {
+  try {
+    localStorage.setItem(PREF_KEY_LAST_SYNC_AT, String(ts));
+  } catch {
+    // ignore storage quota errors
+  }
+  return ts;
+};
+
+export const formatSyncTimeHM = (ts: number | null): string => {
+  if (!ts || !Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
 
 export const formatTitleCaseTR = (str: string): string => {
   if (!str) return '';
@@ -148,6 +177,9 @@ export const loadStoredSettings = (): AppSettings => {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      theme: parsed.theme === 'light' ? 'light' : 'dark',
+      autoThemeDay: 'light',
+      autoThemeNight: 'dark',
       is24HourSystem: false,
       dayStart: parsed.dayStart || DEFAULT_SETTINGS.dayStart,
       dayEnd: parsed.dayEnd || DEFAULT_SETTINGS.dayEnd,
@@ -224,6 +256,61 @@ export const saveStoredNotes = (notes: NoteItem[]): void => {
     localStorage.setItem(PREF_KEY_NOTES, JSON.stringify(notes));
   } catch (e) {
     console.error('Failed to save notes', e);
+  }
+};
+
+function getWorkerNotesStorageKey(workerName?: string, unitId?: string): string {
+  const cleanWorker = (workerName || '')
+    .trim()
+    .toLocaleUpperCase('tr-TR')
+    .replace(/\s+/g, '_');
+  const cleanUnit = (unitId || 'DEFAULT_UNIT').trim().replace(/\s+/g, '_');
+  if (!cleanWorker || cleanWorker === 'ANA_PROFILIM') {
+    return `${PREF_KEY_NOTES}__${cleanUnit}__DEFAULT_WORKER`;
+  }
+  return `${PREF_KEY_NOTES}__${cleanUnit}__${cleanWorker}`;
+}
+
+export const loadStoredNotesForWorker = (
+  workerName?: string,
+  unitId?: string
+): NoteItem[] => {
+  const cleanWorker = (workerName || '').trim();
+  const key = getWorkerNotesStorageKey(cleanWorker, unitId);
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    }
+
+    // One-time migration from legacy shared notes ONLY for notes explicitly owned by this worker
+    if (cleanWorker) {
+      const normTarget = cleanWorker.toLocaleUpperCase('tr-TR');
+      const legacy = loadStoredNotes().filter((n) => {
+        const owner = (n.swapMyPerson || '').trim().toLocaleUpperCase('tr-TR');
+        const unitMatch = !unitId || !n.unitId || n.unitId === unitId;
+        return Boolean(owner && owner === normTarget && unitMatch);
+      });
+      localStorage.setItem(key, JSON.stringify(legacy));
+      return legacy;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+};
+
+export const saveStoredNotesForWorker = (
+  notes: NoteItem[],
+  workerName?: string,
+  unitId?: string
+): void => {
+  const key = getWorkerNotesStorageKey(workerName, unitId);
+  try {
+    localStorage.setItem(key, JSON.stringify(notes));
+  } catch (e) {
+    console.error('Failed to save worker notes', e);
   }
 };
 

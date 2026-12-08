@@ -280,17 +280,17 @@ export const StatsTab: React.FC<StatsTabProps> = ({
           <div className="w-12 h-12 rounded-2xl bg-sky-500/15 text-sky-400 flex items-center justify-center">
             <TrendingUp className="w-6 h-6" />
           </div>
-          <h3 className="text-base font-black">Vardiya Analizi Hazır Değil</h3>
+          <h3 className="text-base font-black">Henüz nöbet çizelgesi yok</h3>
           <p className="text-xs text-slate-400 max-w-xs leading-relaxed">
             Yaklaşan nöbetlerinizi, aylık mesai saatlerinizi ve grup karşılaştırma tablosunu
-            görmek için önce vardiya döngünüzü tanımlayın.
+            görmek için nöbet çizelgesi ekleyin.
           </p>
           <button
             type="button"
             onClick={onOpenSettings}
-            className="mt-1 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition cursor-pointer"
+            className="mt-1 min-h-[44px] px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition cursor-pointer"
           >
-            Vardiya Döngüsünü Tanımla
+            Çizelge ekle
           </button>
         </div>
       </div>
@@ -298,7 +298,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
   }
 
   return (
-    <div className="h-full w-full py-1 flex flex-col justify-between gap-2 overflow-hidden select-none">
+    <div className="h-full w-full py-1 flex flex-col justify-between gap-2 overflow-hidden">
       {/* 1. TOP SUMMARY & MONTH SELECTOR CARD */}
       <div className={`w-full rounded-3xl border p-3.5 flex flex-col gap-2.5 shrink-0 ${cardSurface}`}>
         {/* Header + Month Selector */}

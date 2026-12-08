@@ -6,6 +6,7 @@ import {
   Crown,
   Database,
   Download,
+  Loader2,
   Lock,
   LogOut,
   RefreshCw,
@@ -13,6 +14,7 @@ import {
   Trash2,
   Upload,
   UserPlus,
+  X,
 } from 'lucide-react';
 import {
   AdminAuthorityRole,
@@ -26,9 +28,19 @@ import {
 import { toISODate } from '../shiftEngine';
 import { saveOrShareFile } from '../services/files/fileService';
 import { copyTextToClipboard } from '../services/share/shareService';
+import { FIREBASE_PROJECT_ID } from '../firebase';
 import {
+  VardiyaCloudBackupPayload,
+  downloadBackupAsJsonFile,
+  exportFullFirestoreBackup,
+  importFullFirestoreBackup,
+  parseVardiyaBackupJson,
+} from '../services/firestoreMigrationService';
+import {
+  ALL_UNITS_ADMIN_ROLES,
   canManageSubordinateAdmins,
   getInstitutionMeta,
+  hasAllUnitsAdminAccess,
   isTestAdminRole,
   isUserSuperAdmin,
   sanitizeUnitCode,
@@ -126,8 +138,76 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   const [showDangerZone, setShowDangerZone] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Super Admin Firestore Database Backup & Cross-Project Migration state
+  const cloudBackupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [migrationBusyText, setMigrationBusyText] = useState<string>('');
+  const [pendingRestoreBackup, setPendingRestoreBackup] =
+    useState<VardiyaCloudBackupPayload | null>(null);
+
+  const handleExportCloudBackup = async () => {
+    setMigrationBusyText('Bulut verileri taranıyor...');
+    try {
+      const backup = await exportFullFirestoreBackup((stage) => setMigrationBusyText(stage));
+      const fileName = downloadBackupAsJsonFile(backup);
+      onTriggerToast(
+        'Yedek İndirildi',
+        `${backup.counts.units} birim, ${backup.counts.rosterNotes} nöbet kaydı, ${backup.counts.leaveRequests} talep ve ${backup.counts.authorizedAdmins} yönetici ${fileName} dosyasına kaydedildi.`
+      );
+    } catch (err) {
+      onTriggerToast(
+        'Yedek Alınamadı',
+        err instanceof Error ? err.message : 'Veritabanı yedeği indirilemedi.'
+      );
+    } finally {
+      setMigrationBusyText('');
+    }
+  };
+
+  const handleSelectCloudBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseVardiyaBackupJson(text);
+      setPendingRestoreBackup(parsed);
+    } catch (err) {
+      onTriggerToast(
+        'Geçersiz Yedek Dosyası',
+        err instanceof Error ? err.message : 'JSON yedek dosyası okunamadı.'
+      );
+    }
+  };
+
+  const handleConfirmRestoreCloudBackup = async () => {
+    const backup = pendingRestoreBackup;
+    if (!backup) return;
+    setPendingRestoreBackup(null);
+    setMigrationBusyText('Veriler aktif Firebase projesine aktarılıyor...');
+    try {
+      const result = await importFullFirestoreBackup(backup, (stage) =>
+        setMigrationBusyText(stage)
+      );
+      const warnSuffix =
+        result.warnings.length > 0 ? ` (${result.warnings.length} uyarı oluştu)` : '';
+      onTriggerToast(
+        'Veri Taşıma Tamamlandı',
+        `${result.units} birim, ${result.rosterNotes} nöbet kaydı, ${result.leaveRequests} talep, ${result.announcements} duyuru ve ${result.authorizedAdmins} yetkili yönetici aktarıldı${warnSuffix}.`
+      );
+    } catch (err) {
+      onTriggerToast(
+        'Aktarım Başarısız',
+        err instanceof Error ? err.message : 'Yedek geri yüklenemedi.'
+      );
+    } finally {
+      setMigrationBusyText('');
+    }
+  };
+
   const isTestAdmin = isTestAdminRole(isSuperAdmin, myAdminDoc);
   const canManageAdmins = canManageSubordinateAdmins(isSuperAdmin, myAdminDoc);
+  const isRoleAllUnits = ALL_UNITS_ADMIN_ROLES.has(newAdminRole);
+  const isRoleUnitSupervisor = newAdminRole === 'UNIT_SUPERVISOR';
   const assignableRoleOptions = isSuperAdmin
     ? ADMIN_ROLE_OPTIONS
     : ADMIN_ROLE_OPTIONS.filter((opt) => TEST_ADMIN_ASSIGNABLE_ROLES.includes(opt.id));
@@ -330,11 +410,13 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   <span>
                     {isSuperAdmin
-                      ? 'Tüm 112 AÇM Birimleri (Ana Yönetici)'
+                      ? 'Tüm 112 AÇM Birimleri + Yazılım Yetkileri (Ana Yönetici)'
+                      : hasAllUnitsAdminAccess(false, myAdminDoc)
+                      ? 'Tüm Kurumlar ve Birimler'
                       : myAdminDoc?.unitCode
                       ? `Kurum Kodu: ${myAdminDoc.unitCode}`
                       : myAdminDoc?.institutionType && myAdminDoc.institutionType !== 'ALL'
-                      ? `Yalnızca ${getInstitutionMeta(myAdminDoc.institutionType).shortLabel} Birimleri`
+                      ? `Yalnızca ${getInstitutionMeta(myAdminDoc.institutionType).shortLabel} Birimi`
                       : 'Tüm 112 AÇM Birimleri'}
                   </span>
                 </div>
@@ -424,17 +506,28 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                     />
                   </div>
                   <div>
-                    <label className={labelClass}>Yetkili 112 AÇM Birimi</label>
+                    <label className={labelClass}>
+                      {isRoleUnitSupervisor
+                        ? 'Sorumlu Olduğu Kurum / Birim (Zorunlu)'
+                        : 'Yetkili Kurum / Birim Kapsamı'}
+                    </label>
                     <select
-                      value={lockedTestInstType || newAdminInstType}
-                      disabled={Boolean(lockedTestInstType)}
+                      value={
+                        isRoleAllUnits
+                          ? 'ALL'
+                          : lockedTestInstType ||
+                            (isRoleUnitSupervisor && newAdminInstType === 'ALL'
+                              ? allCategoryMetas[0]?.id || 'GUVENLIK'
+                              : newAdminInstType)
+                      }
+                      disabled={Boolean(lockedTestInstType) || isRoleAllUnits}
                       onChange={(e) =>
                         onChangeNewAdminInstType(e.target.value as InstitutionType | 'ALL')
                       }
                       className={`${inputClass} disabled:opacity-65`}
                     >
-                      {!lockedTestInstType && (
-                        <option value="ALL">Tüm 112 AÇM Birimleri</option>
+                      {!lockedTestInstType && !isRoleUnitSupervisor && (
+                        <option value="ALL">Tüm Kurumlar (Tüm Birimler)</option>
                       )}
                       {allCategoryMetas
                         .filter((inst) => !lockedTestInstType || inst.id === lockedTestInstType)
@@ -448,7 +541,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                   <div>
                     <label className={labelClass}>
                       {isSuperAdmin
-                        ? 'Yetki Rolü (Müdür / İdari Büro / Test Admini / GS)'
+                        ? 'Yetki Rolü (Müdür / İdari Büro / Kalite / Kurum Sorumlusu / GS)'
                         : 'Alt Statü Yetki Rolü'}
                     </label>
                     <select
@@ -457,7 +550,16 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                           ? newAdminRole
                           : assignableRoleOptions[0]?.id || 'ADMIN'
                       }
-                      onChange={(e) => onChangeNewAdminRole(e.target.value as AdminAuthorityRole)}
+                      onChange={(e) => {
+                        const nextRole = e.target.value as AdminAuthorityRole;
+                        onChangeNewAdminRole(nextRole);
+                        if (ALL_UNITS_ADMIN_ROLES.has(nextRole)) {
+                          onChangeNewAdminInstType('ALL');
+                          onChangeNewAdminUnitCode('');
+                        } else if (nextRole === 'UNIT_SUPERVISOR' && newAdminInstType === 'ALL') {
+                          onChangeNewAdminInstType(allCategoryMetas[0]?.id || 'GUVENLIK');
+                        }
+                      }}
                       className={inputClass}
                     >
                       {assignableRoleOptions.map((opt) => (
@@ -612,11 +714,13 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                           <span className="font-mono">{adm.email}</span>
                           <span aria-hidden="true">·</span>
                           <span>
-                            {adm.institutionType === 'ALL'
+                            {adm.adminRole && ALL_UNITS_ADMIN_ROLES.has(adm.adminRole)
+                              ? 'Tüm Kurumlar'
+                              : adm.institutionType === 'ALL'
                               ? 'Tüm Kurumlar'
                               : getInstitutionMeta(adm.institutionType).shortLabel}
                           </span>
-                          {adm.unitCode && (
+                          {adm.unitCode && !(adm.adminRole && ALL_UNITS_ADMIN_ROLES.has(adm.adminRole)) && (
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono">{adm.unitCode}</span>
@@ -809,6 +913,84 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
           </section>
           </div>
 
+          {/* Super Admin Full Firestore Database Backup & Cross-Project Migration (Moved here from App Settings) */}
+          {isSuperAdmin && (
+            <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Database className="w-4 h-4 text-sky-500 shrink-0" />
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold">
+                      Veritabanı Yedekleme ve Yeni Projeye Veri Taşıma
+                    </h4>
+                    <div className={`text-[11px] mt-0.5 ${mutedText}`}>
+                      Aktif Firebase Projesi:{' '}
+                      <span className="font-mono font-semibold">{FIREBASE_PROJECT_ID}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <p className={`text-xs leading-relaxed ${mutedText}`}>
+                Yeni bir Firebase projesine geçmeden önce <strong>Tüm Verileri Yedekle</strong> ile
+                tüm birimleri, personel listelerini, nöbet çizelgelerini, izin/değişim taleplerini,
+                duyuruları ve yetkili adminleri tek JSON dosyası olarak indirin. Yeni proje
+                bağlandıktan sonra <strong>Yedekten Geri Yükle</strong> ile aynı verileri tek tıkla
+                aktarın.
+              </p>
+
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={Boolean(migrationBusyText)}
+                  onClick={() => void handleExportCloudBackup()}
+                  className="h-10 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  {migrationBusyText ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>1. Tüm Verileri Yedekle (JSON İndir)</span>
+                </button>
+
+                <input
+                  ref={cloudBackupFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleSelectCloudBackupFile(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={Boolean(migrationBusyText)}
+                  onClick={() => cloudBackupFileInputRef.current?.click()}
+                  className={`h-10 px-4 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                    isLight
+                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>2. Yedekten Geri Yükle (Aktar)</span>
+                </button>
+              </div>
+
+              {migrationBusyText && (
+                <div
+                  className={`px-3 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-2 ${
+                    isLight
+                      ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                      : 'bg-sky-500/10 text-sky-300 border border-sky-500/25'
+                  }`}
+                >
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>{migrationBusyText}</span>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Guarded Local Cache Reset */}
           {onResetAll && (
             <section className="pt-1">
@@ -857,6 +1039,111 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
               )}
             </section>
           )}
+        </div>
+      )}
+
+      {/* EXPLICIT CONFIRMATION DIALOG BEFORE RESTORING FIRESTORE BACKUP */}
+      {isSuperAdmin && pendingRestoreBackup && (
+        <div
+          className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-950/75"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restore-confirm-title"
+        >
+          <div
+            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900'
+                : 'bg-[#0e1525] border-slate-700 text-slate-100'
+            }`}
+          >
+            <div
+              className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
+                isLight ? 'border-slate-200' : 'border-slate-800'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Database className="w-4 h-4 text-sky-500 shrink-0" />
+                <h4 id="restore-confirm-title" className="text-sm font-extrabold">
+                  Veritabanı Geri Yükleme Onayı
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingRestoreBackup(null)}
+                aria-label="Kapat"
+                className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ${
+                  isLight ? 'hover:bg-slate-100 text-slate-500' : 'hover:bg-slate-800 text-slate-400'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs leading-relaxed">
+              <p>
+                Aşağıdaki yedek içeriği aktif{' '}
+                <strong className="font-mono">{FIREBASE_PROJECT_ID}</strong> projesine
+                aktarılacaktır:
+              </p>
+              <ul
+                className={`space-y-1 p-3 rounded-xl border text-[11.5px] ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-200 text-slate-700'
+                    : 'bg-[#090f1d] border-slate-800 text-slate-300'
+                }`}
+              >
+                <li>
+                  • Kaynak Proje:{' '}
+                  <strong className="font-mono">{pendingRestoreBackup.sourceProjectId}</strong>
+                </li>
+                <li>
+                  • Kurum Birimi: <strong>{pendingRestoreBackup.counts.units}</strong>
+                </li>
+                <li>
+                  • Yetkili Yönetici:{' '}
+                  <strong>{pendingRestoreBackup.counts.authorizedAdmins}</strong>
+                </li>
+                <li>
+                  • Nöbet / İzin Kaydı:{' '}
+                  <strong>{pendingRestoreBackup.counts.rosterNotes}</strong>
+                </li>
+                <li>
+                  • Onay / İzin Talebi:{' '}
+                  <strong>{pendingRestoreBackup.counts.leaveRequests}</strong>
+                </li>
+                <li>
+                  • Duyuru ve Ekler:{' '}
+                  <strong>{pendingRestoreBackup.counts.announcements}</strong>
+                </li>
+              </ul>
+            </div>
+
+            <div
+              className={`px-4 py-3 border-t flex items-center justify-end gap-2 ${
+                isLight ? 'border-slate-200 bg-slate-50/70' : 'border-slate-800 bg-[#090f1d]/70'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setPendingRestoreBackup(null)}
+                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  isLight
+                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                İptal
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmRestoreCloudBackup()}
+                className="h-9 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold cursor-pointer"
+              >
+                Onayla ve Aktar
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
