@@ -1,0 +1,78 @@
+{
+	"appId": "com.tufanuysal.vardiya112",
+	"appName": "Vardiya 112",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"iosScheme": "capacitor",
+		"hostname": "localhost",
+		"cleartext": false,
+		"allowNavigation": [
+			"*.firebaseapp.com",
+			"*.firebasestorage.app",
+			"*.googleapis.com",
+			"storage.googleapis.com",
+			"*.google.com",
+			"*.gstatic.com",
+			"*.run.app",
+			"vardiya112-staging.web.app",
+			"vardiya112-staging.firebaseapp.com",
+			"api.open-meteo.com"
+		]
+	},
+	"ios": {
+		"contentInset": "automatic",
+		"allowsLinkPreview": false,
+		"scrollEnabled": true
+	},
+	"android": {
+		"allowMixedContent": false,
+		"captureInput": true,
+		"webContentsDebuggingEnabled": false
+	},
+	"plugins": {
+		"StatusBar": {
+			"overlaysWebView": false,
+			"style": "DARK",
+			"backgroundColor": "#020617"
+		},
+		"Keyboard": {
+			"resize": "body",
+			"resizeOnFullScreen": true
+		},
+		"CapacitorHttp": {
+			"enabled": false
+		},
+		"GoogleAuth": {
+			"scopes": [
+				"profile",
+				"email"
+			],
+			"serverClientId": "",
+			"forceCodeForRefreshToken": true
+		},
+		"FirebaseAuthentication": {
+			"skipNativeAuth": false,
+			"useAppCheckForGoogleSignIn": true,
+			"providers": [
+				"google.com"
+			]
+		}
+	},
+	"packageClassList": [
+		"SpeechRecognition",
+		"FirebaseAppCheckPlugin",
+		"FirebaseAuthenticationPlugin",
+		"AppPlugin",
+		"CAPBrowserPlugin",
+		"ClipboardPlugin",
+		"FilesystemPlugin",
+		"GeolocationPlugin",
+		"HapticsPlugin",
+		"KeyboardPlugin",
+		"CAPNetworkPlugin",
+		"SharePlugin",
+		"StatusBarPlugin",
+		"FileOpenerPlugin"
+	]
+}

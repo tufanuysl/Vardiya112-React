@@ -7,10 +7,34 @@
     "dev": "tsx server.ts",
     "build": "tsc -b && vite build",
     "build:apk": "node scripts/build-apk.mjs",
+    "cap:sync": "npm run build && npx cap sync",
     "lint": "tsc -b",
     "start": "node server.ts"
   },
+  "overrides": {
+    "@capacitor-firebase/authentication": {
+      "firebase": "$firebase"
+    },
+    "@capacitor-firebase/app-check": {
+      "firebase": "$firebase"
+    }
+  },
   "dependencies": {
+    "@capacitor-community/speech-recognition": "^8.0.0",
+    "@capacitor-firebase/app-check": "^8.7.0",
+    "@capacitor-firebase/authentication": "^8.7.0",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/browser": "^8.0.5",
+    "@capacitor/clipboard": "^8.0.1",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/geolocation": "^8.2.6",
+    "@capacitor/haptics": "^8.0.2",
+    "@capacitor/keyboard": "^8.0.6",
+    "@capacitor/network": "^8.0.1",
+    "@capacitor/share": "^8.0.3",
+    "@capacitor/status-bar": "^8.0.4",
+    "@capawesome-team/capacitor-file-opener": "^8.1.1",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@fontsource/jetbrains-mono": "^5.3.1",
     "@fontsource/outfit": "^5.3.1",
@@ -23,6 +47,7 @@
     "eslint": "^10.15.0",
     "express": "^5.3.0",
     "firebase": "^13.4.0",
+    "firebase-admin": "^14.6.0",
     "lucide-react": "^1.16.0",
     "nodemailer": "^10.6.1",
     "pdfjs-dist": "^6.5.438",
@@ -32,6 +57,10 @@
     "tsx": "^4.23.15"
   },
   "devDependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@tailwindcss/vite": "^4.0.0",
     "@types/dom-to-image": "^2.6.7",
     "@types/react": "^19.0.8",

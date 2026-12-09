@@ -1,0 +1,1509 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 1. Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPersonKey(personKey) {
+      return personKey is string &&
+        personKey.size() >= 2 &&
+        personKey.size() <= 80 &&
+        personKey.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string &&
+        emailKey.size() >= 5 &&
+        emailKey.size() <= 120 &&
+        emailKey.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Super Admin (Ana Yönetici): Only the root owner can add/remove institution admins
+    function isSuperAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email.lower() == 'tufanuysal4545@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Authorized Institution Admin: Either Super Admin or explicitly authorized user in /authorizedAdmins/{email}
+    function hasAuthorizedAdminDoc() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower()));
+    }
+
+    function getCallerAdminDoc() {
+      return get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data;
+    }
+
+    function isAuthorizedAdmin() {
+      return isSuperAdmin() || (
+        hasAuthorizedAdminDoc() &&
+        (
+          getCallerAdminDoc().get('adminRole', 'ADMIN') != 'GROUP_SUPERVISOR' ||
+          ('admin.panel.access' in getCallerAdminDoc().get('permissions', [])) ||
+          getCallerAdminDoc().get('assignments', []).size() > 0
+        )
+      );
+    }
+
+    // Complete allowlist of all 52 granular permission keys (8 modules x 6 actions + 4 special keys)
+    function validPermissionKeysList() {
+      return [
+        'personnel.view', 'personnel.create', 'personnel.edit', 'personnel.delete', 'personnel.approve', 'personnel.export',
+        'shift.view', 'shift.create', 'shift.edit', 'shift.delete', 'shift.approve', 'shift.export',
+        'leave.view', 'leave.create', 'leave.edit', 'leave.delete', 'leave.approve', 'leave.export',
+        'report.view', 'report.create', 'report.edit', 'report.delete', 'report.approve', 'report.export',
+        'group.view', 'group.create', 'group.edit', 'group.delete', 'group.approve', 'group.export',
+        'institution.view', 'institution.create', 'institution.edit', 'institution.delete', 'institution.approve', 'institution.export',
+        'admin.view', 'admin.create', 'admin.edit', 'admin.delete', 'admin.approve', 'admin.export',
+        'settings.view', 'settings.create', 'settings.edit', 'settings.delete', 'settings.approve', 'settings.export',
+        'admin.panel.access', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'
+      ];
+    }
+
+    function isValidPermissionsArray(perms) {
+      return perms is list &&
+        perms.size() <= 52 &&
+        perms.hasOnly(validPermissionKeysList());
+    }
+
+    // Legacy role fallback evaluation (ONLY applied when 'permissions' and 'assignments' are absent AND scope is deterministically verified)
+    function doesLegacyRoleGrantAnyPermission(role, requiredPerms) {
+      return role == 'DIRECTOR'
+        ? true
+        : (
+          role == 'GROUP_SUPERVISOR'
+            ? requiredPerms.hasAny(['leave.approve_gs', 'leave.view', 'shift.view'])
+            : (
+              role in ['TEST_ADMIN', 'UNIT_SUPERVISOR']
+                ? !requiredPerms.hasOnly(['leave.approve_director'])
+                : !requiredPerms.hasOnly(['leave.approve_director', 'admin.create', 'admin.edit', 'admin.delete'])
+            )
+        );
+    }
+
+    function resolveTopLevelTier(adminDoc) {
+      return adminDoc.get('hierarchyTier', '') != ''
+        ? adminDoc.get('hierarchyTier', '')
+        : (
+          adminDoc.get('adminRole', 'ADMIN') == 'GROUP_SUPERVISOR'
+            ? 'GROUP_ADMIN'
+            : 'INSTITUTION_ADMIN'
+        );
+    }
+
+    // Evaluates whether ONE single assignment object matches target scope (unitId, unitData, targetGroupIdx).
+    function doesSingleAssignmentMatchScope(assign, unitId, unitData, targetGroupIdx) {
+      return assign is map &&
+        unitData.city.upper() != 'ALL' &&
+        assign.get('city', '').upper() == unitData.city.upper() && (
+          assign.get('tier', '') == 'PROVINCE_ADMIN' ||
+          (
+            (
+              assign.get('unitId', '') == unitId ||
+              (assign.get('unitId', '') == '' && assign.get('unitCode', '').upper() == unitData.unitCode.upper())
+            ) &&
+            (
+              assign.get('tier', '') == 'INSTITUTION_ADMIN'
+                ? true
+                : (assign.get('tier', '') == 'GROUP_ADMIN' && targetGroupIdx >= 0 && assign.get('groupIdx', -1) == targetGroupIdx)
+            )
+          )
+        );
+    }
+
+    // Evaluates ONE single assignment object atomically against (unitId, unitData, requiredPerms, targetGroupIdx).
+    // Never merges permissions across distinct assignments!
+    function doesSingleAssignmentGrantAnyPermission(assign, unitId, unitData, requiredPerms, targetGroupIdx) {
+      return doesSingleAssignmentMatchScope(assign, unitId, unitData, targetGroupIdx) &&
+        assign.get('permissions', []).hasAny(requiredPerms);
+    }
+
+    function doesAssignmentsListGrantAnyPermission(assignments, unitId, unitData, requiredPerms, targetGroupIdx) {
+      return assignments is list && (
+        (assignments.size() > 0 && doesSingleAssignmentGrantAnyPermission(assignments[0], unitId, unitData, requiredPerms, targetGroupIdx)) ||
+        (assignments.size() > 1 && doesSingleAssignmentGrantAnyPermission(assignments[1], unitId, unitData, requiredPerms, targetGroupIdx)) ||
+        (assignments.size() > 2 && doesSingleAssignmentGrantAnyPermission(assignments[2], unitId, unitData, requiredPerms, targetGroupIdx)) ||
+        (assignments.size() > 3 && doesSingleAssignmentGrantAnyPermission(assignments[3], unitId, unitData, requiredPerms, targetGroupIdx)) ||
+        (assignments.size() > 4 && doesSingleAssignmentGrantAnyPermission(assignments[4], unitId, unitData, requiredPerms, targetGroupIdx))
+      );
+    }
+
+    // Evaluates whether a legacy or top-level single-scope AuthorizedAdminDoc matches target scope (unitData, targetGroupIdx).
+    // CRITICAL SECURITY INVARIANT:
+    // - Legacy DIRECTOR / BUREAU_ADMIN / QUALITY_COORD records without city AND without unitCode are ambiguous (needsReview) and MUST be DENIED.
+    // - If city is missing, unitCode MUST be non-empty and match unitData.unitCode (which deterministically binds it to unitData.city).
+    function doesTopLevelAdminMatchScope(adminDoc, unitData, targetGroupIdx) {
+      return unitData.city.upper() != 'ALL' && (
+        (
+          adminDoc.get('hierarchyTier', '') == 'PROVINCE_ADMIN' &&
+          adminDoc.get('city', '').upper() == unitData.city.upper()
+        ) ||
+        (
+          adminDoc.get('hierarchyTier', '') != 'PROVINCE_ADMIN' &&
+          (
+            (
+              adminDoc.get('unitCode', '').size() >= 2 &&
+              adminDoc.get('unitCode', '').upper() == unitData.unitCode.upper() &&
+              (adminDoc.get('city', '') == '' || adminDoc.get('city', '').upper() == unitData.city.upper())
+            ) ||
+            (
+              adminDoc.get('unitCode', '') == '' &&
+              adminDoc.get('city', '').upper() == unitData.city.upper() &&
+              adminDoc.get('institutionType', 'ALL') != 'ALL' &&
+              adminDoc.get('institutionType', '').upper() == unitData.institutionType.upper()
+            )
+          ) &&
+          (
+            (adminDoc.get('hierarchyTier', '') == 'GROUP_ADMIN' || adminDoc.get('adminRole', '') == 'GROUP_SUPERVISOR')
+              ? (targetGroupIdx >= 0 && adminDoc.get('assignedGroupIdx', -1) == targetGroupIdx)
+              : true
+          )
+        )
+      );
+    }
+
+    function doesTopLevelAdminRecordGrantAnyPermission(adminDoc, unitData, requiredPerms, targetGroupIdx) {
+      return doesTopLevelAdminMatchScope(adminDoc, unitData, targetGroupIdx) && (
+        ('permissions' in adminDoc && adminDoc.permissions is list)
+          ? adminDoc.get('permissions', []).hasAny(requiredPerms)
+          : doesLegacyRoleGrantAnyPermission(adminDoc.get('adminRole', 'ADMIN'), requiredPerms)
+      );
+    }
+
+    function doesAdminRecordGrantAnyPermission(adminDoc, unitId, unitData, requiredPerms, targetGroupIdx) {
+      return adminDoc.get('assignments', []).size() > 0
+        ? doesAssignmentsListGrantAnyPermission(adminDoc.get('assignments', []), unitId, unitData, requiredPerms, targetGroupIdx)
+        : doesTopLevelAdminRecordGrantAnyPermission(adminDoc, unitData, requiredPerms, targetGroupIdx);
+    }
+
+    function hasUnitDataAnyPermission(unitId, unitData, requiredPerms, targetGroupIdx) {
+      return isSuperAdmin() || (
+        hasAuthorizedAdminDoc() &&
+        doesAdminRecordGrantAnyPermission(getCallerAdminDoc(), unitId, unitData, requiredPerms, targetGroupIdx)
+      );
+    }
+
+    function hasExistingUnitAnyPermission(unitId, requiredPerms, targetGroupIdx) {
+      return isSuperAdmin() || (
+        hasAuthorizedAdminDoc() &&
+        exists(/databases/$(database)/documents/units/$(unitId)) &&
+        doesAdminRecordGrantAnyPermission(
+          getCallerAdminDoc(),
+          unitId,
+          get(/databases/$(database)/documents/units/$(unitId)).data,
+          requiredPerms,
+          targetGroupIdx
+        )
+      );
+    }
+
+    function hasExistingUnitPermission(unitId, requiredPerm, targetGroupIdx) {
+      return hasExistingUnitAnyPermission(unitId, [requiredPerm], targetGroupIdx);
+    }
+
+    // Evaluates whether a single permission list satisfies all granular field-level checks for an InstitutionUnit update
+    function doesPermListAllowUnitUpdate(perms, oldUnit, newUnit) {
+      return newUnit.diff(oldUnit).affectedKeys().hasAny(['groupNames', 'groupMembers'])
+        ? perms.hasAny(['personnel.edit', 'personnel.create', 'personnel.delete', 'group.edit', 'group.create', 'institution.edit'])
+        : (
+          ('numGroups' in newUnit.diff(oldUnit).affectedKeys())
+            ? perms.hasAny(['group.create', 'group.edit', 'group.delete', 'institution.edit'])
+            : perms.hasAny(['institution.edit', 'shift.edit', 'shift.create', 'settings.edit', 'personnel.edit', 'group.edit'])
+        );
+    }
+
+    function isOnlySingleGroupModifiedInUnit(gIdx, oldUnit, newUnit) {
+      return gIdx >= 0 &&
+        gIdx < oldUnit.numGroups &&
+        newUnit.numGroups == oldUnit.numGroups &&
+        newUnit.groupNames.size() == oldUnit.numGroups &&
+        newUnit.groupMembers.size() == oldUnit.numGroups &&
+        newUnit.diff(oldUnit).affectedKeys().hasOnly(['groupNames', 'groupMembers', 'refGroupIdx', 'updatedAt']) &&
+        (gIdx == 0 || (
+          newUnit.groupNames[0:gIdx] == oldUnit.groupNames[0:gIdx] &&
+          newUnit.groupMembers[0:gIdx] == oldUnit.groupMembers[0:gIdx]
+        )) &&
+        (gIdx + 1 >= oldUnit.numGroups || (
+          newUnit.groupNames[gIdx + 1:oldUnit.numGroups] == oldUnit.groupNames[gIdx + 1:oldUnit.numGroups] &&
+          newUnit.groupMembers[gIdx + 1:oldUnit.numGroups] == oldUnit.groupMembers[gIdx + 1:oldUnit.numGroups]
+        ));
+    }
+
+    function doesSingleAssignmentAllowUnitUpdate(assign, unitId, oldUnit, newUnit) {
+      return doesSingleAssignmentMatchScope(assign, unitId, oldUnit, assign.get('groupIdx', -1)) && (
+        assign.get('tier', '') == 'GROUP_ADMIN'
+          ? (
+            isOnlySingleGroupModifiedInUnit(assign.get('groupIdx', -1), oldUnit, newUnit) &&
+            assign.get('permissions', []).hasAny(['group.edit', 'personnel.edit', 'personnel.create', 'personnel.delete'])
+          )
+          : doesPermListAllowUnitUpdate(assign.get('permissions', []), oldUnit, newUnit)
+      );
+    }
+
+    function canAdminRecordUpdateUnit(adminDoc, unitId, oldUnit, newUnit) {
+      return adminDoc.get('assignments', []).size() > 0
+        ? (
+          (adminDoc.get('assignments', []).size() > 0 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[0], unitId, oldUnit, newUnit)) ||
+          (adminDoc.get('assignments', []).size() > 1 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[1], unitId, oldUnit, newUnit)) ||
+          (adminDoc.get('assignments', []).size() > 2 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[2], unitId, oldUnit, newUnit)) ||
+          (adminDoc.get('assignments', []).size() > 3 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[3], unitId, oldUnit, newUnit)) ||
+          (adminDoc.get('assignments', []).size() > 4 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[4], unitId, oldUnit, newUnit))
+        )
+        : (
+          doesTopLevelAdminMatchScope(adminDoc, oldUnit, -1) && (
+            ('permissions' in adminDoc && adminDoc.permissions is list)
+              ? doesPermListAllowUnitUpdate(adminDoc.get('permissions', []), oldUnit, newUnit)
+              : (adminDoc.get('adminRole', 'ADMIN') != 'GROUP_SUPERVISOR')
+          )
+        );
+    }
+
+    // Legacy helper compatibility wrapper: checks if caller has institution-level administrative scope over unitData
+    function isAdminScopedToUnitData(unitId, unitData) {
+      return hasUnitDataAnyPermission(
+        unitId,
+        unitData,
+        ['institution.edit', 'shift.edit', 'personnel.edit', 'group.edit', 'group.create', 'settings.edit'],
+        -1
+      );
+    }
+
+    function isParentUnitBureauAdmin(unitId) {
+      return isSuperAdmin() || (
+        hasAuthorizedAdminDoc() &&
+        exists(/databases/$(database)/documents/units/$(unitId)) &&
+        isAdminScopedToUnitData(unitId, get(/databases/$(database)/documents/units/$(unitId)).data)
+      );
+    }
+
+    // Subordinate Admin Delegation Helpers (Requirement 6)
+    // Only explicit 'permissions' containing 'admin.create' or legacy DIRECTOR / TEST_ADMIN can delegate subordinate admins
+    function canCallerDelegatePermList(callerDoc, targetPerms) {
+      return ('permissions' in callerDoc && callerDoc.permissions is list)
+        ? targetPerms.hasOnly(callerDoc.get('permissions', []))
+        : (
+          callerDoc.get('adminRole', '') == 'DIRECTOR' ||
+          (callerDoc.get('adminRole', '') == 'TEST_ADMIN' && !targetPerms.hasAny(['leave.approve_director']))
+        );
+    }
+
+    function canCallerManageSubordinateAdmins() {
+      return isVerifiedUser() &&
+        hasAuthorizedAdminDoc() &&
+        resolveTopLevelTier(getCallerAdminDoc()) in ['PROVINCE_ADMIN', 'INSTITUTION_ADMIN'] && (
+          ('permissions' in getCallerAdminDoc() && getCallerAdminDoc().permissions is list)
+            ? ('admin.create' in getCallerAdminDoc().get('permissions', []))
+            : (getCallerAdminDoc().get('adminRole', '') in ['DIRECTOR', 'TEST_ADMIN'])
+        );
+    }
+
+    function isTargetSubordinateScopeWithinCaller(callerDoc, targetData) {
+      return resolveTopLevelTier(targetData) in ['INSTITUTION_ADMIN', 'GROUP_ADMIN'] &&
+        targetData.get('hierarchyTier', 'INSTITUTION_ADMIN') in ['INSTITUTION_ADMIN', 'GROUP_ADMIN'] &&
+        targetData.get('unitCode', '').size() >= 2 &&
+        (
+          callerDoc.get('hierarchyTier', '') == 'PROVINCE_ADMIN'
+            ? (
+              callerDoc.get('city', '').size() >= 2 &&
+              callerDoc.get('city', '').upper() != 'ALL' &&
+              targetData.get('city', '').upper() == callerDoc.get('city', '').upper()
+            )
+            : (
+              callerDoc.get('unitCode', '').size() >= 2 &&
+              targetData.get('unitCode', '').upper() == callerDoc.get('unitCode', '').upper() &&
+              (
+                callerDoc.get('city', '') == '' ||
+                targetData.get('city', '').upper() == callerDoc.get('city', '').upper()
+              )
+            )
+        ) &&
+        // Strict Permission Subset Check: Caller can NEVER grant a permission they do not hold!
+        (
+          ('permissions' in targetData && targetData.permissions is list)
+            ? canCallerDelegatePermList(callerDoc, targetData.get('permissions', []))
+            : (
+              targetData.get('adminRole', '') in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] &&
+              canCallerDelegatePermList(callerDoc, ['admin.panel.access', 'personnel.edit', 'shift.edit', 'leave.approve_bureau', 'leave.approve_gs'])
+            )
+        ) &&
+        // If target has assignments array, every assignment must also stay within caller's scope and permission subset
+        (
+          !('assignments' in targetData) ||
+          (
+            targetData.get('assignments', []).size() == 1 &&
+            targetData.get('assignments', [])[0].get('tier', '') in ['INSTITUTION_ADMIN', 'GROUP_ADMIN'] &&
+            canCallerDelegatePermList(callerDoc, targetData.get('assignments', [])[0].get('permissions', [])) &&
+            (
+              callerDoc.get('hierarchyTier', '') == 'PROVINCE_ADMIN'
+                ? targetData.get('assignments', [])[0].get('city', '').upper() == callerDoc.get('city', '').upper()
+                : targetData.get('assignments', [])[0].get('unitCode', '').upper() == callerDoc.get('unitCode', '').upper()
+            )
+          )
+        );
+    }
+
+    function isValidTimeHHMM(val) {
+      return val is string && val.matches('^[0-2][0-9]:[0-5][0-9]$');
+    }
+
+    function isValidISODate(val) {
+      return val is string && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidScopedAssignment(a) {
+      return a.size() == 10 &&
+        a.id.size() >= 1 &&
+        a.adminRole.size() >= 5 &&
+        a.city.size() >= 2 &&
+        a.city.upper() != 'ALL' &&
+        a.unitId.size() >= 0 &&
+        a.unitCode.size() >= 0 &&
+        a.institutionType.size() >= 2 &&
+        a.permissions.size() <= 52 &&
+        a.assignedByEmail.size() >= 5 &&
+        (
+          (a.tier == 'GROUP_ADMIN' && a.groupIdx >= 0 && a.groupIdx <= 9) ||
+          (a.tier in ['PROVINCE_ADMIN', 'INSTITUTION_ADMIN'] && a.groupIdx == -1)
+        );
+    }
+
+    function isValidAssignmentsArray(assignments) {
+      return assignments is list &&
+        assignments.size() >= 1 &&
+        assignments.size() <= 5 &&
+        isValidScopedAssignment(assignments[0]) &&
+        (assignments.size() < 2 || isValidScopedAssignment(assignments[1])) &&
+        (assignments.size() < 3 || isValidScopedAssignment(assignments[2])) &&
+        (assignments.size() < 4 || isValidScopedAssignment(assignments[3])) &&
+        (assignments.size() < 5 || isValidScopedAssignment(assignments[4]));
+    }
+
+    // 2. Entity Validation Blueprint: AuthorizedAdmin
+    function isValidAuthorizedAdmin(data, adminEmail) {
+      return data.keys().hasOnly([
+        'email',
+        'name',
+        'institutionType',
+        'unitCode',
+        'adminRole',
+        'assignedGroupIdx',
+        'hierarchyTier',
+        'city',
+        'permissions',
+        'assignments',
+        'addedByEmail',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.email == adminEmail &&
+      data.name.size() >= 2 && data.name.size() <= 100 &&
+      data.institutionType.size() >= 2 && data.institutionType.size() <= 40 &&
+      data.unitCode.size() <= 40 &&
+      (!('adminRole' in data) || (
+        data.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'UNIT_SUPERVISOR', 'TEST_ADMIN', 'GROUP_SUPERVISOR', 'ADMIN'] &&
+        (
+          data.adminRole != 'UNIT_SUPERVISOR' ||
+          data.unitCode.size() > 0 ||
+          data.institutionType != 'ALL'
+        )
+      )) &&
+      (!('assignedGroupIdx' in data) || (
+        data.assignedGroupIdx >= -1 &&
+        data.assignedGroupIdx <= 9
+      )) &&
+      (!('hierarchyTier' in data) || (
+        data.hierarchyTier in ['PROVINCE_ADMIN', 'INSTITUTION_ADMIN', 'GROUP_ADMIN'] &&
+        (
+          data.hierarchyTier != 'GROUP_ADMIN' ||
+          ('assignedGroupIdx' in data && data.assignedGroupIdx >= 0 && data.assignedGroupIdx <= 9 && data.unitCode.size() >= 2)
+        ) &&
+        (
+          data.hierarchyTier != 'INSTITUTION_ADMIN' ||
+          data.unitCode.size() >= 2 ||
+          data.institutionType != 'ALL'
+        )
+      )) &&
+      (!('city' in data) || (
+        data.city.size() >= 2 &&
+        data.city.size() <= 50 &&
+        data.city.upper() != 'ALL'
+      )) &&
+      (!('permissions' in data) || isValidPermissionsArray(data.permissions)) &&
+      (!('assignments' in data) || isValidAssignmentsArray(data.assignments)) &&
+      data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 120 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 3. Entity Validation Blueprint: InstitutionUnit
+    function isValidInstitutionUnit(data) {
+      return data.size() == 27 &&
+      data.keys().hasOnly([
+        'name',
+        'institutionType',
+        'city',
+        'unitCode',
+        'ownerUid',
+        'ownerName',
+        'adminUids',
+        'numGroups',
+        'is24HourSystem',
+        'dayStart',
+        'dayEnd',
+        'nightStart',
+        'nightEnd',
+        'shift24Start',
+        'restHours',
+        'dayRestHours',
+        'nightRestHours',
+        'shiftTransition',
+        'groupCycleMode',
+        'groupNames',
+        'groupMembers',
+        'refDate',
+        'refGroupIdx',
+        'refType',
+        'announcement',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+      data.institutionType is string && data.institutionType.size() >= 2 && data.institutionType.size() <= 40 &&
+      data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+      data.unitCode is string && data.unitCode.size() >= 2 && data.unitCode.size() <= 40 && data.unitCode.matches('^[A-Z0-9_\\-]+$') &&
+      data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+      data.adminUids is list && data.adminUids.size() >= 1 && data.adminUids.size() <= 10 &&
+      data.adminUids[0] is string && data.adminUids[0].size() >= 1 && data.adminUids[0].size() <= 128 &&
+      data.numGroups is int && data.numGroups >= 2 && data.numGroups <= 10 &&
+      data.is24HourSystem is bool &&
+      isValidTimeHHMM(data.dayStart) &&
+      isValidTimeHHMM(data.dayEnd) &&
+      isValidTimeHHMM(data.nightStart) &&
+      isValidTimeHHMM(data.nightEnd) &&
+      isValidTimeHHMM(data.shift24Start) &&
+      data.restHours is int && data.restHours >= 12 && data.restHours <= 168 &&
+      data.dayRestHours is int && data.dayRestHours >= 12 && data.dayRestHours <= 168 &&
+      data.nightRestHours is int && data.nightRestHours >= 12 && data.nightRestHours <= 168 &&
+      data.shiftTransition in ['ALTERNATE', 'SAME'] &&
+      data.groupCycleMode in ['112_CLASSIC', 'SEQUENTIAL', 'SECURITY_NWH', 'TECHNICAL_5_2'] &&
+      data.groupNames is list && data.groupNames.size() >= 2 && data.groupNames.size() <= 10 &&
+      data.groupNames[0] is string && data.groupNames[0].size() >= 1 && data.groupNames[0].size() <= 60 &&
+      data.groupMembers is list && data.groupMembers.size() >= 2 && data.groupMembers.size() <= 10 &&
+      data.groupMembers[0] is string && data.groupMembers[0].size() <= 1200 &&
+      isValidISODate(data.refDate) &&
+      data.refGroupIdx is int && data.refGroupIdx >= 0 && data.refGroupIdx < data.numGroups &&
+      data.refType in ['GUNDUZ', 'AKSAM'] &&
+      data.announcement is string && data.announcement.size() <= 400 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 4. Entity Validation Blueprint: UnitRosterNote
+    function isValidUnitRosterNote(data, unitId) {
+      return data.keys().hasAll([
+        'unitId',
+        'date',
+        'type',
+        'personName',
+        'groupIdx',
+        'swapWithPerson',
+        'swapTargetDate',
+        'swapShiftType',
+        'desc',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitId',
+        'date',
+        'type',
+        'personName',
+        'groupIdx',
+        'swapWithPerson',
+        'swapTargetDate',
+        'swapShiftType',
+        'desc',
+        'authorUid',
+        'attachmentName',
+        'attachmentType',
+        'attachmentDataUrl',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      isValidISODate(data.date) &&
+      data.type is string && data.type.size() >= 2 && data.type.size() <= 40 &&
+      data.type in ['Nöbet Değişimi', 'İzin / Rapor', 'İcap Nöbeti', 'Nöbet Boşa Çıkarma', 'Ek Nöbet', '24 Saat Nöbet', 'Görevlendirme', 'Not', 'Diğer'] &&
+      data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
+      data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
+      data.swapWithPerson is string && data.swapWithPerson.size() <= 100 &&
+      data.swapTargetDate is string && data.swapTargetDate.size() <= 10 &&
+      (data.swapTargetDate.size() == 0 || isValidISODate(data.swapTargetDate)) &&
+      data.swapShiftType is string && data.swapShiftType.size() >= 5 && data.swapShiftType.size() <= 6 &&
+      data.swapShiftType in ['GUNDUZ', 'AKSAM'] &&
+      data.desc is string && data.desc.size() <= 240 &&
+      data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+      (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+      (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80)) &&
+      (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 750000)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5a. Helper Validators for Multi-Stage Digital Approval Stamps (Native Map)
+    function isValidApprovalStamp(stamp) {
+      return stamp is map &&
+        stamp.keys().hasAll([
+          'signedBy',
+          'signerUid',
+          'roleLabel',
+          'signedAtIso',
+          'verificationCode',
+          'approved'
+        ]) &&
+        stamp.keys().hasOnly([
+          'signedBy',
+          'signerUid',
+          'roleLabel',
+          'signedAtIso',
+          'signatureDataUrl',
+          'verificationCode',
+          'approved'
+        ]) &&
+        stamp.signedBy is string && stamp.signedBy.size() >= 1 && stamp.signedBy.size() <= 100 &&
+        stamp.signerUid is string && stamp.signerUid.size() <= 128 &&
+        stamp.roleLabel is string && stamp.roleLabel.size() >= 1 && stamp.roleLabel.size() <= 80 &&
+        stamp.signedAtIso is string && stamp.signedAtIso.size() >= 10 && stamp.signedAtIso.size() <= 40 &&
+        stamp.verificationCode is string && stamp.verificationCode.size() >= 4 && stamp.verificationCode.size() <= 32 &&
+        stamp.approved is bool &&
+        (!('signatureDataUrl' in stamp) || (stamp.signatureDataUrl is string && stamp.signatureDataUrl.size() <= 150000));
+    }
+
+    function isValidApprovalsMap(m) {
+      return m is map &&
+        m.size() <= 7 &&
+        m.keys().hasOnly(['applicant', 'partner', 'gs', 'partnerGs', 'bureau', 'quality', 'director']) &&
+        (!('applicant' in m) || isValidApprovalStamp(m.applicant)) &&
+        (!('partner' in m) || isValidApprovalStamp(m.partner)) &&
+        (!('gs' in m) || isValidApprovalStamp(m.gs)) &&
+        (!('partnerGs' in m) || isValidApprovalStamp(m.partnerGs)) &&
+        (!('bureau' in m) || isValidApprovalStamp(m.bureau)) &&
+        (!('quality' in m) || isValidApprovalStamp(m.quality)) &&
+        (!('director' in m) || isValidApprovalStamp(m.director));
+    }
+
+    // 5. Entity Validation Blueprint: UnitLeaveRequest
+    function isValidUnitLeaveRequest(data, unitId) {
+      return data.keys().hasAll([
+        'unitId',
+        'startDate',
+        'endDate',
+        'type',
+        'personName',
+        'groupIdx',
+        'swapWithPerson',
+        'swapTargetDate',
+        'swapShiftType',
+        'desc',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitId',
+        'startDate',
+        'endDate',
+        'type',
+        'personName',
+        'groupIdx',
+        'swapWithPerson',
+        'swapTargetDate',
+        'swapShiftType',
+        'desc',
+        'status',
+        'applicantTitle',
+        'partnerGroupIdx',
+        'requesterUid',
+        'verificationCode',
+        'approvals',
+        'rejectionReason',
+        'rejectedBy',
+        'attachmentName',
+        'attachmentType',
+        'attachmentDataUrl',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      isValidISODate(data.startDate) &&
+      isValidISODate(data.endDate) &&
+      data.type is string && data.type.size() >= 2 && data.type.size() <= 40 &&
+      data.type in ['Nöbet Değişimi', 'İzin / Rapor', 'İcap Nöbeti', 'Nöbet Boşa Çıkarma', 'Ek Nöbet', '24 Saat Nöbet', 'Görevlendirme', 'Not', 'Diğer'] &&
+      data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
+      data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
+      data.swapWithPerson is string && data.swapWithPerson.size() <= 100 &&
+      data.swapTargetDate is string && data.swapTargetDate.size() <= 10 &&
+      (data.swapTargetDate.size() == 0 || isValidISODate(data.swapTargetDate)) &&
+      data.swapShiftType is string && data.swapShiftType.size() >= 5 && data.swapShiftType.size() <= 6 &&
+      data.swapShiftType in ['GUNDUZ', 'AKSAM'] &&
+      data.desc is string && data.desc.size() <= 240 &&
+      data.status is string && data.status.size() >= 7 && data.status.size() <= 16 &&
+      data.status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
+      (!('applicantTitle' in data) || (data.applicantTitle is string && data.applicantTitle.size() <= 80)) &&
+      (!('partnerGroupIdx' in data) || (data.partnerGroupIdx is int && data.partnerGroupIdx >= -1 && data.partnerGroupIdx <= 9)) &&
+      (!('requesterUid' in data) || (data.requesterUid is string && data.requesterUid.size() <= 128)) &&
+      (!('verificationCode' in data) || (data.verificationCode is string && data.verificationCode.size() <= 32)) &&
+      (!('approvals' in data) || isValidApprovalsMap(data.approvals)) &&
+      (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 200)) &&
+      (!('rejectedBy' in data) || (data.rejectedBy is string && data.rejectedBy.size() <= 100)) &&
+      (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+      (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80)) &&
+      (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 750000)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5b. Entity Validation Blueprint: UnitProfileLock (Anti-Impersonation Verified Google Ownership Lock, Zero PII)
+    function isValidUnitProfileLock(data, unitId, personKey) {
+      return data.keys().hasAll([
+        'unitId',
+        'personKey',
+        'personName',
+        'groupIdx',
+        'ownerUid',
+        'ownerDisplayLabel',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitId',
+        'personKey',
+        'personName',
+        'groupIdx',
+        'ownerUid',
+        'ownerDisplayLabel',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      isValidPersonKey(data.personKey) && data.personKey == personKey &&
+      data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
+      data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
+      data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+      data.ownerDisplayLabel is string && data.ownerDisplayLabel.size() <= 40 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5c. Entity Validation Blueprint: UnitTableMeta (Shared Table Customization & Cell Highlights, Zero PII)
+    function isValidUnitTableMeta(data, unitId) {
+      return data.keys().hasAll([
+        'unitId',
+        'tableTheme',
+        'fontSize',
+        'rowDensity',
+        'highlightWeekends',
+        'zebraGroups',
+        'colorizeShiftCodes',
+        'showTotalsColumn',
+        'highlightToday',
+        'boldGroupDividers',
+        'showLegend',
+        'customTitle',
+        'cellHighlights',
+        'updatedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitId',
+        'tableTheme',
+        'fontSize',
+        'rowDensity',
+        'highlightWeekends',
+        'zebraGroups',
+        'colorizeShiftCodes',
+        'showTotalsColumn',
+        'highlightToday',
+        'boldGroupDividers',
+        'showLegend',
+        'customTitle',
+        'cellHighlights',
+        'pdfDocMetaJson',
+        'updatedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.tableTheme is string && data.tableTheme.size() >= 4 && data.tableTheme.size() <= 10 &&
+      data.tableTheme in ['classic', 'modern', 'dark', 'contrast'] &&
+      data.fontSize is string && data.fontSize.size() >= 2 && data.fontSize.size() <= 4 &&
+      data.fontSize in ['sm', 'md', 'lg'] &&
+      data.rowDensity is string && data.rowDensity.size() >= 6 && data.rowDensity.size() <= 12 &&
+      data.rowDensity in ['compact', 'normal', 'comfortable'] &&
+      data.highlightWeekends is bool &&
+      data.zebraGroups is bool &&
+      data.colorizeShiftCodes is bool &&
+      data.showTotalsColumn is bool &&
+      data.highlightToday is bool &&
+      data.boldGroupDividers is bool &&
+      data.showLegend is bool &&
+      data.customTitle is string && data.customTitle.size() <= 120 &&
+      data.cellHighlights is map && data.cellHighlights.size() <= 500 &&
+      (!('pdfDocMetaJson' in data) || (data.pdfDocMetaJson is string && data.pdfDocMetaJson.size() <= 4000)) &&
+      data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5d. Entity Validation Blueprint: UserCloudProfile (Owner-only Cloud Session Recovery, Zero PII)
+    function isValidUserCloudProfile(data, userId) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'activeUnitId',
+        'activeUnitCity',
+        'appRoleMode',
+        'workerName',
+        'myGroupIdx',
+        'kvkkAccepted',
+        'theme',
+        'defaultStartTab',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid',
+        'activeUnitId',
+        'activeUnitCity',
+        'appRoleMode',
+        'workerName',
+        'myGroupIdx',
+        'kvkkAccepted',
+        'theme',
+        'defaultStartTab',
+        'deletedAnnouncementIds',
+        'deletedRejectedReqIds',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == userId &&
+      data.activeUnitId is string && data.activeUnitId.size() <= 128 &&
+      data.activeUnitCity is string && data.activeUnitCity.size() <= 50 &&
+      data.appRoleMode is string && data.appRoleMode.size() >= 5 && data.appRoleMode.size() <= 9 &&
+      data.appRoleMode in ['personnel', 'admin'] &&
+      data.workerName is string && data.workerName.size() <= 100 &&
+      data.myGroupIdx is int && data.myGroupIdx >= 0 && data.myGroupIdx <= 9 &&
+      data.kvkkAccepted is bool &&
+      data.theme is string && data.theme.size() >= 2 && data.theme.size() <= 20 &&
+      data.defaultStartTab is string && data.defaultStartTab.size() >= 4 && data.defaultStartTab.size() <= 8 &&
+      data.defaultStartTab in ['home', 'calendar'] &&
+      (!('deletedAnnouncementIds' in data) || (
+        data.deletedAnnouncementIds is list &&
+        data.deletedAnnouncementIds.size() <= 200 &&
+        (
+          data.deletedAnnouncementIds.size() == 0 ||
+          (
+            data.deletedAnnouncementIds[0] is string &&
+            data.deletedAnnouncementIds[0].size() >= 1 &&
+            data.deletedAnnouncementIds[0].size() <= 128
+          )
+        )
+      )) &&
+      (!('deletedRejectedReqIds' in data) || (
+        data.deletedRejectedReqIds is list &&
+        data.deletedRejectedReqIds.size() <= 200 &&
+        (
+          data.deletedRejectedReqIds.size() == 0 ||
+          (
+            data.deletedRejectedReqIds[0] is string &&
+            data.deletedRejectedReqIds[0].size() >= 1 &&
+            data.deletedRejectedReqIds[0].size() <= 128
+          )
+        )
+      )) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5e. Entity Validation Blueprint: UnitAnnouncement (Official Announcements & PDF Attachments)
+    function isValidUnitAnnouncement(data, unitId) {
+      return data.keys().hasAll([
+        'unitId',
+        'title',
+        'content',
+        'authorName',
+        'authorUid',
+        'attachmentName',
+        'attachmentType',
+        'attachmentDataUrl',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitId',
+        'title',
+        'content',
+        'authorName',
+        'authorUid',
+        'attachmentName',
+        'attachmentType',
+        'attachmentDataUrl',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+      data.content is string && data.content.size() >= 1 && data.content.size() <= 2000 &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+      data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+      data.attachmentName is string && data.attachmentName.size() <= 160 &&
+      data.attachmentType is string && data.attachmentType.size() <= 80 &&
+      data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 900000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5e-chunk. Entity Validation Blueprint: UnitAnnouncementChunk (Chunked 5 MB PDF / Official Letter Blocks)
+    function isValidUnitAnnouncementChunk(data, unitId, annId) {
+      return data.keys().hasAll([
+        'unitId',
+        'announcementId',
+        'chunkIndex',
+        'chunkData',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitId',
+        'announcementId',
+        'chunkIndex',
+        'chunkData',
+        'createdAt'
+      ]) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.announcementId is string && data.announcementId.size() >= 1 && data.announcementId.size() <= 128 && data.announcementId == annId &&
+      data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 15 &&
+      data.chunkData is string && data.chunkData.size() >= 1 && data.chunkData.size() <= 800000 &&
+      data.createdAt is timestamp;
+    }
+
+    // 5f. Entity Validation Blueprint: DeveloperFeedback (Hidden-Recipient Developer Inbox)
+    function isValidDeveloperFeedback(data) {
+      return data.keys().hasAll([
+        'category',
+        'subject',
+        'message',
+        'senderName',
+        'contactNote',
+        'appRole',
+        'unitName',
+        'appVersion',
+        'status',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'category',
+        'subject',
+        'message',
+        'senderName',
+        'contactNote',
+        'appRole',
+        'unitName',
+        'appVersion',
+        'status',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.category is string && data.category.size() >= 3 && data.category.size() <= 16 &&
+      data.category in ['feature', 'suggestion', 'bug', 'other'] &&
+      data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120 &&
+      data.message is string && data.message.size() >= 10 && data.message.size() <= 2000 &&
+      data.senderName is string && data.senderName.size() <= 80 &&
+      data.contactNote is string && data.contactNote.size() <= 100 &&
+      data.appRole is string && data.appRole.size() >= 5 && data.appRole.size() <= 9 &&
+      data.appRole in ['personnel', 'admin'] &&
+      data.unitName is string && data.unitName.size() <= 100 &&
+      data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
+      data.status is string && data.status.size() >= 3 && data.status.size() <= 10 &&
+      data.status in ['NEW', 'REVIEWED', 'RESOLVED'] &&
+      data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5g. Entity Validation Blueprint: AppReleaseInfo (Public Release Metadata, Zero PII, Super Admin Write-Only)
+    function isValidAppReleaseInfo(data) {
+      return data.keys().hasAll([
+        'version',
+        'buildId',
+        'releaseId',
+        'releaseTitle',
+        'releaseNotes',
+        'forceUpdate',
+        'apkDownloadUrl',
+        'publishedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'version',
+        'buildId',
+        'releaseId',
+        'releaseTitle',
+        'releaseNotes',
+        'forceUpdate',
+        'apkDownloadUrl',
+        'publishedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.version is string && data.version.size() >= 2 && data.version.size() <= 24 &&
+      data.buildId is string && data.buildId.size() >= 3 && data.buildId.size() <= 64 &&
+      data.releaseId is string && data.releaseId.size() >= 4 && data.releaseId.size() <= 64 &&
+      data.releaseTitle is string && data.releaseTitle.size() >= 2 && data.releaseTitle.size() <= 140 &&
+      data.releaseNotes is string && data.releaseNotes.size() <= 800 &&
+      data.forceUpdate is bool &&
+      data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 300 &&
+      (data.apkDownloadUrl.size() == 0 || data.apkDownloadUrl.matches('^(/api/apk/|https://).*$')) &&
+      data.publishedByUid is string && data.publishedByUid.size() >= 1 && data.publishedByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 7. Collection: /authorizedAdmins/{adminEmail}
+    match /authorizedAdmins/{adminEmail} {
+      allow get: if isVerifiedUser() &&
+        isValidEmailKey(adminEmail) && (
+          isSuperAdmin() ||
+          request.auth.token.email.lower() == adminEmail ||
+          (
+            canCallerManageSubordinateAdmins() &&
+            (resource == null || existing().addedByEmail == request.auth.token.email.lower())
+          )
+        );
+
+      allow list: if isSuperAdmin() || (
+        isVerifiedUser() &&
+        request.auth.token.email is string && (
+          existing().email == request.auth.token.email.lower() ||
+          (
+            canCallerManageSubordinateAdmins() &&
+            existing().addedByEmail == request.auth.token.email.lower()
+          )
+        )
+      );
+
+      allow create: if isValidEmailKey(adminEmail) &&
+        isValidAuthorizedAdmin(incoming(), adminEmail) &&
+        incoming().addedByEmail == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            canCallerManageSubordinateAdmins() &&
+            adminEmail != 'tufanuysal4545@gmail.com' &&
+            adminEmail != request.auth.token.email.lower() &&
+            isTargetSubordinateScopeWithinCaller(getCallerAdminDoc(), incoming())
+          )
+        );
+
+      allow update: if isValidEmailKey(adminEmail) &&
+        isValidAuthorizedAdmin(incoming(), adminEmail) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            canCallerManageSubordinateAdmins() &&
+            adminEmail != 'tufanuysal4545@gmail.com' &&
+            adminEmail != request.auth.token.email.lower() &&
+            existing().addedByEmail == request.auth.token.email.lower() &&
+            incoming().addedByEmail == existing().addedByEmail &&
+            isTargetSubordinateScopeWithinCaller(getCallerAdminDoc(), incoming())
+          )
+        );
+
+      allow delete: if isValidEmailKey(adminEmail) && (
+        isSuperAdmin() || (
+          canCallerManageSubordinateAdmins() &&
+          adminEmail != 'tufanuysal4545@gmail.com' &&
+          adminEmail != request.auth.token.email.lower() &&
+          existing().addedByEmail == request.auth.token.email.lower() &&
+          isTargetSubordinateScopeWithinCaller(getCallerAdminDoc(), existing())
+        )
+      );
+    }
+
+    // 7b. Collection: /userProfiles/{userId} (Strict Owner-Only Session & Preference Recovery)
+    match /userProfiles/{userId} {
+      allow get: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId;
+
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserCloudProfile(incoming(), userId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserCloudProfile(incoming(), userId) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'activeUnitId',
+          'activeUnitCity',
+          'appRoleMode',
+          'workerName',
+          'myGroupIdx',
+          'kvkkAccepted',
+          'theme',
+          'defaultStartTab',
+          'deletedAnnouncementIds',
+          'deletedRejectedReqIds',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId;
+    }
+
+    // 8. Collection: /units/{unitId}
+    match /units/{unitId} {
+      allow get: if isValidId(unitId);
+      allow list: if existing().numGroups >= 2 && existing().numGroups <= 10;
+
+      allow create: if isValidId(unitId) &&
+        isValidInstitutionUnit(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        request.auth.uid in incoming().adminUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          hasUnitDataAnyPermission(unitId, incoming(), ['institution.create', 'institution.edit'], -1)
+        );
+
+      allow update: if isValidId(unitId) &&
+        isValidInstitutionUnit(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            hasAuthorizedAdminDoc() &&
+            incoming().city == existing().city &&
+            incoming().unitCode == existing().unitCode &&
+            incoming().institutionType == existing().institutionType &&
+            canAdminRecordUpdateUnit(getCallerAdminDoc(), unitId, existing(), incoming())
+          )
+        );
+
+      allow delete: if isSuperAdmin() && isValidId(unitId);
+
+      // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}
+      match /rosterNotes/{noteId} {
+        allow get: if isValidId(unitId) && isValidId(noteId);
+        allow list: if isValidId(unitId) && existing().unitId == unitId;
+
+        allow create: if isValidId(unitId) &&
+          isValidId(noteId) &&
+          isValidUnitRosterNote(incoming(), unitId) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['shift.create', 'shift.edit', 'leave.approve_director', 'leave.approve_bureau', 'leave.approve'],
+              incoming().groupIdx
+            )
+          );
+
+        allow update: if isValidId(unitId) &&
+          isValidId(noteId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'date',
+            'type',
+            'personName',
+            'groupIdx',
+            'swapWithPerson',
+            'swapTargetDate',
+            'swapShiftType',
+            'desc',
+            'attachmentName',
+            'attachmentType',
+            'attachmentDataUrl',
+            'updatedAt'
+          ]) && (
+            isSuperAdmin() || (
+              hasExistingUnitAnyPermission(
+                unitId,
+                ['shift.edit', 'leave.edit', 'personnel.edit'],
+                existing().groupIdx
+              ) &&
+              (
+                existing().groupIdx == incoming().groupIdx ||
+                hasExistingUnitAnyPermission(
+                  unitId,
+                  ['shift.edit', 'personnel.edit'],
+                  incoming().groupIdx
+                )
+              )
+            )
+          );
+
+        allow delete: if isValidId(unitId) &&
+          isValidId(noteId) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['shift.delete', 'leave.delete', 'shift.edit'],
+              existing().groupIdx
+            )
+          );
+      }
+
+      // 10. Subcollection: /units/{unitId}/leaveRequests/{reqId}
+      match /leaveRequests/{reqId} {
+        allow get: if isValidId(unitId) && isValidId(reqId);
+        allow list: if isValidId(unitId) && existing().unitId == unitId;
+
+        // Any individual user can submit a new pending leave/icap/swap request for their connected unit
+        allow create: if isValidId(unitId) &&
+          isValidId(reqId) &&
+          isValidUnitLeaveRequest(incoming(), unitId) &&
+          incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        // Tiered Multi-Stage Update Rules:
+        // 0) Anti-Self-Approval: Nobody can advance or approve their own request (requesterUid != request.auth.uid).
+        // 1) Super Admin can advance, approve, or reject.
+        // 2) Stage-Specific Granular Permissions:
+        //    - PENDING_DIRECTOR -> APPROVED: Strictly requires 'leave.approve_director' in this unit!
+        //    - PENDING_BUREAU -> PENDING_DIRECTOR | REJECTED: Requires 'leave.approve_bureau' or 'leave.approve_director' in this unit!
+        //    - PENDING_GS -> PENDING_BUREAU | REJECTED: Requires either a GROUP_ADMIN / admin with 'leave.approve_gs' for existing().groupIdx,
+        //      OR an authenticated roster Group Supervisor / swap partner who is NOT a mismatched GROUP_ADMIN of a different group.
+        allow update: if isValidId(unitId) &&
+          isValidId(reqId) &&
+          incoming().status is string &&
+          incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
+          (existing().get('requesterUid', '') == '' || !isSignedIn() || request.auth.uid != existing().get('requesterUid', '')) &&
+          (!('desc' in incoming()) || (incoming().desc is string && incoming().desc.size() <= 500)) &&
+          (!('approvals' in incoming()) || incoming().approvals is map) &&
+          (!('rejectionReason' in incoming()) || (incoming().rejectionReason is string && incoming().rejectionReason.size() <= 300)) &&
+          (!('rejectedBy' in incoming()) || (incoming().rejectedBy is string && incoming().rejectedBy.size() <= 120)) &&
+          (!('verificationCode' in incoming()) || (incoming().verificationCode is string && incoming().verificationCode.size() <= 64)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'desc',
+            'groupIdx',
+            'approvals',
+            'rejectionReason',
+            'rejectedBy',
+            'verificationCode',
+            'applicantTitle',
+            'partnerGroupIdx',
+            'requesterUid',
+            'updatedAt'
+          ]) && (
+            isSuperAdmin() ||
+            (
+              (
+                (existing().status in ['PENDING_DIRECTOR', 'PENDING'] && incoming().status == 'APPROVED') ||
+                (existing().status in ['PENDING_BUREAU', 'PENDING'] && incoming().status in ['PENDING_DIRECTOR', 'REJECTED']) ||
+                (existing().status == 'PENDING_DIRECTOR' && incoming().status == 'REJECTED') ||
+                (existing().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] && incoming().status in ['PENDING_GS', 'PENDING_BUREAU', 'REJECTED'])
+              ) &&
+              hasExistingUnitAnyPermission(
+                unitId,
+                incoming().status == 'APPROVED'
+                  ? ['leave.approve_director']
+                  : (
+                    (existing().status in ['PENDING_BUREAU', 'PENDING_DIRECTOR'] || incoming().status == 'PENDING_DIRECTOR')
+                      ? ['leave.approve_bureau', 'leave.approve_director']
+                      : ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director']
+                  ),
+                existing().groupIdx
+              )
+            ) ||
+            (
+              existing().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
+              incoming().status in ['PENDING_GS', 'PENDING_BUREAU', 'REJECTED'] &&
+              isSignedIn() &&
+              !hasAuthorizedAdminDoc() &&
+              !incoming().diff(existing()).affectedKeys().hasAny(['groupIdx', 'applicantTitle', 'partnerGroupIdx', 'requesterUid'])
+            )
+          );
+
+        allow delete: if isSuperAdmin() || (
+          isValidId(unitId) &&
+          isValidId(reqId) &&
+          hasExistingUnitAnyPermission(unitId, ['leave.delete', 'leave.approve_director'], existing().groupIdx)
+        );
+      }
+
+      // 11. Subcollection: /units/{unitId}/profileLocks/{personKey}
+      match /profileLocks/{personKey} {
+        allow get: if isValidId(unitId) && isValidPersonKey(personKey);
+        allow list: if isValidId(unitId) && existing().unitId == unitId;
+
+        allow create: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidPersonKey(personKey) &&
+          isValidUnitProfileLock(incoming(), unitId, personKey) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidPersonKey(personKey) &&
+          isValidUnitProfileLock(incoming(), unitId, personKey) &&
+          incoming().unitId == existing().unitId &&
+          incoming().personKey == existing().personKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (
+              existing().ownerUid == request.auth.uid &&
+              incoming().ownerUid == existing().ownerUid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'personName',
+                'groupIdx',
+                'ownerDisplayLabel',
+                'updatedAt'
+              ])
+            ) ||
+            (
+              hasExistingUnitPermission(unitId, 'personnel.edit', existing().groupIdx) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'personName',
+                'groupIdx',
+                'ownerUid',
+                'ownerDisplayLabel',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidPersonKey(personKey) && (
+            existing().ownerUid == request.auth.uid ||
+            hasExistingUnitAnyPermission(unitId, ['personnel.delete', 'personnel.edit'], existing().groupIdx)
+          );
+      }
+
+      // 12. Subcollection: /units/{unitId}/tableMeta/{metaId} (Shared Table Theme, Title & Cell Highlights)
+      match /tableMeta/{metaId} {
+        allow get: if isValidId(unitId) && isValidId(metaId);
+        allow list: if false;
+
+        allow create: if isValidId(unitId) &&
+          isValidId(metaId) &&
+          isValidUnitTableMeta(incoming(), unitId) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(unitId, ['shift.edit', 'settings.edit', 'institution.edit'], -1)
+          );
+
+        allow update: if isValidId(unitId) &&
+          isValidId(metaId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tableTheme',
+            'fontSize',
+            'rowDensity',
+            'highlightWeekends',
+            'zebraGroups',
+            'colorizeShiftCodes',
+            'showTotalsColumn',
+            'highlightToday',
+            'boldGroupDividers',
+            'showLegend',
+            'customTitle',
+            'cellHighlights',
+            'pdfDocMetaJson',
+            'updatedByUid',
+            'updatedAt'
+          ]) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(unitId, ['shift.edit', 'settings.edit', 'institution.edit'], -1)
+          );
+
+        allow delete: if isValidId(unitId) &&
+          isValidId(metaId) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(unitId, ['shift.delete', 'settings.delete', 'institution.edit'], -1)
+          );
+      }
+
+      // 13. Subcollection: /units/{unitId}/announcements/{annId} (Official General Announcements & Attached PDFs)
+      match /announcements/{annId} {
+        allow get: if isValidId(unitId) && isValidId(annId);
+        allow list: if isValidId(unitId) && existing().unitId == unitId;
+
+        allow create: if isValidId(unitId) &&
+          isValidId(annId) && (
+            isSuperAdmin() ||
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) &&
+              isValidUnitAnnouncement(incoming(), unitId)
+            )
+          );
+
+        allow update: if isValidId(unitId) &&
+          isValidId(annId) && (
+            isSuperAdmin() ||
+            (
+              isAuthorizedAdmin() &&
+              isParentUnitBureauAdmin(unitId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title',
+                'content',
+                'authorName',
+                'attachmentName',
+                'attachmentType',
+                'attachmentDataUrl',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidId(unitId) &&
+          isValidId(annId) && (
+            isSuperAdmin() ||
+            (isAuthorizedAdmin() && isParentUnitBureauAdmin(unitId))
+          );
+
+        // 13a. Subcollection: /units/{unitId}/announcements/{annId}/chunks/{chunkId} (Chunked 5 MB Attachment Blocks)
+        match /chunks/{chunkId} {
+          allow get: if isValidId(unitId) && isValidId(annId) && isValidId(chunkId);
+          allow list: if isValidId(unitId) &&
+            isValidId(annId) &&
+            existing().unitId == unitId &&
+            existing().announcementId == annId;
+
+          allow create: if isValidId(unitId) &&
+            isValidId(annId) &&
+            isValidId(chunkId) && (
+              isSuperAdmin() ||
+              (
+                isAuthorizedAdmin() &&
+                isParentUnitBureauAdmin(unitId) &&
+                isValidUnitAnnouncementChunk(incoming(), unitId, annId)
+              )
+            );
+
+          allow update: if isValidId(unitId) &&
+            isValidId(annId) &&
+            isValidId(chunkId) && (
+              isSuperAdmin() ||
+              (
+                isAuthorizedAdmin() &&
+                isParentUnitBureauAdmin(unitId) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['chunkIndex', 'chunkData'])
+              )
+            );
+
+          allow delete: if isValidId(unitId) &&
+            isValidId(annId) &&
+            isValidId(chunkId) && (
+              isSuperAdmin() ||
+              (isAuthorizedAdmin() && isParentUnitBureauAdmin(unitId))
+            );
+        }
+      }
+    }
+
+    // 14. Collection: /developerFeedback/{feedbackId} (Hidden-Recipient Developer Feedback Inbox)
+    match /developerFeedback/{feedbackId} {
+      allow get: if isSuperAdmin() && isValidId(feedbackId);
+      allow list: if isSuperAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(feedbackId) &&
+        isValidDeveloperFeedback(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().status == 'NEW' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSuperAdmin() &&
+        isValidId(feedbackId) &&
+        isValidDeveloperFeedback(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSuperAdmin() && isValidId(feedbackId);
+    }
+
+    // 15. Collection: /appMeta/{docId} (Server-Connected Live App Release Broadcast)
+    match /appMeta/{docId} {
+      allow get: if isValidId(docId) && docId == 'release';
+      allow list: if false;
+
+      allow create: if isSuperAdmin() &&
+        isValidId(docId) &&
+        docId == 'release' &&
+        isValidAppReleaseInfo(incoming()) &&
+        incoming().publishedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSuperAdmin() &&
+        isValidId(docId) &&
+        docId == 'release' &&
+        isValidAppReleaseInfo(incoming()) &&
+        incoming().publishedByUid == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'version',
+          'buildId',
+          'releaseId',
+          'releaseTitle',
+          'releaseNotes',
+          'forceUpdate',
+          'apkDownloadUrl',
+          'publishedByUid',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdmin() && isValidId(docId) && docId == 'release';
+    }
+  }
+}

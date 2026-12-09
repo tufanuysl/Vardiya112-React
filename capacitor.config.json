@@ -9,10 +9,14 @@
     "cleartext": false,
     "allowNavigation": [
       "*.firebaseapp.com",
+      "*.firebasestorage.app",
       "*.googleapis.com",
+      "storage.googleapis.com",
       "*.google.com",
       "*.gstatic.com",
       "*.run.app",
+      "vardiya112-staging.web.app",
+      "vardiya112-staging.firebaseapp.com",
       "api.open-meteo.com"
     ]
   },
@@ -46,6 +50,7 @@
     },
     "FirebaseAuthentication": {
       "skipNativeAuth": false,
+      "useAppCheckForGoogleSignIn": true,
       "providers": ["google.com"]
     }
   }

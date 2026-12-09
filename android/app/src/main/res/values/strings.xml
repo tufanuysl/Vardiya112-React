@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Vardiya 112</string>
+    <string name="title_activity_main">Vardiya 112</string>
+    <string name="package_name">com.tufanuysal.vardiya112</string>
+    <string name="custom_url_scheme">com.tufanuysal.vardiya112</string>
+</resources>

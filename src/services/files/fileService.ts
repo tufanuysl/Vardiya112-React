@@ -125,6 +125,44 @@ export function extractBase64FromDataUrl(dataUrl: string): string {
   return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1).trim() : dataUrl.trim();
 }
 
+async function resolveCapacitorFilePlugins(): Promise<{
+  Filesystem: any | null;
+  FileOpener: any | null;
+  Share: any | null;
+}> {
+  let Filesystem = getNativePlugin('Filesystem');
+  if (!Filesystem) {
+    try {
+      const mod = await import('@capacitor/filesystem');
+      Filesystem = mod.Filesystem;
+    } catch {
+      Filesystem = null;
+    }
+  }
+
+  let FileOpener = getNativePlugin('FileOpener') || getNativePlugin('CapawesomeFileOpener');
+  if (!FileOpener) {
+    try {
+      const mod = await import('@capawesome-team/capacitor-file-opener');
+      FileOpener = mod.FileOpener;
+    } catch {
+      FileOpener = null;
+    }
+  }
+
+  let Share = getNativePlugin('Share');
+  if (!Share) {
+    try {
+      const mod = await import('@capacitor/share');
+      Share = mod.Share;
+    } catch {
+      Share = null;
+    }
+  }
+
+  return { Filesystem, FileOpener, Share };
+}
+
 export async function shareOrOpenNativeFile(options: {
   fileName: string;
   mimeType: string;
@@ -139,7 +177,7 @@ export async function shareOrOpenNativeFile(options: {
     return { handled: false };
   }
 
-  const Filesystem = getNativePlugin('Filesystem');
+  const { Filesystem, FileOpener, Share } = await resolveCapacitorFilePlugins();
   if (!Filesystem || typeof Filesystem.writeFile !== 'function') {
     return { handled: false };
   }
@@ -175,21 +213,19 @@ export async function shareOrOpenNativeFile(options: {
     }
 
     // 1. Prefer direct native FileOpener when opening .ics / .pdf directly
-    const FileOpener =
-      getNativePlugin('FileOpener') || getNativePlugin('CapawesomeFileOpener');
     if (options.preferFileOpener && FileOpener) {
       try {
-        if (typeof FileOpener.open === 'function') {
-          await FileOpener.open({
-            filePath: fileUri,
-            contentType: options.mimeType,
-          });
-          return { handled: true, method: 'capacitor-file-opener' };
-        }
         if (typeof FileOpener.openFile === 'function') {
           await FileOpener.openFile({
             path: fileUri,
             mimeType: options.mimeType,
+          });
+          return { handled: true, method: 'capacitor-file-opener' };
+        }
+        if (typeof FileOpener.open === 'function') {
+          await FileOpener.open({
+            filePath: fileUri,
+            contentType: options.mimeType,
           });
           return { handled: true, method: 'capacitor-file-opener' };
         }
@@ -198,14 +234,12 @@ export async function shareOrOpenNativeFile(options: {
       }
     }
 
-    // 2. Native Android/iOS Share Sheet via @capacitor/share
-    const Share = getNativePlugin('Share');
+    // 2. Native Android/iOS Share Sheet via @capacitor/share (files array without conflicting url)
     if (Share && typeof Share.share === 'function') {
       try {
         await Share.share({
           title: options.title || safeName,
           text: options.text,
-          url: fileUri,
           files: [fileUri],
           dialogTitle: options.dialogTitle || options.title || 'Paylaş',
         });

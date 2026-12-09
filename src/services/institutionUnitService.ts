@@ -2,34 +2,53 @@ import {
   collection,
   deleteDoc,
   doc,
+  Firestore,
   getDoc,
   getDocs,
   getDocsFromServer,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   AdminAuthorityRole,
+  AdminHierarchyTier,
+  AdminPermissionKey,
+  AdminScopedAssignment,
+  ApproveManualPersonnelLinkInput,
   AppRoleMode,
   AppSettings,
   AppThemeId,
   AuthorizedAdminDoc,
+  ConsumePersonnelInvitationInput,
+  CreatePersonnelInvitationInput,
+  CreatePersonnelInvitationResult,
   DeveloperFeedbackCategory,
   DeveloperFeedbackDoc,
   DeveloperFeedbackStatus,
+  EffectiveAdminPermissionResolution,
   FormApprovalStamp,
   GroupCycleMode,
   InstitutionType,
   InstitutionUnitDoc,
   LeaveRequestApprovalsMap,
   LeaveRequestStatus,
+  LinkPersonnelAccountInput,
+  LinkPersonnelAccountResult,
+  ManualLinkApprovalDoc,
   NoteItem,
+  PersonnelConsistencyCheckResult,
+  PersonnelDirectoryDoc,
+  PersonnelInvitationDoc,
+  ProfileVerificationStatus,
   RefRecord,
+  RosterNotePrivateDetailDoc,
   RosterRecordType,
   UnitAnnouncementDoc,
   UnitLeaveRequestDoc,
@@ -38,6 +57,28 @@ import {
   UnitTableMetaDoc,
   UserCloudProfileDoc,
 } from '../types';
+import {
+  deletePrivateAttachmentFromStorage,
+  uploadPrivateAttachmentToStorage,
+} from './privateAttachmentService';
+import {
+  ALL_VALID_PERMISSION_KEYS,
+  canDelegateAssignment,
+  getConservativeLegacyPermissionsForRole,
+  hasAdminPermission,
+  isKnownPermissionKey,
+  isScopeWithinParentScope,
+  isValidGroupIndex,
+  isVerifiedSuperAdminUser,
+  MAX_ADMIN_ASSIGNMENTS,
+  normalizeAuthorizedAdminDoc,
+  normalizeCityKeyTR,
+  normalizeUnitCodeKey,
+  PermissibleAuthUser,
+  resolveEffectivePermissions,
+  ROOT_SUPER_ADMIN_EMAIL,
+  sanitizePermissionKeys,
+} from '../utils/adminPermissions';
 import {
   generateVerificationCode,
   getRequestStageMeta,
@@ -145,31 +186,269 @@ export function encodeGroupCycleModeForFirestore(
   return '112_CLASSIC';
 }
 
-export const SUPER_ADMIN_EMAIL = 'tufanuysal4545@gmail.com';
+export const SUPER_ADMIN_EMAIL = ROOT_SUPER_ADMIN_EMAIL;
 
 export function isUserSuperAdmin(email?: string | null): boolean {
   return (email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL;
 }
 
+// ============================================================================
+// CENTRAL PERMISSION ENGINE RUNTIME & TEST CONTEXT
+// ============================================================================
+let cachedLoadedUnits: InstitutionUnitDoc[] = [];
+let activeAdminAssignmentIdCache: string | null = null;
+let runtimeTestDbOverride: Firestore | null = null;
+let runtimeTestUserOverride: (PermissibleAuthUser & { displayName?: string | null }) | null | undefined = undefined;
+
+export function setCachedLoadedUnitsForPermissions(units: ReadonlyArray<InstitutionUnitDoc>): void {
+  cachedLoadedUnits = Array.isArray(units) ? [...units] : [];
+}
+
+export function getCachedLoadedUnitsForPermissions(): ReadonlyArray<InstitutionUnitDoc> {
+  return cachedLoadedUnits;
+}
+
+function upsertCachedUnit(unit: InstitutionUnitDoc | null | undefined): void {
+  if (!unit || !unit.id) return;
+  const idx = cachedLoadedUnits.findIndex((u) => u.id === unit.id);
+  if (idx >= 0) {
+    cachedLoadedUnits[idx] = unit;
+  } else {
+    cachedLoadedUnits.push(unit);
+  }
+}
+
+export function setActiveAdminAssignmentId(assignmentId: string | null | undefined): void {
+  const trimmed = (assignmentId || '').trim();
+  activeAdminAssignmentIdCache = trimmed || null;
+}
+
+export function getActiveAdminAssignmentId(): string | null {
+  return activeAdminAssignmentIdCache;
+}
+
+export function setServiceRuntimeTestContext(ctx: {
+  db?: Firestore | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null | undefined;
+  currentUser?: (PermissibleAuthUser & { displayName?: string | null }) | null | undefined;
+  knownUnits?: ReadonlyArray<InstitutionUnitDoc>;
+  activeAssignmentId?: string | null;
+} | null): void {
+  const isProdRuntime =
+    (typeof import.meta !== 'undefined' &&
+      Boolean((import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD)) ||
+    (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production');
+  if (isProdRuntime && ctx !== null) {
+    throw new Error('FORBIDDEN: Service runtime test context cannot be enabled in production.');
+  }
+  if (!ctx) {
+    runtimeTestDbOverride = null;
+    runtimeTestUserOverride = undefined;
+    activeAdminAssignmentIdCache = null;
+    return;
+  }
+  if ('db' in ctx) {
+    runtimeTestDbOverride = ctx.db ?? null;
+  }
+  if ('user' in ctx) {
+    runtimeTestUserOverride = ctx.user;
+  } else if ('currentUser' in ctx) {
+    runtimeTestUserOverride = ctx.currentUser;
+  }
+  if (ctx.knownUnits) {
+    setCachedLoadedUnitsForPermissions(ctx.knownUnits);
+  }
+  if ('activeAssignmentId' in ctx) {
+    setActiveAdminAssignmentId(ctx.activeAssignmentId);
+  }
+}
+
+function getActiveDb(overrideDb?: Firestore | null): Firestore {
+  return overrideDb || runtimeTestDbOverride || db;
+}
+
+function getActiveCloudAuthUser(
+  overrideUser?: (PermissibleAuthUser & { displayName?: string | null }) | null
+): (PermissibleAuthUser & { displayName?: string | null }) | null {
+  if (overrideUser !== undefined) return overrideUser;
+  if (runtimeTestUserOverride !== undefined) return runtimeTestUserOverride;
+  const current = auth.currentUser;
+  if (!current) return null;
+  return {
+    uid: current.uid,
+    email: current.email,
+    emailVerified: current.emailVerified,
+    displayName: current.displayName,
+  };
+}
+
 /**
- * Only Super Admin or authorized admins whose role is NOT GROUP_SUPERVISOR
- * may enter the Bureau / Admin Portal. Grup Sorumlusu (GS) users perform their
- * approval duties strictly from their individual Personnel page.
+ * Resolves the effective PermissibleAuthUser for synchronous permission helper calls.
+ * - If `explicitUser` is passed in options (including `null`), uses `explicitUser` strictly.
+ * - If runtime test user override or live `auth.currentUser` is present and matches `myAdminDoc.email` (or super admin), uses its real UID and `emailVerified` status.
+ * - If evaluating an `AuthorizedAdminDoc` directly without `explicitUser`, synthesizes a verified user matching `myAdminDoc.email` and `myAdminDoc.uid`.
+ */
+function resolveHelperAuthUser(
+  isSuperAdmin: boolean,
+  myAdminDoc?: AuthorizedAdminDoc | null,
+  explicitUser?: PermissibleAuthUser | null
+): PermissibleAuthUser | null {
+  if (explicitUser !== undefined) {
+    return explicitUser;
+  }
+  const activeUser =
+    runtimeTestUserOverride !== undefined ? runtimeTestUserOverride : auth.currentUser;
+  const liveEmail = (activeUser?.email || '').trim().toLowerCase();
+  const docEmail = (myAdminDoc?.email || '').trim().toLowerCase();
+
+  if (isSuperAdmin) {
+    if (activeUser && liveEmail === SUPER_ADMIN_EMAIL) {
+      return {
+        uid: activeUser.uid,
+        email: activeUser.email,
+        emailVerified: activeUser.emailVerified,
+      };
+    }
+    return {
+      uid: activeUser?.uid || 'super-admin-uid',
+      email: SUPER_ADMIN_EMAIL,
+      emailVerified: activeUser ? activeUser.emailVerified : true,
+    };
+  }
+
+  if (activeUser && docEmail && liveEmail === docEmail) {
+    return {
+      uid: activeUser.uid,
+      email: activeUser.email,
+      emailVerified: activeUser.emailVerified,
+    };
+  }
+
+  if (docEmail && docEmail.includes('@')) {
+    return {
+      uid: myAdminDoc?.uid || `admin:${docEmail}`,
+      email: docEmail,
+      emailVerified: true,
+    };
+  }
+
+  if (activeUser) {
+    return {
+      uid: activeUser.uid,
+      email: activeUser.email,
+      emailVerified: activeUser.emailVerified,
+    };
+  }
+
+  return null;
+}
+
+export interface AdminPermissionHelperOptions {
+  user?: PermissibleAuthUser | null;
+  activeAssignmentId?: string | null;
+  knownUnits?: ReadonlyArray<InstitutionUnitDoc>;
+  requiredPermission?: AdminPermissionKey | ReadonlyArray<AdminPermissionKey>;
+  targetGroupIdx?: number | null;
+  city?: string | null;
+}
+
+/**
+ * Evaluates whether the caller can enter the Admin Portal (`admin.panel.access`).
+ * Connects directly to the central permission engine (`resolveEffectivePermissions`).
+ * - Super Admin: allowed.
+ * - Ambiguous legacy records (`needsReview === true`, missing city & unitCode): DENIED.
+ * - Group Supervisor / GROUP_ADMIN without `admin.panel.access`: DENIED.
+ * - Multi-assignment admins: allowed if the active assignment (or any valid assignment when no activeAssignmentId is locked) holds `admin.panel.access`.
  */
 export function canAccessAdminPortal(
   isSuperAdmin: boolean,
-  myAdminDoc?: AuthorizedAdminDoc | null
+  myAdminDoc?: AuthorizedAdminDoc | null,
+  options?: AdminPermissionHelperOptions
 ): boolean {
-  if (isSuperAdmin) return true;
-  if (!myAdminDoc) return false;
-  return myAdminDoc.adminRole !== 'GROUP_SUPERVISOR';
+  const user = resolveHelperAuthUser(isSuperAdmin, myAdminDoc, options?.user);
+  const knownUnits = options?.knownUnits ?? cachedLoadedUnits;
+  const requestedAssignId = options?.activeAssignmentId ?? activeAdminAssignmentIdCache;
+
+  const primaryRes = resolveEffectivePermissions({
+    user,
+    adminDoc: myAdminDoc,
+    activeAssignmentId: requestedAssignId,
+    knownUnits,
+  });
+
+  if (primaryRes.isSuperAdmin) return true;
+  if (primaryRes.canAccessAdminPanel && primaryRes.effectivePermissions.includes('admin.panel.access')) {
+    return true;
+  }
+
+  // If no explicit activeAssignmentId was forced, check if ANY valid assignment on a multi-assignment doc grants admin.panel.access
+  if (!options?.activeAssignmentId && myAdminDoc) {
+    const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
+    if (!normalized.needsReview && normalized.assignments.length > 1) {
+      for (const assign of normalized.assignments) {
+        const res = resolveEffectivePermissions({
+          user,
+          adminDoc: myAdminDoc,
+          activeAssignmentId: assign.id,
+          knownUnits,
+        });
+        if (res.canAccessAdminPanel && res.effectivePermissions.includes('admin.panel.access')) {
+          return true;
+        }
+      }
+    }
+  }
+
+  // Legacy single-unit fallback ONLY when knownUnits has not loaded yet, doc has a specific unitCode (>=2 chars) or city, and is not GROUP_SUPERVISOR
+  if (
+    knownUnits.length === 0 &&
+    myAdminDoc &&
+    !Array.isArray(myAdminDoc.assignments) &&
+    !myAdminDoc.city &&
+    (myAdminDoc.unitCode || '').trim().length >= 2 &&
+    user &&
+    user.emailVerified !== false &&
+    (user.email || '').trim().toLowerCase() === (myAdminDoc.email || '').trim().toLowerCase()
+  ) {
+    const virtualUnit = {
+      id: `virtual_${myAdminDoc.unitCode}`,
+      name: myAdminDoc.unitCode || 'Kurum',
+      city: 'Kütahya',
+      unitCode: (myAdminDoc.unitCode || '').trim(),
+      institutionType: (myAdminDoc.institutionType && myAdminDoc.institutionType !== 'ALL'
+        ? myAdminDoc.institutionType
+        : 'CAGRI_ALICI') as InstitutionType,
+      numGroups: 5,
+    } as InstitutionUnitDoc;
+    const virtualRes = resolveEffectivePermissions({
+      user,
+      adminDoc: myAdminDoc,
+      knownUnits: [virtualUnit],
+    });
+    return virtualRes.canAccessAdminPanel && virtualRes.effectivePermissions.includes('admin.panel.access');
+  }
+
+  return false;
 }
 
 export function isGroupSupervisorOnlyAdmin(
   isSuperAdmin: boolean,
-  myAdminDoc?: AuthorizedAdminDoc | null
+  myAdminDoc?: AuthorizedAdminDoc | null,
+  options?: AdminPermissionHelperOptions
 ): boolean {
-  return !isSuperAdmin && Boolean(myAdminDoc) && myAdminDoc?.adminRole === 'GROUP_SUPERVISOR';
+  if (isSuperAdmin || !myAdminDoc) return false;
+  const user = resolveHelperAuthUser(false, myAdminDoc, options?.user);
+  const knownUnits = options?.knownUnits ?? cachedLoadedUnits;
+  const res = resolveEffectivePermissions({
+    user,
+    adminDoc: myAdminDoc,
+    activeAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+    knownUnits,
+  });
+  if (res.hierarchyTier === 'GROUP_ADMIN' && !canAccessAdminPortal(false, myAdminDoc, options)) {
+    return true;
+  }
+  return myAdminDoc.adminRole === 'GROUP_SUPERVISOR' && !canAccessAdminPortal(false, myAdminDoc, options);
 }
 
 export function isTestAdminRole(
@@ -191,108 +470,320 @@ export const ALL_UNITS_ADMIN_ROLES: ReadonlySet<AdminAuthorityRole> = new Set([
   'QUALITY_COORD',
 ]);
 
+/**
+ * Checks whether the administrator has nationwide all-units access (`SUPER_ADMIN`),
+ * or province-wide all-units access within a specified `options.city` (`PROVINCE_ADMIN`).
+ * Legacy ambiguous records without city/unitCode NEVER receive all-units access.
+ */
 export function hasAllUnitsAdminAccess(
   isSuperAdmin: boolean,
-  myAdminDoc?: AuthorizedAdminDoc | null
+  myAdminDoc?: AuthorizedAdminDoc | null,
+  options?: AdminPermissionHelperOptions
 ): boolean {
-  if (isSuperAdmin) return true;
-  if (!myAdminDoc || myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return false;
-  if (myAdminDoc.adminRole && ALL_UNITS_ADMIN_ROLES.has(myAdminDoc.adminRole)) {
+  const user = resolveHelperAuthUser(isSuperAdmin, myAdminDoc, options?.user);
+  const knownUnits = options?.knownUnits ?? cachedLoadedUnits;
+  const res = resolveEffectivePermissions({
+    user,
+    adminDoc: myAdminDoc,
+    activeAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+    knownUnits,
+  });
+
+  if (res.isSuperAdmin && res.hierarchyTier === 'SUPER_ADMIN') {
     return true;
   }
-  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR') {
-    return false;
-  }
-  const scopedUnitCode = sanitizeUnitCode(myAdminDoc.unitCode || '');
-  if (scopedUnitCode) return false;
-  return sanitizeInstitutionType(myAdminDoc.institutionType, true) === 'ALL';
-}
 
-export function canManageSubordinateAdmins(
-  isSuperAdmin: boolean,
-  myAdminDoc?: AuthorizedAdminDoc | null
-): boolean {
-  return isSuperAdmin || isTestAdminRole(isSuperAdmin, myAdminDoc);
+  if (options?.city) {
+    const targetCityKey = normalizeCityKeyTR(options.city);
+    if (!targetCityKey || targetCityKey === 'ALL') return false;
+    const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
+    if (normalized.needsReview) return false;
+    return normalized.assignments.some(
+      (a) =>
+        a.tier === 'PROVINCE_ADMIN' &&
+        normalizeCityKeyTR(a.city) === targetCityKey &&
+        a.permissions.includes('admin.panel.access')
+    );
+  }
+
+  return false;
 }
 
 /**
- * Enforces role-based institution/unit scoping for administrators:
- * - Super Admin (Ana Yönetici): manages all units and all software/system controls.
- * - DIRECTOR (Kurum Müdürü), BUREAU_ADMIN (İdari Büro), QUALITY_COORD (Kalite Koordinasyon):
- *   see & access ALL institutions/units.
- * - UNIT_SUPERVISOR (Kurum Sorumlusu): strictly scoped to their own assigned unitCode or institutionType
- *   (e.g. Güvenlik, Teknik) — writes and edits shifts/rosters for their own institution ONLY.
- * - GROUP_SUPERVISOR or non-admin: cannot manage units in the Admin Portal.
- * - Legacy ADMIN / TEST_ADMIN: scoped by unitCode or institutionType (or ALL if explicitly set to ALL).
+ * Checks whether the administrator is authorized to create/manage subordinate admins (`admin.create`)
+ * within their hierarchical scope (`SUPER_ADMIN`, `PROVINCE_ADMIN`, or `INSTITUTION_ADMIN`).
+ * `GROUP_ADMIN` and `PERSONNEL` can NEVER manage subordinate admins.
+ */
+export function canManageSubordinateAdmins(
+  isSuperAdmin: boolean,
+  myAdminDoc?: AuthorizedAdminDoc | null,
+  options?: AdminPermissionHelperOptions & { unit?: InstitutionUnitDoc | null }
+): boolean {
+  const user = resolveHelperAuthUser(isSuperAdmin, myAdminDoc, options?.user);
+  const knownUnits = options?.knownUnits ?? cachedLoadedUnits;
+  const requestedAssignId = options?.activeAssignmentId ?? activeAdminAssignmentIdCache;
+
+  const primaryRes = resolveEffectivePermissions({
+    user,
+    adminDoc: myAdminDoc,
+    unit: options?.unit,
+    activeAssignmentId: requestedAssignId,
+    knownUnits,
+  });
+
+  if (primaryRes.isSuperAdmin) return true;
+  if (
+    !primaryRes.needsReview &&
+    (primaryRes.hierarchyTier === 'PROVINCE_ADMIN' || primaryRes.hierarchyTier === 'INSTITUTION_ADMIN') &&
+    primaryRes.effectivePermissions.includes('admin.create')
+  ) {
+    return true;
+  }
+
+  if (!options?.activeAssignmentId && myAdminDoc) {
+    const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
+    if (!normalized.needsReview && normalized.assignments.length > 1) {
+      for (const assign of normalized.assignments) {
+        if (assign.tier !== 'PROVINCE_ADMIN' && assign.tier !== 'INSTITUTION_ADMIN') continue;
+        const res = resolveEffectivePermissions({
+          user,
+          adminDoc: myAdminDoc,
+          unit: options?.unit,
+          activeAssignmentId: assign.id,
+          knownUnits,
+        });
+        if (!res.needsReview && res.effectivePermissions.includes('admin.create')) {
+          return true;
+        }
+      }
+    }
+  }
+
+  // Fallback for legacy single-unit TEST_ADMIN / DIRECTOR with valid unitCode when knownUnits has not yet populated
+  if (
+    knownUnits.length === 0 &&
+    !options?.unit &&
+    myAdminDoc &&
+    !Array.isArray(myAdminDoc.assignments) &&
+    !myAdminDoc.city &&
+    (myAdminDoc.unitCode || '').trim().length >= 2 &&
+    user &&
+    user.emailVerified !== false &&
+    (user.email || '').trim().toLowerCase() === (myAdminDoc.email || '').trim().toLowerCase()
+  ) {
+    const virtualUnit = {
+      id: `virtual_${myAdminDoc.unitCode}`,
+      name: myAdminDoc.unitCode || 'Kurum',
+      city: 'Kütahya',
+      unitCode: (myAdminDoc.unitCode || '').trim(),
+      institutionType: (myAdminDoc.institutionType && myAdminDoc.institutionType !== 'ALL'
+        ? myAdminDoc.institutionType
+        : 'CAGRI_ALICI') as InstitutionType,
+      numGroups: 5,
+    } as InstitutionUnitDoc;
+    const virtualRes = resolveEffectivePermissions({
+      user,
+      adminDoc: myAdminDoc,
+      knownUnits: [virtualUnit],
+    });
+    return (
+      !virtualRes.needsReview &&
+      (virtualRes.hierarchyTier === 'PROVINCE_ADMIN' || virtualRes.hierarchyTier === 'INSTITUTION_ADMIN') &&
+      virtualRes.effectivePermissions.includes('admin.create')
+    );
+  }
+
+  return false;
+}
+
+/**
+ * Enforces hierarchical scope (`SUPER_ADMIN` > `PROVINCE_ADMIN` > `INSTITUTION_ADMIN` > `GROUP_ADMIN`)
+ * and granular permissions on a target `InstitutionUnitDoc` via the central permission engine.
+ * - Never merges permissions across distinct assignments in a multi-assignment record.
+ * - Denies cross-province, cross-institution, cross-group, and ambiguous legacy records.
  */
 export function canAdminManageUnit(
-  unit: InstitutionUnitDoc | null | undefined,
+  unit: (Pick<InstitutionUnitDoc, 'institutionType' | 'unitCode'> & Partial<InstitutionUnitDoc>) | null | undefined,
   myAdminDoc?: AuthorizedAdminDoc | null,
-  isSuperAdmin = false
+  isSuperAdmin = false,
+  options?: AdminPermissionHelperOptions
 ): boolean {
-  if (isSuperAdmin) return true;
-  if (!unit || !myAdminDoc) return false;
-  if (myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return false;
+  const user = resolveHelperAuthUser(isSuperAdmin, myAdminDoc, options?.user);
+  if (isSuperAdmin && isVerifiedSuperAdminUser(user)) {
+    return true;
+  }
+  if (!unit || !myAdminDoc || !user || user.emailVerified === false) {
+    return false;
+  }
 
-  if (myAdminDoc.adminRole && ALL_UNITS_ADMIN_ROLES.has(myAdminDoc.adminRole)) {
+  const baseKnownUnits = options?.knownUnits ?? cachedLoadedUnits;
+  const cleanUnitCode = sanitizeUnitCode(unit.unitCode || '');
+  const matchedKnownUnit = baseKnownUnits.find(
+    (ku) =>
+      (unit.id && ku.id === unit.id) ||
+      (cleanUnitCode && sanitizeUnitCode(ku.unitCode || '') === cleanUnitCode && (!unit.city || normalizeCityKeyTR(ku.city) === normalizeCityKeyTR(unit.city)))
+  );
+
+  const hydratedUnit: InstitutionUnitDoc = {
+    id: unit.id || matchedKnownUnit?.id || `unit_${cleanUnitCode || 'temp'}`,
+    name: unit.name || matchedKnownUnit?.name || cleanUnitCode || 'Kurum',
+    city:
+      unit.city ||
+      matchedKnownUnit?.city ||
+      (!Array.isArray(myAdminDoc.assignments) &&
+      !myAdminDoc.city &&
+      cleanUnitCode &&
+      sanitizeUnitCode(myAdminDoc.unitCode || '') === cleanUnitCode
+        ? 'Kütahya'
+        : ''),
+    unitCode: cleanUnitCode || matchedKnownUnit?.unitCode || '',
+    institutionType: sanitizeInstitutionType(
+      unit.institutionType || matchedKnownUnit?.institutionType || 'CAGRI_ALICI',
+      false
+    ),
+    ownerUid: unit.ownerUid || matchedKnownUnit?.ownerUid || 'owner',
+    ownerName: unit.ownerName || matchedKnownUnit?.ownerName || 'Yönetici',
+    adminUids: unit.adminUids || matchedKnownUnit?.adminUids || ['owner'],
+    numGroups: unit.numGroups ?? matchedKnownUnit?.numGroups ?? 5,
+    is24HourSystem: unit.is24HourSystem ?? true,
+    dayStart: unit.dayStart || '09:00',
+    dayEnd: unit.dayEnd || '19:00',
+    nightStart: unit.nightStart || '19:00',
+    nightEnd: unit.nightEnd || '09:00',
+    shift24Start: unit.shift24Start || '08:00',
+    restHours: unit.restHours ?? 72,
+    dayRestHours: unit.dayRestHours ?? 24,
+    nightRestHours: unit.nightRestHours ?? 48,
+    shiftTransition: unit.shiftTransition || 'ALTERNATE',
+    groupCycleMode: unit.groupCycleMode || '112_CLASSIC',
+    groupNames: unit.groupNames || ['1. Grup', '2. Grup'],
+    groupMembers: unit.groupMembers || ['', ''],
+    refDate: unit.refDate || '2026-11-01',
+    refGroupIdx: unit.refGroupIdx ?? 0,
+    refType: unit.refType || 'GUNDUZ',
+    announcement: unit.announcement || '',
+  };
+
+  const knownUnitsWithTarget = baseKnownUnits.some((u) => u.id === hydratedUnit.id)
+    ? baseKnownUnits
+    : [hydratedUnit, ...baseKnownUnits];
+
+  const requiredPerms: ReadonlyArray<AdminPermissionKey> = options?.requiredPermission
+    ? Array.isArray(options.requiredPermission)
+      ? options.requiredPermission
+      : [options.requiredPermission as AdminPermissionKey]
+    : [
+        'admin.panel.access',
+        'institution.edit',
+        'shift.edit',
+        'personnel.edit',
+        'group.edit',
+        'settings.edit',
+      ];
+
+  const requestedAssignId = options?.activeAssignmentId ?? activeAdminAssignmentIdCache;
+
+  const checkSingleResolution = (res: EffectiveAdminPermissionResolution): boolean => {
+    if (res.isSuperAdmin) return true;
+    if (res.needsReview || res.hierarchyTier === 'PERSONNEL' || !res.matchedAssignment) {
+      return false;
+    }
+    // For standard institution-level management (when no specific group/permission option was passed),
+    // GROUP_ADMIN without admin.panel.access cannot manage the whole institution
+    if (
+      !options?.requiredPermission &&
+      options?.targetGroupIdx === undefined &&
+      res.hierarchyTier === 'GROUP_ADMIN' &&
+      !res.effectivePermissions.includes('admin.panel.access')
+    ) {
+      return false;
+    }
+    if (!options?.requiredPermission) {
+      return (
+        res.effectivePermissions.includes('admin.panel.access') &&
+        requiredPerms.some((p) => res.effectivePermissions.includes(p))
+      );
+    }
+    return requiredPerms.some((p) => res.effectivePermissions.includes(p));
+  };
+
+  const primaryRes = resolveEffectivePermissions({
+    user,
+    adminDoc: myAdminDoc,
+    unit: hydratedUnit,
+    targetGroupIdx: options?.targetGroupIdx,
+    activeAssignmentId: requestedAssignId,
+    knownUnits: knownUnitsWithTarget,
+  });
+
+  if (checkSingleResolution(primaryRes)) {
     return true;
   }
 
-  const scopedUnitCode = sanitizeUnitCode(myAdminDoc.unitCode || '');
-  if (scopedUnitCode) {
-    return sanitizeUnitCode(unit.unitCode || '') === scopedUnitCode;
+  // If no explicit activeAssignmentId was forced, evaluate each matching assignment atomically (never merging permissions across assignments)
+  if (!options?.activeAssignmentId && primaryRes.matchedAssignments.length > 1) {
+    for (const assign of primaryRes.matchedAssignments) {
+      const assignRes = resolveEffectivePermissions({
+        user,
+        adminDoc: myAdminDoc,
+        unit: hydratedUnit,
+        targetGroupIdx: options?.targetGroupIdx,
+        activeAssignmentId: assign.id,
+        knownUnits: knownUnitsWithTarget,
+      });
+      if (checkSingleResolution(assignRes)) {
+        return true;
+      }
+    }
   }
 
-  const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
-  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR') {
-    // Kurum Sorumlusu must match a specific institutionType (never wildcard ALL without a unit)
-    if (scopedType === 'ALL') return false;
-    return sanitizeInstitutionType(unit.institutionType, false) === scopedType;
-  }
-
-  if (scopedType === 'ALL') {
-    return true;
-  }
-
-  const unitType = sanitizeInstitutionType(unit.institutionType, false);
-  return unitType === scopedType;
+  return false;
 }
 
 export function canAdminCreateInstitutionCategory(
   institutionType: InstitutionType,
   myAdminDoc?: AuthorizedAdminDoc | null,
-  isSuperAdmin = false
+  isSuperAdmin = false,
+  options?: AdminPermissionHelperOptions
 ): boolean {
   if (isSuperAdmin) return true;
-  if (!myAdminDoc || myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return false;
-  if (myAdminDoc.adminRole && ALL_UNITS_ADMIN_ROLES.has(myAdminDoc.adminRole)) {
-    return true;
+  if (!myAdminDoc || !canAccessAdminPortal(false, myAdminDoc, options)) return false;
+
+  const knownUnits = options?.knownUnits ?? cachedLoadedUnits;
+  const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
+  const targetType = sanitizeInstitutionType(institutionType, false);
+
+  if (!normalized.needsReview && normalized.assignments.length > 0) {
+    return normalized.assignments.some((a) => {
+      if (a.tier === 'GROUP_ADMIN') return false;
+      const hasPerm =
+        a.permissions.includes('institution.create') ||
+        a.permissions.includes('institution.edit') ||
+        a.permissions.includes('admin.panel.access');
+      if (!hasPerm) return false;
+      const aType = sanitizeInstitutionType(a.institutionType || 'ALL', true);
+      return aType === 'ALL' || aType === targetType;
+    });
   }
+
   const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
-  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR') {
-    if (scopedType === 'ALL') return false;
-    return sanitizeInstitutionType(institutionType, false) === scopedType;
+  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR' && scopedType === 'ALL') {
+    return false;
   }
-  if (scopedType === 'ALL') return true;
-  return sanitizeInstitutionType(institutionType, false) === scopedType;
+  if (scopedType === 'ALL') return Boolean(myAdminDoc.city || myAdminDoc.unitCode);
+  return targetType === scopedType;
 }
 
 export function getAdminAllowedInstitutionTypes(
   myAdminDoc?: AuthorizedAdminDoc | null,
-  isSuperAdmin = false
+  isSuperAdmin = false,
+  options?: AdminPermissionHelperOptions
 ): InstitutionTypeMeta[] {
   if (isSuperAdmin) return INSTITUTION_TYPES;
-  if (!myAdminDoc || myAdminDoc.adminRole === 'GROUP_SUPERVISOR') return [];
-  if (myAdminDoc.adminRole && ALL_UNITS_ADMIN_ROLES.has(myAdminDoc.adminRole)) {
-    return INSTITUTION_TYPES;
-  }
-  const scopedType = sanitizeInstitutionType(myAdminDoc.institutionType, true);
-  if (myAdminDoc.adminRole === 'UNIT_SUPERVISOR' && scopedType === 'ALL') {
-    return [];
-  }
-  if (scopedType === 'ALL') return INSTITUTION_TYPES;
-  const matched = INSTITUTION_TYPES.filter((it) => it.id === scopedType);
-  return matched.length > 0 ? matched : [getInstitutionMeta(scopedType)];
+  if (!myAdminDoc || !canAccessAdminPortal(false, myAdminDoc, options)) return [];
+  return INSTITUTION_TYPES.filter((it) =>
+    canAdminCreateInstitutionCategory(it.id, myAdminDoc, false, options)
+  );
 }
 
 export type InstitutionCategoryGroup = 'acil' | 'destek' | 'custom';
@@ -563,9 +1054,10 @@ export function subscribeToAllUnits(
   onUnits: (units: InstitutionUnitDoc[]) => void,
   onError?: (err: unknown) => void
 ): () => void {
+  const activeDb = getActiveDb();
   const path = 'units';
   const q = query(
-    collection(db, path),
+    collection(activeDb, path),
     where('numGroups', '>=', 2),
     where('numGroups', '<=', 10)
   );
@@ -578,6 +1070,7 @@ export function subscribeToAllUnits(
         if (isRemovedExternalInstitutionType(data.institutionType)) return;
         list.push(normalizeInstitutionUnitDoc(data, docSnap.id));
       });
+      setCachedLoadedUnitsForPermissions(list);
       onUnits(list);
     },
     (error) => {
@@ -596,9 +1089,10 @@ export function subscribeToAllUnits(
  * (bypassing stale local browser cache after an app reset or device sync).
  */
 export async function fetchAllUnitsFromServer(): Promise<InstitutionUnitDoc[]> {
+  const activeDb = getActiveDb();
   const path = 'units';
   const q = query(
-    collection(db, path),
+    collection(activeDb, path),
     where('numGroups', '>=', 2),
     where('numGroups', '<=', 10)
   );
@@ -610,6 +1104,7 @@ export async function fetchAllUnitsFromServer(): Promise<InstitutionUnitDoc[]> {
       if (isRemovedExternalInstitutionType(data.institutionType)) return;
       list.push(normalizeInstitutionUnitDoc(data, docSnap.id));
     });
+    setCachedLoadedUnitsForPermissions(list);
     return list;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
@@ -625,9 +1120,10 @@ export function subscribeToUnitRosterNotes(
   unitId: string,
   onNotesChange: (notes: UnitRosterNoteDoc[]) => void
 ): () => void {
+  const activeDb = getActiveDb();
   const notesPath = `units/${unitId}/rosterNotes`;
   const notesQuery = query(
-    collection(db, 'units', unitId, 'rosterNotes'),
+    collection(activeDb, 'units', unitId, 'rosterNotes'),
     where('unitId', '==', unitId)
   );
   return onSnapshot(
@@ -652,8 +1148,219 @@ export function subscribeToUnitRosterNotes(
   );
 }
 
+const SAFE_PUBLIC_ROSTER_LABELS = new Set<string>([
+  '',
+  'izin / rapor',
+  'izin/rapor',
+  'izinli',
+  'idari izin',
+  'ücretsiz izin',
+  'ucretsiz izin',
+  'raporlu',
+  'yıllık izin',
+  'yillik izin',
+  'nöbet değişimi',
+  'nobet degisimi',
+  'icap nöbeti',
+  'icap nöbeti (s)',
+  'icap nöbeti (a)',
+  '24 saat nöbet',
+  '24 saat nöbet (tam gün)',
+  'ek nöbet',
+  'manuel sabah (s) nöbeti',
+  'manuel akşam (a) nöbeti',
+  'toplu sabah (s) nöbeti',
+  'toplu akşam (a) nöbeti',
+  'toplu 24 saat nöbet',
+  'yönetici tarafından boşa çıkarıldı',
+  'toplu boşa çıkarıldı',
+  'nöbet boşa çıkarma',
+  'görevlendirme',
+  'not',
+  'diğer',
+  'diger',
+]);
+
 /**
- * Subscribes to a single InstitutionUnit document and its `/rosterNotes` subcollection in real time.
+ * Strips free-text personal excuse descriptions or medical explanations before writing
+ * to the publicly readable `/units/{unitId}/rosterNotes` shift-marker collection.
+ * Preserves only generic operational shift labels needed by `shiftEngine.ts` and the
+ * general monthly shift table.
+ */
+export function sanitizePublicRosterNoteDesc(
+  type: RosterRecordType,
+  rawDesc?: string | null
+): string {
+  const clean = (rawDesc || '').trim();
+  if (!clean) return '';
+  const lower = clean.toLocaleLowerCase('tr-TR');
+  if (SAFE_PUBLIC_ROSTER_LABELS.has(lower)) {
+    return clampString(clean, 80, '');
+  }
+  if (type === 'İzin / Rapor') {
+    if (lower.includes('idari') || lower.includes('i̇dari')) return 'İdari İzin';
+    if (lower.includes('ücretsiz') || lower.includes('ucretsiz')) return 'Ücretsiz İzin';
+    if (lower.includes('rapor') || lower.includes('hastane') || lower.includes('sağlık')) {
+      return 'Raporlu';
+    }
+    return 'İzinli';
+  }
+  if (type === 'Nöbet Değişimi') return 'Nöbet Değişimi';
+  if (type === 'İcap Nöbeti') return 'İcap Nöbeti';
+  if (type === 'Nöbet Boşa Çıkarma') return 'Nöbet Boşa Çıkarma';
+  if (type === 'Ek Nöbet') return 'Ek Nöbet';
+  if (type === '24 Saat Nöbet') return '24 Saat Nöbet';
+  if (type === 'Görevlendirme') return 'Görevlendirme';
+  return 'Not';
+}
+
+/**
+ * Determines whether a roster record contains sensitive personal excuse details or attachments
+ * that must be stored in the protected `/units/{unitId}/rosterNoteDetails` collection.
+ */
+export function hasSensitiveRosterNoteContent(params: {
+  type: RosterRecordType;
+  desc?: string | null;
+  attachmentDataUrl?: string | null;
+  attachmentStoragePath?: string | null;
+}): boolean {
+  if ((params.attachmentDataUrl || '').trim()) return true;
+  if ((params.attachmentStoragePath || '').trim()) return true;
+  const raw = (params.desc || '').trim();
+  if (!raw) return false;
+  const publicLabel = sanitizePublicRosterNoteDesc(params.type, raw);
+  return raw.toLocaleLowerCase('tr-TR') !== publicLabel.toLocaleLowerCase('tr-TR');
+}
+
+function resolveViewerPrivateQueryScope(params: {
+  unitId: string;
+  unit?: InstitutionUnitDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  myAdminDoc?: AuthorizedAdminDoc | null;
+  isSuperAdmin?: boolean;
+  activeAssignmentId?: string | null;
+  requiredPerms: AdminPermissionKey[];
+}): { mode: 'none' | 'unit_admin' | 'group_admin' | 'self'; groupIdx?: number; uid?: string } {
+  const user = params.user;
+  if (!user || !user.uid) {
+    return { mode: 'none' };
+  }
+  if (params.isSuperAdmin || isVerifiedSuperAdminUser(user)) {
+    return { mode: 'unit_admin', uid: user.uid };
+  }
+  const targetUnit =
+    params.unit || cachedLoadedUnits.find((u) => u.id === params.unitId) || null;
+  if (params.myAdminDoc && targetUnit) {
+    const unitWideAllowed = canAdminManageUnit(targetUnit, params.myAdminDoc, false, {
+      user,
+      activeAssignmentId: params.activeAssignmentId,
+      requiredPermission: params.requiredPerms,
+    });
+    if (unitWideAllowed) {
+      const resolved = resolveEffectivePermissions({
+        user,
+        adminDoc: params.myAdminDoc,
+        targetUnit,
+        activeAssignmentId: params.activeAssignmentId,
+      });
+      if (
+        resolved.effectiveTier === 'GROUP_ADMIN' &&
+        resolved.matchedAssignment &&
+        isValidGroupIndex(resolved.matchedAssignment.groupIdx)
+      ) {
+        return {
+          mode: 'group_admin',
+          groupIdx: resolved.matchedAssignment.groupIdx,
+          uid: user.uid,
+        };
+      }
+      if (
+        resolved.effectiveTier === 'GROUP_ADMIN' &&
+        typeof params.myAdminDoc.assignedGroupIdx === 'number' &&
+        isValidGroupIndex(params.myAdminDoc.assignedGroupIdx)
+      ) {
+        return {
+          mode: 'group_admin',
+          groupIdx: params.myAdminDoc.assignedGroupIdx,
+          uid: user.uid,
+        };
+      }
+      return { mode: 'unit_admin', uid: user.uid };
+    }
+    // Check group-specific access if caller is a GROUP_ADMIN
+    const candidateGroupIdxs = new Set<number>();
+    if (
+      typeof params.myAdminDoc.assignedGroupIdx === 'number' &&
+      isValidGroupIndex(params.myAdminDoc.assignedGroupIdx)
+    ) {
+      candidateGroupIdxs.add(params.myAdminDoc.assignedGroupIdx);
+    }
+    for (const a of params.myAdminDoc.assignments || []) {
+      if (a.tier === 'GROUP_ADMIN' && isValidGroupIndex(a.groupIdx)) {
+        candidateGroupIdxs.add(a.groupIdx);
+      }
+    }
+    for (const gIdx of candidateGroupIdxs) {
+      const groupAllowed = canAdminManageUnit(targetUnit, params.myAdminDoc, false, {
+        user,
+        activeAssignmentId: params.activeAssignmentId,
+        requiredPermission: params.requiredPerms,
+        targetGroupIdx: gIdx,
+      });
+      if (groupAllowed) {
+        return { mode: 'group_admin', groupIdx: gIdx, uid: user.uid };
+      }
+    }
+  }
+  return { mode: 'self', uid: user.uid };
+}
+
+/**
+ * Merges authorized private roster note details into public shift markers in memory.
+ * Unauthorized/unauthenticated viewers never receive private excuse text or report photos.
+ */
+export function mergeRosterNotesWithPrivateDetails(
+  publicNotes: UnitRosterNoteDoc[],
+  privateDetails: RosterNotePrivateDetailDoc[],
+  isSignedInViewer: boolean
+): UnitRosterNoteDoc[] {
+  const detailsByNoteId = new Map<string, RosterNotePrivateDetailDoc>();
+  for (const det of privateDetails) {
+    detailsByNoteId.set(det.noteId || det.id, det);
+  }
+  return publicNotes.map((note) => {
+    const priv = detailsByNoteId.get(note.id);
+    if (priv) {
+      return {
+        ...note,
+        desc: priv.privateDesc || note.desc,
+        ownerUid: priv.ownerUid || note.ownerUid,
+        hasPrivateDetail: true,
+        attachmentStoragePath: priv.attachmentStoragePath || note.attachmentStoragePath,
+        attachmentName: priv.attachmentName || note.attachmentName,
+        attachmentType: priv.attachmentType || note.attachmentType,
+        attachmentDataUrl: priv.attachmentDataUrl || note.attachmentDataUrl,
+      };
+    }
+    if (!isSignedInViewer) {
+      // Defensive client-side redaction for legacy pre-migration records when unauthenticated
+      return {
+        ...note,
+        desc: sanitizePublicRosterNoteDesc(note.type, note.desc),
+        attachmentName: undefined,
+        attachmentType: undefined,
+        attachmentDataUrl: undefined,
+        attachmentStoragePath: undefined,
+      };
+    }
+    return note;
+  });
+}
+
+/**
+ * Subscribes to a single InstitutionUnit document, its sanitized `/rosterNotes` shift markers,
+ * and (ONLY when signed in with verified scope) protected `/rosterNoteDetails`, `/leaveRequests`,
+ * `/personnelDirectory`, `/profileLocks`, and `/announcements`.
  */
 export function subscribeToActiveUnit(
   unitId: string,
@@ -661,23 +1368,48 @@ export function subscribeToActiveUnit(
   onNotesChange: (notes: UnitRosterNoteDoc[]) => void,
   onLeaveRequestsChange?: (requests: UnitLeaveRequestDoc[]) => void,
   onProfileLocksChange?: (locks: UnitProfileLockDoc[]) => void,
-  onAnnouncementsChange?: (announcements: UnitAnnouncementDoc[]) => void
+  onAnnouncementsChange?: (announcements: UnitAnnouncementDoc[]) => void,
+  viewerContext?: {
+    user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+    myAdminDoc?: AuthorizedAdminDoc | null;
+    isSuperAdmin?: boolean;
+    activeAssignmentId?: string | null;
+    onPersonnelDirectoryChange?: (records: PersonnelDirectoryDoc[]) => void;
+  }
 ): () => void {
+  const activeDb = getActiveDb();
+  const activeUser = getActiveCloudAuthUser(viewerContext?.user);
   const unitPath = `units/${unitId}`;
   const notesPath = `units/${unitId}/rosterNotes`;
+  const detailsPath = `units/${unitId}/rosterNoteDetails`;
+  const directoryPath = `units/${unitId}/personnelDirectory`;
   const reqsPath = `units/${unitId}/leaveRequests`;
   const locksPath = `units/${unitId}/profileLocks`;
   const annsPath = `units/${unitId}/announcements`;
 
+  let latestPublicNotes: UnitRosterNoteDoc[] = [];
+  let latestPrivateDetails: RosterNotePrivateDetailDoc[] = [];
+
+  const emitMergedNotes = () => {
+    const merged = mergeRosterNotesWithPrivateDetails(
+      latestPublicNotes,
+      latestPrivateDetails,
+      Boolean(activeUser?.uid)
+    );
+    onNotesChange(merged);
+  };
+
   const unsubUnit = onSnapshot(
-    doc(db, 'units', unitId),
+    doc(activeDb, 'units', unitId),
     (snap) => {
       if (!snap.exists()) {
         onUnitChange(null);
         return;
       }
       const data = snap.data() as Omit<InstitutionUnitDoc, 'id'>;
-      onUnitChange(normalizeInstitutionUnitDoc(data, snap.id));
+      const normalizedUnit = normalizeInstitutionUnitDoc(data, snap.id);
+      upsertCachedUnit(normalizedUnit);
+      onUnitChange(normalizedUnit);
     },
     (error) => {
       try {
@@ -688,8 +1420,91 @@ export function subscribeToActiveUnit(
     }
   );
 
+  // Scoped subscription to protected `/units/{unitId}/rosterNoteDetails`
+  // Lazily attached ONLY when the viewer is authenticated AND at least one rosterNote has `hasPrivateDetail === true`,
+  // avoiding unnecessary read quota usage and preventing permission errors before Stage 5 Firestore rules are deployed live.
+  let unsubPrivateDetails = () => {};
+  let disposed = false;
+  let privateDetailsAttached = false;
+  let privateDetailsPermissionBlocked = false;
+  const detailsScope = resolveViewerPrivateQueryScope({
+    unitId,
+    user: activeUser,
+    myAdminDoc: viewerContext?.myAdminDoc,
+    isSuperAdmin: viewerContext?.isSuperAdmin,
+    activeAssignmentId: viewerContext?.activeAssignmentId,
+    requiredPerms: [
+      'report.view',
+      'leave.view',
+      'shift.view',
+      'shift.edit',
+      'leave.approve_gs',
+      'leave.approve_bureau',
+      'leave.approve_director',
+      'leave.approve',
+    ],
+  });
+
+  const ensurePrivateDetailsSubscription = () => {
+    if (
+      disposed ||
+      privateDetailsAttached ||
+      privateDetailsPermissionBlocked ||
+      detailsScope.mode === 'none'
+    ) {
+      return;
+    }
+    privateDetailsAttached = true;
+    const detailsQuery =
+      detailsScope.mode === 'unit_admin'
+        ? query(
+            collection(activeDb, 'units', unitId, 'rosterNoteDetails'),
+            where('unitId', '==', unitId)
+          )
+        : detailsScope.mode === 'group_admin' && typeof detailsScope.groupIdx === 'number'
+          ? query(
+              collection(activeDb, 'units', unitId, 'rosterNoteDetails'),
+              where('unitId', '==', unitId),
+              where('groupIdx', '==', detailsScope.groupIdx)
+            )
+          : query(
+              collection(activeDb, 'units', unitId, 'rosterNoteDetails'),
+              where('unitId', '==', unitId),
+              where('ownerUid', '==', detailsScope.uid || '')
+            );
+
+    unsubPrivateDetails = onSnapshot(
+      detailsQuery,
+      (snap) => {
+        const list: RosterNotePrivateDetailDoc[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Omit<RosterNotePrivateDetailDoc, 'id'>;
+          list.push({ ...data, id: d.id });
+        });
+        latestPrivateDetails = list;
+        emitMergedNotes();
+      },
+      (error) => {
+        const code = (error as { code?: string })?.code || '';
+        const msg = error instanceof Error ? error.message : String(error);
+        if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+          privateDetailsPermissionBlocked = true;
+          console.warn(`[Vardiya112] ${detailsPath} erişimi henüz aktif değil veya kapsam dışı.`);
+        } else {
+          try {
+            handleFirestoreError(error, OperationType.LIST, detailsPath);
+          } catch {
+            // Non-fatal fallback when viewer lacks private access
+          }
+        }
+        latestPrivateDetails = [];
+        emitMergedNotes();
+      }
+    );
+  };
+
   const notesQuery = query(
-    collection(db, 'units', unitId, 'rosterNotes'),
+    collection(activeDb, 'units', unitId, 'rosterNotes'),
     where('unitId', '==', unitId)
   );
   const unsubNotes = onSnapshot(
@@ -701,7 +1516,11 @@ export function subscribeToActiveUnit(
         list.push({ ...data, id: d.id });
       });
       list.sort((a, b) => b.id.localeCompare(a.id));
-      onNotesChange(list);
+      latestPublicNotes = list;
+      if (list.some((n) => n.hasPrivateDetail === true)) {
+        ensurePrivateDetailsSubscription();
+      }
+      emitMergedNotes();
     },
     (error) => {
       try {
@@ -709,68 +1528,279 @@ export function subscribeToActiveUnit(
       } catch {
         // Non-fatal fallback
       }
-      onNotesChange([]);
+      latestPublicNotes = [];
+      emitMergedNotes();
     }
   );
 
-  let unsubReqs = () => {};
-  if (onLeaveRequestsChange) {
-    const reqsQuery = query(
-      collection(db, 'units', unitId, 'leaveRequests'),
-      where('unitId', '==', unitId)
-    );
-    unsubReqs = onSnapshot(
-      reqsQuery,
-      (snap) => {
-        const list: UnitLeaveRequestDoc[] = [];
-        snap.forEach((d) => {
-          const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
-          list.push({ ...data, id: d.id });
-        });
-        onLeaveRequestsChange(list);
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, reqsPath);
-        } catch {
-          // Non-fatal fallback
+  // Scoped subscription to protected `/units/{unitId}/personnelDirectory` (when requested by caller)
+  let unsubDirectory = () => {};
+  if (viewerContext?.onPersonnelDirectoryChange) {
+    const onDir = viewerContext.onPersonnelDirectoryChange;
+    const dirScope = resolveViewerPrivateQueryScope({
+      unitId,
+      user: activeUser,
+      myAdminDoc: viewerContext?.myAdminDoc,
+      isSuperAdmin: viewerContext?.isSuperAdmin,
+      activeAssignmentId: viewerContext?.activeAssignmentId,
+      requiredPerms: [
+        'personnel.view',
+        'personnel.edit',
+        'personnel.create',
+        'shift.view',
+        'group.view',
+        'institution.view',
+      ],
+    });
+    if (dirScope.mode === 'none') {
+      onDir([]);
+    } else {
+      const dirQuery =
+        dirScope.mode === 'unit_admin'
+          ? query(
+              collection(activeDb, 'units', unitId, 'personnelDirectory'),
+              where('unitId', '==', unitId)
+            )
+          : dirScope.mode === 'group_admin' && typeof dirScope.groupIdx === 'number'
+            ? query(
+                collection(activeDb, 'units', unitId, 'personnelDirectory'),
+                where('unitId', '==', unitId),
+                where('groupIdx', '==', dirScope.groupIdx)
+              )
+            : query(
+                collection(activeDb, 'units', unitId, 'personnelDirectory'),
+                where('unitId', '==', unitId),
+                where('ownerUid', '==', dirScope.uid || '')
+              );
+      unsubDirectory = onSnapshot(
+        dirQuery,
+        (snap) => {
+          const list: PersonnelDirectoryDoc[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as Omit<PersonnelDirectoryDoc, 'id'>;
+            list.push({ ...data, id: d.id });
+          });
+          onDir(list);
+        },
+        (error) => {
+          const code = (error as { code?: string })?.code || '';
+          const msg = error instanceof Error ? error.message : String(error);
+          if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+            console.warn(`[Vardiya112] ${directoryPath} erişimi henüz aktif değil veya kapsam dışı.`);
+          } else {
+            try {
+              handleFirestoreError(error, OperationType.LIST, directoryPath);
+            } catch {
+              // Non-fatal fallback
+            }
+          }
+          onDir([]);
         }
-        onLeaveRequestsChange([]);
+      );
+    }
+  }
+
+  let unsubReqs = () => {};
+  let unsubPartnerReqs = () => {};
+  if (onLeaveRequestsChange) {
+    const reqScope = resolveViewerPrivateQueryScope({
+      unitId,
+      user: activeUser,
+      myAdminDoc: viewerContext?.myAdminDoc,
+      isSuperAdmin: viewerContext?.isSuperAdmin,
+      activeAssignmentId: viewerContext?.activeAssignmentId,
+      requiredPerms: [
+        'leave.view',
+        'leave.approve',
+        'leave.approve_gs',
+        'leave.approve_bureau',
+        'leave.approve_director',
+        'report.view',
+        'shift.view',
+      ],
+    });
+    if (reqScope.mode === 'none') {
+      onLeaveRequestsChange([]);
+    } else if (reqScope.mode === 'unit_admin') {
+      const reqsQuery = query(
+        collection(activeDb, 'units', unitId, 'leaveRequests'),
+        where('unitId', '==', unitId)
+      );
+      unsubReqs = onSnapshot(
+        reqsQuery,
+        (snap) => {
+          const list: UnitLeaveRequestDoc[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
+            list.push({ ...data, id: d.id });
+          });
+          onLeaveRequestsChange(list);
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, reqsPath);
+          } catch {
+            // Non-fatal fallback
+          }
+          onLeaveRequestsChange([]);
+        }
+      );
+    } else {
+      // Strictly scoped listener for either verified GROUP_ADMIN (only their assigned groupIdx)
+      // or regular personnel (only their own requesterUid), merged with PENDING_PARTNER swap
+      // requests explicitly addressed to their verified partnerUid.
+      let primaryList: UnitLeaveRequestDoc[] = [];
+      let partnerList: UnitLeaveRequestDoc[] = [];
+      const emitMergedRequests = () => {
+        const byId = new Map<string, UnitLeaveRequestDoc>();
+        for (const r of primaryList) byId.set(r.id, r);
+        for (const r of partnerList) byId.set(r.id, r);
+        onLeaveRequestsChange(Array.from(byId.values()));
+      };
+
+      const primaryQuery =
+        reqScope.mode === 'group_admin' && typeof reqScope.groupIdx === 'number'
+          ? query(
+              collection(activeDb, 'units', unitId, 'leaveRequests'),
+              where('unitId', '==', unitId),
+              where('groupIdx', '==', reqScope.groupIdx)
+            )
+          : query(
+              collection(activeDb, 'units', unitId, 'leaveRequests'),
+              where('unitId', '==', unitId),
+              where('requesterUid', '==', reqScope.uid || '')
+            );
+
+      unsubReqs = onSnapshot(
+        primaryQuery,
+        (snap) => {
+          const list: UnitLeaveRequestDoc[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
+            list.push({ ...data, id: d.id });
+          });
+          primaryList = list;
+          emitMergedRequests();
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, reqsPath);
+          } catch {
+            // Non-fatal fallback
+          }
+          primaryList = [];
+          emitMergedRequests();
+        }
+      );
+
+      if (reqScope.uid) {
+        const partnerQuery = query(
+          collection(activeDb, 'units', unitId, 'leaveRequests'),
+          where('unitId', '==', unitId),
+          where('partnerUid', '==', reqScope.uid),
+          where('status', '==', 'PENDING_PARTNER')
+        );
+        unsubPartnerReqs = onSnapshot(
+          partnerQuery,
+          (snap) => {
+            const list: UnitLeaveRequestDoc[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
+              list.push({ ...data, id: d.id });
+            });
+            partnerList = list;
+            emitMergedRequests();
+          },
+          (error) => {
+            const code = (error as { code?: string })?.code || '';
+            const msg = error instanceof Error ? error.message : String(error);
+            if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+              console.warn(`[Vardiya112] ${reqsPath} partner sorgusu erişim kapsamı dışında.`);
+            } else {
+              try {
+                handleFirestoreError(error, OperationType.LIST, reqsPath);
+              } catch {
+                // Non-fatal fallback
+              }
+            }
+            partnerList = [];
+            emitMergedRequests();
+          }
+        );
       }
-    );
+    }
   }
 
   let unsubLocks = () => {};
   if (onProfileLocksChange) {
-    const locksQuery = query(
-      collection(db, 'units', unitId, 'profileLocks'),
-      where('unitId', '==', unitId)
-    );
-    unsubLocks = onSnapshot(
-      locksQuery,
-      (snap) => {
-        const list: UnitProfileLockDoc[] = [];
-        snap.forEach((d) => {
-          const data = d.data() as Omit<UnitProfileLockDoc, 'id'>;
-          list.push({ ...data, id: d.id });
-        });
-        onProfileLocksChange(list);
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, locksPath);
-        } catch {
-          // Non-fatal fallback
+    const lockScope = resolveViewerPrivateQueryScope({
+      unitId,
+      user: activeUser,
+      myAdminDoc: viewerContext?.myAdminDoc,
+      isSuperAdmin: viewerContext?.isSuperAdmin,
+      activeAssignmentId: viewerContext?.activeAssignmentId,
+      requiredPerms: [
+        'personnel.view',
+        'personnel.edit',
+        'personnel.create',
+        'personnel.approve',
+        'shift.view',
+        'group.view',
+        'institution.view',
+      ],
+    });
+    if (lockScope.mode === 'none') {
+      onProfileLocksChange([]);
+    } else {
+      const locksQuery =
+        lockScope.mode === 'unit_admin'
+          ? query(
+              collection(activeDb, 'units', unitId, 'profileLocks'),
+              where('unitId', '==', unitId)
+            )
+          : lockScope.mode === 'group_admin' && typeof lockScope.groupIdx === 'number'
+            ? query(
+                collection(activeDb, 'units', unitId, 'profileLocks'),
+                where('unitId', '==', unitId),
+                where('groupIdx', '==', lockScope.groupIdx)
+              )
+            : query(
+                collection(activeDb, 'units', unitId, 'profileLocks'),
+                where('unitId', '==', unitId),
+                where('ownerUid', '==', lockScope.uid || '')
+              );
+      unsubLocks = onSnapshot(
+        locksQuery,
+        (snap) => {
+          const list: UnitProfileLockDoc[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as Omit<UnitProfileLockDoc, 'id'>;
+            list.push({ ...data, id: d.id });
+          });
+          onProfileLocksChange(list);
+        },
+        (error) => {
+          const code = (error as { code?: string })?.code || '';
+          const msg = error instanceof Error ? error.message : String(error);
+          if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+            console.warn(`[Vardiya112] ${locksPath} erişimi henüz aktif değil veya kapsam dışı.`);
+          } else {
+            try {
+              handleFirestoreError(error, OperationType.LIST, locksPath);
+            } catch {
+              // Non-fatal fallback
+            }
+          }
+          onProfileLocksChange([]);
         }
-        onProfileLocksChange([]);
-      }
-    );
+      );
+    }
   }
 
   let unsubAnns = () => {};
   if (onAnnouncementsChange) {
     const annsQuery = query(
-      collection(db, 'units', unitId, 'announcements'),
+      collection(activeDb, 'units', unitId, 'announcements'),
       where('unitId', '==', unitId)
     );
     unsubAnns = onSnapshot(
@@ -809,7 +1839,7 @@ export function subscribeToActiveUnit(
             pendingChunked.map(async (ann) => {
               try {
                 const chunksQ = query(
-                  collection(db, 'units', unitId, 'announcements', ann.id, 'chunks'),
+                  collection(activeDb, 'units', unitId, 'announcements', ann.id, 'chunks'),
                   where('unitId', '==', unitId),
                   where('announcementId', '==', ann.id)
                 );
@@ -857,9 +1887,13 @@ export function subscribeToActiveUnit(
   }
 
   return () => {
+    disposed = true;
     unsubUnit();
     unsubNotes();
+    unsubPrivateDetails();
+    unsubDirectory();
     unsubReqs();
+    unsubPartnerReqs();
     unsubLocks();
     unsubAnns();
   };
@@ -920,9 +1954,11 @@ export function convertCloudNotesToLocalNotes(
       swapShiftType: cn.swapShiftType,
       targetGroupIdx: resolvedGroupIdx,
       unitId: cn.unitId,
+      hasPrivateDetail: cn.hasPrivateDetail || undefined,
       attachmentName: cn.attachmentName || undefined,
       attachmentType: cn.attachmentType || undefined,
       attachmentDataUrl: cn.attachmentDataUrl || undefined,
+      attachmentStoragePath: cn.attachmentStoragePath || undefined,
     };
   });
 }
@@ -1011,84 +2047,233 @@ function mergePersonnelGroupChanges(
   return unique;
 }
 
+export interface PersonnelGroupTransferSyncSummary {
+  rosterNotesUpdated: number;
+  rosterNoteDetailsUpdated: number;
+  personnelDirectoryUpdated: number;
+  leaveRequestsUpdated: number;
+  totalBatchesCommitted: number;
+}
+
 /**
- * Migrates existing `/rosterNotes` and `/leaveRequests` documents in Firestore for transferred
- * personnel so their processed leaves, shift swaps, on-call duties, and requests stay attached
- * to their new group index (`toGroupIdx`).
+ * Atomically migrates existing `/rosterNotes`, `/rosterNoteDetails`, `/personnelDirectory`,
+ * and `/leaveRequests` documents in Firestore for transferred personnel so their public shift
+ * markers, private excuse details, personnel directory records, and leave requests stay
+ * consistently attached to their new `groupIdx` (`toGroupIdx`) and old Group Admins immediately
+ * lose access to their private data.
  */
-async function migrateTransferredPersonnelRecordsInCloud(
+export async function migrateTransferredPersonnelRecordsInCloud(
   unitId: string,
-  changes: PersonnelGroupChangeItem[]
-): Promise<void> {
-  if (!unitId || changes.length === 0) return;
+  changes: PersonnelGroupChangeItem[],
+  options?: {
+    unit?: InstitutionUnitDoc | null;
+    callerAdminDoc?: AuthorizedAdminDoc | null;
+    user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+    activeAssignmentId?: string | null;
+  }
+): Promise<PersonnelGroupTransferSyncSummary> {
+  const summary: PersonnelGroupTransferSyncSummary = {
+    rosterNotesUpdated: 0,
+    rosterNoteDetailsUpdated: 0,
+    personnelDirectoryUpdated: 0,
+    leaveRequestsUpdated: 0,
+    totalBatchesCommitted: 0,
+  };
+  if (!unitId || changes.length === 0) return summary;
 
-  try {
-    const notesQuery = query(
-      collection(db, 'units', unitId, 'rosterNotes'),
-      where('unitId', '==', unitId)
-    );
-    const notesSnap = await getDocs(notesQuery);
-    const noteUpdates: Promise<void>[] = [];
-    notesSnap.forEach((d) => {
-      const data = d.data() as Omit<UnitRosterNoteDoc, 'id'>;
-      const matchedChange = changes.find((c) => isSamePersonNameTR(c.personName, data.personName));
-      if (matchedChange && data.groupIdx !== matchedChange.toGroupIdx) {
-        noteUpdates.push(
-          updateDoc(doc(db, 'units', unitId, 'rosterNotes', d.id), {
-            groupIdx: matchedChange.toGroupIdx,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {})
-        );
-      }
-    });
-    if (noteUpdates.length > 0) {
-      await Promise.all(noteUpdates);
-    }
-  } catch {
-    // Non-fatal if note migration encounters transient error
+  const activeDb = getActiveDb();
+  const activeUser = getActiveCloudAuthUser(options?.user);
+  if (!activeUser || activeUser.emailVerified === false) {
+    throw new Error('Personel grup aktarımı senkronizasyonu için doğrulanmış yönetici oturumu gereklidir.');
   }
 
-  try {
-    const reqsQuery = query(
-      collection(db, 'units', unitId, 'leaveRequests'),
-      where('unitId', '==', unitId)
+  const targetUnit = await resolveTargetUnitForLeaveRequest(activeDb, unitId, options?.unit);
+  const maxGroupIdx = targetUnit ? targetUnit.numGroups - 1 : 9;
+  for (const c of changes) {
+    if (
+      !Number.isInteger(c.toGroupIdx) ||
+      c.toGroupIdx < 0 ||
+      c.toGroupIdx > maxGroupIdx
+    ) {
+      throw new Error(`Geçersiz hedef grup indeksi: ${c.toGroupIdx}`);
+    }
+  }
+
+  const isSuper = isVerifiedSuperAdminUser(activeUser);
+  if (!isSuper) {
+    const callerAdminDoc = await resolveCallerAdminDocForWrite(
+      activeDb,
+      activeUser,
+      options?.callerAdminDoc
     );
-    const reqsSnap = await getDocs(reqsQuery);
-    const reqUpdates: Promise<void>[] = [];
-    reqsSnap.forEach((d) => {
-      const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
-      const matchedChange = changes.find((c) => isSamePersonNameTR(c.personName, data.personName));
-      if (matchedChange && data.groupIdx !== matchedChange.toGroupIdx) {
-        reqUpdates.push(
-          updateDoc(doc(db, 'units', unitId, 'leaveRequests', d.id), {
-            groupIdx: matchedChange.toGroupIdx,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {})
+    if (!targetUnit || !callerAdminDoc) {
+      throw new Error('Personel grup aktarımı kayıtlarını güncelleme yetkiniz bulunmuyor.');
+    }
+    for (const c of changes) {
+      const canFrom = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+        user: activeUser,
+        activeAssignmentId: options?.activeAssignmentId,
+        requiredPermission: ['personnel.edit', 'group.edit', 'institution.edit', 'shift.edit'],
+        targetGroupIdx: c.fromGroupIdx,
+      });
+      const canTo = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+        user: activeUser,
+        activeAssignmentId: options?.activeAssignmentId,
+        requiredPermission: ['personnel.edit', 'group.edit', 'institution.edit', 'shift.edit'],
+        targetGroupIdx: c.toGroupIdx,
+      });
+      if (!canFrom || !canTo) {
+        throw new Error(
+          'Personel grup aktarımı için hem kaynak hem hedef grupta düzenleme yetkisi gereklidir.'
         );
       }
-    });
-    if (reqUpdates.length > 0) {
-      await Promise.all(reqUpdates);
     }
-  } catch {
-    // Non-fatal if request migration encounters transient error
   }
+
+  const changeByPersonKey = new Map<string, PersonnelGroupChangeItem>();
+  for (const c of changes) {
+    const key = buildPersonLockKey(c.personName);
+    if (key) changeByPersonKey.set(key, c);
+  }
+  const matchChange = (personName?: string | null, personKey?: string | null) => {
+    const cleanKey = (personKey || '').trim();
+    if (cleanKey && changeByPersonKey.has(cleanKey)) {
+      return changeByPersonKey.get(cleanKey);
+    }
+    if (personName) {
+      const derivedKey = buildPersonLockKey(personName);
+      if (derivedKey && changeByPersonKey.has(derivedKey)) {
+        return changeByPersonKey.get(derivedKey);
+      }
+      return changes.find((c) => isSamePersonNameTR(c.personName, personName));
+    }
+    return undefined;
+  };
+
+  // Read all 4 collections consistently from activeDb BEFORE applying any mutations
+  const [notesSnap, detailsSnap, directorySnap, reqsSnap] = await Promise.all([
+    getDocs(query(collection(activeDb, 'units', unitId, 'rosterNotes'), where('unitId', '==', unitId))),
+    getDocs(query(collection(activeDb, 'units', unitId, 'rosterNoteDetails'), where('unitId', '==', unitId))),
+    getDocs(query(collection(activeDb, 'units', unitId, 'personnelDirectory'), where('unitId', '==', unitId))),
+    getDocs(query(collection(activeDb, 'units', unitId, 'leaveRequests'), where('unitId', '==', unitId))),
+  ]);
+
+  type PendingOp = {
+    collectionKey: 'rosterNotes' | 'rosterNoteDetails' | 'personnelDirectory' | 'leaveRequests';
+    ref: ReturnType<typeof doc>;
+    toGroupIdx: number;
+  };
+  const pendingOps: PendingOp[] = [];
+
+  notesSnap.forEach((d) => {
+    const data = d.data() as Omit<UnitRosterNoteDoc, 'id'>;
+    const matched = matchChange(data.personName);
+    if (matched && data.groupIdx !== matched.toGroupIdx) {
+      pendingOps.push({
+        collectionKey: 'rosterNotes',
+        ref: doc(activeDb, 'units', unitId, 'rosterNotes', d.id),
+        toGroupIdx: matched.toGroupIdx,
+      });
+    }
+  });
+
+  detailsSnap.forEach((d) => {
+    const data = d.data() as Omit<RosterNotePrivateDetailDoc, 'id'>;
+    const matched = matchChange(data.personName, data.personKey);
+    if (matched && data.groupIdx !== matched.toGroupIdx) {
+      pendingOps.push({
+        collectionKey: 'rosterNoteDetails',
+        ref: doc(activeDb, 'units', unitId, 'rosterNoteDetails', d.id),
+        toGroupIdx: matched.toGroupIdx,
+      });
+    }
+  });
+
+  directorySnap.forEach((d) => {
+    const data = d.data() as Omit<PersonnelDirectoryDoc, 'id'>;
+    const matched = matchChange(data.personName, data.personKey || d.id);
+    if (matched && data.groupIdx !== matched.toGroupIdx) {
+      pendingOps.push({
+        collectionKey: 'personnelDirectory',
+        ref: doc(activeDb, 'units', unitId, 'personnelDirectory', d.id),
+        toGroupIdx: matched.toGroupIdx,
+      });
+    }
+  });
+
+  reqsSnap.forEach((d) => {
+    const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
+    const matched = matchChange(data.personName);
+    if (matched && data.groupIdx !== matched.toGroupIdx) {
+      pendingOps.push({
+        collectionKey: 'leaveRequests',
+        ref: doc(activeDb, 'units', unitId, 'leaveRequests', d.id),
+        toGroupIdx: matched.toGroupIdx,
+      });
+    }
+  });
+
+  if (pendingOps.length === 0) {
+    return summary;
+  }
+
+  // Commit atomically using chunked writeBatch (<= 450 ops per batch) to prevent partial state
+  const MAX_BATCH_OPS = 450;
+  for (let i = 0; i < pendingOps.length; i += MAX_BATCH_OPS) {
+    const chunk = pendingOps.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(activeDb);
+    for (const op of chunk) {
+      batch.update(op.ref, {
+        groupIdx: op.toGroupIdx,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    summary.totalBatchesCommitted += 1;
+    for (const op of chunk) {
+      if (op.collectionKey === 'rosterNotes') summary.rosterNotesUpdated += 1;
+      else if (op.collectionKey === 'rosterNoteDetails') summary.rosterNoteDetailsUpdated += 1;
+      else if (op.collectionKey === 'personnelDirectory') summary.personnelDirectoryUpdated += 1;
+      else if (op.collectionKey === 'leaveRequests') summary.leaveRequestsUpdated += 1;
+    }
+  }
+
+  return summary;
 }
 
 /**
  * Emits a targeted personal notification document into `/units/{unitId}/announcements`
  * for each worker whose shift group was changed by the Director or Bureau Admin, and
- * migrates their existing rosterNotes/leaveRequests to their new group index.
+ * atomically migrates their existing rosterNotes, rosterNoteDetails, personnelDirectory,
+ * and leaveRequests to their new group index.
  */
 export async function emitPersonnelGroupChangeNotifications(
   unitId: string,
-  changes: PersonnelGroupChangeItem[]
-): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !unitId || changes.length === 0) return;
+  changes: PersonnelGroupChangeItem[],
+  options?: {
+    unit?: InstitutionUnitDoc | null;
+    callerAdminDoc?: AuthorizedAdminDoc | null;
+    user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+    activeAssignmentId?: string | null;
+  }
+): Promise<PersonnelGroupTransferSyncSummary> {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(options?.user);
+  if (!user || !unitId || changes.length === 0) {
+    return {
+      rosterNotesUpdated: 0,
+      rosterNoteDetailsUpdated: 0,
+      personnelDirectoryUpdated: 0,
+      leaveRequestsUpdated: 0,
+      totalBatchesCommitted: 0,
+    };
+  }
 
-  // Migrate the personnel's processed leaves/swaps/requests to their new group in Firestore
-  void migrateTransferredPersonnelRecordsInCloud(unitId, changes);
+  // Atomically migrate all 4 collections FIRST so access scopes stay strictly synchronized
+  const syncSummary = await migrateTransferredPersonnelRecordsInCloud(unitId, changes, {
+    ...options,
+    user,
+  });
 
   const authorName = clampString(
     user.displayName || user.email || 'İdari Büro / Kurum Müdürü',
@@ -1128,11 +2313,498 @@ export async function emitPersonnelGroupChangeNotifications(
     };
 
     try {
-      await setDoc(doc(db, 'units', unitId, 'announcements', annId), payload);
+      await setDoc(doc(activeDb, 'units', unitId, 'announcements', annId), payload);
     } catch {
       // Non-fatal if notification write fails
     }
   }
+
+  return syncSummary;
+}
+
+async function resolveCallerAdminDocForWrite(
+  activeDb: Firestore,
+  user: PermissibleAuthUser,
+  fallbackAdminDoc?: AuthorizedAdminDoc | null
+): Promise<AuthorizedAdminDoc | null> {
+  if (isVerifiedSuperAdminUser(user)) {
+    return fallbackAdminDoc || null;
+  }
+  const cleanEmail = (user.email || '').trim().toLowerCase();
+  if (!cleanEmail) return fallbackAdminDoc || null;
+  try {
+    const snap = await getDoc(doc(activeDb, 'authorizedAdmins', cleanEmail));
+    if (snap.exists()) {
+      return snap.data() as AuthorizedAdminDoc;
+    }
+  } catch {
+    // Fall back to provided doc if offline
+  }
+  return fallbackAdminDoc || null;
+}
+
+export interface ValidateUnitGroupOperationInput {
+  unit: InstitutionUnitDoc;
+  action: 'view' | 'create' | 'edit' | 'delete' | 'update_members' | 'rename';
+  targetGroupIdx?: number;
+  newNumGroups?: number;
+  newGroupNames?: ReadonlyArray<string>;
+  newGroupMembers?: ReadonlyArray<string>;
+  adminDoc?: AuthorizedAdminDoc | null;
+  user?: PermissibleAuthUser | null;
+  isSuperAdmin?: boolean;
+  activeAssignmentId?: string | null;
+  knownUnits?: ReadonlyArray<InstitutionUnitDoc>;
+  allowDeleteNonEmptyGroup?: boolean;
+}
+
+export interface UnitGroupOperationValidationResult {
+  allowed: boolean;
+  reason?: string;
+}
+
+/**
+ * Validates shift group & personnel operations against the central permission engine:
+ * - Verifies caller authentication (`emailVerified === true`) and target institution scope.
+ * - Verifies `numGroups` stays within `[2, 10]` and `targetGroupIdx` stays within `[0, numGroups - 1]`.
+ * - Enforces granular permissions (`group.view`, `group.create`, `group.edit`, `group.delete`, `personnel.edit`).
+ * - Enforces strict group-level isolation for `GROUP_ADMIN` (`assignedGroupIdx` only; cannot add/remove institution groups).
+ * - Protects existing personnel records from accidental deletion when removing or renaming shift groups.
+ */
+export function validateUnitGroupOperation(
+  input: ValidateUnitGroupOperationInput
+): UnitGroupOperationValidationResult {
+  const { unit } = input;
+  const action: 'view' | 'create' | 'edit' | 'delete' =
+    input.action === 'update_members' || input.action === 'rename' ? 'edit' : input.action;
+  if (!unit || !unit.id || !unit.city || !unit.unitCode) {
+    return { allowed: false, reason: 'Geçerli bir kurum kaydı bulunamadı.' };
+  }
+
+  const isSuper = Boolean(input.isSuperAdmin);
+  const user = resolveHelperAuthUser(isSuper, input.adminDoc, input.user);
+  if (!user || user.emailVerified === false) {
+    return { allowed: false, reason: 'Bu işlem için doğrulanmış yönetici oturumu gereklidir.' };
+  }
+
+  const currentNumGroups = unit.numGroups;
+  if (
+    typeof currentNumGroups !== 'number' ||
+    !Number.isInteger(currentNumGroups) ||
+    currentNumGroups < 2 ||
+    currentNumGroups > 10
+  ) {
+    return { allowed: false, reason: 'Kurum nöbet grubu sayısı 2 ile 10 arasında olmalıdır.' };
+  }
+
+  if (input.newNumGroups !== undefined) {
+    if (
+      typeof input.newNumGroups !== 'number' ||
+      !Number.isInteger(input.newNumGroups) ||
+      input.newNumGroups < 2 ||
+      input.newNumGroups > 10
+    ) {
+      return {
+        allowed: false,
+        reason: 'Kurum nöbet grubu sayısı en az 2, en fazla 10 olabilir (2..10 sınırı).',
+      };
+    }
+  }
+
+  if (input.targetGroupIdx !== undefined) {
+    const maxAllowedIdx =
+      action === 'create' && input.newNumGroups
+        ? Math.min(9, input.newNumGroups - 1)
+        : currentNumGroups - 1;
+    if (!isValidGroupIndex(input.targetGroupIdx, maxAllowedIdx + 1)) {
+      return {
+        allowed: false,
+        reason: `Geçersiz nöbet grubu indeksi (${input.targetGroupIdx}). Grup indeksi 0 ile ${maxAllowedIdx} arasında olmalıdır.`,
+      };
+    }
+  }
+
+  const knownUnits = input.knownUnits
+    ? input.knownUnits.some((u) => u.id === unit.id)
+      ? input.knownUnits
+      : [unit, ...input.knownUnits]
+    : [unit, ...cachedLoadedUnits];
+  const requestedAssignId = input.activeAssignmentId ?? activeAdminAssignmentIdCache;
+
+  const res = resolveEffectivePermissions({
+    user,
+    adminDoc: input.adminDoc,
+    isSuperAdmin: isSuper,
+    unit,
+    targetGroupIdx: input.targetGroupIdx,
+    activeAssignmentId: requestedAssignId,
+    knownUnits,
+  });
+
+  if (!res.isSuperAdmin) {
+    if (!input.adminDoc) {
+      return { allowed: false, reason: 'Bu kurum üzerinde işlem yapamazsınız.' };
+    }
+    if (
+      input.adminDoc.uid &&
+      input.adminDoc.uid.trim() !== '' &&
+      input.adminDoc.uid.trim() !== (user.uid || '').trim()
+    ) {
+      return { allowed: false, reason: 'Yönetici kaydı UID bilgisi oturum açan kullanıcıyla eşleşmiyor.' };
+    }
+    if (
+      input.adminDoc.email &&
+      input.adminDoc.email.trim().toLowerCase() !== (user.email || '').trim().toLowerCase()
+    ) {
+      return { allowed: false, reason: 'Yönetici kaydı e-posta bilgisi oturum açan kullanıcıyla eşleşmiyor.' };
+    }
+
+    const normalized = normalizeAuthorizedAdminDoc(input.adminDoc, knownUnits);
+    if (!normalized.isValidRecord || normalized.needsReview || normalized.effectiveAssignments.length === 0) {
+      return { allowed: false, reason: 'Bu kurum üzerinde işlem yapamazsınız.' };
+    }
+
+    const unitCityKey = normalizeCityKeyTR(unit.city);
+    const unitCodeKey = normalizeUnitCodeKey(unit.unitCode);
+    const unitIdLower = (unit.id || '').trim().toLowerCase();
+
+    const unitMatchingAssignments = normalized.effectiveAssignments.filter((assign) => {
+      if (requestedAssignId && assign.id !== requestedAssignId) return false;
+      if (assign.tier === 'SUPER_ADMIN') return true;
+      if (normalizeCityKeyTR(assign.city) !== unitCityKey) return false;
+      if (assign.tier === 'PROVINCE_ADMIN') {
+        return assign.institutionType === 'ALL' || assign.institutionType === unit.institutionType;
+      }
+      if (assign.tier === 'INSTITUTION_ADMIN' || assign.tier === 'GROUP_ADMIN') {
+        const assignIdLower = (assign.unitId || '').trim().toLowerCase();
+        const assignCodeKey = normalizeUnitCodeKey(assign.unitCode);
+        const matchesId = Boolean(assignIdLower && unitIdLower && assignIdLower === unitIdLower);
+        const matchesCode = Boolean(assignCodeKey && unitCodeKey && assignCodeKey === unitCodeKey);
+        return matchesId || matchesCode;
+      }
+      return false;
+    });
+
+    if (unitMatchingAssignments.length === 0) {
+      return { allowed: false, reason: 'Bu kurum üzerinde işlem yapamazsınız.' };
+    }
+
+    // Check if the caller is a GROUP_ADMIN on this unit
+    const isGroupAdminForUnit = unitMatchingAssignments.every((a) => a.tier === 'GROUP_ADMIN');
+    if (isGroupAdminForUnit) {
+      if (action === 'create' || action === 'delete') {
+        return {
+          allowed: false,
+          reason: 'Bu nöbet grubu için yetkiniz bulunmuyor: Grup Yöneticisi kurum nöbet grubu ekleyemez veya silemez.',
+        };
+      }
+      if (input.newNumGroups !== undefined && input.newNumGroups !== currentNumGroups) {
+        return {
+          allowed: false,
+          reason: 'Bu nöbet grubu için yetkiniz bulunmuyor: Grup Yöneticisi toplam grup sayısını değiştiremez.',
+        };
+      }
+      const allowedGroupIndices = new Set(
+        unitMatchingAssignments
+          .filter((a) => a.tier === 'GROUP_ADMIN' && isValidGroupIndex(a.groupIdx, currentNumGroups))
+          .map((a) => a.groupIdx)
+      );
+      if (input.targetGroupIdx !== undefined && !allowedGroupIndices.has(input.targetGroupIdx)) {
+        return {
+          allowed: false,
+          reason: 'Bu nöbet grubu için yetkiniz bulunmuyor.',
+        };
+      }
+      // If full arrays were passed, ensure no group outside allowedGroupIndices was modified
+      if (input.newGroupNames || input.newGroupMembers) {
+        for (let g = 0; g < currentNumGroups; g++) {
+          const oldName = (unit.groupNames[g] || '').trim();
+          const newName = input.newGroupNames ? (input.newGroupNames[g] || '').trim() : oldName;
+          const oldMem = (unit.groupMembers[g] || '').trim();
+          const newMem = input.newGroupMembers ? (input.newGroupMembers[g] || '').trim() : oldMem;
+          if ((oldName !== newName || oldMem !== newMem) && !allowedGroupIndices.has(g)) {
+            return {
+              allowed: false,
+              reason: 'Bu nöbet grubu için yetkiniz bulunmuyor.',
+            };
+          }
+        }
+      }
+    }
+
+    // Verify required granular permissions atomically per matching assignment
+    const candidateAssignments =
+      res.matchedAssignments.length > 0 ? res.matchedAssignments : unitMatchingAssignments;
+
+    const hasActionPermission = candidateAssignments.some((assign) => {
+      if (
+        assign.tier === 'GROUP_ADMIN' &&
+        input.targetGroupIdx !== undefined &&
+        assign.groupIdx !== input.targetGroupIdx
+      ) {
+        return false;
+      }
+      const perms = assign.permissions;
+      if (action === 'view') {
+        return (
+          perms.includes('group.view') ||
+          perms.includes('shift.view') ||
+          perms.includes('personnel.view')
+        );
+      }
+      if (action === 'create') {
+        return perms.includes('group.create') || perms.includes('institution.edit');
+      }
+      if (action === 'delete') {
+        return perms.includes('group.delete') || perms.includes('institution.edit');
+      }
+      if (action === 'edit') {
+        const numGroupsIncreased =
+          input.newNumGroups !== undefined && input.newNumGroups > currentNumGroups;
+        const numGroupsDecreased =
+          input.newNumGroups !== undefined && input.newNumGroups < currentNumGroups;
+        if (
+          numGroupsIncreased &&
+          !perms.includes('group.create') &&
+          !perms.includes('group.edit') &&
+          !perms.includes('institution.edit')
+        ) {
+          return false;
+        }
+        if (
+          numGroupsDecreased &&
+          !perms.includes('group.delete') &&
+          !perms.includes('group.edit') &&
+          !perms.includes('institution.edit')
+        ) {
+          return false;
+        }
+        const membersChanged =
+          input.action === 'update_members' ||
+          Boolean(
+            input.newGroupMembers &&
+              input.newGroupMembers.some(
+                (m, idx) => (m || '').trim() !== (unit.groupMembers[idx] || '').trim()
+              )
+          );
+        const namesChanged =
+          input.action === 'rename' ||
+          Boolean(
+            input.newGroupNames &&
+              input.newGroupNames.some(
+                (n, idx) => (n || '').trim() !== (unit.groupNames[idx] || '').trim()
+              )
+          );
+        if (membersChanged && !namesChanged) {
+          return (
+            perms.includes('personnel.edit') ||
+            perms.includes('personnel.create') ||
+            perms.includes('personnel.delete') ||
+            perms.includes('group.edit') ||
+            perms.includes('institution.edit')
+          );
+        }
+        return (
+          perms.includes('group.edit') ||
+          perms.includes('personnel.edit') ||
+          perms.includes('institution.edit')
+        );
+      }
+      return false;
+    });
+
+    if (!hasActionPermission) {
+      return {
+        allowed: false,
+        reason: 'Bu işlem için yetkiniz bulunmuyor.',
+      };
+    }
+  }
+
+  // Personnel data protection checks when deleting a group or shrinking numGroups
+  if (action === 'delete' && !input.allowDeleteNonEmptyGroup) {
+    const idxToDelete =
+      input.targetGroupIdx !== undefined ? input.targetGroupIdx : currentNumGroups - 1;
+    const existingPersonnel = resolveSlotPersonnelList(
+      unit.groupNames[idxToDelete],
+      unit.groupMembers[idxToDelete]
+    );
+    if (existingPersonnel.length > 0) {
+      return {
+        allowed: false,
+        reason: `Silinmek istenen nöbet grubunda (${unit.groupNames[idxToDelete] || `${idxToDelete + 1}. Grup`}) kayıtlı personel bulunduğu için grup silinemez. Mevcut personel kayıtlarının korunması için önce personelleri başka bir gruba aktarın.`,
+      };
+    }
+  }
+
+  if (
+    input.newNumGroups !== undefined &&
+    input.newNumGroups < currentNumGroups &&
+    !input.allowDeleteNonEmptyGroup
+  ) {
+    const survivingPersonnel = new Set<string>();
+    const nextNames = input.newGroupNames || unit.groupNames;
+    const nextMembers = input.newGroupMembers || unit.groupMembers;
+    for (let g = 0; g < input.newNumGroups; g++) {
+      for (const p of resolveSlotPersonnelList(nextNames[g], nextMembers[g])) {
+        survivingPersonnel.add(p.toLocaleLowerCase('tr-TR'));
+      }
+    }
+    for (let g = input.newNumGroups; g < currentNumGroups; g++) {
+      const removedGroupStaff = resolveSlotPersonnelList(unit.groupNames[g], unit.groupMembers[g]);
+      const unmigratedStaff = removedGroupStaff.filter(
+        (p) => !survivingPersonnel.has(p.toLocaleLowerCase('tr-TR'))
+      );
+      if (unmigratedStaff.length > 0) {
+        return {
+          allowed: false,
+          reason: `Kaldırılan nöbet grubunda (${unit.groupNames[g] || `${g + 1}. Grup`}) kayıtlı personel (${unmigratedStaff[0]}) bulunduğu için grup sayısı düşürülemez.`,
+        };
+      }
+    }
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * Granular Shift Group CRUD service (`create`, `edit`, `delete`) on an InstitutionUnit in Firestore.
+ * Enforces `group.create`, `group.edit`, `group.delete`, `numGroups` bounds (`2..10`),
+ * `groupIdx` bounds (`0..numGroups-1`), and protects existing personnel records from accidental wipe.
+ */
+export async function manageUnitShiftGroupInCloud(params: {
+  unit: InstitutionUnitDoc;
+  operation: 'create' | 'edit' | 'delete';
+  targetGroupIdx?: number;
+  groupName?: string;
+  groupMembers?: string;
+  adminDoc?: AuthorizedAdminDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
+  allowDeleteNonEmptyGroup?: boolean;
+}): Promise<InstitutionUnitDoc> {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || user.emailVerified === false) {
+    throw new Error('Bu işlem için doğrulanmış yönetici oturumu gereklidir.');
+  }
+
+  const isSuper = isVerifiedSuperAdminUser(user);
+  const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.adminDoc);
+
+  const unitRef = doc(activeDb, 'units', params.unit.id);
+  let authoritativeUnit = params.unit;
+  try {
+    const liveSnap = await getDoc(unitRef);
+    if (liveSnap.exists()) {
+      authoritativeUnit = normalizeInstitutionUnitDoc(
+        liveSnap.data() as Omit<InstitutionUnitDoc, 'id'>,
+        liveSnap.id
+      );
+    }
+  } catch {
+    // Use params.unit if offline
+  }
+
+  const currentNumGroups = authoritativeUnit.numGroups;
+  let nextNumGroups = currentNumGroups;
+  const nextGroupNames = [...authoritativeUnit.groupNames];
+  const nextGroupMembers = [...authoritativeUnit.groupMembers];
+
+  if (params.operation === 'create') {
+    nextNumGroups = currentNumGroups + 1;
+    const validation = validateUnitGroupOperation({
+      unit: authoritativeUnit,
+      action: 'create',
+      newNumGroups: nextNumGroups,
+      adminDoc: callerAdminDoc,
+      user,
+      isSuperAdmin: isSuper,
+      activeAssignmentId: params.activeAssignmentId,
+    });
+    if (!validation.allowed) {
+      throw new Error(validation.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+    }
+    const cleanNewName = clampString(params.groupName, 60, `${nextNumGroups}. Grup`);
+    nextGroupNames.push(cleanNewName.length >= 1 ? cleanNewName : `${nextNumGroups}. Grup`);
+    nextGroupMembers.push(clampString(params.groupMembers, 1200, ''));
+  } else if (params.operation === 'delete') {
+    nextNumGroups = currentNumGroups - 1;
+    const delIdx =
+      params.targetGroupIdx !== undefined ? params.targetGroupIdx : currentNumGroups - 1;
+    const validation = validateUnitGroupOperation({
+      unit: authoritativeUnit,
+      action: 'delete',
+      targetGroupIdx: delIdx,
+      newNumGroups: nextNumGroups,
+      adminDoc: callerAdminDoc,
+      user,
+      isSuperAdmin: isSuper,
+      activeAssignmentId: params.activeAssignmentId,
+      allowDeleteNonEmptyGroup: params.allowDeleteNonEmptyGroup,
+    });
+    if (!validation.allowed) {
+      throw new Error(validation.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+    }
+    nextGroupNames.splice(delIdx, 1);
+    nextGroupMembers.splice(delIdx, 1);
+  } else {
+    // operation === 'edit'
+    const editIdx = params.targetGroupIdx ?? 0;
+    if (!isValidGroupIndex(editIdx, currentNumGroups)) {
+      throw new Error(
+        `Geçersiz nöbet grubu indeksi (${editIdx}). Grup indeksi 0 ile ${currentNumGroups - 1} arasında olmalıdır.`
+      );
+    }
+    if (params.groupName !== undefined) {
+      const cleanName = clampString(params.groupName, 60, `${editIdx + 1}. Grup`);
+      nextGroupNames[editIdx] = cleanName.length >= 1 ? cleanName : `${editIdx + 1}. Grup`;
+    }
+    if (params.groupMembers !== undefined) {
+      nextGroupMembers[editIdx] = clampString(params.groupMembers, 1200, '');
+    }
+    const validation = validateUnitGroupOperation({
+      unit: authoritativeUnit,
+      action: 'edit',
+      targetGroupIdx: editIdx,
+      newNumGroups: nextNumGroups,
+      newGroupNames: nextGroupNames,
+      newGroupMembers: nextGroupMembers,
+      adminDoc: callerAdminDoc,
+      user,
+      isSuperAdmin: isSuper,
+      activeAssignmentId: params.activeAssignmentId,
+    });
+    if (!validation.allowed) {
+      throw new Error(validation.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+    }
+  }
+
+  const nextRefGroupIdx =
+    authoritativeUnit.refGroupIdx >= nextNumGroups ? 0 : authoritativeUnit.refGroupIdx;
+  const path = `units/${authoritativeUnit.id}`;
+
+  try {
+    await updateDoc(unitRef, {
+      numGroups: nextNumGroups,
+      groupNames: nextGroupNames,
+      groupMembers: nextGroupMembers,
+      refGroupIdx: nextRefGroupIdx,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  const updatedUnit: InstitutionUnitDoc = {
+    ...authoritativeUnit,
+    numGroups: nextNumGroups,
+    groupNames: nextGroupNames,
+    groupMembers: nextGroupMembers,
+    refGroupIdx: nextRefGroupIdx,
+  };
+  upsertCachedUnit(updatedUnit);
+  return updatedUnit;
 }
 
 /**
@@ -1150,15 +2822,26 @@ export async function saveInstitutionUnitToCloud(params: {
   refType: 'GUNDUZ' | 'AKSAM';
   announcement: string;
   explicitGroupChanges?: PersonnelGroupChangeItem[];
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
+  allowDeleteNonEmptyGroup?: boolean;
 }): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Veri girişi için Büro / Yönetici girişi yapmalısınız.');
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || !user.uid || user.emailVerified === false) {
+    throw new Error('Veri girişi için doğrulanmış Büro / Yönetici girişi yapmalısınız.');
+  }
+  const callerUid: string = user.uid;
+
+  const rawNumGroups = params.settings.numGroups ?? 5;
+  if (typeof rawNumGroups === 'number' && (rawNumGroups < 2 || rawNumGroups > 10)) {
+    throw new Error('Kurum nöbet grubu sayısı en az 2, en fazla 10 olabilir.');
   }
 
   const cleanCode = sanitizeUnitCode(params.unitCode);
   const unitId = params.existingUnit?.id || makeSafeDocId(`${params.city}-${cleanCode}`);
-  const numGroups = Math.min(10, Math.max(2, Math.round(params.settings.numGroups || 5)));
+  const numGroups = Math.min(10, Math.max(2, Math.round(rawNumGroups)));
 
   const groupNames = Array.from({ length: numGroups }, (_, i) => {
     const raw = clampString(params.settings.groupNames[i], 60, `${i + 1}. Grup`);
@@ -1176,11 +2859,14 @@ export async function saveInstitutionUnitToCloud(params: {
   const safeCity = cleanCity.length >= 2 ? cleanCity : 'Manisa';
   const ownerName = clampString(user.displayName || user.email || 'Büro Yöneticisi', 100, 'Büro Yöneticisi');
 
+  const isSuper = isVerifiedSuperAdminUser(user);
+  const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.callerAdminDoc);
+
   const path = `units/${unitId}`;
   const existingDocData: Partial<InstitutionUnitDoc> | null = params.existingUnit || null;
   if (!existingDocData) {
     try {
-      const snap = await getDoc(doc(db, 'units', unitId));
+      const snap = await getDoc(doc(activeDb, 'units', unitId));
       if (snap.exists()) {
         const existingServerUnit = snap.data() as Partial<InstitutionUnitDoc>;
         throw new Error(
@@ -1196,6 +2882,72 @@ export async function saveInstitutionUnitToCloud(params: {
   }
 
   if (existingDocData) {
+    const existingNormalized = normalizeInstitutionUnitDoc(
+      {
+        name: existingDocData.name || safeName,
+        institutionType: existingDocData.institutionType || sanitizeInstitutionType(params.institutionType),
+        city: existingDocData.city || safeCity,
+        unitCode: existingDocData.unitCode || cleanCode,
+        ownerUid: existingDocData.ownerUid || callerUid,
+        ownerName: existingDocData.ownerName || ownerName,
+        adminUids: existingDocData.adminUids || [callerUid],
+        numGroups: existingDocData.numGroups || numGroups,
+        is24HourSystem: existingDocData.is24HourSystem ?? true,
+        dayStart: existingDocData.dayStart || '09:00',
+        dayEnd: existingDocData.dayEnd || '19:00',
+        nightStart: existingDocData.nightStart || '19:00',
+        nightEnd: existingDocData.nightEnd || '09:00',
+        shift24Start: existingDocData.shift24Start || '08:00',
+        restHours: existingDocData.restHours ?? 72,
+        dayRestHours: existingDocData.dayRestHours ?? 24,
+        nightRestHours: existingDocData.nightRestHours ?? 48,
+        shiftTransition: existingDocData.shiftTransition || 'ALTERNATE',
+        groupCycleMode: existingDocData.groupCycleMode || '112_CLASSIC',
+        groupNames: existingDocData.groupNames || groupNames,
+        groupMembers: existingDocData.groupMembers || groupMembers,
+        refDate: existingDocData.refDate || '2026-11-01',
+        refGroupIdx: existingDocData.refGroupIdx ?? 0,
+        refType: existingDocData.refType || 'GUNDUZ',
+        announcement: existingDocData.announcement || '',
+      },
+      unitId
+    );
+
+    if (!isSuper) {
+      const canManageTarget = canAdminManageUnit(existingNormalized, callerAdminDoc, false, {
+        user,
+        activeAssignmentId: params.activeAssignmentId,
+        requiredPermission: [
+          'institution.edit',
+          'shift.edit',
+          'personnel.edit',
+          'group.edit',
+          'group.create',
+          'group.delete',
+          'settings.edit',
+        ],
+      });
+      if (!canManageTarget) {
+        throw new Error('Bu kurum üzerinde işlem yapamazsınız.');
+      }
+
+      const groupOpValidation = validateUnitGroupOperation({
+        unit: existingNormalized,
+        action: 'edit',
+        newNumGroups: numGroups,
+        newGroupNames: groupNames,
+        newGroupMembers: groupMembers,
+        adminDoc: callerAdminDoc,
+        user,
+        isSuperAdmin: false,
+        activeAssignmentId: params.activeAssignmentId,
+        allowDeleteNonEmptyGroup: params.allowDeleteNonEmptyGroup,
+      });
+      if (!groupOpValidation.allowed) {
+        throw new Error(groupOpValidation.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+      }
+    }
+
     const detectedChanges = detectPersonnelGroupChanges({
       oldGroupNames: existingDocData.groupNames,
       oldGroupMembers: existingDocData.groupMembers,
@@ -1204,12 +2956,12 @@ export async function saveInstitutionUnitToCloud(params: {
     });
     const groupChanges = mergePersonnelGroupChanges(detectedChanges, params.explicitGroupChanges);
 
-    const existingOwnerUid = existingDocData.ownerUid || user.uid;
+    const existingOwnerUid = existingDocData.ownerUid || callerUid;
     const existingAdmins = Array.isArray(existingDocData.adminUids) && existingDocData.adminUids.length > 0
       ? existingDocData.adminUids.slice(0, 10)
       : [existingOwnerUid];
-    if (!existingAdmins.includes(user.uid) && existingAdmins.length < 10) {
-      existingAdmins.push(user.uid);
+    if (!existingAdmins.includes(callerUid) && existingAdmins.length < 10) {
+      existingAdmins.push(callerUid);
     }
 
     const safeInstType = sanitizeInstitutionType(params.institutionType);
@@ -1249,9 +3001,14 @@ export async function saveInstitutionUnitToCloud(params: {
     };
 
     try {
-      await updateDoc(doc(db, 'units', unitId), updatePayload);
+      await updateDoc(doc(activeDb, 'units', unitId), updatePayload);
       if (groupChanges.length > 0) {
-        await emitPersonnelGroupChangeNotifications(unitId, groupChanges);
+        await emitPersonnelGroupChangeNotifications(unitId, groupChanges, {
+          unit: existingNormalized,
+          callerAdminDoc: params.callerAdminDoc,
+          user,
+          activeAssignmentId: params.activeAssignmentId,
+        });
       }
       return unitId;
     } catch (error) {
@@ -1259,14 +3016,54 @@ export async function saveInstitutionUnitToCloud(params: {
     }
   } else {
     const safeInstType = sanitizeInstitutionType(params.institutionType);
+    const candidateUnitForPerm: InstitutionUnitDoc = {
+      id: unitId,
+      name: safeName,
+      institutionType: safeInstType,
+      city: safeCity,
+      unitCode: cleanCode,
+      ownerUid: callerUid,
+      ownerName,
+      adminUids: [callerUid],
+      numGroups,
+      is24HourSystem: Boolean(params.settings.is24HourSystem),
+      dayStart: ensureHHMM(params.settings.dayStart, '09:00'),
+      dayEnd: ensureHHMM(params.settings.dayEnd, '19:00'),
+      nightStart: ensureHHMM(params.settings.nightStart, '19:00'),
+      nightEnd: ensureHHMM(params.settings.nightEnd, '09:00'),
+      shift24Start: ensureHHMM(params.settings.shift24Start, '08:00'),
+      restHours: 72,
+      dayRestHours: 24,
+      nightRestHours: 48,
+      shiftTransition: 'ALTERNATE',
+      groupCycleMode: '112_CLASSIC',
+      groupNames,
+      groupMembers,
+      refDate: '2026-11-01',
+      refGroupIdx: safeRefGroupIdx,
+      refType: 'GUNDUZ',
+      announcement: '',
+    };
+
+    if (!isSuper) {
+      const canCreateTarget = canAdminManageUnit(candidateUnitForPerm, callerAdminDoc, false, {
+        user,
+        activeAssignmentId: params.activeAssignmentId,
+        requiredPermission: ['institution.create', 'institution.edit'],
+      });
+      if (!canCreateTarget) {
+        throw new Error('Bu kurum üzerinde işlem yapamazsınız: yeni kurum oluşturma yetkiniz bulunmuyor.');
+      }
+    }
+
     const createPayload = {
       name: safeName,
       institutionType: safeInstType,
       city: safeCity,
       unitCode: cleanCode,
-      ownerUid: user.uid,
+      ownerUid: callerUid,
       ownerName,
-      adminUids: [user.uid],
+      adminUids: [callerUid],
       numGroups,
       is24HourSystem: Boolean(params.settings.is24HourSystem),
       dayStart: ensureHHMM(params.settings.dayStart, '09:00'),
@@ -1297,7 +3094,8 @@ export async function saveInstitutionUnitToCloud(params: {
     };
 
     try {
-      await setDoc(doc(db, 'units', unitId), createPayload);
+      await setDoc(doc(activeDb, 'units', unitId), createPayload);
+      upsertCachedUnit(candidateUnitForPerm);
       return unitId;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
@@ -1314,9 +3112,13 @@ export async function updateUnitRosterStructureInCloud(params: {
   groupNames: string[];
   groupMembers: string[];
   explicitGroupChanges?: PersonnelGroupChangeItem[];
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
 }): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || user.emailVerified === false) {
     throw new Error('Tablo personel ve grup yapısını düzenlemek için yönetici girişi yapmalısınız.');
   }
 
@@ -1329,6 +3131,25 @@ export async function updateUnitRosterStructureInCloud(params: {
     clampString(params.groupMembers[i], 1200, '')
   );
 
+  const isSuper = isVerifiedSuperAdminUser(user);
+  if (!isSuper) {
+    const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.callerAdminDoc);
+    const validation = validateUnitGroupOperation({
+      unit: params.unit,
+      action: 'edit',
+      newNumGroups: numGroups,
+      newGroupNames: cleanGroupNames,
+      newGroupMembers: cleanGroupMembers,
+      adminDoc: callerAdminDoc,
+      user,
+      isSuperAdmin: false,
+      activeAssignmentId: params.activeAssignmentId,
+    });
+    if (!validation.allowed) {
+      throw new Error(validation.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+    }
+  }
+
   const detectedChanges = detectPersonnelGroupChanges({
     oldGroupNames: params.unit.groupNames,
     oldGroupMembers: params.unit.groupMembers,
@@ -1339,13 +3160,18 @@ export async function updateUnitRosterStructureInCloud(params: {
 
   const path = `units/${params.unit.id}`;
   try {
-    await updateDoc(doc(db, 'units', params.unit.id), {
+    await updateDoc(doc(activeDb, 'units', params.unit.id), {
       groupNames: cleanGroupNames,
       groupMembers: cleanGroupMembers,
       updatedAt: serverTimestamp(),
     });
     if (groupChanges.length > 0) {
-      await emitPersonnelGroupChangeNotifications(params.unit.id, groupChanges);
+      await emitPersonnelGroupChangeNotifications(params.unit.id, groupChanges, {
+        unit: params.unit,
+        callerAdminDoc: params.callerAdminDoc,
+        user,
+        activeAssignmentId: params.activeAssignmentId,
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1360,11 +3186,19 @@ export async function syncUnitSettingsToCloud(params: {
   unit: InstitutionUnitDoc;
   settings: AppSettings;
   refRecord?: RefRecord | null;
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
 }): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) return;
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || user.emailVerified === false) return;
 
-  const numGroups = Math.min(10, Math.max(2, Math.round(params.settings.numGroups || params.unit.numGroups || 5)));
+  const rawNumGroups = params.settings.numGroups || params.unit.numGroups || 5;
+  if (rawNumGroups < 2 || rawNumGroups > 10) {
+    throw new Error('Kurum nöbet grubu sayısı 2 ile 10 arasında olmalıdır.');
+  }
+  const numGroups = Math.min(10, Math.max(2, Math.round(rawNumGroups)));
   const cleanGroupNames = Array.from({ length: numGroups }, (_, i) => {
     const raw = clampString(params.settings.groupNames[i], 60, `${i + 1}. Grup`);
     return raw.length >= 1 ? raw : `${i + 1}. Grup`;
@@ -1372,6 +3206,39 @@ export async function syncUnitSettingsToCloud(params: {
   const cleanGroupMembers = Array.from({ length: numGroups }, (_, i) =>
     clampString(params.settings.groupMembers[i], 1200, '')
   );
+
+  const isSuper = isVerifiedSuperAdminUser(user);
+  if (!isSuper) {
+    const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.callerAdminDoc);
+    const canSync = canAdminManageUnit(params.unit, callerAdminDoc, false, {
+      user,
+      activeAssignmentId: params.activeAssignmentId,
+      requiredPermission: [
+        'institution.edit',
+        'shift.edit',
+        'settings.edit',
+        'personnel.edit',
+        'group.edit',
+      ],
+    });
+    if (!canSync) {
+      throw new Error('Bu kurum üzerinde işlem yapamazsınız.');
+    }
+    const groupValidation = validateUnitGroupOperation({
+      unit: params.unit,
+      action: 'edit',
+      newNumGroups: numGroups,
+      newGroupNames: cleanGroupNames,
+      newGroupMembers: cleanGroupMembers,
+      adminDoc: callerAdminDoc,
+      user,
+      isSuperAdmin: false,
+      activeAssignmentId: params.activeAssignmentId,
+    });
+    if (!groupValidation.allowed) {
+      throw new Error(groupValidation.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+    }
+  }
 
   const groupChanges = detectPersonnelGroupChanges({
     oldGroupNames: params.unit.groupNames,
@@ -1423,9 +3290,14 @@ export async function syncUnitSettingsToCloud(params: {
 
   const path = `units/${params.unit.id}`;
   try {
-    await updateDoc(doc(db, 'units', params.unit.id), updatePayload);
+    await updateDoc(doc(activeDb, 'units', params.unit.id), updatePayload);
     if (groupChanges.length > 0) {
-      await emitPersonnelGroupChangeNotifications(params.unit.id, groupChanges);
+      await emitPersonnelGroupChangeNotifications(params.unit.id, groupChanges, {
+        unit: params.unit,
+        callerAdminDoc: params.callerAdminDoc,
+        user,
+        activeAssignmentId: params.activeAssignmentId,
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1592,53 +3464,121 @@ export function subscribeToUserCloudProfile(
 export async function saveUserCloudProfileToCloud(params: {
   activeUnitId: string;
   activeUnitCity: string;
+  unitCode?: string;
   appRoleMode: AppRoleMode;
   workerName: string;
+  personKey?: string;
+  personnelKey?: string;
   myGroupIdx: number;
+  groupIdx?: number;
+  verificationStatus?: ProfileVerificationStatus;
   kvkkAccepted: boolean;
   theme: AppThemeId;
   defaultStartTab: 'home' | 'calendar';
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  db?: Firestore | null;
 }): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) return;
+  const activeDb = getActiveDb(params.db);
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || !user.uid) return;
 
   const path = `userProfiles/${user.uid}`;
-  const profileRef = doc(db, 'userProfiles', user.uid);
+  const profileRef = doc(activeDb, 'userProfiles', user.uid);
 
   const safeTheme = clampString(params.theme, 20, 'dark');
-  const commonFields = {
+  const safeGroupIdx = Math.min(9, Math.max(0, Math.round(params.groupIdx ?? params.myGroupIdx ?? 0)));
+  const cleanUnitCode = params.unitCode ? normalizeUnitCodeKey(params.unitCode).slice(0, 40) : undefined;
+  const cleanPersonnelKey = (params.personnelKey || params.personKey || '').trim().slice(0, 80);
+
+  const baseFields: Record<string, unknown> = {
     activeUnitId: clampString(params.activeUnitId, 128, ''),
     activeUnitCity: clampString(params.activeUnitCity, 50, ''),
     appRoleMode: params.appRoleMode === 'admin' ? ('admin' as const) : ('personnel' as const),
     workerName: clampString(params.workerName, 100, ''),
-    myGroupIdx: Math.min(9, Math.max(0, Math.round(params.myGroupIdx || 0))),
+    myGroupIdx: safeGroupIdx,
     kvkkAccepted: Boolean(params.kvkkAccepted),
     theme: safeTheme.length >= 2 ? safeTheme : 'dark',
     defaultStartTab: params.defaultStartTab === 'calendar' ? ('calendar' as const) : ('home' as const),
     updatedAt: serverTimestamp(),
   };
 
-  let alreadyExists = false;
-  try {
-    const existingSnap = await getDoc(profileRef);
-    alreadyExists = existingSnap.exists();
-  } catch {
-    alreadyExists = false;
+  if (cleanUnitCode !== undefined) {
+    baseFields.unitCode = cleanUnitCode;
   }
 
-  if (alreadyExists) {
+  // Stage 6.4A.1: Never allow self-binding a personnelKey or VERIFIED status via preference sync
+  // unless an authoritative profileLock owned by user.uid already exists in the active unit.
+  let hasVerifiedLockOwnership = false;
+  const targetUnitId = clampString(params.activeUnitId, 128, '');
+  if (targetUnitId && cleanPersonnelKey) {
     try {
-      await updateDoc(profileRef, commonFields);
+      const lockSnap = await getDoc(
+        doc(activeDb, 'units', targetUnitId, 'profileLocks', cleanPersonnelKey)
+      );
+      if (lockSnap.exists()) {
+        const lockData = lockSnap.data() as UnitProfileLockDoc;
+        if (
+          lockData.ownerUid === user.uid &&
+          (lockData.verificationStatus || 'UNVERIFIED') === 'VERIFIED'
+        ) {
+          hasVerifiedLockOwnership = true;
+        }
+      }
+    } catch {
+      hasVerifiedLockOwnership = false;
+    }
+  }
+
+  if (cleanPersonnelKey && hasVerifiedLockOwnership) {
+    baseFields.personKey = cleanPersonnelKey;
+    baseFields.personnelKey = cleanPersonnelKey;
+  }
+
+  let existingData: UserCloudProfileDoc | null = null;
+  try {
+    const existingSnap = await getDoc(profileRef);
+    if (existingSnap.exists()) {
+      existingData = existingSnap.data() as UserCloudProfileDoc;
+    }
+  } catch {
+    existingData = null;
+  }
+
+  if (existingData) {
+    const updateFields: Record<string, unknown> = { ...baseFields };
+    // Keep groupIdx in sync only if explicitly provided or already present on the stored document
+    if (params.groupIdx !== undefined || typeof existingData.groupIdx === 'number') {
+      updateFields.groupIdx = safeGroupIdx;
+    }
+    // Only update verificationStatus when explicitly requested (never downgrade an existing VERIFIED profile
+    // or inject new fields into legacy profiles during routine preference sync).
+    if (params.verificationStatus !== undefined) {
+      updateFields.verificationStatus =
+        params.verificationStatus === 'VERIFIED' && !hasVerifiedLockOwnership
+          ? 'UNVERIFIED'
+          : params.verificationStatus;
+    }
+    try {
+      await updateDoc(profileRef, updateFields);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   } else {
+    const createFields: Record<string, unknown> = {
+      ownerUid: user.uid,
+      ...baseFields,
+      groupIdx: safeGroupIdx,
+      verificationStatus: params.verificationStatus
+        ? params.verificationStatus === 'VERIFIED' && !hasVerifiedLockOwnership
+          ? 'UNVERIFIED'
+          : params.verificationStatus
+        : hasVerifiedLockOwnership
+          ? 'VERIFIED'
+          : 'UNVERIFIED',
+      createdAt: serverTimestamp(),
+    };
     try {
-      await setDoc(profileRef, {
-        ownerUid: user.uid,
-        ...commonFields,
-        createdAt: serverTimestamp(),
-      });
+      await setDoc(profileRef, createFields);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
     }
@@ -1752,7 +3692,44 @@ export async function saveUserInboxDeletionsToCloud(params: {
 }
 
 /**
- * Adds an official bureau roster note (Becayiş, İzin/Rapor, İcap Nöbeti, Nöbet Boşa Çıkarma, Ek Nöbet, Görevlendirme, Not) to `/units/{unitId}/rosterNotes/{noteId}`.
+ * Resolves a verified personnel UID from `/units/{unitId}/profileLocks/{personKey}` if claimed.
+ * Never guesses or binds an unmatched person to another user.
+ */
+async function resolveVerifiedOwnerUidForPerson(
+  activeDb: Firestore,
+  unitId: string,
+  personName: string,
+  explicitOwnerUid?: string | null
+): Promise<{ ownerUid: string; personKey: string }> {
+  const personKey = buildPersonLockKey(personName);
+  const cleanExplicit = (explicitOwnerUid || '').trim().slice(0, 128);
+  if (cleanExplicit) {
+    return { ownerUid: cleanExplicit, personKey };
+  }
+  if (!personKey || personKey.length < 2) {
+    return { ownerUid: '', personKey: '' };
+  }
+  try {
+    const lockSnap = await getDoc(doc(activeDb, 'units', unitId, 'profileLocks', personKey));
+    if (lockSnap.exists()) {
+      const data = lockSnap.data() as Partial<UnitProfileLockDoc>;
+      if (typeof data.ownerUid === 'string' && data.ownerUid.trim()) {
+        return { ownerUid: data.ownerUid.trim().slice(0, 128), personKey };
+      }
+    }
+  } catch {
+    // Non-fatal when profileLock does not exist
+  }
+  return { ownerUid: '', personKey };
+}
+
+/**
+ * Adds an official bureau roster note with strict Public/Private privacy separation:
+ * 1) Public `/units/{unitId}/rosterNotes/{noteId}` stores ONLY non-sensitive shift-table metadata
+ *    (NEVER personal excuse descriptions or medical report photos).
+ * 2) Protected `/units/{unitId}/rosterNoteDetails/{noteId}` stores sensitive excuse text (`privateDesc`)
+ *    and Firebase Storage path / protected attachment metadata, readable ONLY by the verified owner
+ *    and scope-authorized admins.
  */
 export async function addUnitRosterNoteToCloud(params: {
   unitId: string;
@@ -1764,11 +3741,16 @@ export async function addUnitRosterNoteToCloud(params: {
   swapTargetDate?: string;
   swapShiftType?: 'GUNDUZ' | 'AKSAM';
   desc?: string;
+  ownerUid?: string;
   attachmentName?: string;
   attachmentType?: string;
   attachmentDataUrl?: string;
+  attachmentStoragePath?: string;
+  unit?: InstitutionUnitDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
 }): Promise<string> {
-  const user = auth.currentUser;
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
   if (!user) {
     throw new Error('Büro kaydı eklemek için yönetici girişi yapmalısınız.');
   }
@@ -1778,41 +3760,116 @@ export async function addUnitRosterNoteToCloud(params: {
 
   const cleanPerson = clampString(params.personName, 100, 'Personel');
   const safePerson = cleanPerson.length >= 2 ? cleanPerson : 'Personel';
+  const safeGroupIdx = Math.min(9, Math.max(0, Math.round(params.groupIdx || 0)));
+  const safeDate = ensureISODate(params.date, '2026-11-01');
   const cleanTargetDate = params.swapTargetDate?.trim()
     ? ensureISODate(params.swapTargetDate, '')
     : '';
+  const rawDesc = clampString(params.desc, 500, '');
+  const publicDesc = sanitizePublicRosterNoteDesc(params.type, rawDesc);
   const rawAttachmentDataUrl = (params.attachmentDataUrl || '').trim();
+  const existingStoragePath = (params.attachmentStoragePath || '').trim();
   if (rawAttachmentDataUrl.length > 750_000) {
     throw new Error('Rapor fotoğrafı boyutu sunucu sınırını aşıyor.');
   }
 
-  const payload: Record<string, unknown> = {
+  const needsPrivateDetail = hasSensitiveRosterNoteContent({
+    type: params.type,
+    desc: rawDesc,
+    attachmentDataUrl: rawAttachmentDataUrl,
+    attachmentStoragePath: existingStoragePath,
+  });
+
+  const { ownerUid: resolvedOwnerUid, personKey } = await resolveVerifiedOwnerUidForPerson(
+    activeDb,
+    params.unitId,
+    safePerson,
+    params.ownerUid
+  );
+
+  // Public shift marker payload — NEVER stores excuse text or report photo Data URL!
+  const publicPayload: Record<string, unknown> = {
     unitId: params.unitId,
-    date: ensureISODate(params.date, '2026-11-01'),
+    date: safeDate,
     type: params.type,
     personName: safePerson,
-    groupIdx: Math.min(9, Math.max(0, Math.round(params.groupIdx || 0))),
+    groupIdx: safeGroupIdx,
     swapWithPerson: clampString(params.swapWithPerson, 100, ''),
     swapTargetDate: cleanTargetDate,
     swapShiftType: params.swapShiftType === 'AKSAM' ? ('AKSAM' as const) : ('GUNDUZ' as const),
-    desc: clampString(params.desc, 240, ''),
+    desc: clampString(publicDesc, 240, ''),
     authorUid: user.uid,
+    hasPrivateDetail: needsPrivateDetail,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  if (rawAttachmentDataUrl) {
-    payload.attachmentName = clampString(params.attachmentName, 160, 'rapor_fotografi.jpg');
-    payload.attachmentType = clampString(params.attachmentType, 80, 'image/jpeg');
-    payload.attachmentDataUrl = rawAttachmentDataUrl;
+  if (resolvedOwnerUid) {
+    publicPayload.ownerUid = resolvedOwnerUid;
   }
 
   try {
-    await setDoc(doc(db, 'units', params.unitId, 'rosterNotes', noteId), payload);
-    return noteId;
+    await setDoc(doc(activeDb, 'units', params.unitId, 'rosterNotes', noteId), publicPayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+
+  if (needsPrivateDetail) {
+    const parentUnit = await resolveTargetUnitForLeaveRequest(activeDb, params.unitId, params.unit);
+    let storagePath = existingStoragePath;
+    if (!storagePath && rawAttachmentDataUrl) {
+      const uploadedPath = await uploadPrivateAttachmentToStorage({
+        unitId: params.unitId,
+        groupIdx: safeGroupIdx,
+        recordId: noteId,
+        ownerUid: resolvedOwnerUid || null,
+        dataUrl: rawAttachmentDataUrl,
+        fileName: params.attachmentName,
+        mimeType: params.attachmentType,
+      });
+      if (uploadedPath) {
+        storagePath = uploadedPath;
+      }
+    }
+
+    const detailPath = `units/${params.unitId}/rosterNoteDetails/${noteId}`;
+    const detailPayload = {
+      noteId,
+      unitId: params.unitId,
+      city: clampString(parentUnit?.city, 50, 'Bilinmiyor'),
+      unitCode: clampString(parentUnit?.unitCode, 40, 'UNIT'),
+      groupIdx: safeGroupIdx,
+      ownerUid: resolvedOwnerUid,
+      personKey,
+      personName: safePerson,
+      recordType: params.type,
+      date: safeDate,
+      privateDesc: rawDesc,
+      attachmentStoragePath: clampString(storagePath, 300, ''),
+      attachmentName: rawAttachmentDataUrl || storagePath
+        ? clampString(params.attachmentName, 160, 'rapor_fotografi.jpg')
+        : '',
+      attachmentType: rawAttachmentDataUrl || storagePath
+        ? clampString(params.attachmentType, 80, 'image/jpeg')
+        : '',
+      // Keep fallback dataUrl ONLY inside protected private collection if Storage upload is unavailable
+      attachmentDataUrl: storagePath ? '' : rawAttachmentDataUrl,
+      authorUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(
+        doc(activeDb, 'units', params.unitId, 'rosterNoteDetails', noteId),
+        detailPayload
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, detailPath);
+    }
+  }
+
+  return noteId;
 }
 
 /**
@@ -1830,9 +3887,13 @@ export async function addUnitRosterNoteRangeToCloud(params: {
   swapTargetDate?: string;
   swapShiftType?: 'GUNDUZ' | 'AKSAM';
   desc?: string;
+  ownerUid?: string;
   attachmentName?: string;
   attachmentType?: string;
   attachmentDataUrl?: string;
+  attachmentStoragePath?: string;
+  unit?: InstitutionUnitDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
 }): Promise<number> {
   const startISO = ensureISODate(params.startDate, '2026-11-01');
   const endISO =
@@ -1866,6 +3927,7 @@ export async function addUnitRosterNoteRangeToCloud(params: {
       attachmentName: count === 0 ? params.attachmentName : undefined,
       attachmentType: count === 0 ? params.attachmentType : undefined,
       attachmentDataUrl: count === 0 ? params.attachmentDataUrl : undefined,
+      attachmentStoragePath: count === 0 ? params.attachmentStoragePath : undefined,
     });
     count++;
     cursor.setDate(cursor.getDate() + 1);
@@ -1877,12 +3939,222 @@ export async function deleteUnitRosterNoteFromCloud(
   unitId: string,
   noteId: string
 ): Promise<void> {
+  const activeDb = getActiveDb();
   const path = `units/${unitId}/rosterNotes/${noteId}`;
   try {
-    await deleteDoc(doc(db, 'units', unitId, 'rosterNotes', noteId));
+    // Clean up any associated private detail & Storage attachment first (best-effort)
+    try {
+      const detailRef = doc(activeDb, 'units', unitId, 'rosterNoteDetails', noteId);
+      const detailSnap = await getDoc(detailRef);
+      if (detailSnap.exists()) {
+        const det = detailSnap.data() as Partial<RosterNotePrivateDetailDoc>;
+        if (det.attachmentStoragePath) {
+          await deletePrivateAttachmentFromStorage(det.attachmentStoragePath);
+        }
+        await deleteDoc(detailRef);
+      }
+    } catch {
+      // Non-fatal if private detail does not exist
+    }
+    await deleteDoc(doc(activeDb, 'units', unitId, 'rosterNotes', noteId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+/**
+ * Creates or updates a protected personal record inside `/units/{unitId}/personnelDirectory/{personKey}`.
+ * Enforces Stage 1-4 hierarchical permissions & unit/group binding before writing to Firestore.
+ */
+export async function upsertPersonnelDirectoryRecordInCloud(params: {
+  unit: InstitutionUnitDoc;
+  personName: string;
+  groupIdx: number;
+  ownerUid?: string;
+  title?: string;
+  phone?: string;
+  email?: string;
+  employeeCode?: string;
+  privateNotes?: string;
+  isGroupSupervisor?: boolean;
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
+}): Promise<string> {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || !user.uid) {
+    throw new Error('Özel personel kaydı oluşturmak için oturum açmalısınız.');
+  }
+
+  const safeName = clampString(params.personName, 100, '');
+  if (safeName.length < 2) {
+    throw new Error('Geçerli bir personel adı (en az 2 karakter) girilmelidir.');
+  }
+  const personKey = buildPersonLockKey(safeName);
+  if (personKey.length < 2) {
+    throw new Error('Personel anahtarı üretilemedi.');
+  }
+
+  const safeGroupIdx = Math.min(
+    Math.max(0, (params.unit.numGroups || 5) - 1),
+    Math.max(0, Math.round(params.groupIdx || 0))
+  );
+
+  const isSuper = isVerifiedSuperAdminUser(user);
+  if (!isSuper) {
+    const callerAdminDoc = await resolveCallerAdminDocForWrite(
+      activeDb,
+      user,
+      params.callerAdminDoc
+    );
+    const allowed = canAdminManageUnit(params.unit, callerAdminDoc, false, {
+      user,
+      activeAssignmentId: params.activeAssignmentId,
+      requiredPermission: ['personnel.create', 'personnel.edit'],
+      targetGroupIdx: safeGroupIdx,
+    });
+    if (!allowed) {
+      throw new Error(
+        'Bu kurum veya nöbet grubu için özel personel dizinini düzenleme yetkiniz bulunmuyor.'
+      );
+    }
+  }
+
+  const docPath = `units/${params.unit.id}/personnelDirectory/${personKey}`;
+  const docRef = doc(activeDb, 'units', params.unit.id, 'personnelDirectory', personKey);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    const baseFields = {
+      unitId: params.unit.id,
+      city: clampString(params.unit.city, 50, ''),
+      unitCode: clampString(params.unit.unitCode, 40, ''),
+      personKey,
+      personName: safeName,
+      groupIdx: safeGroupIdx,
+      ownerUid: clampString(params.ownerUid, 128, ''),
+      title: clampString(params.title, 80, ''),
+      phone: clampString(params.phone, 32, ''),
+      email: clampString(params.email?.toLowerCase(), 120, ''),
+      employeeCode: clampString(params.employeeCode, 40, ''),
+      privateNotes: clampString(params.privateNotes, 400, ''),
+      isGroupSupervisor: Boolean(params.isGroupSupervisor),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, baseFields);
+    } else {
+      await setDoc(docRef, {
+        ...baseFields,
+        createdByUid: user.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return personKey;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+/**
+ * Deletes a protected record from `/units/{unitId}/personnelDirectory/{personKey}`.
+ */
+export async function deletePersonnelDirectoryRecordInCloud(params: {
+  unit: InstitutionUnitDoc;
+  personKey: string;
+  groupIdx: number;
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
+}): Promise<void> {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || !user.uid) {
+    throw new Error('Özel personel kaydını silmek için oturum açmalısınız.');
+  }
+
+  const isSuper = isVerifiedSuperAdminUser(user);
+  if (!isSuper) {
+    const callerAdminDoc = await resolveCallerAdminDocForWrite(
+      activeDb,
+      user,
+      params.callerAdminDoc
+    );
+    const allowed = canAdminManageUnit(params.unit, callerAdminDoc, false, {
+      user,
+      activeAssignmentId: params.activeAssignmentId,
+      requiredPermission: ['personnel.delete', 'personnel.edit'],
+      targetGroupIdx: params.groupIdx,
+    });
+    if (!allowed) {
+      throw new Error('Bu personel kaydını silme yetkiniz bulunmuyor.');
+    }
+  }
+
+  const docPath = `units/${params.unit.id}/personnelDirectory/${params.personKey}`;
+  try {
+    await deleteDoc(doc(activeDb, 'units', params.unit.id, 'personnelDirectory', params.personKey));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+/**
+ * One-time scoped fetch of `/units/{unitId}/personnelDirectory` honoring the caller's exact scope.
+ */
+export async function fetchUnitPersonnelDirectoryForCaller(params: {
+  unit: InstitutionUnitDoc;
+  myAdminDoc?: AuthorizedAdminDoc | null;
+  isSuperAdmin?: boolean;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
+}): Promise<PersonnelDirectoryDoc[]> {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  const scope = resolveViewerPrivateQueryScope({
+    unitId: params.unit.id,
+    unit: params.unit,
+    user,
+    myAdminDoc: params.myAdminDoc,
+    isSuperAdmin: params.isSuperAdmin,
+    activeAssignmentId: params.activeAssignmentId,
+    requiredPerms: [
+      'personnel.view',
+      'personnel.edit',
+      'personnel.create',
+      'shift.view',
+      'group.view',
+      'institution.view',
+    ],
+  });
+  if (scope.mode === 'none') return [];
+
+  const q =
+    scope.mode === 'unit_admin'
+      ? query(
+          collection(activeDb, 'units', params.unit.id, 'personnelDirectory'),
+          where('unitId', '==', params.unit.id)
+        )
+      : scope.mode === 'group_admin' && typeof scope.groupIdx === 'number'
+        ? query(
+            collection(activeDb, 'units', params.unit.id, 'personnelDirectory'),
+            where('unitId', '==', params.unit.id),
+            where('groupIdx', '==', scope.groupIdx)
+          )
+        : query(
+            collection(activeDb, 'units', params.unit.id, 'personnelDirectory'),
+            where('unitId', '==', params.unit.id),
+            where('ownerUid', '==', scope.uid || '')
+          );
+
+  const snap = await getDocs(q);
+  const rows: PersonnelDirectoryDoc[] = [];
+  snap.forEach((d) => {
+    rows.push({ ...(d.data() as Omit<PersonnelDirectoryDoc, 'id'>), id: d.id });
+  });
+  return rows;
 }
 
 export const MAX_ANNOUNCEMENT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -1985,7 +4257,8 @@ export async function addUnitAnnouncementToCloud(params: {
   attachmentType?: string;
   attachmentDataUrl?: string;
 }): Promise<string> {
-  const user = auth.currentUser;
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser();
   if (!user) {
     throw new Error('Duyuru yayınlamak için yönetici girişi yapmalısınız.');
   }
@@ -2035,7 +4308,7 @@ export async function addUnitAnnouncementToCloud(params: {
       const chunkId = `chunk_${String(idx).padStart(2, '0')}`;
       const chunkPath = `units/${params.unitId}/announcements/${annId}/chunks/${chunkId}`;
       try {
-        await setDoc(doc(db, 'units', params.unitId, 'announcements', annId, 'chunks', chunkId), {
+        await setDoc(doc(activeDb, 'units', params.unitId, 'announcements', annId, 'chunks', chunkId), {
           unitId: params.unitId,
           announcementId: annId,
           chunkIndex: idx,
@@ -2087,7 +4360,7 @@ export async function addUnitAnnouncementToCloud(params: {
   };
 
   try {
-    await setDoc(doc(db, 'units', params.unitId, 'announcements', annId), payload);
+    await setDoc(doc(activeDb, 'units', params.unitId, 'announcements', annId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -2095,7 +4368,7 @@ export async function addUnitAnnouncementToCloud(params: {
   // Only general announcements sync onto the public parent unit summary banner
   if (!isIndividual) {
     try {
-      await updateDoc(doc(db, 'units', params.unitId), {
+      await updateDoc(doc(activeDb, 'units', params.unitId), {
         announcement: clampString(cleanContent, 400, ''),
         updatedAt: serverTimestamp(),
       });
@@ -2109,8 +4382,9 @@ export async function addUnitAnnouncementToCloud(params: {
 
 export async function clearUnitAnnouncementSummaryInCloud(unitId: string): Promise<void> {
   if (!unitId) return;
+  const activeDb = getActiveDb();
   try {
-    await updateDoc(doc(db, 'units', unitId), {
+    await updateDoc(doc(activeDb, 'units', unitId), {
       announcement: '',
       updatedAt: serverTimestamp(),
     });
@@ -2123,17 +4397,18 @@ export async function deleteUnitAnnouncementFromCloud(
   unitId: string,
   announcementId: string
 ): Promise<void> {
+  const activeDb = getActiveDb();
   const path = `units/${unitId}/announcements/${announcementId}`;
   try {
     const chunksQ = query(
-      collection(db, 'units', unitId, 'announcements', announcementId, 'chunks'),
+      collection(activeDb, 'units', unitId, 'announcements', announcementId, 'chunks'),
       where('unitId', '==', unitId),
       where('announcementId', '==', announcementId)
     );
     const chunkSnap = await getDocs(chunksQ);
     await Promise.all(
       chunkSnap.docs.map((cd) =>
-        deleteDoc(doc(db, 'units', unitId, 'announcements', announcementId, 'chunks', cd.id))
+        deleteDoc(doc(activeDb, 'units', unitId, 'announcements', announcementId, 'chunks', cd.id))
       )
     );
   } catch {
@@ -2141,7 +4416,7 @@ export async function deleteUnitAnnouncementFromCloud(
   }
   announcementChunkDataCache.delete(announcementId);
   try {
-    await deleteDoc(doc(db, 'units', unitId, 'announcements', announcementId));
+    await deleteDoc(doc(activeDb, 'units', unitId, 'announcements', announcementId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2149,7 +4424,7 @@ export async function deleteUnitAnnouncementFromCloud(
   // Keep parent unit summary banner synchronized with remaining general announcements (or empty if none remain)
   try {
     const remainingQ = query(
-      collection(db, 'units', unitId, 'announcements'),
+      collection(activeDb, 'units', unitId, 'announcements'),
       where('unitId', '==', unitId)
     );
     const remainingSnap = await getDocs(remainingQ);
@@ -2165,7 +4440,7 @@ export async function deleteUnitAnnouncementFromCloud(
     remainingGeneral.sort((a, b) => b.id.localeCompare(a.id));
     const nextSummary =
       remainingGeneral.length > 0 ? clampString(remainingGeneral[0].content, 400, '') : '';
-    await updateDoc(doc(db, 'units', unitId), {
+    await updateDoc(doc(activeDb, 'units', unitId), {
       announcement: nextSummary,
       updatedAt: serverTimestamp(),
     });
@@ -2208,11 +4483,18 @@ export async function submitUnitLeaveRequestToCloud(params: {
   desc?: string;
   applicantTitle?: string;
   partnerGroupIdx?: number;
+  partnerUid?: string;
   applicantSignatureDataUrl?: string;
   attachmentName?: string;
   attachmentType?: string;
   attachmentDataUrl?: string;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
 }): Promise<string> {
+  const activeDb = getActiveDb();
+  const activeUser = getActiveCloudAuthUser(params.user);
+  if (!activeUser || !activeUser.uid) {
+    throw new Error('İzin veya nöbet değişimi talebi göndermek için oturum açmalısınız.');
+  }
   const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const path = `units/${params.unitId}/leaveRequests/${reqId}`;
 
@@ -2223,6 +4505,7 @@ export async function submitUnitLeaveRequestToCloud(params: {
       : startISO;
   const cleanPerson = clampString(params.personName, 100, 'Personel');
   const safePerson = cleanPerson.length >= 2 ? cleanPerson : 'Personel';
+  const safeGroupIdx = Math.min(9, Math.max(0, Math.round(params.groupIdx || 0)));
   const cleanSwapWith = clampString(params.swapWithPerson, 100, '');
   const cleanTargetDate = params.swapTargetDate?.trim()
     ? ensureISODate(params.swapTargetDate, '')
@@ -2238,7 +4521,21 @@ export async function submitUnitLeaveRequestToCloud(params: {
   }
 
   const verificationCode = generateVerificationCode(`${params.unitId}:${safePerson}:${startISO}`);
-  const currentUid = auth.currentUser?.uid || '';
+  const currentUid = activeUser.uid;
+
+  let resolvedPartnerUid = '';
+  if (cleanSwapWith) {
+    const resolved = await resolveVerifiedOwnerUidForPerson(
+      activeDb,
+      params.unitId,
+      cleanSwapWith,
+      params.partnerUid
+    );
+    resolvedPartnerUid = resolved.ownerUid;
+    if (resolvedPartnerUid && resolvedPartnerUid === currentUid) {
+      throw new Error('Güvenlik kuralı gereği kendinizi nöbet değişimi karşı personeli olarak seçemezsiniz.');
+    }
+  }
 
   const applicantStamp = sanitizeApprovalStamp({
     signedBy: safePerson,
@@ -2256,12 +4553,13 @@ export async function submitUnitLeaveRequestToCloud(params: {
     endDate: endISO < startISO ? startISO : endISO,
     type: params.type,
     personName: safePerson,
-    groupIdx: Math.min(9, Math.max(0, Math.round(params.groupIdx || 0))),
+    groupIdx: safeGroupIdx,
     swapWithPerson: cleanSwapWith,
     swapTargetDate: cleanTargetDate,
     swapShiftType: params.swapShiftType === 'AKSAM' ? ('AKSAM' as const) : ('GUNDUZ' as const),
     desc: clampString(params.desc, 240, ''),
     status: initialStatus,
+    requesterUid: clampString(currentUid, 128, ''),
     verificationCode,
     approvals: {
       applicant: applicantStamp,
@@ -2270,35 +4568,78 @@ export async function submitUnitLeaveRequestToCloud(params: {
     updatedAt: serverTimestamp(),
   };
 
+  if (resolvedPartnerUid) {
+    payload.partnerUid = clampString(resolvedPartnerUid, 128, '');
+  }
   if (params.applicantTitle?.trim()) {
     payload.applicantTitle = clampString(params.applicantTitle, 80, '');
   }
   if (typeof params.partnerGroupIdx === 'number' && params.partnerGroupIdx >= -1 && params.partnerGroupIdx <= 9) {
     payload.partnerGroupIdx = Math.round(params.partnerGroupIdx);
   }
-  if (currentUid) {
-    payload.requesterUid = clampString(currentUid, 128, '');
-  }
 
   if (rawAttachmentDataUrl) {
+    const uploadedStoragePath = await uploadPrivateAttachmentToStorage({
+      unitId: params.unitId,
+      groupIdx: safeGroupIdx,
+      recordId: reqId,
+      ownerUid: currentUid,
+      dataUrl: rawAttachmentDataUrl,
+      fileName: params.attachmentName,
+      mimeType: params.attachmentType,
+    });
     payload.attachmentName = clampString(params.attachmentName, 160, 'rapor_fotografi.jpg');
     payload.attachmentType = clampString(params.attachmentType, 80, 'image/jpeg');
-    payload.attachmentDataUrl = rawAttachmentDataUrl;
+    if (uploadedStoragePath) {
+      payload.attachmentStoragePath = clampString(uploadedStoragePath, 300, '');
+    } else {
+      payload.attachmentDataUrl = rawAttachmentDataUrl;
+    }
   }
 
   try {
-    await setDoc(doc(db, 'units', params.unitId, 'leaveRequests', reqId), payload);
+    await setDoc(doc(activeDb, 'units', params.unitId, 'leaveRequests', reqId), payload);
     return reqId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
+async function resolveTargetUnitForLeaveRequest(
+  activeDb: Firestore,
+  unitId: string,
+  explicitUnit?: InstitutionUnitDoc | null
+): Promise<InstitutionUnitDoc | null> {
+  if (explicitUnit && explicitUnit.id === unitId) {
+    return explicitUnit;
+  }
+  const cached = cachedLoadedUnits.find((u) => u.id === unitId);
+  if (cached) return cached;
+  try {
+    const snap = await getDoc(doc(activeDb, 'units', unitId));
+    if (snap.exists()) {
+      const normalized = normalizeInstitutionUnitDoc(
+        snap.data() as Omit<InstitutionUnitDoc, 'id'>,
+        snap.id
+      );
+      upsertCachedUnit(normalized);
+      return normalized;
+    }
+  } catch {
+    // Non-fatal
+  }
+  return explicitUnit || null;
+}
+
 /**
  * Advances a multi-stage leave/swap request by one approval stage, recording the signer's
  * digital stamp (drawn signature + verified account + timestamp + verification code).
- * If the target stage reaches 'APPROVED', automatically writes the official record(s)
- * into `/units/{unitId}/rosterNotes`.
+ * - Enforces stage-specific granular permissions (`leave.approve_gs`, `leave.approve_bureau`, `leave.approve_director`)
+ *   and target unit/group scope via the central permission engine.
+ * - Uses `runTransaction` to guarantee atomic stage transitions, prevent double-approval,
+ *   and block retroactive changes to finalized (`APPROVED` / `REJECTED`) requests.
+ * - If the target stage reaches 'APPROVED', automatically writes the official record(s)
+ *   into `/units/{unitId}/rosterNotes`.
  */
 export async function advanceUnitLeaveRequestStageInCloud(params: {
   reqDoc: UnitLeaveRequestDoc;
@@ -2309,8 +4650,13 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
   isAdminPortal?: boolean;
   overrideNextStatus?: LeaveRequestStatus;
   overrideApprovalKey?: keyof LeaveRequestApprovalsMap;
+  unit?: InstitutionUnitDoc | null;
+  myAdminDoc?: AuthorizedAdminDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
 }): Promise<{ nextStatus: LeaveRequestStatus; addedDays: number }> {
-  const user = auth.currentUser;
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
 
   const {
     reqDoc,
@@ -2323,6 +4669,12 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     overrideApprovalKey,
   } = params;
 
+  if (reqDoc.status === 'APPROVED' || reqDoc.status === 'REJECTED') {
+    throw new Error(
+      'Bu talep zaten sonuçlandırılmış; onaylanmış veya reddedilmiş talepler tekrar onaylanamaz veya değiştirilemez.'
+    );
+  }
+
   const cleanSigner = (signerName || '').trim();
   if (!user && !cleanSigner) {
     throw new Error('Onay ve imza işlemi için personel veya yönetici oturumu gereklidir.');
@@ -2333,7 +4685,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     cleanSigner && isSamePersonNameTR(cleanSigner, reqDoc.personName)
   );
   const isUidSelf = Boolean(
-    !cleanSigner && user?.uid && reqDoc.requesterUid && user.uid === reqDoc.requesterUid
+    user?.uid && reqDoc.requesterUid && user.uid === reqDoc.requesterUid
   );
   const isGoogleSelf =
     !cleanSigner && verifyGoogleAccountMatchesPerson(reqDoc.personName, user).matched;
@@ -2398,6 +4750,92 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     }
   }
 
+  // Prevent double approval if the current stage stamp is already marked approved
+  if (reqDoc.approvals?.[targetKey]?.approved === true) {
+    throw new Error('Bu onay aşaması zaten tamamlanmış; aynı aşama ikinci kez onaylanamaz.');
+  }
+
+  // Central Permission Engine & Verified Partner/GS Enforcement
+  const isSuper = Boolean(user && isVerifiedSuperAdminUser(user));
+  if (!user || !user.uid) {
+    throw new Error('Onay ve imza işlemi için doğrulanmış kullanıcı oturumu gereklidir.');
+  }
+
+  if (!isSuper) {
+    if (reqDoc.status === 'PENDING_PARTNER') {
+      const expectedPartnerUid = (reqDoc.partnerUid || '').trim();
+      if (!expectedPartnerUid || expectedPartnerUid !== user.uid) {
+        throw new Error(
+          'Bu onay aşaması için yetkiniz bulunmuyor: PENDING_PARTNER becayiş talebi yalnızca doğrulanmış karşı personel (partnerUid) tarafından onaylanabilir.'
+        );
+      }
+    } else {
+      const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.myAdminDoc);
+      const targetUnit = await resolveTargetUnitForLeaveRequest(activeDb, reqDoc.unitId, params.unit);
+
+      if (user.emailVerified === false) {
+        throw new Error('Bu onay aşaması için yetkiniz bulunmuyor: doğrulanmış e-posta gereklidir.');
+      }
+      if (!targetUnit) {
+        throw new Error('Bu kurum üzerinde işlem yapamazsınız: hedef kurum bulunamadı.');
+      }
+      if (!callerAdminDoc) {
+        throw new Error('Bu onay aşaması için yetkiniz bulunmuyor: doğrulanmış yetki kaydı bulunamadı.');
+      }
+
+      if (targetStatus === 'APPROVED' || reqDoc.status === 'PENDING_DIRECTOR') {
+        const requiredFinalPerms: AdminPermissionKey[] = isOfficialForm
+          ? ['leave.approve_director']
+          : ['leave.approve_director', 'leave.approve_bureau', 'leave.approve'];
+        const canFinalApprove = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+          user,
+          activeAssignmentId: params.activeAssignmentId,
+          requiredPermission: requiredFinalPerms,
+          targetGroupIdx: reqDoc.groupIdx,
+        });
+        if (!canFinalApprove) {
+          throw new Error(
+            'Bu onay aşaması için yetkiniz bulunmuyor: Kurum Müdürü son onayı için leave.approve_director yetkisi ve kurum kapsamı zorunludur.'
+          );
+        }
+      } else if (reqDoc.status === 'PENDING_BUREAU') {
+        const canBureauApprove = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+          user,
+          activeAssignmentId: params.activeAssignmentId,
+          requiredPermission: ['leave.approve_bureau', 'leave.approve_director'],
+          targetGroupIdx: reqDoc.groupIdx,
+        });
+        if (!canBureauApprove) {
+          throw new Error(
+            'Bu onay aşaması için yetkiniz bulunmuyor: Kalite / İdari Büro onayı için leave.approve_bureau yetkisi ve kurum kapsamı zorunludur.'
+          );
+        }
+      } else if (reqDoc.status === 'PENDING_GS' || reqDoc.status === 'PENDING') {
+        const canGsPrimary = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+          user,
+          activeAssignmentId: params.activeAssignmentId,
+          requiredPermission: ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'],
+          targetGroupIdx: reqDoc.groupIdx,
+        });
+        const canGsPartner =
+          reqDoc.type === 'Nöbet Değişimi' &&
+          typeof reqDoc.partnerGroupIdx === 'number' &&
+          reqDoc.partnerGroupIdx >= 0 &&
+          canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+            user,
+            activeAssignmentId: params.activeAssignmentId,
+            requiredPermission: ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'],
+            targetGroupIdx: reqDoc.partnerGroupIdx,
+          });
+        if (!canGsPrimary && !canGsPartner) {
+          throw new Error(
+            'Bu onay aşaması için yetkiniz bulunmuyor: ilgili nöbet grubu için Grup Sorumlusu (leave.approve_gs) yetkiniz bulunmamaktadır.'
+          );
+        }
+      }
+    }
+  }
+
   const signerUid = user?.uid || '';
   const stampCode = generateVerificationCode(
     `${reqDoc.id}:${targetKey}:${signerUid || cleanSigner}`
@@ -2420,25 +4858,83 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     approved: true,
   });
 
-  const existingApprovals: LeaveRequestApprovalsMap = {};
-  const validApprovalKeys: Array<keyof LeaveRequestApprovalsMap> = [
-    'applicant',
-    'partner',
-    'gs',
-    'partnerGs',
-    'bureau',
-    'quality',
-    'director',
-  ];
-  if (reqDoc.approvals && typeof reqDoc.approvals === 'object') {
-    for (const k of validApprovalKeys) {
-      const prevStamp = reqDoc.approvals[k];
-      if (prevStamp && typeof prevStamp === 'object') {
-        existingApprovals[k] = sanitizeApprovalStamp(prevStamp);
+  const path = `units/${reqDoc.unitId}/leaveRequests/${reqDoc.id}`;
+  const reqRef = doc(activeDb, 'units', reqDoc.unitId, 'leaveRequests', reqDoc.id);
+
+  try {
+    await runTransaction(activeDb, async (transaction) => {
+      const liveSnap = await transaction.get(reqRef);
+      const sourceData = liveSnap.exists()
+        ? (liveSnap.data() as UnitLeaveRequestDoc)
+        : reqDoc;
+
+      if (sourceData.status === 'APPROVED' || sourceData.status === 'REJECTED') {
+        throw new Error(
+          'Bu talep zaten sonuçlandırılmış; onaylanmış veya reddedilmiş talepler tekrar onaylanamaz.'
+        );
       }
+      if (liveSnap.exists() && sourceData.status !== reqDoc.status) {
+        throw new Error(
+          'Talep durumu başka bir yetkili tarafından güncellendiği için işlem durduruldu.'
+        );
+      }
+      if (
+        !isSuper &&
+        sourceData.status === 'PENDING_PARTNER' &&
+        (!sourceData.partnerUid || sourceData.partnerUid !== user.uid)
+      ) {
+        throw new Error(
+          'Bu onay aşaması için yetkiniz bulunmuyor: doğrulanmış karşı personel (partnerUid) uyuşmuyor.'
+        );
+      }
+      if (sourceData.approvals?.[targetKey]?.approved === true) {
+        throw new Error('Bu onay aşaması zaten tamamlanmış; çift onay engellendi.');
+      }
+
+      const existingApprovals: LeaveRequestApprovalsMap = {};
+      const validApprovalKeys: Array<keyof LeaveRequestApprovalsMap> = [
+        'applicant',
+        'partner',
+        'gs',
+        'partnerGs',
+        'bureau',
+        'quality',
+        'director',
+      ];
+      const baseApprovals = sourceData.approvals || reqDoc.approvals;
+      if (baseApprovals && typeof baseApprovals === 'object') {
+        for (const k of validApprovalKeys) {
+          const prevStamp = baseApprovals[k];
+          if (prevStamp && typeof prevStamp === 'object') {
+            existingApprovals[k] = sanitizeApprovalStamp(prevStamp);
+          }
+        }
+      }
+      existingApprovals[targetKey] = stamp;
+
+      const updatePayload: Record<string, unknown> = {
+        status: targetStatus,
+        approvals: existingApprovals,
+        updatedAt: serverTimestamp(),
+      };
+      if (!sourceData.verificationCode && !reqDoc.verificationCode) {
+        updatePayload.verificationCode = generateVerificationCode(reqDoc.id);
+      }
+
+      transaction.update(reqRef, updatePayload);
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('zaten sonuçlandırılmış') ||
+        error.message.includes('çift onay') ||
+        error.message.includes('başka bir yetkili') ||
+        error.message.includes('yetkiniz bulunmuyor'))
+    ) {
+      throw error;
     }
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
-  existingApprovals[targetKey] = stamp;
 
   let addedDays = 0;
   if (targetStatus === 'APPROVED') {
@@ -2453,26 +4949,14 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
       swapTargetDate: reqDoc.swapTargetDate,
       swapShiftType: reqDoc.swapShiftType,
       desc: reqDoc.desc,
+      ownerUid: reqDoc.requesterUid,
       attachmentName: reqDoc.attachmentName,
       attachmentType: reqDoc.attachmentType,
       attachmentDataUrl: reqDoc.attachmentDataUrl,
+      attachmentStoragePath: reqDoc.attachmentStoragePath,
+      unit: params.unit,
+      user,
     });
-  }
-
-  const path = `units/${reqDoc.unitId}/leaveRequests/${reqDoc.id}`;
-  const updatePayload: Record<string, unknown> = {
-    status: targetStatus,
-    approvals: existingApprovals,
-    updatedAt: serverTimestamp(),
-  };
-  if (!reqDoc.verificationCode) {
-    updatePayload.verificationCode = generateVerificationCode(reqDoc.id);
-  }
-
-  try {
-    await updateDoc(doc(db, 'units', reqDoc.unitId, 'leaveRequests', reqDoc.id), updatePayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
   return { nextStatus: targetStatus, addedDays };
@@ -2480,15 +4964,21 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
 
 /**
  * Authorized Admin directly approves a worker's auxiliary note request (e.g. İcap / Ek Nöbet):
- * 1. Writes the official record(s) into `/units/{unitId}/rosterNotes` across `startDate..endDate`.
- * 2. Marks the request as `'APPROVED'` and stamps the director/admin approval.
+ * 1. Marks the request as `'APPROVED'` and stamps the director/admin approval in a transaction.
+ * 2. Writes the official record(s) into `/units/{unitId}/rosterNotes` across `startDate..endDate`.
  */
 export async function approveUnitLeaveRequestInCloud(
   reqDoc: UnitLeaveRequestDoc,
   signerName?: string,
-  signatureDataUrl?: string
+  signatureDataUrl?: string,
+  options?: {
+    unit?: InstitutionUnitDoc | null;
+    myAdminDoc?: AuthorizedAdminDoc | null;
+    user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+    activeAssignmentId?: string | null;
+  }
 ): Promise<number> {
-  const user = auth.currentUser;
+  const user = getActiveCloudAuthUser(options?.user);
   const res = await advanceUnitLeaveRequestStageInCloud({
     reqDoc,
     signerName: signerName || user?.displayName || user?.email || 'Yetkili Yönetici',
@@ -2496,6 +4986,10 @@ export async function approveUnitLeaveRequestInCloud(
     signatureDataUrl,
     forceFinalApprove: true,
     isAdminPortal: true,
+    unit: options?.unit,
+    myAdminDoc: options?.myAdminDoc,
+    user,
+    activeAssignmentId: options?.activeAssignmentId,
   });
   return res.addedDays;
 }
@@ -2503,63 +4997,159 @@ export async function approveUnitLeaveRequestInCloud(
 /**
  * Authorized Admin or eligible stage signer rejects a leave/swap request by marking status `'REJECTED'`
  * so the requesting worker receives a real-time and persistent rejection notification.
+ * Uses `runTransaction` to block retroactive rejection of already `APPROVED` or `REJECTED` requests.
  */
 export async function rejectOrDeleteUnitLeaveRequestInCloud(
   unitId: string,
   reqId: string,
   rejectionReason?: string,
   existingDesc?: string,
-  rejectedByName?: string
-): Promise<void> {
-  const user = auth.currentUser;
-  const path = `units/${unitId}/leaveRequests/${reqId}`;
-  const cleanReason = (rejectionReason || '').trim();
-  const payload: Record<string, unknown> = {
-    status: 'REJECTED',
-    rejectedBy: clampString(
-      rejectedByName || user?.displayName || user?.email || 'Yetkili',
-      100,
-      'Yetkili'
-    ),
-    updatedAt: serverTimestamp(),
-  };
-
-  if (cleanReason) {
-    payload.rejectionReason = clampString(cleanReason, 200, '');
-    const baseDesc = (existingDesc || '').trim();
-    const combined = baseDesc
-      ? `${baseDesc} · Red Nedeni: ${cleanReason}`
-      : `Red Nedeni: ${cleanReason}`;
-    payload.desc = clampString(combined, 240, '');
+  rejectedByName?: string,
+  options?: {
+    unit?: InstitutionUnitDoc | null;
+    myAdminDoc?: AuthorizedAdminDoc | null;
+    user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+    activeAssignmentId?: string | null;
   }
+): Promise<void> {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(options?.user);
+  const path = `units/${unitId}/leaveRequests/${reqId}`;
+  const reqRef = doc(activeDb, 'units', unitId, 'leaveRequests', reqId);
+  const cleanReason = (rejectionReason || '').trim();
+
+  const isSuper = Boolean(user && isVerifiedSuperAdminUser(user));
+  const callerAdminDoc =
+    !isSuper && user
+      ? await resolveCallerAdminDocForWrite(activeDb, user, options?.myAdminDoc)
+      : null;
+  const targetUnit =
+    !isSuper && user
+      ? await resolveTargetUnitForLeaveRequest(activeDb, unitId, options?.unit)
+      : null;
 
   try {
-    await updateDoc(doc(db, 'units', unitId, 'leaveRequests', reqId), payload);
+    await runTransaction(activeDb, async (transaction) => {
+      const liveSnap = await transaction.get(reqRef);
+      if (!liveSnap.exists()) {
+        throw new Error('İlgili izin veya nöbet değişimi talebi bulunamadı.');
+      }
+      const liveData = liveSnap.data() as UnitLeaveRequestDoc;
+      if (liveData.status === 'APPROVED' || liveData.status === 'REJECTED') {
+        throw new Error(
+          'Bu talep zaten sonuçlandırılmış; onaylanmış veya reddedilmiş talepler sonradan değiştirilemez.'
+        );
+      }
+
+      if (!user || !user.uid) {
+        throw new Error('Bu onay aşaması için yetkiniz bulunmuyor: doğrulanmış oturum gereklidir.');
+      }
+      if (!isSuper) {
+        if (liveData.status === 'PENDING_PARTNER') {
+          const isVerifiedPartner = Boolean(
+            liveData.partnerUid && liveData.partnerUid === user.uid
+          );
+          const isBureauOrDirector = Boolean(
+            targetUnit &&
+              callerAdminDoc &&
+              canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+                user,
+                activeAssignmentId: options?.activeAssignmentId,
+                requiredPermission: ['leave.approve_bureau', 'leave.approve_director'],
+                targetGroupIdx: liveData.groupIdx,
+              })
+          );
+          if (!isVerifiedPartner && !isBureauOrDirector) {
+            throw new Error(
+              'Bu onay aşaması için yetkiniz bulunmuyor: PENDING_PARTNER talebi yalnızca doğrulanmış karşı personel veya yetkili yönetici tarafından reddedilebilir.'
+            );
+          }
+        } else {
+          if (!targetUnit || !callerAdminDoc) {
+            throw new Error('Bu onay aşaması için yetkiniz bulunmuyor.');
+          }
+          const requiredPerms: AdminPermissionKey[] =
+            liveData.status === 'PENDING_BUREAU' || liveData.status === 'PENDING_DIRECTOR'
+              ? ['leave.approve_bureau', 'leave.approve_director']
+              : ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'];
+          const allowed = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+            user,
+            activeAssignmentId: options?.activeAssignmentId,
+            requiredPermission: requiredPerms,
+            targetGroupIdx: liveData.groupIdx,
+          });
+          if (!allowed) {
+            throw new Error('Bu onay aşaması için yetkiniz bulunmuyor.');
+          }
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        status: 'REJECTED',
+        rejectedBy: clampString(
+          rejectedByName || user?.displayName || user?.email || 'Yetkili',
+          100,
+          'Yetkili'
+        ),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (cleanReason) {
+        payload.rejectionReason = clampString(cleanReason, 200, '');
+        const baseDesc = (existingDesc || liveData.desc || '').trim();
+        const combined = baseDesc
+          ? `${baseDesc} · Red Nedeni: ${cleanReason}`
+          : `Red Nedeni: ${cleanReason}`;
+        payload.desc = clampString(combined, 240, '');
+      }
+
+      transaction.update(reqRef, payload);
+    });
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('zaten sonuçlandırılmış') ||
+        error.message.includes('yetkiniz bulunmuyor') ||
+        error.message.includes('bulunamadı'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 /**
- * Checks whether a signed-in user's email is in `/authorizedAdmins/{email}`.
+ * Checks whether a signed-in user's email is in `/authorizedAdmins/{email}` and
+ * enriches the received document via the central permission engine (`normalizeAuthorizedAdminDoc`).
  */
 export function subscribeToMyAdminDoc(
   email: string | null | undefined,
   onResult: (adminDoc: AuthorizedAdminDoc | null) => void
 ): () => void {
+  const activeDb = getActiveDb();
   const cleanEmail = (email || '').trim().toLowerCase();
   if (!cleanEmail || !cleanEmail.includes('@')) {
     onResult(null);
     return () => {};
   }
   return onSnapshot(
-    doc(db, 'authorizedAdmins', cleanEmail),
+    doc(activeDb, 'authorizedAdmins', cleanEmail),
     (snap) => {
       if (!snap.exists()) {
         onResult(null);
         return;
       }
-      onResult(snap.data() as AuthorizedAdminDoc);
+      const rawDoc = snap.data() as AuthorizedAdminDoc;
+      const normalized = normalizeAuthorizedAdminDoc(rawDoc, cachedLoadedUnits);
+      const enrichedDoc: AuthorizedAdminDoc = {
+        ...rawDoc,
+        needsReview: normalized.needsReview,
+        assignments:
+          Array.isArray(rawDoc.assignments) && rawDoc.assignments.length > 0
+            ? rawDoc.assignments
+            : normalized.effectiveAssignments,
+      };
+      onResult(enrichedDoc);
     },
     () => {
       onResult(null);
@@ -2574,12 +5164,22 @@ export function subscribeToMyAdminDoc(
 export async function fetchMyAdminDocFromServer(
   email: string | null | undefined
 ): Promise<AuthorizedAdminDoc | null> {
+  const activeDb = getActiveDb();
   const cleanEmail = (email || '').trim().toLowerCase();
   if (!cleanEmail || !cleanEmail.includes('@')) return null;
   try {
-    const snap = await getDoc(doc(db, 'authorizedAdmins', cleanEmail));
+    const snap = await getDoc(doc(activeDb, 'authorizedAdmins', cleanEmail));
     if (!snap.exists()) return null;
-    return snap.data() as AuthorizedAdminDoc;
+    const rawDoc = snap.data() as AuthorizedAdminDoc;
+    const normalized = normalizeAuthorizedAdminDoc(rawDoc, cachedLoadedUnits);
+    return {
+      ...rawDoc,
+      needsReview: normalized.needsReview,
+      assignments:
+        Array.isArray(rawDoc.assignments) && rawDoc.assignments.length > 0
+          ? rawDoc.assignments
+          : normalized.effectiveAssignments,
+    };
   } catch {
     return null;
   }
@@ -2643,11 +5243,12 @@ export function subscribeToAllAuthorizedAdmins(
   onAdmins: (admins: AuthorizedAdminDoc[]) => void,
   options?: { addedByEmail?: string }
 ): () => void {
+  const activeDb = getActiveDb();
   const path = 'authorizedAdmins';
   const cleanAddedBy = (options?.addedByEmail || '').trim().toLowerCase();
   const q = cleanAddedBy
-    ? query(collection(db, path), where('addedByEmail', '==', cleanAddedBy))
-    : query(collection(db, path));
+    ? query(collection(activeDb, path), where('addedByEmail', '==', cleanAddedBy))
+    : query(collection(activeDb, path));
   return onSnapshot(
     q,
     (snap) => {
@@ -2664,45 +5265,259 @@ export function subscribeToAllAuthorizedAdmins(
 }
 
 /**
- * Super Admin (`tufanuysal4545@gmail.com`) can add/update any authorized admin role.
- * Test Admin (`TEST_ADMIN`) can ONLY add/update subordinate roles (`ADMIN`, `GROUP_SUPERVISOR`)
- * within their own scope, and can NEVER modify Super Admin, Director, Bureau Admin, Quality Coord,
- * other Test Admins, themselves, or admins created by someone else.
+ * Serializes an `AdminScopedAssignment` to the exact 10-field map structure required by
+ * `isValidScopedAssignment` in `firestore.rules` (`assign.size() == 10`).
+ */
+export function serializeScopedAssignmentForFirestore(
+  assignment: Partial<AdminScopedAssignment> & {
+    tier: Exclude<AdminHierarchyTier, 'SUPER_ADMIN' | 'PERSONNEL'>;
+    city: string;
+  },
+  fallbackAssignedByEmail: string
+): AdminScopedAssignment {
+  const tier = assignment.tier;
+  const validRoles: ReadonlyArray<AdminAuthorityRole> = [
+    'DIRECTOR',
+    'BUREAU_ADMIN',
+    'QUALITY_COORD',
+    'UNIT_SUPERVISOR',
+    'TEST_ADMIN',
+    'GROUP_SUPERVISOR',
+    'ADMIN',
+  ];
+  const adminRole: AdminAuthorityRole =
+    assignment.adminRole && validRoles.includes(assignment.adminRole)
+      ? assignment.adminRole
+      : tier === 'GROUP_ADMIN'
+        ? 'GROUP_SUPERVISOR'
+        : 'ADMIN';
+  const city = clampString(assignment.city, 50, '').trim();
+  const unitId = clampString(assignment.unitId || '', 128, '').trim();
+  const unitCode = sanitizeUnitCode(assignment.unitCode || '');
+  const institutionType = sanitizeInstitutionType(assignment.institutionType || 'ALL', true);
+  const groupIdx =
+    tier === 'GROUP_ADMIN' &&
+    typeof assignment.groupIdx === 'number' &&
+    Number.isInteger(assignment.groupIdx) &&
+    assignment.groupIdx >= 0 &&
+    assignment.groupIdx <= 9
+      ? assignment.groupIdx
+      : -1;
+  const permissions = sanitizePermissionKeys(assignment.permissions || []).valid;
+  const assignedByEmail = clampString(
+    (assignment.assignedByEmail || fallbackAssignedByEmail || SUPER_ADMIN_EMAIL).trim().toLowerCase(),
+    120,
+    SUPER_ADMIN_EMAIL
+  );
+  const id = clampString(
+    (assignment.id || '').trim() ||
+      `assign_${tier.toLowerCase()}_${normalizeCityKeyTR(city).toLowerCase() || 'city'}_${(unitCode || 'all').toLowerCase()}_${groupIdx >= 0 ? groupIdx : 'all'}`,
+    128,
+    'assign_default'
+  );
+
+  return {
+    id,
+    tier,
+    adminRole,
+    city,
+    unitId,
+    unitCode,
+    institutionType,
+    groupIdx,
+    permissions,
+    assignedByEmail,
+  };
+}
+
+export interface AddAuthorizedAdminInput {
+  email: string;
+  name: string;
+  institutionType?: 'ALL' | InstitutionType;
+  unitCode?: string;
+  unitId?: string;
+  city?: string;
+  adminRole?: AdminAuthorityRole;
+  hierarchyTier?: Exclude<AdminHierarchyTier, 'SUPER_ADMIN' | 'PERSONNEL'>;
+  assignedGroupIdx?: number;
+  permissions?: ReadonlyArray<AdminPermissionKey>;
+  assignmentId?: string;
+  replaceExistingAssignments?: boolean;
+}
+
+export interface AdminMutationRuntimeOptions {
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
+  knownUnits?: ReadonlyArray<InstitutionUnitDoc>;
+  rejectDuplicateAssignmentId?: boolean;
+}
+
+/**
+ * Adds or updates an authorized administrator in `/authorizedAdmins/{email}` using the Stage 1/2
+ * hierarchical permission engine and atomic Firestore transactions (`runTransaction`):
+ * - Enforces `SUPER_ADMIN` > `PROVINCE_ADMIN` > `INSTITUTION_ADMIN` > `GROUP_ADMIN` delegation hierarchy.
+ * - Verifies target unit existence and authoritative `city`/`unitCode`/`institutionType`/`numGroups`.
+ * - Enforces permission subset delegation (`canDelegateAssignment`): no admin can grant a permission they do not hold.
+ * - Preserves existing assignments on multi-assignment records up to the 5-assignment limit (`assignments.size() <= 5`).
+ * - Enforces the 1-assignment limit for subordinate admin delegations (`targetData.assignments.size() == 1`).
  */
 export async function addAuthorizedAdminToCloud(
-  params: {
-    email: string;
-    name: string;
-    institutionType: 'ALL' | InstitutionType;
-    unitCode?: string;
-    adminRole?: AdminAuthorityRole;
-    assignedGroupIdx?: number;
-  },
-  callerAdminDoc?: AuthorizedAdminDoc | null
+  params: AddAuthorizedAdminInput,
+  callerAdminDoc?: AuthorizedAdminDoc | null,
+  options?: AdminMutationRuntimeOptions
 ): Promise<void> {
-  const user = auth.currentUser;
-  const callerEmail = (user?.email || '').trim().toLowerCase();
-  const isSuper = Boolean(user && isUserSuperAdmin(callerEmail));
-  const isTestAdmin = Boolean(user && !isSuper && callerAdminDoc?.adminRole === 'TEST_ADMIN');
-
-  if (!user || (!isSuper && !isTestAdmin)) {
-    throw new Error('Yeni kurum admini ekleme yetkisi sadece Ana Yönetici ve Test Adminine aittir.');
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(options?.user);
+  if (!user || !user.email || user.emailVerified === false) {
+    throw new Error('Bu işlem için doğrulanmış yönetici oturumu gereklidir.');
   }
+
+  const callerEmail = (user.email || '').trim().toLowerCase();
+  const isSuper = isVerifiedSuperAdminUser(user);
 
   const cleanEmail = (params.email || '').trim().toLowerCase();
   if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(cleanEmail)) {
     throw new Error('Lütfen geçerli bir Google e-posta adresi girin (örn: personel@gmail.com).');
   }
 
-  const safeRole: AdminAuthorityRole = params.adminRole || 'ADMIN';
+  if (!isSuper && (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail)) {
+    throw new Error('Bu işlem için yetkiniz bulunmuyor: kendi yetkinizi veya Süper Yönetici kaydını değiştiremezsiniz.');
+  }
 
-  let safeInstType = sanitizeInstitutionType(params.institutionType, true);
-  let safeUnitCode = clampString(params.unitCode, 40, '');
+  const authoritativeCallerDoc = await resolveCallerAdminDocForWrite(activeDb, user, callerAdminDoc);
+  const baseKnownUnits = options?.knownUnits ?? cachedLoadedUnits;
 
-  // All-institution oversight roles always store ALL scope cleanly
-  if (ALL_UNITS_ADMIN_ROLES.has(safeRole)) {
+  if (!isSuper) {
+    const canManage = canManageSubordinateAdmins(false, authoritativeCallerDoc, {
+      user,
+      activeAssignmentId: options?.activeAssignmentId,
+      knownUnits: baseKnownUnits,
+    });
+    if (!canManage) {
+      throw new Error('Bu işlem için yetkiniz bulunmuyor: alt yönetici tanımlama (admin.create) yetkiniz yok.');
+    }
+  }
+
+  // Validate explicit permissions array if provided
+  if (params.permissions !== undefined) {
+    if (!Array.isArray(params.permissions)) {
+      throw new Error('Geçersiz yetki listesi formatı.');
+    }
+    for (const p of params.permissions) {
+      if (!isKnownPermissionKey(p)) {
+        throw new Error(`Geçersiz yetki anahtarı: "${String(p)}".`);
+      }
+    }
+  }
+
+  const safeRole: AdminAuthorityRole = params.adminRole || (params.hierarchyTier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'ADMIN');
+  const targetTier: Exclude<AdminHierarchyTier, 'SUPER_ADMIN' | 'PERSONNEL'> =
+    params.hierarchyTier ||
+    (safeRole === 'GROUP_SUPERVISOR' ? 'GROUP_ADMIN' : 'INSTITUTION_ADMIN');
+
+  // Resolve caller's active scope when caller is not Super Admin
+  const callerResolution = resolveEffectivePermissions({
+    user,
+    adminDoc: authoritativeCallerDoc,
+    activeAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+    knownUnits: baseKnownUnits,
+  });
+
+  let safeInstType = sanitizeInstitutionType(params.institutionType || 'ALL', true);
+  let safeUnitCode = sanitizeUnitCode(params.unitCode || '');
+  let safeUnitId = (params.unitId || '').trim();
+  let safeCity = clampString(params.city || '', 50, '').trim();
+
+  // All-institution oversight roles when created by Super Admin without explicit unitCode/tier
+  if (isSuper && !params.hierarchyTier && !safeUnitCode && !safeUnitId && ALL_UNITS_ADMIN_ROLES.has(safeRole)) {
     safeInstType = 'ALL';
     safeUnitCode = '';
+  }
+
+  // Inherit scope from caller for subordinate admin creation when omitted by legacy UI
+  if (!isSuper && callerResolution.matchedAssignment) {
+    if (!safeCity) {
+      safeCity = callerResolution.matchedAssignment.city;
+    }
+    if (callerResolution.hierarchyTier === 'INSTITUTION_ADMIN') {
+      if (!safeUnitCode && callerResolution.matchedAssignment.unitCode) {
+        safeUnitCode = callerResolution.matchedAssignment.unitCode;
+      }
+      if (
+        safeInstType === 'ALL' &&
+        callerResolution.matchedAssignment.institutionType &&
+        callerResolution.matchedAssignment.institutionType !== 'ALL'
+      ) {
+        safeInstType = sanitizeInstitutionType(callerResolution.matchedAssignment.institutionType, true);
+      }
+    }
+  }
+
+  // Resolve target unit from Firestore or knownUnits when unitId or unitCode is specified
+  let resolvedTargetUnit: InstitutionUnitDoc | null = null;
+  if (safeUnitId) {
+    try {
+      const unitSnap = await getDoc(doc(activeDb, 'units', safeUnitId));
+      if (!unitSnap.exists()) {
+        throw new Error('Atama yapılacak hedef kurum bulunamadı.');
+      }
+      resolvedTargetUnit = normalizeInstitutionUnitDoc(
+        unitSnap.data() as Omit<InstitutionUnitDoc, 'id'>,
+        unitSnap.id
+      );
+      upsertCachedUnit(resolvedTargetUnit);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('hedef kurum bulunamadı')) {
+        throw err;
+      }
+      resolvedTargetUnit = baseKnownUnits.find((u) => u.id === safeUnitId) || null;
+      if (!resolvedTargetUnit) {
+        throw new Error('Atama yapılacak hedef kurum bulunamadı.');
+      }
+    }
+  } else if (safeUnitCode) {
+    const matchedFromKnown = baseKnownUnits.filter(
+      (u) =>
+        normalizeUnitCodeKey(u.unitCode) === normalizeUnitCodeKey(safeUnitCode) &&
+        (!safeCity || normalizeCityKeyTR(u.city) === normalizeCityKeyTR(safeCity))
+    );
+    if (matchedFromKnown.length === 1) {
+      resolvedTargetUnit = matchedFromKnown[0];
+    } else {
+      try {
+        const q = query(collection(activeDb, 'units'), where('unitCode', '==', safeUnitCode));
+        const qSnap = await getDocs(q);
+        const matches: InstitutionUnitDoc[] = [];
+        qSnap.forEach((d) => {
+          const u = normalizeInstitutionUnitDoc(d.data() as Omit<InstitutionUnitDoc, 'id'>, d.id);
+          if (!safeCity || normalizeCityKeyTR(u.city) === normalizeCityKeyTR(safeCity)) {
+            matches.push(u);
+          }
+        });
+        if (matches.length === 1) {
+          resolvedTargetUnit = matches[0];
+          upsertCachedUnit(resolvedTargetUnit);
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+  }
+
+  // If a target unit was resolved, bind authoritative unit fields
+  if (resolvedTargetUnit) {
+    if (
+      safeCity &&
+      normalizeCityKeyTR(safeCity) !== normalizeCityKeyTR(resolvedTargetUnit.city)
+    ) {
+      throw new Error('Bu kurum üzerinde işlem yapamazsınız: hedef kurum seçilen il kapsamında değil.');
+    }
+    safeCity = resolvedTargetUnit.city;
+    safeUnitCode = resolvedTargetUnit.unitCode;
+    safeUnitId = resolvedTargetUnit.id;
+    if (safeInstType === 'ALL') {
+      safeInstType = resolvedTargetUnit.institutionType;
+    }
   }
 
   // Kurum Sorumlusu must be bound to a specific institution category or unit code
@@ -2712,127 +5527,526 @@ export async function addAuthorizedAdminToCloud(
     );
   }
 
-  if (isTestAdmin) {
-    if (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail) {
-      throw new Error('Test Admini kendi yetkisini veya Ana Yönetici kaydını değiştiremez.');
-    }
-    if (!TEST_ADMIN_ASSIGNABLE_ROLES.includes(safeRole)) {
+  const rawGroupIdx =
+    typeof params.assignedGroupIdx === 'number' && Number.isFinite(params.assignedGroupIdx)
+      ? Math.round(params.assignedGroupIdx)
+      : -1;
+  const safeGroupIdx = targetTier === 'GROUP_ADMIN' ? rawGroupIdx : -1;
+
+  if (targetTier === 'GROUP_ADMIN') {
+    const maxGroups = resolvedTargetUnit?.numGroups ?? 10;
+    if (!isValidGroupIndex(safeGroupIdx, maxGroups)) {
       throw new Error(
-        'Test Admini yalnızca kendi alt statüsünde Kurum Sorumlusu, Kurum Admini veya Grup Sorumlusu ekleyebilir (Müdür, İdari Büro, Kalite Koord. veya Test Admini tanımlayamaz).'
+        `Bu nöbet grubu için yetkiniz bulunmuyor: geçersiz nöbet grubu indeksi (${safeGroupIdx}).`
       );
     }
-    const callerUnitCode = sanitizeUnitCode(callerAdminDoc?.unitCode || '');
-    const callerInstType = sanitizeInstitutionType(callerAdminDoc?.institutionType || 'ALL', true);
-    if (callerUnitCode) {
-      safeUnitCode = callerUnitCode;
-      safeInstType = callerInstType;
-    } else if (callerInstType !== 'ALL') {
-      safeInstType = callerInstType;
+    if (safeUnitCode.length < 2) {
+      throw new Error('Grup Yöneticisi ataması için geçerli bir kurum kodu zorunludur.');
+    }
+  }
+
+  // Determine permissions for the candidate assignment
+  let effectiveAssignPerms: AdminPermissionKey[];
+  if (params.permissions !== undefined) {
+    effectiveAssignPerms = sanitizePermissionKeys(params.permissions).valid;
+  } else {
+    const defaultRolePerms = getConservativeLegacyPermissionsForRole(safeRole);
+    if (!isSuper && authoritativeCallerDoc) {
+      const callerPermsSet = new Set<AdminPermissionKey>(
+        Array.isArray(authoritativeCallerDoc.permissions)
+          ? sanitizePermissionKeys(authoritativeCallerDoc.permissions).valid
+          : callerResolution.effectivePermissions
+      );
+      effectiveAssignPerms = defaultRolePerms.filter((p) => callerPermsSet.has(p));
+    } else {
+      effectiveAssignPerms = defaultRolePerms;
+    }
+  }
+
+  const hasStructuredScope = Boolean(
+    safeCity &&
+      safeCity.toUpperCase() !== 'ALL' &&
+      (targetTier === 'PROVINCE_ADMIN' || safeUnitCode.length >= 2 || safeInstType !== 'ALL')
+  );
+
+  const addedByEmail = callerEmail || SUPER_ADMIN_EMAIL;
+  const candidateAssignment: AdminScopedAssignment | null = hasStructuredScope
+    ? serializeScopedAssignmentForFirestore(
+        {
+          id: params.assignmentId,
+          tier: targetTier,
+          adminRole: safeRole,
+          city: safeCity,
+          unitId: safeUnitId,
+          unitCode: safeUnitCode,
+          institutionType: safeInstType,
+          groupIdx: safeGroupIdx,
+          permissions: effectiveAssignPerms,
+          assignedByEmail: addedByEmail,
+        },
+        addedByEmail
+      )
+    : null;
+
+  // Validate delegation hierarchy, scope containment, and permission subset via the central permission engine
+  if (candidateAssignment || !isSuper) {
+    if (!candidateAssignment) {
+      throw new Error(
+        'Bu kurum üzerinde işlem yapamazsınız: yönetici ataması için il ve kurum kapsamı belirsiz.'
+      );
+    }
+    const knownUnitsForDelegation = resolvedTargetUnit
+      ? [resolvedTargetUnit, ...baseKnownUnits.filter((u) => u.id !== resolvedTargetUnit?.id)]
+      : baseKnownUnits;
+
+    const delegationRes = canDelegateAssignment({
+      callerUser: user,
+      callerAdminDoc: authoritativeCallerDoc,
+      targetAssignment: candidateAssignment,
+      targetUnit: resolvedTargetUnit,
+      activeCallerAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+      knownUnits: knownUnitsForDelegation,
+    });
+    if (!delegationRes.allowed) {
+      throw new Error(delegationRes.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+    }
+
+    // Extra Firestore Rules parity check when caller has top-level explicit permissions array
+    if (
+      !isSuper &&
+      authoritativeCallerDoc &&
+      Array.isArray(authoritativeCallerDoc.permissions)
+    ) {
+      const topCallerSet = new Set(sanitizePermissionKeys(authoritativeCallerDoc.permissions).valid);
+      for (const perm of candidateAssignment.permissions) {
+        if (!topCallerSet.has(perm)) {
+          throw new Error(
+            `Bu işlem için yetkiniz bulunmuyor: kendinizde bulunmayan "${perm}" yetkisini başka bir yöneticiye devredemezsiniz.`
+          );
+        }
+      }
     }
   }
 
   const cleanName = clampString(params.name, 100, cleanEmail.split('@')[0]);
   const safeName = cleanName.length >= 2 ? cleanName : 'Kurum Admini';
-  const safeGroupIdx =
-    safeRole === 'GROUP_SUPERVISOR' &&
-    typeof params.assignedGroupIdx === 'number' &&
-    params.assignedGroupIdx >= -1 &&
-    params.assignedGroupIdx <= 9
-      ? Math.round(params.assignedGroupIdx)
-      : -1;
-  const addedByEmail = callerEmail || SUPER_ADMIN_EMAIL;
   const path = `authorizedAdmins/${cleanEmail}`;
-  const adminRef = doc(db, 'authorizedAdmins', cleanEmail);
+  const adminRef = doc(activeDb, 'authorizedAdmins', cleanEmail);
 
-  let alreadyExists = false;
-  let existingData: AuthorizedAdminDoc | null = null;
   try {
-    const existingSnap = await getDoc(adminRef);
-    alreadyExists = existingSnap.exists();
-    if (alreadyExists) {
-      existingData = existingSnap.data() as AuthorizedAdminDoc;
-    }
-  } catch (err) {
-    if (isTestAdmin) {
-      // Firestore denies reading an existing higher-tier or other-owner admin doc
-      throw new Error(
-        'Bu e-posta adresi üst düzey bir yöneticiye (Müdür, İdari Büro, Kalite Koord., Ana Yönetici) veya başka bir yetkiliye ait olduğu için değiştirilemez.'
-      );
-    }
-    void err;
-    alreadyExists = false;
-  }
-
-  if (alreadyExists) {
-    if (isTestAdmin) {
-      const existingRole = existingData?.adminRole;
-      const ownedByCaller =
-        (existingData?.addedByEmail || '').trim().toLowerCase() === callerEmail;
-      if (!ownedByCaller || !existingRole || !TEST_ADMIN_ASSIGNABLE_ROLES.includes(existingRole)) {
-        throw new Error(
-          'Test Admini üst düzey yöneticileri (Müdür, İdari Büro, Ana Yönetici vb.) veya başkasının eklediği adminleri değiştiremez.'
-        );
+    await runTransaction(activeDb, async (transaction) => {
+      let existingSnap;
+      try {
+        existingSnap = await transaction.get(adminRef);
+      } catch (readErr) {
+        if (!isSuper) {
+          throw new Error(
+            'Bu e-posta adresi üst düzey bir yöneticiye veya başka bir yetkiliye ait olduğu için değiştirilemez.'
+          );
+        }
+        throw readErr;
       }
-    }
-    try {
-      await updateDoc(adminRef, {
-        name: safeName,
-        institutionType: safeInstType,
-        unitCode: safeUnitCode,
-        adminRole: safeRole,
-        assignedGroupIdx: safeGroupIdx,
-        addedByEmail,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
-    return;
-  }
 
-  const createPayload = {
-    email: cleanEmail,
-    name: safeName,
-    institutionType: safeInstType,
-    unitCode: safeUnitCode,
-    adminRole: safeRole,
-    assignedGroupIdx: safeGroupIdx,
-    addedByEmail,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+      const alreadyExists = existingSnap.exists();
+      const existingData = alreadyExists ? (existingSnap.data() as AuthorizedAdminDoc) : null;
 
-  try {
-    await setDoc(adminRef, createPayload);
+      if (alreadyExists && existingData && !isSuper) {
+        const ownedByCaller =
+          (existingData.addedByEmail || '').trim().toLowerCase() === callerEmail;
+        if (!ownedByCaller) {
+          throw new Error(
+            'Bu işlem için yetkiniz bulunmuyor: başka bir yönetici tarafından oluşturulan kaydı değiştiremezsiniz.'
+          );
+        }
+      }
+
+      if (candidateAssignment) {
+        let existingAssignments: AdminScopedAssignment[] = [];
+        if (alreadyExists && existingData) {
+          if (Array.isArray(existingData.assignments) && existingData.assignments.length > 0) {
+            existingAssignments = existingData.assignments.map((a) =>
+              serializeScopedAssignmentForFirestore(
+                {
+                  ...a,
+                  tier:
+                    a.tier === 'PROVINCE_ADMIN' ||
+                    a.tier === 'INSTITUTION_ADMIN' ||
+                    a.tier === 'GROUP_ADMIN'
+                      ? a.tier
+                      : 'INSTITUTION_ADMIN',
+                  city: a.city || safeCity,
+                },
+                existingData.addedByEmail || addedByEmail
+              )
+            );
+          } else if (existingData.city && existingData.city.toUpperCase() !== 'ALL') {
+            const legacyTier: Exclude<AdminHierarchyTier, 'SUPER_ADMIN' | 'PERSONNEL'> =
+              existingData.hierarchyTier &&
+              (existingData.hierarchyTier === 'PROVINCE_ADMIN' ||
+                existingData.hierarchyTier === 'INSTITUTION_ADMIN' ||
+                existingData.hierarchyTier === 'GROUP_ADMIN')
+                ? existingData.hierarchyTier
+                : existingData.adminRole === 'GROUP_SUPERVISOR'
+                  ? 'GROUP_ADMIN'
+                  : 'INSTITUTION_ADMIN';
+            existingAssignments = [
+              serializeScopedAssignmentForFirestore(
+                {
+                  tier: legacyTier,
+                  adminRole: existingData.adminRole || 'ADMIN',
+                  city: existingData.city,
+                  unitCode: existingData.unitCode || '',
+                  institutionType: existingData.institutionType || 'ALL',
+                  groupIdx:
+                    legacyTier === 'GROUP_ADMIN' ? (existingData.assignedGroupIdx ?? 0) : -1,
+                  permissions: Array.isArray(existingData.permissions)
+                    ? existingData.permissions
+                    : getConservativeLegacyPermissionsForRole(existingData.adminRole || 'ADMIN'),
+                  assignedByEmail: existingData.addedByEmail || addedByEmail,
+                },
+                existingData.addedByEmail || addedByEmail
+              ),
+            ];
+          }
+        }
+
+        let nextAssignments: AdminScopedAssignment[];
+        if (params.replaceExistingAssignments) {
+          nextAssignments = [candidateAssignment];
+        } else {
+          const sameIdIndex = existingAssignments.findIndex(
+            (a) => a.id === candidateAssignment.id
+          );
+          if (sameIdIndex >= 0 && options?.rejectDuplicateAssignmentId) {
+            throw new Error('Aynı atama kimliği (ID) ile mükerrer atama yapılamaz.');
+          }
+          const sameScopeIndex = existingAssignments.findIndex(
+            (a) =>
+              a.tier === candidateAssignment.tier &&
+              normalizeCityKeyTR(a.city) === normalizeCityKeyTR(candidateAssignment.city) &&
+              normalizeUnitCodeKey(a.unitCode) === normalizeUnitCodeKey(candidateAssignment.unitCode) &&
+              a.institutionType === candidateAssignment.institutionType &&
+              a.groupIdx === candidateAssignment.groupIdx
+          );
+
+          if (sameIdIndex >= 0) {
+            nextAssignments = [...existingAssignments];
+            nextAssignments[sameIdIndex] = candidateAssignment;
+          } else if (!params.assignmentId && sameScopeIndex >= 0) {
+            nextAssignments = [...existingAssignments];
+            nextAssignments[sameScopeIndex] = candidateAssignment;
+          } else {
+            nextAssignments = [...existingAssignments, candidateAssignment];
+          }
+        }
+
+        // Subordinate admins delegated by non-Super Admin are strictly limited to 1 assignment (firestore.rules line 336)
+        if (!isSuper && nextAssignments.length > 1) {
+          throw new Error(
+            'Alt yönetici atamalarında tek atama kuralı geçerlidir; çoklu kurum ataması yalnızca Süper Yönetici tarafından yapılabilir.'
+          );
+        }
+
+        if (nextAssignments.length > MAX_ADMIN_ASSIGNMENTS) {
+          throw new Error(
+            'Yönetici atama sınırına ulaşıldı. Bir yöneticiye en fazla 5 bağımsız atama tanımlanabilir.'
+          );
+        }
+
+        const primary = nextAssignments[0];
+        const primaryTier = primary.tier;
+        const primaryGroupIdx = primaryTier === 'GROUP_ADMIN' ? (primary.groupIdx ?? 0) : -1;
+
+        const structuredFields = {
+          name: safeName,
+          institutionType: primary.institutionType || safeInstType,
+          unitCode: primary.unitCode || safeUnitCode,
+          adminRole: primary.adminRole || safeRole,
+          assignedGroupIdx: primaryGroupIdx,
+          hierarchyTier: primaryTier,
+          city: primary.city,
+          permissions: primary.permissions,
+          assignments: nextAssignments,
+          addedByEmail: alreadyExists && existingData?.addedByEmail ? existingData.addedByEmail : addedByEmail,
+          updatedAt: serverTimestamp(),
+        };
+
+        if (alreadyExists) {
+          transaction.update(adminRef, structuredFields);
+        } else {
+          transaction.set(adminRef, {
+            email: cleanEmail,
+            ...structuredFields,
+            createdAt: serverTimestamp(),
+          });
+        }
+        return;
+      }
+
+      // Legacy Super Admin fallback when creating an unscoped legacy admin without city/assignments
+      if (alreadyExists) {
+        transaction.update(adminRef, {
+          name: safeName,
+          institutionType: safeInstType,
+          unitCode: safeUnitCode,
+          adminRole: safeRole,
+          assignedGroupIdx: safeGroupIdx,
+          addedByEmail: existingData?.addedByEmail || addedByEmail,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        transaction.set(adminRef, {
+          email: cleanEmail,
+          name: safeName,
+          institutionType: safeInstType,
+          unitCode: safeUnitCode,
+          adminRole: safeRole,
+          assignedGroupIdx: safeGroupIdx,
+          addedByEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    if (
+      error instanceof Error &&
+      (error.message.includes('atama sınırına ulaşıldı') ||
+        error.message.includes('tek atama kuralı') ||
+        error.message.includes('mükerrer atama') ||
+        error.message.includes('yetkiniz bulunmuyor') ||
+        error.message.includes('değiştirilemez'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
+/**
+ * Explicit helper to add or update a single scoped assignment on `/authorizedAdmins/{email}`
+ * without overwriting other existing assignments on the same administrator record.
+ */
+export async function upsertAdminScopedAssignmentInCloud(
+  params: AddAuthorizedAdminInput,
+  callerAdminDoc?: AuthorizedAdminDoc | null,
+  options?: AdminMutationRuntimeOptions
+): Promise<void> {
+  return addAuthorizedAdminToCloud(
+    {
+      ...params,
+      replaceExistingAssignments: false,
+    },
+    callerAdminDoc,
+    options
+  );
+}
+
+export interface RemoveAdminAssignmentOptions extends AdminMutationRuntimeOptions {
+  assignmentId?: string;
+  unitCode?: string;
+  unitId?: string;
+  groupIdx?: number;
+}
+
+/**
+ * Removes either a specific scoped assignment (preserving any remaining assignments on a multi-assignment admin)
+ * or the entire `/authorizedAdmins/{email}` document when the last assignment is removed (or full removal is requested).
+ */
 export async function removeAuthorizedAdminFromCloud(
   email: string,
-  callerAdminDoc?: AuthorizedAdminDoc | null
+  callerAdminDoc?: AuthorizedAdminDoc | null,
+  options?: RemoveAdminAssignmentOptions
 ): Promise<void> {
-  const user = auth.currentUser;
-  const callerEmail = (user?.email || '').trim().toLowerCase();
-  const isSuper = Boolean(user && isUserSuperAdmin(callerEmail));
-  const isTestAdmin = Boolean(user && !isSuper && callerAdminDoc?.adminRole === 'TEST_ADMIN');
-
-  if (!user || (!isSuper && !isTestAdmin)) {
-    throw new Error('Admin yetkisi kaldırma işlemi sadece Ana Yönetici ve yetkili Test Admini tarafından yapılabilir.');
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(options?.user);
+  if (!user || !user.email || user.emailVerified === false) {
+    throw new Error('Bu işlem için doğrulanmış yönetici oturumu gereklidir.');
   }
+
+  const callerEmail = (user.email || '').trim().toLowerCase();
+  const isSuper = isVerifiedSuperAdminUser(user);
   const cleanEmail = (email || '').trim().toLowerCase();
-  if (isTestAdmin) {
-    if (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail) {
-      throw new Error('Test Admini kendi yetkisini veya Ana Yönetici kaydını silemez.');
+
+  if (!isSuper && (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail)) {
+    throw new Error('Bu işlem için yetkiniz bulunmuyor: kendi yetkinizi veya Süper Yönetici kaydını silemezsiniz.');
+  }
+
+  const authoritativeCallerDoc = await resolveCallerAdminDocForWrite(activeDb, user, callerAdminDoc);
+  const baseKnownUnits = options?.knownUnits ?? cachedLoadedUnits;
+
+  if (!isSuper) {
+    const canManage = canManageSubordinateAdmins(false, authoritativeCallerDoc, {
+      user,
+      activeAssignmentId: options?.activeAssignmentId,
+      knownUnits: baseKnownUnits,
+    });
+    if (!canManage) {
+      throw new Error('Bu işlem için yetkiniz bulunmuyor: yönetici yetkisi kaldırma izniniz yok.');
     }
   }
+
   const path = `authorizedAdmins/${cleanEmail}`;
+  const adminRef = doc(activeDb, 'authorizedAdmins', cleanEmail);
+  const targetAssignmentId = (options?.assignmentId || '').trim();
+  const targetUnitCode = sanitizeUnitCode(options?.unitCode || '');
+  const targetUnitId = (options?.unitId || '').trim();
+  const hasSpecificAssignmentFilter = Boolean(
+    targetAssignmentId || targetUnitCode || targetUnitId || options?.groupIdx !== undefined
+  );
+
   try {
-    await deleteDoc(doc(db, 'authorizedAdmins', cleanEmail));
+    await runTransaction(activeDb, async (transaction) => {
+      const snap = await transaction.get(adminRef);
+      if (!snap.exists()) {
+        return;
+      }
+      const existingData = snap.data() as AuthorizedAdminDoc;
+
+      if (!isSuper) {
+        const ownedByCaller =
+          (existingData.addedByEmail || '').trim().toLowerCase() === callerEmail;
+        if (!ownedByCaller) {
+          throw new Error(
+            'Bu işlem için yetkiniz bulunmuyor: başka bir yönetici tarafından oluşturulan kaydı silemezsiniz.'
+          );
+        }
+      }
+
+      const existingAssignments = Array.isArray(existingData.assignments)
+        ? existingData.assignments.map((a) =>
+            serializeScopedAssignmentForFirestore(
+              {
+                ...a,
+                tier:
+                  a.tier === 'PROVINCE_ADMIN' ||
+                  a.tier === 'INSTITUTION_ADMIN' ||
+                  a.tier === 'GROUP_ADMIN'
+                    ? a.tier
+                    : 'INSTITUTION_ADMIN',
+                city: a.city || existingData.city || 'Kütahya',
+              },
+              existingData.addedByEmail || callerEmail
+            )
+          )
+        : [];
+
+      if (hasSpecificAssignmentFilter && existingAssignments.length > 0) {
+        const remaining = existingAssignments.filter((a) => {
+          if (targetAssignmentId && a.id === targetAssignmentId) {
+            return false;
+          }
+          if (
+            !targetAssignmentId &&
+            targetUnitId &&
+            a.unitId === targetUnitId &&
+            (options?.groupIdx === undefined || a.groupIdx === options.groupIdx)
+          ) {
+            return false;
+          }
+          if (
+            !targetAssignmentId &&
+            !targetUnitId &&
+            targetUnitCode &&
+            normalizeUnitCodeKey(a.unitCode) === normalizeUnitCodeKey(targetUnitCode) &&
+            (options?.groupIdx === undefined || a.groupIdx === options.groupIdx)
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        if (remaining.length === existingAssignments.length) {
+          throw new Error('Silinmek istenen yönetici ataması bulunamadı.');
+        }
+
+        // Verify caller has delegation authority over the removed assignment(s)
+        if (!isSuper) {
+          const removedList = existingAssignments.filter((a) => !remaining.includes(a));
+          for (const rem of removedList) {
+            const check = canDelegateAssignment({
+              callerUser: user,
+              callerAdminDoc: authoritativeCallerDoc,
+              targetAssignment: rem,
+              activeCallerAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+              knownUnits: baseKnownUnits,
+            });
+            if (!check.allowed) {
+              throw new Error(check.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+            }
+          }
+        }
+
+        if (remaining.length > 0) {
+          const primary = remaining[0];
+          transaction.update(adminRef, {
+            institutionType: primary.institutionType || 'ALL',
+            unitCode: primary.unitCode || '',
+            adminRole: primary.adminRole || 'ADMIN',
+            assignedGroupIdx: primary.tier === 'GROUP_ADMIN' ? (primary.groupIdx ?? 0) : -1,
+            hierarchyTier: primary.tier,
+            city: primary.city,
+            permissions: primary.permissions,
+            assignments: remaining,
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
+      }
+
+      // Full document removal when no remaining assignments exist or full deletion was requested
+      if (!isSuper && existingAssignments.length > 0) {
+        for (const assign of existingAssignments) {
+          const check = canDelegateAssignment({
+            callerUser: user,
+            callerAdminDoc: authoritativeCallerDoc,
+            targetAssignment: assign,
+            activeCallerAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+            knownUnits: baseKnownUnits,
+          });
+          if (!check.allowed) {
+            throw new Error(check.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+          }
+        }
+      }
+
+      transaction.delete(adminRef);
+    });
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('yetkiniz bulunmuyor') ||
+        error.message.includes('silemezsiniz') ||
+        error.message.includes('bulunamadı'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+/**
+ * Explicit helper to remove a single scoped assignment from a multi-assignment admin
+ * while preserving their remaining assignments (or deleting the doc if it was their last assignment).
+ */
+export async function removeAdminScopedAssignmentFromCloud(
+  params: {
+    email: string;
+    assignmentId?: string;
+    unitCode?: string;
+    unitId?: string;
+    groupIdx?: number;
+  },
+  callerAdminDoc?: AuthorizedAdminDoc | null,
+  options?: AdminMutationRuntimeOptions
+): Promise<void> {
+  return removeAuthorizedAdminFromCloud(params.email, callerAdminDoc, {
+    ...options,
+    assignmentId: params.assignmentId,
+    unitCode: params.unitCode,
+    unitId: params.unitId,
+    groupIdx: params.groupIdx,
+  });
 }
 
 /**
@@ -2905,15 +6119,18 @@ export function isPersonLockedByAnotherUser(
  */
 export async function claimUnitProfileLockInCloud(params: {
   unitId: string;
+  unitCode?: string;
   personName: string;
   groupIdx: number;
   existingLocks?: UnitProfileLockDoc[];
   isAdmin?: boolean;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
 }): Promise<UnitProfileLockDoc> {
-  const user = auth.currentUser;
-  if (!user) {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || !user.uid || user.emailVerified === false) {
     throw new Error(
-      'Profilinizi kimlik korumasına almak için önce Google hesabınızla giriş yapmalısınız.'
+      'Profilinizi kimlik korumasına almak için doğrulanmış Google hesabınızla giriş yapmalısınız.'
     );
   }
   const cleanName = clampString(params.personName, 100, '');
@@ -2924,6 +6141,7 @@ export async function claimUnitProfileLockInCloud(params: {
   if (personKey.length < 2) {
     throw new Error('Personel adı kilitleme için geçerli harf veya rakam içermelidir.');
   }
+  const cleanUnitCode = params.unitCode ? normalizeUnitCodeKey(params.unitCode).slice(0, 40) : undefined;
 
   const locksList = params.existingLocks || [];
   const existingForName = findProfileLockForPerson(cleanName, locksList);
@@ -2946,56 +6164,89 @@ export async function claimUnitProfileLockInCloud(params: {
   }
 
   const path = `units/${params.unitId}/profileLocks/${personKey}`;
-  const lockRef = doc(db, 'units', params.unitId, 'profileLocks', personKey);
+  const lockRef = doc(activeDb, 'units', params.unitId, 'profileLocks', personKey);
+  const safeGroupIdx = Math.max(0, Math.min(9, Math.round(params.groupIdx)));
 
-  // Double-check live server doc to prevent race conditions
+  // Double-check live server doc to prevent race conditions (never rely on cross-unit existence oracle)
   try {
-    const existingSnap = await getDoc(lockRef);
-    if (existingSnap.exists()) {
+    const existingSnap = await getDoc(lockRef).catch(() => null);
+    if (existingSnap && existingSnap.exists()) {
       const existingData = existingSnap.data() as UnitProfileLockDoc;
       if (existingData.ownerUid !== user.uid) {
         throw new Error(
           `"${existingData.personName}" profili başka bir doğrulanmış Google hesabına kilitlidir.`
         );
       }
-      // Already owned by this user — update group/name if changed
-      await updateDoc(lockRef, {
+      if (existingData.verificationStatus !== 'VERIFIED') {
+        throw new Error(
+          'INVITATION_REQUIRED: Doğrulanmamış veya inceleme durumundaki profil kilidi davet veya yönetici onayı olmadan doğrulanamaz.'
+        );
+      }
+      const updatePayload: Record<string, unknown> = {
+        personnelKey: personKey,
         personName: cleanName,
-        groupIdx: Math.max(0, Math.min(9, Math.round(params.groupIdx))),
         ownerDisplayLabel: 'Doğrulanmış Google Hesabı',
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (cleanUnitCode) {
+        updatePayload.unitCode = cleanUnitCode;
+      }
+      await updateDoc(lockRef, updatePayload);
       return {
         ...existingData,
         id: personKey,
+        ...(cleanUnitCode ? { unitCode: cleanUnitCode } : {}),
+        personKey,
+        personnelKey: personKey,
         personName: cleanName,
-        groupIdx: Math.max(0, Math.min(9, Math.round(params.groupIdx))),
+        groupIdx: existingData.groupIdx,
+        verificationStatus: 'VERIFIED',
       };
     }
 
-    const payload = {
+    const payload: Record<string, unknown> = {
       unitId: params.unitId,
+      ...(cleanUnitCode ? { unitCode: cleanUnitCode } : {}),
       personKey,
+      personnelKey: personKey,
       personName: cleanName,
-      groupIdx: Math.max(0, Math.min(9, Math.round(params.groupIdx))),
+      groupIdx: safeGroupIdx,
       ownerUid: user.uid,
       ownerDisplayLabel: 'Doğrulanmış Google Hesabı',
+      verificationStatus: 'VERIFIED',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
-    await setDoc(lockRef, payload);
+    try {
+      await setDoc(lockRef, payload);
+    } catch (writeErr) {
+      const msg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+      if (msg.includes('PERMISSION_DENIED') || msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+        throw new Error(
+          'INVITATION_REQUIRED: Henüz sahiplenilmemiş personel kaydını bağlamak için tek kullanımlık yönetici daveti veya yönetici onayı zorunludur.'
+        );
+      }
+      throw writeErr;
+    }
+
     return {
       id: personKey,
       unitId: params.unitId,
+      ...(cleanUnitCode ? { unitCode: cleanUnitCode } : {}),
       personKey,
+      personnelKey: personKey,
       personName: cleanName,
-      groupIdx: payload.groupIdx,
+      groupIdx: safeGroupIdx,
       ownerUid: user.uid,
-      ownerDisplayLabel: payload.ownerDisplayLabel,
+      ownerDisplayLabel: 'Doğrulanmış Google Hesabı',
+      verificationStatus: 'VERIFIED',
     };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('kilitlidir')) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('kilitlidir') || error.message.includes('INVITATION_REQUIRED'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -3009,18 +6260,1522 @@ export async function claimUnitProfileLockInCloud(params: {
 export async function releaseUnitProfileLockInCloud(params: {
   unitId: string;
   personKey: string;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
 }): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || !user.uid || user.emailVerified === false) {
     throw new Error('Profil kilidini kaldırmak için Google hesabınızla giriş yapmalısınız.');
   }
   const path = `units/${params.unitId}/profileLocks/${params.personKey}`;
   try {
-    await deleteDoc(doc(db, 'units', params.unitId, 'profileLocks', params.personKey));
+    await deleteDoc(doc(activeDb, 'units', params.unitId, 'profileLocks', params.personKey));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
     throw error;
   }
+}
+
+/**
+ * AŞAMA 6.4A.1: Generates a high-entropy 256-bit (32-byte) URL-safe random token (`base64url`).
+ * Raw token is NEVER stored in Firestore; only its SHA-256 hex digest (`tokenHash`) is persisted.
+ */
+export function generateSecureInvitationToken(byteLength = 32): string {
+  const safeLen = Math.max(32, Math.min(64, Math.floor(byteLength)));
+  const bytes = new Uint8Array(safeLen);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    throw new Error('CRYPTO_UNAVAILABLE: Güvenli rastgele sayı üreteci (CSPRNG) kullanılamıyor.');
+  }
+  // RFC 4648 Base64URL encoding without padding (43 chars for 32 bytes / 256-bit entropy)
+  const b64UrlAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? bytes[i + 1] : 0;
+    const b2 = hasB2 ? bytes[i + 2] : 0;
+
+    out += b64UrlAlphabet[(b0 >> 2) & 0x3f];
+    out += b64UrlAlphabet[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0f)];
+    if (hasB1) {
+      out += b64UrlAlphabet[((b1 & 0x0f) << 2) | ((b2 >> 6) & 0x03)];
+    }
+    if (hasB2) {
+      out += b64UrlAlphabet[b2 & 0x3f];
+    }
+  }
+  return out;
+}
+
+/**
+ * AŞAMA 6.4A.1: Computes the 64-character lowercase SHA-256 hex digest of a raw invitation token.
+ */
+export async function hashPersonnelInvitationToken(rawToken: string): Promise<string> {
+  const clean = (rawToken || '').trim();
+  if (clean.length < 16 || clean.length > 256) {
+    throw new Error('INVITATION_INVALID: Geçersiz davet kodu formatı.');
+  }
+  if (
+    typeof globalThis.crypto === 'undefined' ||
+    !globalThis.crypto.subtle ||
+    typeof globalThis.crypto.subtle.digest !== 'function'
+  ) {
+    throw new Error('CRYPTO_UNAVAILABLE: SHA-256 özetleme motoru kullanılamıyor.');
+  }
+  const encoded = new TextEncoder().encode(clean);
+  const digestBuffer = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+  const hashBytes = new Uint8Array(digestBuffer);
+  let hex = '';
+  for (let i = 0; i < hashBytes.length; i++) {
+    hex += hashBytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const MAX_INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+/**
+ * AŞAMA 6.4A.1: Creates a single-use, time-bounded, personnel-bound cryptographic invitation
+ * (`/units/{unitId}/personnelInvitations/{tokenHash}`).
+ *
+ * Enforces:
+ * - Only scope-authorized Admins (`personnel.edit`, `personnel.create`, or `personnel.approve` on target unit & groupIdx) or Super Admin can create invitations.
+ * - Target personnel must exist uniquely in the unit's official roster at `groupIdx` and must not already be locked in `profileLocks`.
+ * - Prevents uncontrolled multiple active invitations for the same `personnelKey` (`ACTIVE_INVITATION_EXISTS` unless `revokeExistingActive === true`).
+ * - Stores ONLY `tokenHash` (64-char SHA-256 hex) in Firestore — NEVER the raw token.
+ */
+export async function createPersonnelInvitationInCloud(
+  params: CreatePersonnelInvitationInput & { db?: Firestore | null }
+): Promise<CreatePersonnelInvitationResult> {
+  const activeDb = getActiveDb(params.db);
+  const user = getActiveCloudAuthUser(params.user);
+
+  if (!user || !user.uid || user.emailVerified !== true) {
+    throw new Error(
+      'UNAUTHENTICATED: Personel daveti oluşturmak için e-posta doğrulaması tamamlanmış yönetici oturumu gereklidir.'
+    );
+  }
+
+  const cleanUnitId = (params.unitId || '').trim();
+  const cleanUnitCode = normalizeUnitCodeKey(params.unitCode);
+  const cleanInputName = clampString(params.personName, 100, '');
+  if (!cleanUnitId || !cleanUnitCode || cleanUnitCode.length < 2) {
+    throw new Error('INVALID_UNIT: Geçerli bir kurum kimliği (unitId) ve kurum kodu (unitCode) zorunludur.');
+  }
+  if (cleanInputName.length < 2) {
+    throw new Error('INVALID_PERSONNEL: Geçerli bir personel adı (en az 2 karakter) zorunludur.');
+  }
+
+  const derivedKey = buildPersonLockKey(cleanInputName);
+  const targetPersonnelKey = (params.personnelKey || derivedKey).trim();
+  if (!derivedKey || derivedKey.length < 2 || targetPersonnelKey !== derivedKey) {
+    throw new Error(
+      'PERSONNEL_KEY_MISMATCH: Personel tekil anahtarı (personnelKey) personel adıyla tam eşleşmelidir.'
+    );
+  }
+
+  if (!Number.isInteger(params.groupIdx) || params.groupIdx < 0) {
+    throw new Error('GROUP_IDX_MISMATCH: Geçersiz nöbet grubu indeksi (groupIdx).');
+  }
+
+  const unitSnap = await getDoc(doc(activeDb, 'units', cleanUnitId));
+  if (!unitSnap.exists()) {
+    throw new Error(`UNIT_NOT_FOUND: "${cleanUnitId}" kurumu bulunamadı.`);
+  }
+  const unitData = { ...(unitSnap.data() as Omit<InstitutionUnitDoc, 'id'>), id: cleanUnitId };
+  const authoritativeUnitCode = normalizeUnitCodeKey(unitData.unitCode);
+  if (authoritativeUnitCode !== cleanUnitCode) {
+    throw new Error(
+      `UNIT_CODE_MISMATCH: Girilen kurum kodu (${cleanUnitCode}) kurumun resmi koduyla (${authoritativeUnitCode}) uyuşmuyor.`
+    );
+  }
+
+  const numGroups = typeof unitData.numGroups === 'number' ? unitData.numGroups : 0;
+  if (params.groupIdx < 0 || params.groupIdx >= numGroups) {
+    throw new Error(
+      `GROUP_IDX_MISMATCH: Grup indeksi (${params.groupIdx}) kurumun geçerli grup aralığı (0..${numGroups - 1}) dışında.`
+    );
+  }
+
+  // Verify caller Admin scope permission for this exact unit and groupIdx
+  const isSuper = Boolean(params.isSuperAdmin) || isVerifiedSuperAdminUser(user);
+  const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.callerAdminDoc);
+  const scopeRes = resolveEffectivePermissions({
+    user,
+    isSuperAdmin: isSuper,
+    adminDoc: callerAdminDoc,
+    unit: unitData,
+    targetGroupIdx: params.groupIdx,
+    knownUnits: [unitData],
+  });
+  const canManagePersonnelInScope =
+    scopeRes.allowed &&
+    (['personnel.edit', 'personnel.create', 'personnel.approve'] as const).some((perm) =>
+      hasAdminPermission({
+        user,
+        isSuperAdmin: isSuper,
+        adminDoc: callerAdminDoc,
+        unit: unitData,
+        targetGroupIdx: params.groupIdx,
+        permission: perm,
+        knownUnits: [unitData],
+      })
+    );
+
+  if (!canManagePersonnelInScope) {
+    throw new Error(
+      `FORBIDDEN_SCOPE: Bu kurum (${authoritativeUnitCode}) veya nöbet grubu (Grup ${params.groupIdx + 1}) için personel daveti oluşturma yetkiniz bulunmamaktadır.`
+    );
+  }
+
+  // Verify target personnel exists uniquely in official roster
+  const matchingRosterEntries: Array<{ groupIdx: number; memberName: string; key: string }> = [];
+  for (let g = 0; g < numGroups; g++) {
+    const slotList = resolveSlotPersonnelList(unitData.groupNames?.[g], unitData.groupMembers?.[g]);
+    for (const memberName of slotList) {
+      const memberKey = buildPersonLockKey(memberName);
+      if (memberKey === targetPersonnelKey) {
+        matchingRosterEntries.push({ groupIdx: g, memberName, key: memberKey });
+      }
+    }
+  }
+  if (matchingRosterEntries.length > 1) {
+    throw new Error(
+      `NEEDS_MANUAL_REVIEW: "${cleanInputName}" (${targetPersonnelKey}) kurum listesinde mükerrer bulundu.`
+    );
+  }
+  if (matchingRosterEntries.length === 0) {
+    throw new Error(
+      `PERSONNEL_NOT_FOUND: "${cleanInputName}" (${targetPersonnelKey}) kurumun resmi personel listesinde bulunamadı.`
+    );
+  }
+  const officialEntry = matchingRosterEntries[0];
+  if (!isSamePersonNameTR(officialEntry.memberName, cleanInputName)) {
+    throw new Error('PERSONNEL_NAME_MISMATCH: Personel adı resmi kayıtla birebir eşleşmiyor.');
+  }
+  if (officialEntry.groupIdx !== params.groupIdx) {
+    throw new Error(
+      `GROUP_IDX_MISMATCH: "${officialEntry.memberName}" resmi listede ${officialEntry.groupIdx + 1}. Grupta kayıtlıdır.`
+    );
+  }
+
+  // Ensure personnel is not already locked to an existing account
+  const existingLockSnap = await getDoc(
+    doc(activeDb, 'units', cleanUnitId, 'profileLocks', targetPersonnelKey)
+  );
+  if (existingLockSnap.exists()) {
+    throw new Error(
+      `CONFLICT: "${officialEntry.memberName}" (${targetPersonnelKey}) kaydı zaten doğrulanmış bir kullanıcı hesabına bağlıdır.`
+    );
+  }
+
+  const nowMs = Date.now();
+  const ttlMs =
+    typeof params.expiresInMs === 'number'
+      ? Math.max(1000, Math.min(MAX_INVITATION_TTL_MS, Math.floor(params.expiresInMs)))
+      : DEFAULT_INVITATION_TTL_MS;
+  const expiresAtMs = nowMs + ttlMs;
+
+  // Query existing invitations in this group scope to prevent multiple uncontrolled active invitations
+  const groupInvSnap = await getDocs(
+    query(
+      collection(activeDb, 'units', cleanUnitId, 'personnelInvitations'),
+      where('unitId', '==', cleanUnitId),
+      where('groupIdx', '==', officialEntry.groupIdx)
+    )
+  );
+  const activeInvDocs: PersonnelInvitationDoc[] = [];
+  groupInvSnap.forEach((d) => {
+    const data = d.data() as Omit<PersonnelInvitationDoc, 'id'>;
+    if (
+      data.personnelKey === targetPersonnelKey &&
+      data.status === 'ACTIVE' &&
+      typeof data.expiresAtMs === 'number' &&
+      data.expiresAtMs > nowMs
+    ) {
+      activeInvDocs.push({ ...data, id: d.id });
+    }
+  });
+
+  if (activeInvDocs.length > 0 && params.revokeExistingActive !== true) {
+    throw new Error(
+      `ACTIVE_INVITATION_EXISTS: "${officialEntry.memberName}" (${targetPersonnelKey}) için zaten aktif bir davet bulunmaktadır. Yeni davet oluşturmak için önce mevcut daveti iptal edin veya revokeExistingActive=true kullanın.`
+    );
+  }
+
+  const rawToken = generateSecureInvitationToken(32);
+  const tokenHash = await hashPersonnelInvitationToken(rawToken);
+
+  const batch = writeBatch(activeDb);
+  for (const oldInv of activeInvDocs) {
+    batch.update(doc(activeDb, 'units', cleanUnitId, 'personnelInvitations', oldInv.tokenHash), {
+      status: 'REVOKED',
+      revokedByUid: String(user.uid),
+      revokedAtMs: nowMs,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const invRef = doc(activeDb, 'units', cleanUnitId, 'personnelInvitations', tokenHash);
+  batch.set(invRef, {
+    unitId: cleanUnitId,
+    unitCode: authoritativeUnitCode,
+    personnelKey: targetPersonnelKey,
+    personName: officialEntry.memberName,
+    groupIdx: officialEntry.groupIdx,
+    tokenHash,
+    status: 'ACTIVE',
+    expiresAtMs,
+    consumedByUid: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+
+  const invitationDoc: PersonnelInvitationDoc = {
+    id: tokenHash,
+    unitId: cleanUnitId,
+    unitCode: authoritativeUnitCode,
+    personnelKey: targetPersonnelKey,
+    personName: officialEntry.memberName,
+    groupIdx: officialEntry.groupIdx,
+    tokenHash,
+    status: 'ACTIVE',
+    expiresAtMs,
+    consumedByUid: '',
+  };
+
+  return {
+    invitation: invitationDoc,
+    rawToken,
+    tokenHash,
+  };
+}
+
+/**
+ * AŞAMA 6.4A.1: Revokes an active one-time personnel invitation so it can never be consumed.
+ */
+export async function revokePersonnelInvitationInCloud(params: {
+  unitId: string;
+  tokenHash?: string;
+  rawToken?: string;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  isSuperAdmin?: boolean;
+  db?: Firestore | null;
+}): Promise<void> {
+  const activeDb = getActiveDb(params.db);
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || !user.uid || user.emailVerified !== true) {
+    throw new Error('UNAUTHENTICATED: Davet iptali için doğrulanmış yönetici oturumu gereklidir.');
+  }
+
+  const cleanUnitId = (params.unitId || '').trim();
+  const targetHash = params.tokenHash
+    ? params.tokenHash.trim().toLowerCase()
+    : params.rawToken
+    ? await hashPersonnelInvitationToken(params.rawToken)
+    : '';
+  if (!cleanUnitId || !/^[a-f0-9]{64}$/.test(targetHash)) {
+    throw new Error('INVITATION_INVALID: Geçerli bir unitId ve 64 karakterlik tokenHash zorunludur.');
+  }
+
+  const [unitSnap, invSnap] = await Promise.all([
+    getDoc(doc(activeDb, 'units', cleanUnitId)),
+    getDoc(doc(activeDb, 'units', cleanUnitId, 'personnelInvitations', targetHash)),
+  ]);
+  if (!unitSnap.exists()) {
+    throw new Error(`UNIT_NOT_FOUND: "${cleanUnitId}" kurumu bulunamadı.`);
+  }
+  if (!invSnap.exists()) {
+    throw new Error('INVITATION_NOT_FOUND: İptal edilecek davet kaydı bulunamadı.');
+  }
+
+  const unitData = { ...(unitSnap.data() as Omit<InstitutionUnitDoc, 'id'>), id: cleanUnitId };
+  const invData = invSnap.data() as PersonnelInvitationDoc;
+
+  const isSuper = Boolean(params.isSuperAdmin) || isVerifiedSuperAdminUser(user);
+  const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.callerAdminDoc);
+  const scopeRes = resolveEffectivePermissions({
+    user,
+    isSuperAdmin: isSuper,
+    adminDoc: callerAdminDoc,
+    unit: unitData,
+    targetGroupIdx: invData.groupIdx,
+    knownUnits: [unitData],
+  });
+  const canRevokeInScope =
+    scopeRes.allowed &&
+    (['personnel.edit', 'personnel.create', 'personnel.approve'] as const).some((perm) =>
+      hasAdminPermission({
+        user,
+        isSuperAdmin: isSuper,
+        adminDoc: callerAdminDoc,
+        unit: unitData,
+        targetGroupIdx: invData.groupIdx,
+        permission: perm,
+        knownUnits: [unitData],
+      })
+    );
+
+  if (!canRevokeInScope) {
+    throw new Error(
+      'FORBIDDEN_SCOPE: Bu kurum veya nöbet grubundaki personel davetini iptal etme yetkiniz bulunmamaktadır.'
+    );
+  }
+
+  if (invData.status !== 'ACTIVE') {
+    throw new Error(`INVITATION_NOT_ACTIVE: Davet zaten "${invData.status}" durumunda.`);
+  }
+
+  await updateDoc(doc(activeDb, 'units', cleanUnitId, 'personnelInvitations', targetHash), {
+    status: 'REVOKED',
+    revokedByUid: String(user.uid),
+    revokedAtMs: Date.now(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * AŞAMA 6.4A & 6.4A.1: Atomically links a verified Firebase Auth user account (`uid`, `emailVerified === true`)
+ * to an official unit personnel record across `/units/{unitId}/profileLocks/{personnelKey}` and `/userProfiles/{uid}`
+ * inside a single Firestore transaction.
+ *
+ * Stage 6.4A.1 Ownership Proof Enforcement:
+ * - Unlinked personnel records (`profileLocks` empty and no pre-bound `personnelDirectory` ownership)
+ *   CANNOT be claimed merely by knowing `unitCode`, `personName`, and `groupIdx`.
+ * - Requires a valid, active, unexpired one-time cryptographic `invitationToken` bound to the exact
+ *   `unitId`, `unitCode`, `personnelKey`, and `groupIdx`, which is atomically marked `CONSUMED` in the same transaction.
+ */
+export async function linkPersonnelAccountInCloud(
+  params: LinkPersonnelAccountInput & {
+    simulateFailureAfterLockWrite?: boolean;
+    db?: Firestore | null;
+  }
+): Promise<LinkPersonnelAccountResult> {
+  const activeDb = getActiveDb(params.db);
+  const user = getActiveCloudAuthUser(params.user);
+
+  // 1. Verify Firebase Auth session (uid + emailVerified)
+  if (!user || !user.uid || user.emailVerified !== true) {
+    throw new Error(
+      'UNAUTHENTICATED: Personel hesap eşleştirmesi için e-posta doğrulaması tamamlanmış (emailVerified=true) oturum gereklidir.'
+    );
+  }
+
+  const cleanUnitId = (params.unitId || '').trim();
+  const cleanUnitCode = normalizeUnitCodeKey(params.unitCode);
+  const cleanInputName = clampString(params.personName, 100, '');
+  if (!cleanUnitId || !cleanUnitCode || cleanUnitCode.length < 2) {
+    throw new Error('INVALID_UNIT: Geçerli bir kurum kimliği (unitId) ve kurum kodu (unitCode) zorunludur.');
+  }
+  if (cleanInputName.length < 2) {
+    throw new Error('INVALID_PERSONNEL: Geçerli bir personel adı (en az 2 karakter) zorunludur.');
+  }
+
+  const derivedKey = buildPersonLockKey(cleanInputName);
+  const targetPersonnelKey = (params.personnelKey || derivedKey).trim();
+  if (
+    !derivedKey ||
+    derivedKey.length < 2 ||
+    !targetPersonnelKey ||
+    targetPersonnelKey !== derivedKey
+  ) {
+    throw new Error(
+      'PERSONNEL_KEY_MISMATCH: Personel tekil anahtarı (personnelKey) personel adıyla tam eşleşmelidir; isim benzerliğiyle otomatik eşleştirme yapılamaz.'
+    );
+  }
+
+  if (!Number.isInteger(params.groupIdx) || params.groupIdx < 0) {
+    throw new Error('GROUP_IDX_MISMATCH: Geçersiz nöbet grubu indeksi (groupIdx).');
+  }
+
+  const hasRawToken = typeof params.invitationToken === 'string' && params.invitationToken.trim().length > 0;
+  const computedTokenHash = hasRawToken
+    ? await hashPersonnelInvitationToken(params.invitationToken!.trim())
+    : '';
+
+  // Pre-transaction check: ensure this UID does not already hold a different profileLock in this unit
+  const existingLocksForUidSnap = await getDocs(
+    query(
+      collection(activeDb, 'units', cleanUnitId, 'profileLocks'),
+      where('unitId', '==', cleanUnitId),
+      where('ownerUid', '==', user.uid)
+    )
+  );
+  let userAlreadyOwnsTargetLock = false;
+  for (const d of existingLocksForUidSnap.docs) {
+    const lk = d.data() as Partial<UnitProfileLockDoc>;
+    const lkKey = (lk.personnelKey || lk.personKey || d.id || '').trim();
+    if (lkKey && lkKey !== targetPersonnelKey) {
+      throw new Error(
+        `CONFLICT: Kullanıcı hesabınız (${user.uid}) bu kurumda zaten "${lkKey}" personel kaydına bağlıdır. Aynı UID ikinci bir personel kaydına bağlanamaz.`
+      );
+    }
+    if (lkKey === targetPersonnelKey) {
+      userAlreadyOwnsTargetLock = true;
+    }
+  }
+
+  const unitRef = doc(activeDb, 'units', cleanUnitId);
+  const lockRef = doc(activeDb, 'units', cleanUnitId, 'profileLocks', targetPersonnelKey);
+  const userProfileRef = doc(activeDb, 'userProfiles', user.uid);
+  const invRef = computedTokenHash
+    ? doc(activeDb, 'units', cleanUnitId, 'personnelInvitations', computedTokenHash)
+    : null;
+
+  try {
+    const txResult = await runTransaction(activeDb, async (tx) => {
+      const userProfileSnap = await tx.get(userProfileRef);
+      if (userProfileSnap.exists()) {
+        const preExistingProfile = userProfileSnap.data() as UserCloudProfileDoc;
+        const preBoundKey = (preExistingProfile.personnelKey || preExistingProfile.personKey || '').trim();
+        const preActiveUnitId = (preExistingProfile.activeUnitId || '').trim();
+        if (preBoundKey && preActiveUnitId && preActiveUnitId !== cleanUnitId) {
+          throw new Error(
+            `CONFLICT: Bu hesap zaten başka bir kurum kaydına bağlıdır (${preActiveUnitId}/${preBoundKey}). Kurum değişikliği için yetkili yönetici onayıyla atomik devir gereklidir.`
+          );
+        }
+      }
+
+      const [unitSnap, lockSnap, invSnap] = await Promise.all([
+        tx.get(unitRef),
+        userAlreadyOwnsTargetLock ? tx.get(lockRef) : Promise.resolve(null),
+        invRef ? tx.get(invRef) : Promise.resolve(null),
+      ]);
+
+      if (!unitSnap.exists()) {
+        throw new Error(`UNIT_NOT_FOUND: "${cleanUnitId}" kurumu bulunamadı.`);
+      }
+
+      const unitData = unitSnap.data() as InstitutionUnitDoc;
+      const authoritativeUnitCode = normalizeUnitCodeKey(unitData.unitCode);
+      if (!authoritativeUnitCode || authoritativeUnitCode !== cleanUnitCode) {
+        throw new Error(
+          `UNIT_CODE_MISMATCH: Girilen kurum kodu (${cleanUnitCode}) kurumun resmi koduyla (${authoritativeUnitCode}) uyuşmuyor.`
+        );
+      }
+
+      const numGroups = typeof unitData.numGroups === 'number' ? unitData.numGroups : 0;
+      if (params.groupIdx < 0 || params.groupIdx >= numGroups) {
+        throw new Error(
+          `GROUP_IDX_MISMATCH: Grup indeksi (${params.groupIdx}) kurumun geçerli grup aralığı (0..${numGroups - 1}) dışında.`
+        );
+      }
+
+      // Scan official roster across all groups in the unit to detect exact matches and duplicates
+      const matchingRosterEntries: Array<{ groupIdx: number; memberName: string; key: string }> = [];
+      for (let g = 0; g < numGroups; g++) {
+        const slotList = resolveSlotPersonnelList(unitData.groupNames?.[g], unitData.groupMembers?.[g]);
+        for (const memberName of slotList) {
+          const memberKey = buildPersonLockKey(memberName);
+          if (memberKey === targetPersonnelKey) {
+            matchingRosterEntries.push({ groupIdx: g, memberName, key: memberKey });
+          }
+        }
+      }
+
+      // Rule 8: Ambiguous or duplicate personnel name in the unit MUST be rejected with NEEDS_MANUAL_REVIEW
+      if (matchingRosterEntries.length > 1) {
+        throw new Error(
+          `NEEDS_MANUAL_REVIEW: "${cleanInputName}" (${targetPersonnelKey}) anahtarı kurum listesinde ${matchingRosterEntries.length} kez (mükerrer/belirsiz) bulundu. Otomatik eşleştirme reddedildi.`
+        );
+      }
+
+      // Rule 7: Zero fuzzy / name-similarity auto-matching; person must exist by exact deterministic key
+      if (matchingRosterEntries.length === 0) {
+        throw new Error(
+          `PERSONNEL_NOT_FOUND: "${cleanInputName}" (${targetPersonnelKey}) kurumun resmi personel listesinde bulunamadı. İsim benzerliğiyle otomatik eşleştirme yapılmaz.`
+        );
+      }
+
+      const officialEntry = matchingRosterEntries[0];
+      if (!isSamePersonNameTR(officialEntry.memberName, cleanInputName)) {
+        throw new Error(
+          `PERSONNEL_NAME_MISMATCH: Personel adı resmi kayıtla birebir eşleşmiyor.`
+        );
+      }
+
+      // Rule 2: Person's groupIdx must match their official group in the unit
+      if (officialEntry.groupIdx !== params.groupIdx) {
+        throw new Error(
+          `GROUP_IDX_MISMATCH: "${officialEntry.memberName}" resmi listede ${officialEntry.groupIdx + 1}. Grupta (groupIdx=${officialEntry.groupIdx}) kayıtlıdır; gönderilen groupIdx=${params.groupIdx} geçersizdir.`
+        );
+      }
+
+      // Rule 5: Same personnel record cannot be bound to a second UID
+      if (lockSnap && lockSnap.exists()) {
+        const existingLock = lockSnap.data() as UnitProfileLockDoc;
+        if (existingLock.ownerUid && existingLock.ownerUid !== user.uid) {
+          throw new Error(
+            `CONFLICT: "${officialEntry.memberName}" (${targetPersonnelKey}) kaydı zaten başka bir kullanıcı hesabına (UID) bağlıdır.`
+          );
+        }
+        const existingLockStatus = existingLock.verificationStatus || 'UNVERIFIED';
+        if (
+          existingLockStatus === 'CONFLICT' ||
+          existingLockStatus === 'NEEDS_MANUAL_REVIEW' ||
+          (existingLockStatus !== 'VERIFIED' && !computedTokenHash)
+        ) {
+          throw new Error(
+            `CONFLICT: "${targetPersonnelKey}" profil kilidi "${existingLockStatus}" durumunda olduğu için otomatik eşleştirme engellendi.`
+          );
+        }
+      }
+
+      // Rule 6: Same UID cannot be bound to a second personnel record or overwrite another unit binding
+      if (userProfileSnap.exists()) {
+        const existingProfile = userProfileSnap.data() as UserCloudProfileDoc;
+        const existingBoundKey = (
+          existingProfile.personnelKey ||
+          existingProfile.personKey ||
+          (existingProfile.activeUnitId === cleanUnitId && existingProfile.workerName
+            ? buildPersonLockKey(existingProfile.workerName)
+            : '')
+        ).trim();
+        const existingActiveUnitId = String(existingProfile.activeUnitId || '').trim();
+
+        if (existingBoundKey && existingActiveUnitId && existingActiveUnitId !== cleanUnitId) {
+          throw new Error(
+            `CONFLICT: Kullanıcı hesabınız (${user.uid}) zaten başka bir kuruma ("${existingActiveUnitId}") bağlıdır. Kurum değişikliği yalnızca yetkili atomik devir ile yapılabilir.`
+          );
+        }
+        if (existingBoundKey && existingBoundKey !== targetPersonnelKey) {
+          throw new Error(
+            `CONFLICT: Kullanıcı hesabınız (${user.uid}) zaten "${existingBoundKey}" personel kaydına bağlıdır. Aynı UID ikinci bir personel kaydına bağlanamaz.`
+          );
+        }
+        if (
+          existingProfile.verificationStatus === 'CONFLICT' ||
+          existingProfile.verificationStatus === 'NEEDS_MANUAL_REVIEW' ||
+          (existingBoundKey &&
+            existingProfile.verificationStatus &&
+            existingProfile.verificationStatus !== 'VERIFIED')
+        ) {
+          throw new Error(
+            `CONFLICT: Kullanıcı profiliniz "${existingProfile.verificationStatus}" durumunda olduğu için işlem reddedildi.`
+          );
+        }
+      }
+
+      const nowMs = Date.now();
+      if (computedTokenHash) {
+        if (!invRef || !invSnap || !invSnap.exists()) {
+          throw new Error('INVITATION_INVALID: Geçersiz veya bulunamayan personel davet kodu.');
+        }
+        const invData = invSnap.data() as PersonnelInvitationDoc;
+        if (invData.status === 'REVOKED') {
+          throw new Error(
+            'INVITATION_REVOKED: Bu personel daveti yönetici tarafından iptal edilmiştir (REVOKED).'
+          );
+        }
+        if (invData.status === 'CONSUMED' || invData.consumedByUid) {
+          throw new Error(
+            'INVITATION_ALREADY_CONSUMED: Bu tek kullanımlık personel daveti daha önce kullanılmıştır (CONSUMED).'
+          );
+        }
+        if (invData.status !== 'ACTIVE') {
+          throw new Error(`INVITATION_INVALID: Davet durumu aktif değil (${invData.status}).`);
+        }
+        if (typeof invData.expiresAtMs !== 'number' || invData.expiresAtMs <= nowMs) {
+          throw new Error('INVITATION_EXPIRED: Bu personel davetinin geçerlilik süresi dolmuştur.');
+        }
+        if (
+          invData.unitId !== cleanUnitId ||
+          normalizeUnitCodeKey(invData.unitCode) !== authoritativeUnitCode
+        ) {
+          throw new Error(
+            `INVITATION_SCOPE_MISMATCH: Davet kodu bu kuruma (${authoritativeUnitCode}) ait değildir.`
+          );
+        }
+        if (
+          invData.personnelKey !== targetPersonnelKey ||
+          !isSamePersonNameTR(invData.personName, officialEntry.memberName) ||
+          invData.groupIdx !== officialEntry.groupIdx
+        ) {
+          throw new Error(
+            `INVITATION_PERSONNEL_MISMATCH: Davet kodu "${officialEntry.memberName}" (${targetPersonnelKey}, Grup ${officialEntry.groupIdx + 1}) kaydına ait değildir; başka bir personel için kullanılamaz.`
+          );
+        }
+
+        // Write 0: Atomically mark the one-time invitation as CONSUMED
+        tx.update(invRef, {
+          status: 'CONSUMED',
+          consumedByUid: String(user.uid),
+          consumedAtMs: nowMs,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const existingUserProfileData = userProfileSnap.exists()
+        ? (userProfileSnap.data() as UserCloudProfileDoc)
+        : null;
+      const safeCity = clampString(params.activeUnitCity || unitData.city, 50, 'Kütahya');
+      const safeRole: AppRoleMode =
+        params.appRoleMode === 'admin' || params.appRoleMode === 'personnel'
+          ? params.appRoleMode
+          : existingUserProfileData?.appRoleMode === 'admin'
+            ? 'admin'
+            : 'personnel';
+      const resolvedTheme =
+        typeof params.theme === 'string' && params.theme.trim().length >= 2
+          ? clampString(params.theme, 20, 'dark')
+          : typeof existingUserProfileData?.theme === 'string' &&
+              existingUserProfileData.theme.trim().length >= 2
+            ? clampString(existingUserProfileData.theme, 20, 'dark')
+            : 'dark';
+      const resolvedStartTab: 'home' | 'calendar' =
+        params.defaultStartTab === 'calendar' || params.defaultStartTab === 'home'
+          ? params.defaultStartTab
+          : existingUserProfileData?.defaultStartTab === 'calendar'
+            ? 'calendar'
+            : 'home';
+      const resolvedKvkkAccepted =
+        typeof params.kvkkAccepted === 'boolean'
+          ? params.kvkkAccepted
+          : typeof existingUserProfileData?.kvkkAccepted === 'boolean'
+            ? existingUserProfileData.kvkkAccepted
+            : true;
+
+      // Write 1: /units/{unitId}/profileLocks/{personnelKey}
+      if (lockSnap && lockSnap.exists()) {
+        tx.update(lockRef, {
+          unitCode: authoritativeUnitCode,
+          personnelKey: targetPersonnelKey,
+          personName: officialEntry.memberName,
+          ownerDisplayLabel: 'Doğrulanmış Google Hesabı',
+          ...(computedTokenHash
+            ? { verificationStatus: 'VERIFIED', proofTokenHash: computedTokenHash }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(lockRef, {
+          unitId: cleanUnitId,
+          unitCode: authoritativeUnitCode,
+          personKey: targetPersonnelKey,
+          personnelKey: targetPersonnelKey,
+          personName: officialEntry.memberName,
+          groupIdx: officialEntry.groupIdx,
+          ownerUid: user.uid,
+          ownerDisplayLabel: 'Doğrulanmış Google Hesabı',
+          verificationStatus: 'VERIFIED',
+          ...(computedTokenHash ? { proofTokenHash: computedTokenHash } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (params.simulateFailureAfterLockWrite) {
+        throw new Error('TRANSACTION_ABORTED: Atomik transaction testi için kasıtlı hata.');
+      }
+
+      // Write 2: /userProfiles/{uid} (Preserves existing preferences & createdAt when document exists)
+      if (userProfileSnap.exists()) {
+        tx.update(userProfileRef, {
+          activeUnitId: cleanUnitId,
+          activeUnitCity: safeCity,
+          unitCode: authoritativeUnitCode,
+          appRoleMode: safeRole,
+          workerName: officialEntry.memberName,
+          personKey: targetPersonnelKey,
+          personnelKey: targetPersonnelKey,
+          myGroupIdx: officialEntry.groupIdx,
+          groupIdx: officialEntry.groupIdx,
+          verificationStatus: 'VERIFIED',
+          ...(computedTokenHash ? { proofTokenHash: computedTokenHash } : {}),
+          kvkkAccepted: resolvedKvkkAccepted,
+          theme: resolvedTheme.length >= 2 ? resolvedTheme : 'dark',
+          defaultStartTab: resolvedStartTab,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(userProfileRef, {
+          ownerUid: user.uid,
+          activeUnitId: cleanUnitId,
+          activeUnitCity: safeCity,
+          unitCode: authoritativeUnitCode,
+          appRoleMode: safeRole,
+          workerName: officialEntry.memberName,
+          personKey: targetPersonnelKey,
+          personnelKey: targetPersonnelKey,
+          myGroupIdx: officialEntry.groupIdx,
+          groupIdx: officialEntry.groupIdx,
+          verificationStatus: 'VERIFIED',
+          ...(computedTokenHash ? { proofTokenHash: computedTokenHash } : {}),
+          kvkkAccepted: resolvedKvkkAccepted,
+          theme: resolvedTheme.length >= 2 ? resolvedTheme : 'dark',
+          defaultStartTab: resolvedStartTab,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const profileLockDoc: UnitProfileLockDoc = {
+        id: targetPersonnelKey,
+        unitId: cleanUnitId,
+        unitCode: authoritativeUnitCode,
+        personKey: targetPersonnelKey,
+        personnelKey: targetPersonnelKey,
+        personName: officialEntry.memberName,
+        groupIdx: officialEntry.groupIdx,
+        ownerUid: String(user.uid),
+        ownerDisplayLabel: 'Doğrulanmış Google Hesabı',
+        verificationStatus: 'VERIFIED',
+        ...(computedTokenHash ? { proofTokenHash: computedTokenHash } : {}),
+      };
+
+      const userProfileDoc: UserCloudProfileDoc = {
+        ownerUid: String(user.uid),
+        activeUnitId: cleanUnitId,
+        activeUnitCity: safeCity,
+        unitCode: authoritativeUnitCode,
+        appRoleMode: safeRole,
+        workerName: officialEntry.memberName,
+        personKey: targetPersonnelKey,
+        personnelKey: targetPersonnelKey,
+        myGroupIdx: officialEntry.groupIdx,
+        groupIdx: officialEntry.groupIdx,
+        verificationStatus: 'VERIFIED',
+        ...(computedTokenHash ? { proofTokenHash: computedTokenHash } : {}),
+        kvkkAccepted: resolvedKvkkAccepted,
+        theme: (resolvedTheme.length >= 2 ? resolvedTheme : 'dark') as AppThemeId,
+        defaultStartTab: resolvedStartTab,
+        ...(Array.isArray(existingUserProfileData?.deletedAnnouncementIds)
+          ? { deletedAnnouncementIds: existingUserProfileData.deletedAnnouncementIds }
+          : {}),
+        ...(Array.isArray(existingUserProfileData?.deletedRejectedReqIds)
+          ? { deletedRejectedReqIds: existingUserProfileData.deletedRejectedReqIds }
+          : {}),
+      };
+
+      return {
+        status: 'VERIFIED' as const,
+        ownerUid: String(user.uid),
+        unitId: cleanUnitId,
+        unitCode: authoritativeUnitCode,
+        personnelKey: targetPersonnelKey,
+        personName: officialEntry.memberName,
+        groupIdx: officialEntry.groupIdx,
+        ...(computedTokenHash ? { proofTokenHash: computedTokenHash } : {}),
+        profileLock: profileLockDoc,
+        userProfile: userProfileDoc,
+      };
+    });
+
+    return txResult;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      !computedTokenHash &&
+      (msg.includes('PERMISSION_DENIED') ||
+        msg.includes('permission-denied') ||
+        msg.includes('Missing or insufficient permissions'))
+    ) {
+      throw new Error(
+        `INVITATION_REQUIRED: "${cleanInputName}" (${targetPersonnelKey}) kaydını sahiplenmek için geçerli bir tek kullanımlık personel daveti (invitationToken) veya yönetici onayı zorunludur.`
+      );
+    }
+    if (
+      computedTokenHash &&
+      (msg.includes('PERMISSION_DENIED') ||
+        msg.includes('permission-denied') ||
+        msg.includes('Missing or insufficient permissions'))
+    ) {
+      throw new Error(
+        'INVITATION_ALREADY_CONSUMED: Bu tek kullanımlık personel daveti daha önce kullanılmıştır veya bu davet üzerinde erişim yetkiniz bulunmamaktadır.'
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * AŞAMA 6.4A.1: Dedicated one-time invitation consumption entry point.
+ * Validates and atomically consumes `invitationToken`, creating `profileLocks` and `userProfiles` in a single transaction.
+ */
+export async function consumePersonnelInvitationInCloud(
+  params: ConsumePersonnelInvitationInput & {
+    db?: Firestore | null;
+  }
+): Promise<LinkPersonnelAccountResult> {
+  const cleanToken = (params.invitationToken || '').trim();
+  if (!cleanToken) {
+    throw new Error('INVITATION_REQUIRED: Geçerli bir tek kullanımlık personel davet kodu (invitationToken) zorunludur.');
+  }
+  return linkPersonnelAccountInCloud({
+    ...params,
+    invitationToken: cleanToken,
+  });
+}
+
+/**
+ * AŞAMA 6.4A.1: Auditable manual Admin approval flow for linking a verified personnel user account (`targetOwnerUid`)
+ * to an official personnel record when an invitation token cannot be used.
+ *
+ * Enforces:
+ * - Caller must be an authenticated, `emailVerified === true` Admin with scope-authorized permission
+ *   (`personnel.edit`, `personnel.create`, or `personnel.approve`) on the target unit AND `groupIdx`.
+ * - Anti-self-claim: Admin CANNOT manually approve linking their own UID (`SELF_APPROVAL_FORBIDDEN`).
+ * - Mandatory audit record in `/units/{unitId}/manualLinkApprovals/{approvalId}` written atomically
+ *   in the same transaction as `/units/{unitId}/profileLocks/{personnelKey}` and `/userProfiles/{targetOwnerUid}`.
+ */
+export async function approveManualPersonnelAccountLinkInCloud(
+  params: ApproveManualPersonnelLinkInput & { db?: Firestore | null }
+): Promise<LinkPersonnelAccountResult> {
+  const activeDb = getActiveDb(params.db);
+  const user = getActiveCloudAuthUser(params.user);
+
+  if (!user || !user.uid || user.emailVerified !== true) {
+    throw new Error(
+      'UNAUTHENTICATED: Manuel personel eşleştirme onayı için doğrulanmış yönetici oturumu gereklidir.'
+    );
+  }
+
+  const cleanTargetUid = (params.targetOwnerUid || '').trim();
+  if (!cleanTargetUid || !/^[a-zA-Z0-9_\-]{1,128}$/.test(cleanTargetUid)) {
+    throw new Error('INVALID_TARGET_UID: Bağlanacak kullanıcı hesabı kimliği (targetOwnerUid) geçersiz.');
+  }
+  if (cleanTargetUid === user.uid) {
+    throw new Error(
+      'SELF_APPROVAL_FORBIDDEN: Yönetici kendi kullanıcı hesabını (UID) manuel onay akışıyla personel kaydına bağlayamaz.'
+    );
+  }
+
+  const cleanReason = clampString(params.reason, 300, '');
+  if (cleanReason.length < 3) {
+    throw new Error('INVALID_APPROVAL_REASON: Manuel eşleştirme onayı için en az 3 karakterlik gerekçe zorunludur.');
+  }
+
+  const cleanUnitId = (params.unitId || '').trim();
+  const cleanUnitCode = normalizeUnitCodeKey(params.unitCode);
+  const cleanInputName = clampString(params.personName, 100, '');
+  if (!cleanUnitId || !cleanUnitCode || cleanUnitCode.length < 2) {
+    throw new Error('INVALID_UNIT: Geçerli bir kurum kimliği (unitId) ve kurum kodu (unitCode) zorunludur.');
+  }
+  if (cleanInputName.length < 2) {
+    throw new Error('INVALID_PERSONNEL: Geçerli bir personel adı (en az 2 karakter) zorunludur.');
+  }
+
+  const derivedKey = buildPersonLockKey(cleanInputName);
+  const targetPersonnelKey = (params.personnelKey || derivedKey).trim();
+  if (!derivedKey || derivedKey.length < 2 || targetPersonnelKey !== derivedKey) {
+    throw new Error(
+      'PERSONNEL_KEY_MISMATCH: Personel tekil anahtarı (personnelKey) personel adıyla tam eşleşmelidir.'
+    );
+  }
+
+  if (!Number.isInteger(params.groupIdx) || params.groupIdx < 0) {
+    throw new Error('GROUP_IDX_MISMATCH: Geçersiz nöbet grubu indeksi (groupIdx).');
+  }
+
+  const unitSnapPre = await getDoc(doc(activeDb, 'units', cleanUnitId));
+  if (!unitSnapPre.exists()) {
+    throw new Error(`UNIT_NOT_FOUND: "${cleanUnitId}" kurumu bulunamadı.`);
+  }
+  const unitDataPre = { ...(unitSnapPre.data() as Omit<InstitutionUnitDoc, 'id'>), id: cleanUnitId };
+  const authoritativeUnitCodePre = normalizeUnitCodeKey(unitDataPre.unitCode);
+  if (authoritativeUnitCodePre !== cleanUnitCode) {
+    throw new Error(
+      `UNIT_CODE_MISMATCH: Girilen kurum kodu (${cleanUnitCode}) kurumun resmi koduyla (${authoritativeUnitCodePre}) uyuşmuyor.`
+    );
+  }
+
+  // Verify caller Admin scope permission for this exact unit and groupIdx
+  const isSuper = Boolean(params.isSuperAdmin) || isVerifiedSuperAdminUser(user);
+  const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.callerAdminDoc);
+  const scopeRes = resolveEffectivePermissions({
+    user,
+    isSuperAdmin: isSuper,
+    adminDoc: callerAdminDoc,
+    unit: unitDataPre,
+    targetGroupIdx: params.groupIdx,
+    knownUnits: [unitDataPre],
+  });
+  const canApproveInScope =
+    scopeRes.allowed &&
+    (['personnel.edit', 'personnel.create', 'personnel.approve'] as const).some((perm) =>
+      hasAdminPermission({
+        user,
+        isSuperAdmin: isSuper,
+        adminDoc: callerAdminDoc,
+        unit: unitDataPre,
+        targetGroupIdx: params.groupIdx,
+        permission: perm,
+        knownUnits: [unitDataPre],
+      })
+    );
+
+  if (!canApproveInScope) {
+    throw new Error(
+      `FORBIDDEN_SCOPE: Bu kurum (${authoritativeUnitCodePre}) veya nöbet grubu (Grup ${params.groupIdx + 1}) için manuel personel eşleştirme onayı verme yetkiniz bulunmamaktadır.`
+    );
+  }
+
+  // Pre-transaction check: ensure targetOwnerUid does not already hold a different profileLock in this unit
+  const isGroupScopedApprover = !isSuper && scopeRes.effectiveTier === 'GROUP_ADMIN';
+  const existingLocksForTargetSnap = await getDocs(
+    isGroupScopedApprover
+      ? query(
+          collection(activeDb, 'units', cleanUnitId, 'profileLocks'),
+          where('unitId', '==', cleanUnitId),
+          where('groupIdx', '==', params.groupIdx),
+          where('ownerUid', '==', cleanTargetUid)
+        )
+      : query(
+          collection(activeDb, 'units', cleanUnitId, 'profileLocks'),
+          where('unitId', '==', cleanUnitId),
+          where('ownerUid', '==', cleanTargetUid)
+        )
+  );
+  for (const d of existingLocksForTargetSnap.docs) {
+    const lk = d.data() as Partial<UnitProfileLockDoc>;
+    const lkKey = (lk.personnelKey || lk.personKey || d.id || '').trim();
+    if (lkKey && lkKey !== targetPersonnelKey) {
+      throw new Error(
+        `CONFLICT: Hedef kullanıcı hesabı (${cleanTargetUid}) bu kurumda zaten "${lkKey}" personel kaydına bağlıdır.`
+      );
+    }
+  }
+
+  const approvalId = `mla_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const unitRef = doc(activeDb, 'units', cleanUnitId);
+  const lockRef = doc(activeDb, 'units', cleanUnitId, 'profileLocks', targetPersonnelKey);
+  const targetProfileRef = doc(activeDb, 'userProfiles', cleanTargetUid);
+  const approvalRef = doc(activeDb, 'units', cleanUnitId, 'manualLinkApprovals', approvalId);
+
+  const txResult = await runTransaction(activeDb, async (tx) => {
+    const [unitSnap, lockSnap, targetProfileSnap] = await Promise.all([
+      tx.get(unitRef),
+      tx.get(lockRef),
+      tx.get(targetProfileRef),
+    ]);
+
+    if (!unitSnap.exists()) {
+      throw new Error(`UNIT_NOT_FOUND: "${cleanUnitId}" kurumu bulunamadı.`);
+    }
+
+    const unitData = unitSnap.data() as InstitutionUnitDoc;
+    const authoritativeUnitCode = normalizeUnitCodeKey(unitData.unitCode);
+    const numGroups = typeof unitData.numGroups === 'number' ? unitData.numGroups : 0;
+    if (params.groupIdx < 0 || params.groupIdx >= numGroups) {
+      throw new Error(
+        `GROUP_IDX_MISMATCH: Grup indeksi (${params.groupIdx}) kurumun geçerli grup aralığı dışında.`
+      );
+    }
+
+    const matchingRosterEntries: Array<{ groupIdx: number; memberName: string; key: string }> = [];
+    for (let g = 0; g < numGroups; g++) {
+      const slotList = resolveSlotPersonnelList(unitData.groupNames?.[g], unitData.groupMembers?.[g]);
+      for (const memberName of slotList) {
+        const memberKey = buildPersonLockKey(memberName);
+        if (memberKey === targetPersonnelKey) {
+          matchingRosterEntries.push({ groupIdx: g, memberName, key: memberKey });
+        }
+      }
+    }
+    if (matchingRosterEntries.length > 1) {
+      throw new Error(
+        `NEEDS_MANUAL_REVIEW: "${cleanInputName}" (${targetPersonnelKey}) kurum listesinde mükerrer bulundu.`
+      );
+    }
+    if (matchingRosterEntries.length === 0) {
+      throw new Error(
+        `PERSONNEL_NOT_FOUND: "${cleanInputName}" (${targetPersonnelKey}) kurumun resmi personel listesinde bulunamadı.`
+      );
+    }
+    const officialEntry = matchingRosterEntries[0];
+    if (!isSamePersonNameTR(officialEntry.memberName, cleanInputName)) {
+      throw new Error('PERSONNEL_NAME_MISMATCH: Personel adı resmi kayıtla birebir eşleşmiyor.');
+    }
+    if (officialEntry.groupIdx !== params.groupIdx) {
+      throw new Error(
+        `GROUP_IDX_MISMATCH: "${officialEntry.memberName}" resmi listede ${officialEntry.groupIdx + 1}. Grupta kayıtlıdır.`
+      );
+    }
+
+    if (lockSnap.exists()) {
+      const existingLock = lockSnap.data() as UnitProfileLockDoc;
+      if (existingLock.ownerUid && existingLock.ownerUid !== cleanTargetUid) {
+        throw new Error(
+          `CONFLICT: "${officialEntry.memberName}" (${targetPersonnelKey}) kaydı zaten başka bir kullanıcı hesabına bağlıdır.`
+        );
+      }
+    }
+
+    const existingTargetProfile = targetProfileSnap.exists()
+      ? (targetProfileSnap.data() as UserCloudProfileDoc)
+      : null;
+    if (existingTargetProfile) {
+      const existingBoundKey = (
+        existingTargetProfile.personnelKey ||
+        existingTargetProfile.personKey ||
+        ''
+      ).trim();
+      if (
+        existingTargetProfile.activeUnitId === cleanUnitId &&
+        existingBoundKey &&
+        existingBoundKey !== targetPersonnelKey
+      ) {
+        throw new Error(
+          `CONFLICT: Hedef kullanıcı hesabı (${cleanTargetUid}) bu kurumda zaten "${existingBoundKey}" personel kaydına bağlıdır.`
+        );
+      }
+    }
+
+    const safeDisplayLabel = clampString(
+      params.targetOwnerDisplayLabel || 'Yönetici Onaylı Hesap',
+      40,
+      'Yönetici Onaylı Hesap'
+    );
+    const cleanAdminEmail = clampString(
+      (user.email || '').trim().toLowerCase(),
+      120,
+      'admin@vardiya112.local'
+    );
+    const safeCity = clampString(unitData.city, 50, 'Kütahya');
+    const preservedTheme =
+      typeof existingTargetProfile?.theme === 'string' &&
+      existingTargetProfile.theme.trim().length >= 2
+        ? clampString(existingTargetProfile.theme, 20, 'dark')
+        : 'dark';
+    const preservedStartTab: 'home' | 'calendar' =
+      existingTargetProfile?.defaultStartTab === 'calendar' ? 'calendar' : 'home';
+    const preservedKvkkAccepted =
+      typeof existingTargetProfile?.kvkkAccepted === 'boolean'
+        ? existingTargetProfile.kvkkAccepted
+        : true;
+    const preservedRoleMode: AppRoleMode =
+      existingTargetProfile?.appRoleMode === 'admin' ? 'admin' : 'personnel';
+
+    // Write 0: Mandatory ManualLinkApproval audit document
+    tx.set(approvalRef, {
+      approvalId,
+      unitId: cleanUnitId,
+      unitCode: authoritativeUnitCode,
+      personnelKey: targetPersonnelKey,
+      personName: officialEntry.memberName,
+      groupIdx: officialEntry.groupIdx,
+      targetOwnerUid: cleanTargetUid,
+      targetOwnerDisplayLabel: safeDisplayLabel,
+      approvedByUid: String(user.uid),
+      approvedByEmail: cleanAdminEmail,
+      reason: cleanReason,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    // Write 1: /units/{unitId}/profileLocks/{personnelKey} (Preserves createdAt if lock already exists)
+    if (lockSnap.exists()) {
+      tx.update(lockRef, {
+        unitCode: authoritativeUnitCode,
+        personnelKey: targetPersonnelKey,
+        personName: officialEntry.memberName,
+        groupIdx: officialEntry.groupIdx,
+        ownerUid: cleanTargetUid,
+        ownerDisplayLabel: safeDisplayLabel,
+        verificationStatus: 'VERIFIED',
+        manualApprovalId: approvalId,
+        approvedByUid: String(user.uid),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      tx.set(lockRef, {
+        unitId: cleanUnitId,
+        unitCode: authoritativeUnitCode,
+        personKey: targetPersonnelKey,
+        personnelKey: targetPersonnelKey,
+        personName: officialEntry.memberName,
+        groupIdx: officialEntry.groupIdx,
+        ownerUid: cleanTargetUid,
+        ownerDisplayLabel: safeDisplayLabel,
+        verificationStatus: 'VERIFIED',
+        manualApprovalId: approvalId,
+        approvedByUid: String(user.uid),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Write 2: /userProfiles/{targetOwnerUid} (Preserves existing preferences & createdAt when document exists)
+    if (targetProfileSnap.exists()) {
+      tx.update(targetProfileRef, {
+        activeUnitId: cleanUnitId,
+        activeUnitCity: safeCity,
+        unitCode: authoritativeUnitCode,
+        appRoleMode: preservedRoleMode,
+        workerName: officialEntry.memberName,
+        personKey: targetPersonnelKey,
+        personnelKey: targetPersonnelKey,
+        myGroupIdx: officialEntry.groupIdx,
+        groupIdx: officialEntry.groupIdx,
+        verificationStatus: 'VERIFIED',
+        manualApprovalId: approvalId,
+        kvkkAccepted: preservedKvkkAccepted,
+        theme: preservedTheme,
+        defaultStartTab: preservedStartTab,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      tx.set(targetProfileRef, {
+        ownerUid: cleanTargetUid,
+        activeUnitId: cleanUnitId,
+        activeUnitCity: safeCity,
+        unitCode: authoritativeUnitCode,
+        appRoleMode: 'personnel',
+        workerName: officialEntry.memberName,
+        personKey: targetPersonnelKey,
+        personnelKey: targetPersonnelKey,
+        myGroupIdx: officialEntry.groupIdx,
+        groupIdx: officialEntry.groupIdx,
+        verificationStatus: 'VERIFIED',
+        manualApprovalId: approvalId,
+        kvkkAccepted: true,
+        theme: 'dark',
+        defaultStartTab: 'home',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const profileLockDoc: UnitProfileLockDoc = {
+      id: targetPersonnelKey,
+      unitId: cleanUnitId,
+      unitCode: authoritativeUnitCode,
+      personKey: targetPersonnelKey,
+      personnelKey: targetPersonnelKey,
+      personName: officialEntry.memberName,
+      groupIdx: officialEntry.groupIdx,
+      ownerUid: cleanTargetUid,
+      ownerDisplayLabel: safeDisplayLabel,
+      verificationStatus: 'VERIFIED',
+      manualApprovalId: approvalId,
+      approvedByUid: String(user.uid),
+    };
+
+    const userProfileDoc: UserCloudProfileDoc = {
+      ownerUid: cleanTargetUid,
+      activeUnitId: cleanUnitId,
+      activeUnitCity: safeCity,
+      unitCode: authoritativeUnitCode,
+      appRoleMode: preservedRoleMode,
+      workerName: officialEntry.memberName,
+      personKey: targetPersonnelKey,
+      personnelKey: targetPersonnelKey,
+      myGroupIdx: officialEntry.groupIdx,
+      groupIdx: officialEntry.groupIdx,
+      verificationStatus: 'VERIFIED',
+      manualApprovalId: approvalId,
+      kvkkAccepted: preservedKvkkAccepted,
+      theme: preservedTheme as AppThemeId,
+      defaultStartTab: preservedStartTab,
+      ...(Array.isArray(existingTargetProfile?.deletedAnnouncementIds)
+        ? { deletedAnnouncementIds: existingTargetProfile.deletedAnnouncementIds }
+        : {}),
+      ...(Array.isArray(existingTargetProfile?.deletedRejectedReqIds)
+        ? { deletedRejectedReqIds: existingTargetProfile.deletedRejectedReqIds }
+        : {}),
+    };
+
+    return {
+      status: 'VERIFIED' as const,
+      ownerUid: cleanTargetUid,
+      unitId: cleanUnitId,
+      unitCode: authoritativeUnitCode,
+      personnelKey: targetPersonnelKey,
+      personName: officialEntry.memberName,
+      groupIdx: officialEntry.groupIdx,
+      manualApprovalId: approvalId,
+      profileLock: profileLockDoc,
+      userProfile: userProfileDoc,
+    };
+  });
+
+  return txResult;
+}
+
+/**
+ * AŞAMA 6.4A: Cross-verifies `/userProfiles/{uid}` and `/units/{unitId}/profileLocks/{personnelKey}`.
+ * Neither document alone is trusted; any missing document or mismatch across `ownerUid`, `unitId`,
+ * `unitCode`, `personnelKey`, `groupIdx`, or `verificationStatus` returns `consistent: false` (`CONFLICT` / `UNVERIFIED`).
+ */
+export async function verifyPersonnelAccountLinkConsistencyInCloud(params: {
+  unitId: string;
+  unitCode?: string;
+  personnelKey: string;
+  groupIdx?: number;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  db?: Firestore | null;
+}): Promise<PersonnelConsistencyCheckResult> {
+  const activeDb = getActiveDb(params.db);
+  const user = getActiveCloudAuthUser(params.user);
+  const cleanUnitId = (params.unitId || '').trim();
+  const cleanUnitCode = params.unitCode ? normalizeUnitCodeKey(params.unitCode) : '';
+  const cleanKey = (params.personnelKey || '').trim();
+
+  if (!user || !user.uid || user.emailVerified !== true) {
+    return {
+      consistent: false,
+      status: 'UNVERIFIED',
+      reason: 'Doğrulanmış kullanıcı oturumu (emailVerified=true) bulunamadı.',
+      ownerUid: user?.uid || '',
+      unitId: cleanUnitId,
+      unitCode: cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: params.groupIdx ?? -1,
+    };
+  }
+
+  if (!cleanUnitId || !cleanKey) {
+    return {
+      consistent: false,
+      status: 'UNVERIFIED',
+      reason: 'unitId veya personnelKey eksik.',
+      ownerUid: user.uid,
+      unitId: cleanUnitId,
+      unitCode: cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: params.groupIdx ?? -1,
+    };
+  }
+
+  const [lockSnap, profileSnap] = await Promise.all([
+    getDoc(doc(activeDb, 'units', cleanUnitId, 'profileLocks', cleanKey)).catch(() => null),
+    getDoc(doc(activeDb, 'userProfiles', user.uid)),
+  ]);
+
+  if (!lockSnap || !lockSnap.exists() || !profileSnap.exists()) {
+    return {
+      consistent: false,
+      status: (lockSnap && lockSnap.exists()) || profileSnap.exists() ? 'CONFLICT' : 'UNVERIFIED',
+      reason:
+        'Tek bir koleksiyondaki kayıt tek başına güvenilir kabul edilmez; hem userProfiles hem profileLocks kaydı mevcut olmalıdır.',
+      ownerUid: user.uid,
+      unitId: cleanUnitId,
+      unitCode: cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: params.groupIdx ?? -1,
+    };
+  }
+
+  const lockData = lockSnap.data() as UnitProfileLockDoc;
+  const profData = profileSnap.data() as UserCloudProfileDoc;
+
+  const lockStatus = lockData.verificationStatus || 'UNVERIFIED';
+  const profStatus = profData.verificationStatus || 'UNVERIFIED';
+  if (lockStatus !== 'VERIFIED' || profStatus !== 'VERIFIED') {
+    return {
+      consistent: false,
+      status: 'CONFLICT',
+      reason: `Doğrulama durumu geçersiz (lock=${lockStatus}, profile=${profStatus}).`,
+      ownerUid: user.uid,
+      unitId: cleanUnitId,
+      unitCode: cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: lockData.groupIdx,
+    };
+  }
+
+  if (lockData.ownerUid !== user.uid || profData.ownerUid !== user.uid) {
+    return {
+      consistent: false,
+      status: 'CONFLICT',
+      reason: 'ownerUid uyuşmazlığı tespit edildi.',
+      ownerUid: user.uid,
+      unitId: cleanUnitId,
+      unitCode: cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: lockData.groupIdx,
+    };
+  }
+
+  if (lockData.unitId !== cleanUnitId || profData.activeUnitId !== cleanUnitId) {
+    return {
+      consistent: false,
+      status: 'CONFLICT',
+      reason: 'unitId / activeUnitId uyuşmazlığı tespit edildi.',
+      ownerUid: user.uid,
+      unitId: cleanUnitId,
+      unitCode: cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: lockData.groupIdx,
+    };
+  }
+
+  const lockPersonKey = (lockData.personnelKey || lockData.personKey || '').trim();
+  const profPersonKey = (profData.personnelKey || profData.personKey || '').trim();
+  if (
+    lockData.personKey !== cleanKey ||
+    lockPersonKey !== cleanKey ||
+    (profPersonKey && profPersonKey !== cleanKey)
+  ) {
+    return {
+      consistent: false,
+      status: 'CONFLICT',
+      reason: 'personnelKey / personKey uyuşmazlığı tespit edildi.',
+      ownerUid: user.uid,
+      unitId: cleanUnitId,
+      unitCode: cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: lockData.groupIdx,
+    };
+  }
+
+  const profGroupIdx = typeof profData.groupIdx === 'number' ? profData.groupIdx : profData.myGroupIdx;
+  if (
+    lockData.groupIdx !== profData.myGroupIdx ||
+    lockData.groupIdx !== profGroupIdx ||
+    (params.groupIdx !== undefined && lockData.groupIdx !== params.groupIdx)
+  ) {
+    return {
+      consistent: false,
+      status: 'CONFLICT',
+      reason: 'groupIdx / myGroupIdx uyuşmazlığı tespit edildi.',
+      ownerUid: user.uid,
+      unitId: cleanUnitId,
+      unitCode: cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: lockData.groupIdx,
+    };
+  }
+
+  const lockUnitCode = lockData.unitCode ? normalizeUnitCodeKey(lockData.unitCode) : '';
+  const profUnitCode = profData.unitCode ? normalizeUnitCodeKey(profData.unitCode) : '';
+  if (
+    (lockUnitCode && profUnitCode && lockUnitCode !== profUnitCode) ||
+    (cleanUnitCode && lockUnitCode && lockUnitCode !== cleanUnitCode) ||
+    (cleanUnitCode && profUnitCode && profUnitCode !== cleanUnitCode)
+  ) {
+    return {
+      consistent: false,
+      status: 'CONFLICT',
+      reason: 'unitCode uyuşmazlığı tespit edildi.',
+      ownerUid: user.uid,
+      unitId: cleanUnitId,
+      unitCode: lockUnitCode || profUnitCode || cleanUnitCode,
+      personnelKey: cleanKey,
+      groupIdx: lockData.groupIdx,
+    };
+  }
+
+  return {
+    consistent: true,
+    status: 'VERIFIED',
+    ownerUid: user.uid,
+    unitId: cleanUnitId,
+    unitCode: lockUnitCode || profUnitCode || cleanUnitCode,
+    personnelKey: cleanKey,
+    groupIdx: lockData.groupIdx,
+  };
+}
+
+/**
+ * AŞAMA 6.4A: Fetches the signed-in personnel user's own private `/personnelDirectory/{personnelKey}` record
+ * ONLY after verifying cross-collection consistency between `/userProfiles/{uid}` and `/profileLocks/{personnelKey}`.
+ */
+export async function getVerifiedSelfPersonnelDirectoryRecordFromCloud(params: {
+  unit: InstitutionUnitDoc;
+  personnelKey: string;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  db?: Firestore | null;
+}): Promise<PersonnelDirectoryDoc | null> {
+  const activeDb = getActiveDb(params.db);
+  const consistency = await verifyPersonnelAccountLinkConsistencyInCloud({
+    unitId: params.unit.id,
+    unitCode: params.unit.unitCode,
+    personnelKey: params.personnelKey,
+    user: params.user,
+    db: params.db,
+  });
+
+  if (!consistency.consistent) {
+    throw new Error(
+      `CONFLICT: ${consistency.reason || 'userProfiles ve profileLocks kayıtları tutarsız.'}`
+    );
+  }
+
+  const snap = await getDoc(
+    doc(activeDb, 'units', params.unit.id, 'personnelDirectory', consistency.personnelKey)
+  );
+  if (!snap.exists()) return null;
+  return { ...(snap.data() as Omit<PersonnelDirectoryDoc, 'id'>), id: snap.id };
+}
+
+/**
+ * AŞAMA 6.4A: Compatibility layer between `personnelDirectory` and `units.groupMembers`.
+ * Uses validated `personnelDirectory` entries when present and falls back to `unit.groupMembers`
+ * without deleting `groupMembers` or exposing private fields (`phone`, `email`, `employeeCode`, `privateNotes`).
+ */
+export function resolveUnitPersonnelRosterCompat(params: {
+  unit: InstitutionUnitDoc;
+  directoryDocs?: PersonnelDirectoryDoc[] | null;
+}): Array<{
+  personnelKey: string;
+  personName: string;
+  groupIdx: number;
+  source: 'personnelDirectory' | 'groupMembers_fallback';
+  ownerUid: string;
+  isGroupSupervisor: boolean;
+  title: string;
+}> {
+  const { unit, directoryDocs } = params;
+  const numGroups = typeof unit.numGroups === 'number' ? unit.numGroups : 0;
+  const unitCodeNorm = normalizeUnitCodeKey(unit.unitCode);
+  const byKey = new Map<
+    string,
+    {
+      personnelKey: string;
+      personName: string;
+      groupIdx: number;
+      source: 'personnelDirectory' | 'groupMembers_fallback';
+      ownerUid: string;
+      isGroupSupervisor: boolean;
+      title: string;
+    }
+  >();
+
+  // 1. Authoritative validated personnelDirectory entries first
+  for (const d of directoryDocs || []) {
+    if (!d || d.unitId !== unit.id) continue;
+    if (d.unitCode && normalizeUnitCodeKey(d.unitCode) !== unitCodeNorm) continue;
+    if (!Number.isInteger(d.groupIdx) || d.groupIdx < 0 || d.groupIdx >= numGroups) continue;
+    const key = (d.personKey || buildPersonLockKey(d.personName)).trim();
+    if (!key) continue;
+    byKey.set(key, {
+      personnelKey: key,
+      personName: d.personName,
+      groupIdx: d.groupIdx,
+      source: 'personnelDirectory',
+      ownerUid: d.ownerUid || '',
+      isGroupSupervisor: Boolean(d.isGroupSupervisor),
+      title: d.title || '',
+    });
+  }
+
+  // 2. Safe fallback from unit.groupMembers for any roster member not yet in personnelDirectory
+  for (let g = 0; g < numGroups; g++) {
+    const members = resolveSlotPersonnelList(unit.groupNames?.[g], unit.groupMembers?.[g]);
+    for (const memberName of members) {
+      const key = buildPersonLockKey(memberName);
+      if (!key || byKey.has(key)) continue;
+      byKey.set(key, {
+        personnelKey: key,
+        personName: memberName,
+        groupIdx: g,
+        source: 'groupMembers_fallback',
+        ownerUid: '',
+        isGroupSupervisor: false,
+        title: '',
+      });
+    }
+  }
+
+  return Array.from(byKey.values());
 }
 
 /**

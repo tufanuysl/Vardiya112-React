@@ -90,6 +90,7 @@ import {
   fetchAllUnitsFromServer,
   findMemberInUnit,
   findPersonnelUnitMatch,
+  getActiveAdminAssignmentId,
   getInstitutionMeta,
   isGroupSupervisorOnlyAdmin,
   isKutahyaSecurityGuardName,
@@ -99,6 +100,7 @@ import {
   pickTestAdminPersonnelFallback,
   resolveSlotPersonnelList,
   saveUserCloudProfileToCloud,
+  setActiveAdminAssignmentId,
   subscribeToActiveUnit,
   subscribeToAllUnits,
   subscribeToMyAdminDoc,
@@ -427,17 +429,37 @@ export const App: React.FC = () => {
     };
   }, [currentUser?.uid]);
 
+  const [activeAssignmentId, setActiveAssignmentIdState] = useState<string | null>(() =>
+    getActiveAdminAssignmentId()
+  );
+
+  const handleSwitchAdminAssignment = useCallback((assignmentId: string) => {
+    setActiveAdminAssignmentId(assignmentId);
+    setActiveAssignmentIdState(assignmentId);
+  }, []);
+
   const isSuperAdmin = useMemo(
     () => Boolean(currentUser?.emailVerified) && isUserSuperAdmin(currentUser?.email),
     [currentUser?.email, currentUser?.emailVerified]
   );
   const isAuthorizedAdmin = useMemo(
-    () => Boolean(currentUser) && canAccessAdminPortal(isSuperAdmin, myAdminDoc),
-    [currentUser, isSuperAdmin, myAdminDoc]
+    () =>
+      Boolean(currentUser) &&
+      canAccessAdminPortal(isSuperAdmin, myAdminDoc, {
+        knownUnits: allUnits,
+        activeAssignmentId,
+      }),
+    [currentUser, isSuperAdmin, myAdminDoc, allUnits, activeAssignmentId]
   );
   const accessibleAdminUnits = useMemo(
-    () => allUnits.filter((u) => canAdminManageUnit(u, myAdminDoc, isSuperAdmin)),
-    [allUnits, myAdminDoc, isSuperAdmin]
+    () =>
+      allUnits.filter((u) =>
+        canAdminManageUnit(u, myAdminDoc, isSuperAdmin, {
+          knownUnits: allUnits,
+          activeAssignmentId,
+        })
+      ),
+    [allUnits, myAdminDoc, isSuperAdmin, activeAssignmentId]
   );
   const pendingLeaveRequestsCount = useMemo(
     () => activeUnitLeaveRequests.filter((r) => isLeaveRequestPendingStatus(r.status)).length,
@@ -700,7 +722,10 @@ export const App: React.FC = () => {
         !unit ||
         nextSettings.appRoleMode !== 'admin' ||
         !isAuthorizedAdmin ||
-        !canAdminManageUnit(unit, myAdminDoc, isSuperAdmin) ||
+        !canAdminManageUnit(unit, myAdminDoc, isSuperAdmin, {
+          knownUnits: allUnits,
+          activeAssignmentId,
+        }) ||
         !auth.currentUser
       ) {
         return;
@@ -1407,11 +1432,17 @@ export const App: React.FC = () => {
       (announcements) => {
         setActiveUnitAnnouncements(announcements);
         setAnnouncementsLoadedUnitId(unitId);
+      },
+      {
+        user: currentUser,
+        myAdminDoc,
+        isSuperAdmin,
+        activeAssignmentId,
       }
     );
 
     return () => unsub();
-  }, [settings.activeUnitId, activeProfileId]);
+  }, [settings.activeUnitId, activeProfileId, currentUser, myAdminDoc, isSuperAdmin, activeAssignmentId]);
 
   const handleSelectActiveUnit = useCallback(
     (unit: InstitutionUnitDoc | null, preferredGroupIdx?: number, preferredWorkerName?: string) => {
@@ -1422,7 +1453,14 @@ export const App: React.FC = () => {
       const prev = settingsRef.current;
       const isAdminSelection = prev.appRoleMode === 'admin';
 
-      if (isAdminSelection && unit && !canAdminManageUnit(unit, myAdminDoc, isSuperAdmin)) {
+      if (
+        isAdminSelection &&
+        unit &&
+        !canAdminManageUnit(unit, myAdminDoc, isSuperAdmin, {
+          knownUnits: allUnits,
+          activeAssignmentId,
+        })
+      ) {
         triggerShiftToast(
           'Yetki Kapsamı Dışında',
           'Bu birim kategorisi için yönetici yetkiniz bulunmuyor.',
@@ -1744,7 +1782,10 @@ export const App: React.FC = () => {
       hasCompletedLocalLogin &&
       currentRoleMode === 'admin' &&
       myAdminDoc &&
-      canAccessAdminPortal(false, myAdminDoc)
+      canAccessAdminPortal(false, myAdminDoc, {
+        knownUnits: allUnits,
+        activeAssignmentId,
+      })
   );
 
   const isTestAdminUser = isTestAdminRole(isSuperAdmin, myAdminDoc);
@@ -2065,7 +2106,12 @@ export const App: React.FC = () => {
       }
 
       if (roleMode === 'admin') {
-        if (isGroupSupervisorOnlyAdmin(isSuperAdmin, myAdminDoc)) {
+        if (
+          isGroupSupervisorOnlyAdmin(isSuperAdmin, myAdminDoc, {
+            knownUnits: allUnits,
+            activeAssignmentId,
+          })
+        ) {
           triggerShiftToast(
             'Grup Sorumlusu Yetkisi',
             'Grup sorumluları yönetici paneline girmez; onay işlemlerini bireysel personel sayfasından yapar.',
@@ -2073,7 +2119,12 @@ export const App: React.FC = () => {
           );
           return;
         }
-        if (!canAccessAdminPortal(isSuperAdmin, myAdminDoc)) {
+        if (
+          !canAccessAdminPortal(isSuperAdmin, myAdminDoc, {
+            knownUnits: allUnits,
+            activeAssignmentId,
+          })
+        ) {
           triggerShiftToast(
             'Yönetici Yetkisi Gerekli',
             'Admin girişi yalnızca yetkili hesaplar tarafından yapılabilir.',
@@ -2081,7 +2132,13 @@ export const App: React.FC = () => {
           );
           return;
         }
-        if (selectedUnit && !canAdminManageUnit(selectedUnit, myAdminDoc, isSuperAdmin)) {
+        if (
+          selectedUnit &&
+          !canAdminManageUnit(selectedUnit, myAdminDoc, isSuperAdmin, {
+            knownUnits: allUnits,
+            activeAssignmentId,
+          })
+        ) {
           triggerShiftToast(
             'Yetki Kapsamı Dışında',
             'Seçili birim kategorisi yönetici yetki alanınızda değil.',
@@ -2284,7 +2341,13 @@ export const App: React.FC = () => {
   const handleInspectPersonnelPanel = useCallback(
     ({ unit, groupIdx, personName }: PersonnelInspectionTarget) => {
       if (!currentUser || !canInspectPersonnelPanels) return;
-      if (!isSuperAdmin && !canAdminManageUnit(unit, myAdminDoc, false)) {
+      if (
+        !isSuperAdmin &&
+        !canAdminManageUnit(unit, myAdminDoc, false, {
+          knownUnits: allUnits,
+          activeAssignmentId,
+        })
+      ) {
         triggerShiftToast(
           'Yetki Sınırı',
           'Yalnızca yetkili olduğunuz kurumlardaki kayıtlı personellerin panellerine girebilirsiniz.',
@@ -3049,7 +3112,7 @@ export const App: React.FC = () => {
               }}
               onRequestNewUnit={() => {
                 setBureauInitialSection('identity');
-                setAdminWorkspaceView('shifts');
+                setAdminWorkspaceView('units');
                 setNewUnitRequestNonce((n) => n + 1);
               }}
               pendingLeaveRequestsCount={pendingLeaveRequestsCount}
@@ -3075,6 +3138,10 @@ export const App: React.FC = () => {
                   : 'Yetkili Kurum Admini'
               }
               isSuperAdmin={effectiveIsSuperAdmin}
+              myAdminDoc={myAdminDoc}
+              userEmail={currentUser?.email}
+              userUid={currentUser?.uid}
+              activeAssignmentId={activeAssignmentId}
               onOpenPersonnelPanelPicker={
                 canInspectPersonnelPanels ? () => setShowPersonnelPickerModal(true) : undefined
               }
@@ -3195,6 +3262,7 @@ export const App: React.FC = () => {
                   onOpenFirstLaunchScreen={() => {
                     void enterLoginGate(false);
                   }}
+                  onSwitchAssignment={handleSwitchAdminAssignment}
                   appUpdate={appUpdate}
                   onClose={() => setAdminWorkspaceView('roster')}
                 />
@@ -3727,6 +3795,7 @@ export const App: React.FC = () => {
           onOpenFirstLaunchScreen={() => {
             void enterLoginGate(false);
           }}
+          onSwitchAssignment={handleSwitchAdminAssignment}
           appUpdate={appUpdate}
           onClose={() => setShowBureauModal(false)}
         />

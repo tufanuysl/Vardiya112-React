@@ -1,0 +1,197 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default-Deny Safety Net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Server-Only Ephemeral Exports (>650 KB PNG/PDF for Multi-Instance Cloud Run)
+    // Accessed strictly via Firebase Admin SDK / short-lived V4 Signed URLs — zero direct client access.
+    match /ephemeralExports/{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidSegment(val) {
+      return val is string && val.size() >= 1 && val.size() <= 128 && val.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFileName(val) {
+      return val is string && val.size() >= 3 && val.size() <= 120 && val.matches('^[a-zA-Z0-9._\\-]+$') && !val.matches('.*\\.\\..*');
+    }
+
+    function isValidGroupSegment(groupIdxStr) {
+      return groupIdxStr is string && groupIdxStr.matches('^[0-9]$');
+    }
+
+    function isAllowedPrivateFileUpload() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('^(image/(jpeg|png|webp)|application/pdf)$');
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email.lower() == 'tufanuysal4545@gmail.com' ||
+        firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasAuthorizedAdminDoc() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        firestore.exists(/databases/(default)/documents/authorizedAdmins/$(request.auth.token.email.lower()));
+    }
+
+    function getCallerAdminDoc() {
+      return firestore.get(/databases/(default)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data;
+    }
+
+    function doesSingleAssignMatch(assign, unitId, unitData, groupIdxInt) {
+      return assign is map &&
+        unitData.city.upper() != 'ALL' &&
+        assign.get('city', '').upper() == unitData.city.upper() && (
+          assign.get('tier', '') == 'PROVINCE_ADMIN' ||
+          (
+            (
+              assign.get('unitId', '') == unitId ||
+              (assign.get('unitId', '') == '' && assign.get('unitCode', '').upper() == unitData.unitCode.upper())
+            ) &&
+            (
+              assign.get('tier', '') == 'INSTITUTION_ADMIN'
+                ? true
+                : (assign.get('tier', '') == 'GROUP_ADMIN' && assign.get('groupIdx', -1) == groupIdxInt)
+            )
+          )
+        );
+    }
+
+    function doesAdminMatchUnitGroup(adminDoc, unitId, unitData, groupIdxInt) {
+      return adminDoc.get('assignments', []).size() > 0
+        ? (
+          (adminDoc.get('assignments', []).size() > 0 && doesSingleAssignMatch(adminDoc.get('assignments', [])[0], unitId, unitData, groupIdxInt)) ||
+          (adminDoc.get('assignments', []).size() > 1 && doesSingleAssignMatch(adminDoc.get('assignments', [])[1], unitId, unitData, groupIdxInt)) ||
+          (adminDoc.get('assignments', []).size() > 2 && doesSingleAssignMatch(adminDoc.get('assignments', [])[2], unitId, unitData, groupIdxInt)) ||
+          (adminDoc.get('assignments', []).size() > 3 && doesSingleAssignMatch(adminDoc.get('assignments', [])[3], unitId, unitData, groupIdxInt)) ||
+          (adminDoc.get('assignments', []).size() > 4 && doesSingleAssignMatch(adminDoc.get('assignments', [])[4], unitId, unitData, groupIdxInt))
+        )
+        : (
+          unitData.city.upper() != 'ALL' && (
+            (
+              adminDoc.get('hierarchyTier', '') == 'PROVINCE_ADMIN' &&
+              adminDoc.get('city', '').upper() == unitData.city.upper()
+            ) ||
+            (
+              adminDoc.get('hierarchyTier', '') != 'PROVINCE_ADMIN' &&
+              adminDoc.get('unitCode', '').size() >= 2 &&
+              adminDoc.get('unitCode', '').upper() == unitData.unitCode.upper() &&
+              (adminDoc.get('city', '') == '' || adminDoc.get('city', '').upper() == unitData.city.upper()) &&
+              (
+                (adminDoc.get('hierarchyTier', '') == 'GROUP_ADMIN' || adminDoc.get('adminRole', '') == 'GROUP_SUPERVISOR')
+                  ? adminDoc.get('assignedGroupIdx', -1) == groupIdxInt
+                  : true
+              )
+            )
+          )
+        );
+    }
+
+    function isScopedAdminForUnitGroup(unitId, groupIdxInt) {
+      return isSuperAdmin() || (
+        hasAuthorizedAdminDoc() &&
+        firestore.exists(/databases/(default)/documents/units/$(unitId)) &&
+        doesAdminMatchUnitGroup(
+          getCallerAdminDoc(),
+          unitId,
+          firestore.get(/databases/(default)/documents/units/$(unitId)).data,
+          groupIdxInt
+        )
+      );
+    }
+
+    function isVerifiedUserInUnitGroup(unitId, groupIdxInt) {
+      return isVerifiedUser() &&
+        firestore.exists(/databases/(default)/documents/userProfiles/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.activeUnitId == unitId &&
+        firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.myGroupIdx == groupIdxInt &&
+        firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.get('verificationStatus', 'UNVERIFIED') == 'VERIFIED' &&
+        firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.get('personnelKey', '') is string &&
+        firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.get('personnelKey', '').size() >= 2 &&
+        firestore.exists(/databases/(default)/documents/units/$(unitId)/profileLocks/$(firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.personnelKey)) &&
+        firestore.get(/databases/(default)/documents/units/$(unitId)/profileLocks/$(firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.personnelKey)).data.ownerUid == request.auth.uid &&
+        firestore.get(/databases/(default)/documents/units/$(unitId)/profileLocks/$(firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.personnelKey)).data.get('verificationStatus', 'UNVERIFIED') == 'VERIFIED' &&
+        firestore.get(/databases/(default)/documents/units/$(unitId)/profileLocks/$(firestore.get(/databases/(default)/documents/userProfiles/$(request.auth.uid)).data.personnelKey)).data.groupIdx == groupIdxInt;
+    }
+
+    // Protected Personnel-Owned Medical Report & Excuse Attachments
+    // Path: /units/{unitId}/groups/{groupIdx}/users/{ownerUid}/{recordId}/{fileName}
+    match /units/{unitId}/groups/{groupIdx}/users/{ownerUid}/{recordId}/{fileName} {
+      allow read: if isVerifiedUser() &&
+        isValidSegment(unitId) &&
+        isValidGroupSegment(groupIdx) &&
+        isValidSegment(ownerUid) &&
+        isValidSegment(recordId) &&
+        isValidFileName(fileName) && (
+          (request.auth.uid == ownerUid && isVerifiedUserInUnitGroup(unitId, int(groupIdx))) ||
+          isScopedAdminForUnitGroup(unitId, int(groupIdx))
+        );
+
+      allow create, update: if isVerifiedUser() &&
+        isValidSegment(unitId) &&
+        isValidGroupSegment(groupIdx) &&
+        isValidSegment(ownerUid) &&
+        isValidSegment(recordId) &&
+        isValidFileName(fileName) &&
+        isAllowedPrivateFileUpload() && (
+          (request.auth.uid == ownerUid && isVerifiedUserInUnitGroup(unitId, int(groupIdx))) ||
+          isScopedAdminForUnitGroup(unitId, int(groupIdx))
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidSegment(unitId) &&
+        isValidGroupSegment(groupIdx) &&
+        isValidSegment(ownerUid) &&
+        isValidSegment(recordId) &&
+        isValidFileName(fileName) && (
+          (request.auth.uid == ownerUid && isVerifiedUserInUnitGroup(unitId, int(groupIdx))) ||
+          isScopedAdminForUnitGroup(unitId, int(groupIdx))
+        );
+    }
+
+    // Protected Admin-Uploaded Attachments (for personnel without linked account yet)
+    // Path: /units/{unitId}/groups/{groupIdx}/admin/{recordId}/{fileName}
+    match /units/{unitId}/groups/{groupIdx}/admin/{recordId}/{fileName} {
+      allow read: if isVerifiedUser() &&
+        isValidSegment(unitId) &&
+        isValidGroupSegment(groupIdx) &&
+        isValidSegment(recordId) &&
+        isValidFileName(fileName) &&
+        isScopedAdminForUnitGroup(unitId, int(groupIdx));
+
+      allow create, update: if isVerifiedUser() &&
+        isValidSegment(unitId) &&
+        isValidGroupSegment(groupIdx) &&
+        isValidSegment(recordId) &&
+        isValidFileName(fileName) &&
+        isAllowedPrivateFileUpload() &&
+        isScopedAdminForUnitGroup(unitId, int(groupIdx));
+
+      allow delete: if isVerifiedUser() &&
+        isValidSegment(unitId) &&
+        isValidGroupSegment(groupIdx) &&
+        isValidSegment(recordId) &&
+        isValidFileName(fileName) &&
+        isScopedAdminForUnitGroup(unitId, int(groupIdx));
+    }
+  }
+}

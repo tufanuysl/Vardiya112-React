@@ -31,10 +31,226 @@ import {
   persistentMultipleTabManager,
   persistentSingleTabManager,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
-import { getCapacitorPlugins, isCapacitorNative } from './utils/nativeBridge';
+import {
+  getToken as getFirebaseAppCheckToken,
+  initializeAppCheck,
+  ReCaptchaEnterpriseProvider,
+  type AppCheck,
+} from 'firebase/app-check';
+import { getStorage, type FirebaseStorage } from 'firebase/storage';
+import defaultFirebaseConfig from '../firebase-applet-config.json';
+import { getCapacitorPlugins, getPlatformInfo, isCapacitorNative } from './utils/nativeBridge';
+
+function envStr(key: string): string {
+  const envObj = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
+  const val = envObj ? envObj[key] : undefined;
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+// Supports isolated staging builds (e.g. vardiya112-staging) via VITE_FIREBASE_* build-time env vars
+// while preserving the existing default configuration when unset.
+const firebaseConfig = {
+  ...defaultFirebaseConfig,
+  ...(envStr('VITE_FIREBASE_API_KEY') ? { apiKey: envStr('VITE_FIREBASE_API_KEY') } : {}),
+  ...(envStr('VITE_FIREBASE_AUTH_DOMAIN') ? { authDomain: envStr('VITE_FIREBASE_AUTH_DOMAIN') } : {}),
+  ...(envStr('VITE_FIREBASE_PROJECT_ID') ? { projectId: envStr('VITE_FIREBASE_PROJECT_ID') } : {}),
+  ...(envStr('VITE_FIREBASE_STORAGE_BUCKET') ? { storageBucket: envStr('VITE_FIREBASE_STORAGE_BUCKET') } : {}),
+  ...(envStr('VITE_FIREBASE_MESSAGING_SENDER_ID')
+    ? { messagingSenderId: envStr('VITE_FIREBASE_MESSAGING_SENDER_ID') }
+    : {}),
+  ...(envStr('VITE_FIREBASE_APP_ID') ? { appId: envStr('VITE_FIREBASE_APP_ID') } : {}),
+  ...(envStr('VITE_FIREBASE_OAUTH_CLIENT_ID')
+    ? { oAuthClientId: envStr('VITE_FIREBASE_OAUTH_CLIENT_ID') }
+    : {}),
+  ...(envStr('VITE_FIREBASE_DATABASE_ID')
+    ? { firestoreDatabaseId: envStr('VITE_FIREBASE_DATABASE_ID') }
+    : {}),
+};
+
+if (
+  envStr('VITE_APP_ENV').toLowerCase() === 'staging' &&
+  (firebaseConfig.projectId === 'vardiya112' || !firebaseConfig.projectId.includes('staging'))
+) {
+  throw new Error(
+    `GÜVENLİK ENGELİ: Staging derlemesi (${firebaseConfig.projectId}) izole staging Firebase projesini hedeflemiyor. VITE_FIREBASE_* değişkenlerini ayarlayın.`
+  );
+}
 
 const app = initializeApp(firebaseConfig);
+
+const APP_CHECK_RECAPTCHA_SITE_KEY =
+  envStr('VITE_FIREBASE_APPCHECK_RECAPTCHA_KEY') ||
+  ((firebaseConfig as { recaptchaSiteKey?: string }).recaptchaSiteKey || '').trim();
+
+export function isStrictAppCheckEnvironment(): boolean {
+  const appEnv = envStr('VITE_APP_ENV').toLowerCase();
+  const enforceFlag = envStr('VITE_ENFORCE_APP_CHECK').toLowerCase();
+  return appEnv === 'staging' || enforceFlag === 'true';
+}
+
+let lastAppCheckError: string | null = null;
+let nativeAppCheckInitPromise: Promise<boolean> | null = null;
+let nativeAppCheckReady = false;
+
+export function getLastAppCheckError(): string | null {
+  return lastAppCheckError;
+}
+
+async function loadCapacitorFirebaseAppCheck(): Promise<{
+  initialize?: (opts?: { debug?: boolean; isTokenAutoRefreshEnabled?: boolean }) => Promise<void>;
+  setTokenAutoRefreshEnabled?: (opts: { enabled: boolean }) => Promise<void>;
+  getToken?: (opts?: { forceRefresh?: boolean }) => Promise<{ token?: string }>;
+} | null> {
+  const injected = getCapacitorPlugins() as Record<string, any> | null;
+  if (injected?.FirebaseAppCheck) {
+    return injected.FirebaseAppCheck;
+  }
+  if (!isCapacitorNative()) return null;
+  try {
+    const mod = await import('@capacitor-firebase/app-check');
+    return (mod?.FirebaseAppCheck as any) || null;
+  } catch (err) {
+    lastAppCheckError =
+      err instanceof Error ? err.message : 'Native FirebaseAppCheck eklentisi yüklenemedi.';
+    return null;
+  }
+}
+
+async function loadCapacitorFirebaseAuth(): Promise<{
+  signInWithGoogle?: (opts?: {
+    skipNativeAuth?: boolean;
+    scopes?: string[];
+  }) => Promise<{ credential?: { idToken?: string } }>;
+  getIdToken?: (opts?: { forceRefresh?: boolean }) => Promise<{ token?: string }>;
+  signOut?: () => Promise<void>;
+} | null> {
+  const injected = getCapacitorPlugins() as Record<string, any> | null;
+  if (injected?.FirebaseAuthentication) {
+    return injected.FirebaseAuthentication;
+  }
+  if (!isCapacitorNative()) return null;
+  try {
+    const mod = await import('@capacitor-firebase/authentication');
+    return (mod?.FirebaseAuthentication as any) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureNativeAppCheckInitialized(): Promise<boolean> {
+  if (typeof window === 'undefined' || !isCapacitorNative()) {
+    return false;
+  }
+  if (nativeAppCheckReady) {
+    return true;
+  }
+  if (!nativeAppCheckInitPromise) {
+    nativeAppCheckInitPromise = (async () => {
+      try {
+        const plugin = await loadCapacitorFirebaseAppCheck();
+        if (!plugin) {
+          lastAppCheckError =
+            'Native FirebaseAppCheck eklentisi bu derlemede etkin değil (Play Integrity / App Attest).';
+          nativeAppCheckInitPromise = null;
+          return false;
+        }
+        const debugMode =
+          envStr('VITE_APP_ENV').toLowerCase() !== 'production' &&
+          envStr('VITE_APPCHECK_DEBUG_TOKEN').toLowerCase() === 'true';
+
+        // On iOS, AppDelegate sets VardiyaAppCheckProviderFactory BEFORE FirebaseApp.configure()
+        // (supporting Simulator AppCheckDebugProvider and device AppAttestProvider/DeviceCheckProvider).
+        // Calling plugin.initialize({ debug: false }) later would overwrite it with CustomAppCheckProviderFactory.
+        if (getPlatformInfo().isIOS && !debugMode) {
+          if (typeof plugin.setTokenAutoRefreshEnabled === 'function') {
+            await plugin.setTokenAutoRefreshEnabled({ enabled: true });
+          } else if (typeof plugin.initialize === 'function') {
+            await plugin.initialize({
+              debug: false,
+              isTokenAutoRefreshEnabled: true,
+            });
+          }
+        } else if (typeof plugin.initialize === 'function') {
+          await plugin.initialize({
+            debug: debugMode,
+            isTokenAutoRefreshEnabled: true,
+          });
+        } else {
+          lastAppCheckError =
+            'Native FirebaseAppCheck eklentisi bu derlemede başlatılamadı (initialize eksik).';
+          nativeAppCheckInitPromise = null;
+          return false;
+        }
+        nativeAppCheckReady = true;
+        lastAppCheckError = null;
+        return true;
+      } catch (err) {
+        lastAppCheckError =
+          err instanceof Error
+            ? `App Check başlatılamadı: ${err.message}`
+            : 'Native App Check başlatılamadı.';
+        console.error('[AppCheck]', lastAppCheckError);
+        nativeAppCheckReady = false;
+        nativeAppCheckInitPromise = null;
+        return false;
+      }
+    })();
+  }
+  return nativeAppCheckInitPromise;
+}
+
+const webAppCheck: AppCheck | null = (() => {
+  if (typeof window === 'undefined' || isCapacitorNative()) {
+    return null;
+  }
+  if (!APP_CHECK_RECAPTCHA_SITE_KEY) {
+    if (isStrictAppCheckEnvironment()) {
+      lastAppCheckError =
+        'VITE_FIREBASE_APPCHECK_RECAPTCHA_KEY tanımlı olmadığı için Web App Check başlatılamadı.';
+      console.error('[AppCheck]', lastAppCheckError);
+    }
+    return null;
+  }
+  try {
+    return initializeAppCheck(app, {
+      provider: new ReCaptchaEnterpriseProvider(APP_CHECK_RECAPTCHA_SITE_KEY),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (err) {
+    lastAppCheckError =
+      err instanceof Error ? `Web App Check başlatılamadı: ${err.message}` : 'Web App Check hatası.';
+    console.error('[AppCheck]', lastAppCheckError);
+    return null;
+  }
+})();
+
+if (typeof window !== 'undefined' && isCapacitorNative()) {
+  void ensureNativeAppCheckInitialized();
+}
+
+export function getAppCheckDiagnosticInfo(): {
+  platform: 'native' | 'web' | 'server';
+  strictEnforced: boolean;
+  webProviderConfigured: boolean;
+  nativeInitialized: boolean;
+  lastError: string | null;
+} {
+  return {
+    platform: typeof window === 'undefined' ? 'server' : isCapacitorNative() ? 'native' : 'web',
+    strictEnforced: isStrictAppCheckEnvironment(),
+    webProviderConfigured: Boolean(APP_CHECK_RECAPTCHA_SITE_KEY),
+    nativeInitialized: nativeAppCheckReady,
+    lastError: lastAppCheckError,
+  };
+}
+
+export const storage: FirebaseStorage | null = (() => {
+  try {
+    return getStorage(app);
+  } catch {
+    return null;
+  }
+})();
 
 const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
@@ -533,23 +749,33 @@ export async function signInBureauWithGoogle(): Promise<UserCredential | null> {
   if (isCapacitorNative()) {
     const plugins = getCapacitorPlugins();
 
-    // Option A: @capacitor-firebase/authentication plugin
-    if (
-      plugins?.FirebaseAuthentication &&
-      typeof plugins.FirebaseAuthentication.signInWithGoogle === 'function'
-    ) {
+    // Option A: @capacitor-firebase/authentication (Android Credential Manager / iOS GoogleSignIn)
+    const firebaseAuthPlugin = await loadCapacitorFirebaseAuth();
+    if (firebaseAuthPlugin && typeof firebaseAuthPlugin.signInWithGoogle === 'function') {
       try {
-        const res = await plugins.FirebaseAuthentication.signInWithGoogle();
-        const idToken = res?.credential?.idToken;
+        // Basic identity claims (email, profile) are already embedded in Credential Manager / GIDSignIn ID tokens;
+        // passing extra scopes forces Android GoogleAuthProviderHandler into a secondary Identity.getAuthorizationClient() consent flow.
+        const res = await firebaseAuthPlugin.signInWithGoogle({
+          skipNativeAuth: false,
+        });
+        let idToken = res?.credential?.idToken;
+        if (!idToken && typeof firebaseAuthPlugin.getIdToken === 'function') {
+          const tokenRes = await firebaseAuthPlugin.getIdToken({ forceRefresh: false });
+          idToken = tokenRes?.token;
+        }
         if (idToken) {
           return await signInWithGoogleIdToken(idToken);
         }
-      } catch {
-        // Fall through to Option B / popup
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/cancel|dismiss|abort/i.test(msg)) {
+          throw err;
+        }
+        console.warn('[GoogleSignIn] Native FirebaseAuthentication fallback triggered:', msg);
       }
     }
 
-    // Option B: @codetrix-studio/capacitor-google-auth plugin
+    // Option B: @codetrix-studio/capacitor-google-auth legacy fallback if injected in wrapper
     if (plugins?.GoogleAuth && typeof plugins.GoogleAuth.signIn === 'function') {
       try {
         if (typeof plugins.GoogleAuth.initialize === 'function' && GOOGLE_OAUTH_CLIENT_ID) {
@@ -564,8 +790,11 @@ export async function signInBureauWithGoogle(): Promise<UserCredential | null> {
         if (idToken) {
           return await signInWithGoogleIdToken(idToken);
         }
-      } catch {
-        // Fall through to popup/redirect
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/cancel|dismiss|abort/i.test(msg)) {
+          throw err;
+        }
       }
     }
   }
@@ -815,11 +1044,52 @@ export async function signOutBureau() {
   } catch {
     // ignore
   }
+  if (isCapacitorNative()) {
+    try {
+      const nativeAuthPlugin = await loadCapacitorFirebaseAuth();
+      if (nativeAuthPlugin && typeof nativeAuthPlugin.signOut === 'function') {
+        await nativeAuthPlugin.signOut();
+      }
+    } catch {
+      // ignore native signOut error and ensure JS SDK session is still cleared
+    }
+  }
   return signOut(auth);
 }
 
+async function resolveClientAppCheckToken(): Promise<string | null> {
+  try {
+    if (isCapacitorNative()) {
+      await ensureNativeAppCheckInitialized();
+      const plugin = await loadCapacitorFirebaseAppCheck();
+      if (plugin && typeof plugin.getToken === 'function') {
+        const res = await plugin.getToken({ forceRefresh: false });
+        if (res?.token) {
+          lastAppCheckError = null;
+          return res.token;
+        }
+        lastAppCheckError = 'Native App Check boş token döndürdü.';
+      }
+    } else if (webAppCheck) {
+      const result = await getFirebaseAppCheckToken(webAppCheck, false);
+      if (result?.token) {
+        lastAppCheckError = null;
+        return result.token;
+      }
+      lastAppCheckError = 'Web App Check boş token döndürdü.';
+    }
+  } catch (err: unknown) {
+    lastAppCheckError =
+      err instanceof Error
+        ? `App Check token alınamadı: ${err.message}`
+        : 'App Check token alınamadı.';
+    console.error('[AppCheck]', lastAppCheckError);
+  }
+  return null;
+}
+
 /**
- * Builds authenticated headers (Firebase JWT Bearer token + CSRF custom header)
+ * Builds authenticated headers (Firebase JWT Bearer token + App Check + CSRF custom header)
  * for all protected backend API requests (`/api/*`).
  */
 export async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -836,6 +1106,15 @@ export async function getAuthHeaders(): Promise<Record<string, string>> {
     }
   } catch {
     // Proceed with base headers if token refresh fails offline
+  }
+  const appCheckToken = await resolveClientAppCheckToken();
+  if (appCheckToken) {
+    headers['X-Firebase-AppCheck'] = appCheckToken;
+  } else if (typeof window !== 'undefined' && isStrictAppCheckEnvironment()) {
+    throw new Error(
+      lastAppCheckError ||
+        'Cihaz doğrulama (Firebase App Check) belirteci alınamadı. Güvenlik nedeniyle istek engellendi.'
+    );
   }
   return headers;
 }

@@ -25,6 +25,12 @@ service cloud.firestore {
         emailKey.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
     }
 
+    function isValidTokenHash(tokenHash) {
+      return tokenHash is string &&
+        tokenHash.size() == 64 &&
+        tokenHash.matches('^[a-f0-9]{64}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -41,6 +47,134 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    // Verified ownership & cross-collection consistency helpers (trusted server docs only; NEVER client claims)
+    function isVerifiedLockDataForUser(lockData, uid, unitId, personKey, groupIdx) {
+      return lockData.ownerUid == uid &&
+        lockData.unitId == unitId &&
+        lockData.personKey == personKey &&
+        lockData.groupIdx == groupIdx &&
+        lockData.get('verificationStatus', 'UNVERIFIED') == 'VERIFIED';
+    }
+
+    function isVerifiedProfileLockOwner(unitId, personKey) {
+      return isVerifiedUser() &&
+        isValidId(unitId) &&
+        isValidPersonKey(personKey) &&
+        exists(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(personKey)) &&
+        get(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(personKey)).data.ownerUid == request.auth.uid &&
+        get(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(personKey)).data.get('verificationStatus', 'UNVERIFIED') == 'VERIFIED';
+    }
+
+    function isConsistentProfileAndLockData(lockData, profData, unitId, personKey, groupIdx, unitCode) {
+      return lockData.ownerUid == request.auth.uid &&
+        profData.ownerUid == request.auth.uid &&
+        lockData.unitId == unitId &&
+        profData.activeUnitId == unitId &&
+        lockData.personKey == personKey &&
+        lockData.groupIdx == groupIdx &&
+        profData.myGroupIdx == groupIdx &&
+        (!('groupIdx' in profData) || profData.groupIdx == groupIdx) &&
+        (!('personnelKey' in lockData) || lockData.personnelKey == personKey) &&
+        (!('personnelKey' in profData) || profData.personnelKey == '' || profData.personnelKey == personKey) &&
+        (!('personKey' in profData) || profData.personKey == '' || profData.personKey == personKey) &&
+        (!('unitCode' in lockData) || lockData.unitCode == '' || unitCode == '' || lockData.unitCode == unitCode) &&
+        (!('unitCode' in profData) || profData.unitCode == '' || unitCode == '' || profData.unitCode == unitCode) &&
+        (!('unitCode' in lockData) || !('unitCode' in profData) || lockData.unitCode == '' || profData.unitCode == '' || lockData.unitCode == profData.unitCode) &&
+        lockData.get('verificationStatus', 'UNVERIFIED') == 'VERIFIED' &&
+        profData.get('verificationStatus', 'UNVERIFIED') == 'VERIFIED';
+    }
+
+    function isConsistentVerifiedPersonnelOwner(unitId, personKey, groupIdx, unitCode) {
+      return isVerifiedUser() &&
+        isValidId(unitId) &&
+        isValidPersonKey(personKey) &&
+        exists(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(personKey)) &&
+        exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+        isConsistentProfileAndLockData(
+          get(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(personKey)).data,
+          get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data,
+          unitId,
+          personKey,
+          groupIdx,
+          unitCode
+        );
+    }
+
+    function isConsistentVerifiedUserProfileData(profData, unitId) {
+      let pKey = profData.get('personnelKey', profData.get('personKey', ''));
+      return profData.ownerUid == request.auth.uid &&
+        profData.activeUnitId == unitId &&
+        profData.get('verificationStatus', 'UNVERIFIED') == 'VERIFIED' &&
+        isValidPersonKey(pKey) &&
+        exists(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(pKey)) &&
+        isVerifiedLockDataForUser(
+          get(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(pKey)).data,
+          request.auth.uid,
+          unitId,
+          pKey,
+          profData.myGroupIdx
+        );
+    }
+
+    function isConsistentVerifiedUserProfileForUnit(unitId) {
+      return isVerifiedUser() &&
+        isValidId(unitId) &&
+        exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+        isConsistentVerifiedUserProfileData(
+          get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data,
+          unitId
+        );
+    }
+
+    function isVerifiedUserInUnit(unitId) {
+      return isConsistentVerifiedUserProfileForUnit(unitId);
+    }
+
+    function isVerifiedUserInUnitGroup(unitId, groupIdx) {
+      return isVerifiedUserInUnit(unitId) &&
+        get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.myGroupIdx == groupIdx;
+    }
+
+    function isUserProfileUnboundOrMatchingKey(profData, unitId, personKey) {
+      return (
+        profData.get('personnelKey', '') == '' &&
+        profData.get('personKey', '') == ''
+      ) || (
+        profData.activeUnitId == unitId &&
+        profData.get('personnelKey', profData.get('personKey', '')) == personKey
+      );
+    }
+
+    function isValidConsumedInvitationTransition(invBefore, invAfter, unitId, unitCode, personKey, groupIdx) {
+      return invBefore.status == 'ACTIVE' &&
+        invBefore.consumedByUid == '' &&
+        invBefore.expiresAtMs > request.time.toMillis() &&
+        invAfter.status == 'CONSUMED' &&
+        invAfter.consumedByUid == request.auth.uid &&
+        invAfter.unitId == unitId &&
+        invAfter.unitCode == unitCode &&
+        invAfter.personnelKey == personKey &&
+        invAfter.groupIdx == groupIdx;
+    }
+
+    function isValidManualApprovalAfter(appAfter, personKey, groupIdx, targetUid) {
+      return appAfter.targetOwnerUid == targetUid &&
+        appAfter.approvedByUid == request.auth.uid &&
+        appAfter.personnelKey == personKey &&
+        appAfter.groupIdx == groupIdx;
+    }
+
+    function isMatchingProfileLockAfter(lockAfter, userId, unitId, personKey, groupIdx) {
+      return isVerifiedLockDataForUser(lockAfter, userId, unitId, personKey, groupIdx);
+    }
+
+    function isValidStoragePathForUnit(val, unitId) {
+      return val is string && val.size() <= 300 && (
+        val.size() == 0 ||
+        val.matches('^units/' + unitId + '/groups/[0-9]/(users/[a-zA-Z0-9_\\-]+|admin)/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9._\\-]+$')
+      );
+    }
+
     // Super Admin (Ana Yönetici): Only the root owner can add/remove institution admins
     function isSuperAdmin() {
       return isVerifiedUser() && (
@@ -49,177 +183,482 @@ service cloud.firestore {
       );
     }
 
-    // Authorized Institution Admin: Either Super Admin or explicitly authorized non-GS admin in /authorizedAdmins/{email}
+    // Authorized Institution Admin: Either Super Admin or explicitly authorized user in /authorizedAdmins/{email}
+    function hasAuthorizedAdminDoc() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower()));
+    }
+
+    function getCallerAdminDoc() {
+      return get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data;
+    }
+
     function isAuthorizedAdmin() {
       return isSuperAdmin() || (
-        isVerifiedUser() &&
-        request.auth.token.email is string &&
-        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
+        hasAuthorizedAdminDoc() &&
         (
-          !('adminRole' in get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data) ||
-          get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data.adminRole != 'GROUP_SUPERVISOR'
+          getCallerAdminDoc().get('adminRole', 'ADMIN') != 'GROUP_SUPERVISOR' ||
+          ('admin.panel.access' in getCallerAdminDoc().get('permissions', [])) ||
+          getCallerAdminDoc().get('assignments', []).size() > 0
         )
       );
     }
 
-    function isTestAdmin() {
-      return isVerifiedUser() &&
-        request.auth.token.email is string &&
-        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
-        'adminRole' in get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data &&
-        get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data.adminRole == 'TEST_ADMIN';
+    // Complete allowlist of all 52 granular permission keys (8 modules x 6 actions + 4 special keys)
+    function validPermissionKeysList() {
+      return [
+        'personnel.view', 'personnel.create', 'personnel.edit', 'personnel.delete', 'personnel.approve', 'personnel.export',
+        'shift.view', 'shift.create', 'shift.edit', 'shift.delete', 'shift.approve', 'shift.export',
+        'leave.view', 'leave.create', 'leave.edit', 'leave.delete', 'leave.approve', 'leave.export',
+        'report.view', 'report.create', 'report.edit', 'report.delete', 'report.approve', 'report.export',
+        'group.view', 'group.create', 'group.edit', 'group.delete', 'group.approve', 'group.export',
+        'institution.view', 'institution.create', 'institution.edit', 'institution.delete', 'institution.approve', 'institution.export',
+        'admin.view', 'admin.create', 'admin.edit', 'admin.delete', 'admin.approve', 'admin.export',
+        'settings.view', 'settings.create', 'settings.edit', 'settings.delete', 'settings.approve', 'settings.export',
+        'admin.panel.access', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'
+      ];
     }
 
-    function isWithinTestAdminScope(callerDoc, targetData) {
-      return (callerDoc.unitCode is string && callerDoc.unitCode.size() > 0)
-        ? (
-          targetData.unitCode is string &&
-          targetData.unitCode.upper() == callerDoc.unitCode.upper() &&
-          targetData.institutionType.upper() == callerDoc.institutionType.upper()
-        )
+    // Retained for backward readability; authorizedAdmins consolidates all permission allowlist checks
+    // into a single .hasOnly(validPermissionKeysList()) pass to stay well under the 1,000-expression limit.
+    function isValidPermissionsArray(perms) {
+      return perms is list &&
+        perms.size() <= 52 &&
+        perms.hasOnly(validPermissionKeysList());
+    }
+
+    // Legacy role fallback evaluation (ONLY applied when 'permissions' and 'assignments' are absent AND scope is deterministically verified)
+    function doesLegacyRoleGrantAnyPermission(role, requiredPerms) {
+      return role == 'DIRECTOR'
+        ? true
         : (
-          callerDoc.institutionType == 'ALL' ||
-          targetData.institutionType.upper() == callerDoc.institutionType.upper()
+          role == 'GROUP_SUPERVISOR'
+            ? requiredPerms.hasAny(['leave.approve_gs', 'leave.view', 'shift.view'])
+            : (
+              role in ['TEST_ADMIN', 'UNIT_SUPERVISOR']
+                ? !requiredPerms.hasOnly(['leave.approve_director'])
+                : !requiredPerms.hasOnly(['leave.approve_director', 'admin.create', 'admin.edit', 'admin.delete'])
+            )
         );
     }
 
-    function isAdminRecordScopedToUnit(adminDoc, unitData) {
-      return (
-        !('adminRole' in adminDoc) ||
-        adminDoc.adminRole != 'GROUP_SUPERVISOR'
-      ) && (
+    function resolveTopLevelTier(adminDoc) {
+      return adminDoc.get('hierarchyTier', '') != ''
+        ? adminDoc.get('hierarchyTier', '')
+        : (
+          adminDoc.get('adminRole', 'ADMIN') == 'GROUP_SUPERVISOR'
+            ? 'GROUP_ADMIN'
+            : 'INSTITUTION_ADMIN'
+        );
+    }
+
+    // Evaluates whether ONE single assignment object matches target scope (unitId, unitData, targetGroupIdx).
+    function doesSingleAssignmentMatchScope(assign, unitId, unitData, targetGroupIdx) {
+      return assign is map &&
+        unitData.city.upper() != 'ALL' &&
+        assign.get('city', '').upper() == unitData.city.upper() && (
+          assign.get('tier', '') == 'PROVINCE_ADMIN' ||
+          (
+            (
+              assign.get('unitId', '') == unitId ||
+              (assign.get('unitId', '') == '' && assign.get('unitCode', '').upper() == unitData.unitCode.upper())
+            ) &&
+            (
+              assign.get('tier', '') == 'INSTITUTION_ADMIN'
+                ? true
+                : (assign.get('tier', '') == 'GROUP_ADMIN' && (targetGroupIdx == -2 || (targetGroupIdx >= 0 && assign.get('groupIdx', -1) == targetGroupIdx)))
+            )
+          )
+        );
+    }
+
+    // Evaluates ONE single assignment object atomically against (unitId, unitData, requiredPerms, targetGroupIdx).
+    // Never merges permissions across distinct assignments!
+    function doesSingleAssignmentGrantAnyPermission(assign, unitId, unitData, requiredPerms, targetGroupIdx) {
+      return doesSingleAssignmentMatchScope(assign, unitId, unitData, targetGroupIdx) &&
+        assign.get('permissions', []).hasAny(requiredPerms);
+    }
+
+    function doesAssignmentsListGrantAnyPermission(assignments, unitId, unitData, requiredPerms, targetGroupIdx) {
+      return assignments is list && (
+        (assignments.size() > 0 && doesSingleAssignmentGrantAnyPermission(assignments[0], unitId, unitData, requiredPerms, targetGroupIdx)) ||
+        (assignments.size() > 1 && doesSingleAssignmentGrantAnyPermission(assignments[1], unitId, unitData, requiredPerms, targetGroupIdx)) ||
+        (assignments.size() > 2 && doesSingleAssignmentGrantAnyPermission(assignments[2], unitId, unitData, requiredPerms, targetGroupIdx)) ||
+        (assignments.size() > 3 && doesSingleAssignmentGrantAnyPermission(assignments[3], unitId, unitData, requiredPerms, targetGroupIdx)) ||
+        (assignments.size() > 4 && doesSingleAssignmentGrantAnyPermission(assignments[4], unitId, unitData, requiredPerms, targetGroupIdx))
+      );
+    }
+
+    // Evaluates whether a legacy or top-level single-scope AuthorizedAdminDoc matches target scope (unitData, targetGroupIdx).
+    // CRITICAL SECURITY INVARIANT:
+    // - Legacy DIRECTOR / BUREAU_ADMIN / QUALITY_COORD records without city AND without unitCode are ambiguous (needsReview) and MUST be DENIED.
+    // - If city is missing, unitCode MUST be non-empty and match unitData.unitCode (which deterministically binds it to unitData.city).
+    function doesTopLevelAdminMatchScope(adminDoc, unitData, targetGroupIdx) {
+      return unitData.city.upper() != 'ALL' && (
         (
-          'adminRole' in adminDoc &&
-          adminDoc.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD']
-        ) || (
-          'adminRole' in adminDoc &&
-          adminDoc.adminRole == 'UNIT_SUPERVISOR'
-            ? (
-              (adminDoc.unitCode is string && adminDoc.unitCode.size() > 0)
-                ? (
-                  unitData.unitCode is string &&
-                  unitData.unitCode.upper() == adminDoc.unitCode.upper()
-                )
-                : (
-                  adminDoc.institutionType != 'ALL' &&
-                  unitData.institutionType is string &&
-                  unitData.institutionType.upper() == adminDoc.institutionType.upper()
-                )
+          adminDoc.get('hierarchyTier', '') == 'PROVINCE_ADMIN' &&
+          adminDoc.get('city', '').upper() == unitData.city.upper()
+        ) ||
+        (
+          adminDoc.get('hierarchyTier', '') != 'PROVINCE_ADMIN' &&
+          (
+            (
+              adminDoc.get('unitCode', '').size() >= 2 &&
+              adminDoc.get('unitCode', '').upper() == unitData.unitCode.upper() &&
+              (adminDoc.get('city', '') == '' || adminDoc.get('city', '').upper() == unitData.city.upper())
+            ) ||
+            (
+              adminDoc.get('unitCode', '') == '' &&
+              adminDoc.get('city', '').upper() == unitData.city.upper() &&
+              adminDoc.get('institutionType', 'ALL') != 'ALL' &&
+              adminDoc.get('institutionType', '').upper() == unitData.institutionType.upper()
             )
-            : (
-              (adminDoc.unitCode is string && adminDoc.unitCode.size() > 0)
-                ? (
-                  unitData.unitCode is string &&
-                  unitData.unitCode.upper() == adminDoc.unitCode.upper()
-                )
-                : (
-                  adminDoc.institutionType == 'ALL' ||
-                  (
-                    unitData.institutionType is string &&
-                    unitData.institutionType.upper() == adminDoc.institutionType.upper()
-                  )
-                )
-            )
+          ) &&
+          (
+            (adminDoc.get('hierarchyTier', '') == 'GROUP_ADMIN' || adminDoc.get('adminRole', '') == 'GROUP_SUPERVISOR')
+              ? (targetGroupIdx == -2 || (targetGroupIdx >= 0 && adminDoc.get('assignedGroupIdx', -1) == targetGroupIdx))
+              : true
+          )
         )
       );
     }
 
-    function isAdminScopedToUnitData(unitData) {
+    function doesTopLevelAdminRecordGrantAnyPermission(adminDoc, unitData, requiredPerms, targetGroupIdx) {
+      return doesTopLevelAdminMatchScope(adminDoc, unitData, targetGroupIdx) && (
+        ('permissions' in adminDoc && adminDoc.permissions is list)
+          ? adminDoc.get('permissions', []).hasAny(requiredPerms)
+          : doesLegacyRoleGrantAnyPermission(adminDoc.get('adminRole', 'ADMIN'), requiredPerms)
+      );
+    }
+
+    function doesAdminRecordGrantAnyPermission(adminDoc, unitId, unitData, requiredPerms, targetGroupIdx) {
+      return adminDoc.get('assignments', []).size() > 0
+        ? doesAssignmentsListGrantAnyPermission(adminDoc.get('assignments', []), unitId, unitData, requiredPerms, targetGroupIdx)
+        : doesTopLevelAdminRecordGrantAnyPermission(adminDoc, unitData, requiredPerms, targetGroupIdx);
+    }
+
+    function hasUnitDataAnyPermission(unitId, unitData, requiredPerms, targetGroupIdx) {
       return isSuperAdmin() || (
-        isAuthorizedAdmin() &&
-        isAdminRecordScopedToUnit(
-          get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data,
-          unitData
+        hasAuthorizedAdminDoc() &&
+        doesAdminRecordGrantAnyPermission(getCallerAdminDoc(), unitId, unitData, requiredPerms, targetGroupIdx)
+      );
+    }
+
+    function hasExistingUnitAnyPermission(unitId, requiredPerms, targetGroupIdx) {
+      return isSuperAdmin() || (
+        hasAuthorizedAdminDoc() &&
+        exists(/databases/$(database)/documents/units/$(unitId)) &&
+        doesAdminRecordGrantAnyPermission(
+          getCallerAdminDoc(),
+          unitId,
+          get(/databases/$(database)/documents/units/$(unitId)).data,
+          requiredPerms,
+          targetGroupIdx
         )
       );
+    }
+
+    function hasExistingUnitPermission(unitId, requiredPerm, targetGroupIdx) {
+      return hasExistingUnitAnyPermission(unitId, [requiredPerm], targetGroupIdx);
+    }
+
+    function doesSingleAssignmentHavePersonnelLinkPerm(assign, targetCity) {
+      return assign is map &&
+        assign.get('permissions', []).hasAny(['personnel.approve', 'personnel.edit', 'personnel.create']) &&
+        (targetCity == '' || assign.get('city', '').upper() == targetCity.upper());
+    }
+
+    function canCallerReadUnlinkedUserProfile(targetCity) {
+      let adminDoc = getCallerAdminDoc();
+      let assigns = adminDoc.get('assignments', []);
+      return hasAuthorizedAdminDoc() && (
+        assigns.size() > 0
+          ? (
+            (assigns.size() > 0 && doesSingleAssignmentHavePersonnelLinkPerm(assigns[0], targetCity)) ||
+            (assigns.size() > 1 && doesSingleAssignmentHavePersonnelLinkPerm(assigns[1], targetCity)) ||
+            (assigns.size() > 2 && doesSingleAssignmentHavePersonnelLinkPerm(assigns[2], targetCity)) ||
+            (assigns.size() > 3 && doesSingleAssignmentHavePersonnelLinkPerm(assigns[3], targetCity)) ||
+            (assigns.size() > 4 && doesSingleAssignmentHavePersonnelLinkPerm(assigns[4], targetCity))
+          )
+          : (
+            (
+              ('permissions' in adminDoc && adminDoc.permissions is list)
+                ? adminDoc.permissions.hasAny(['personnel.approve', 'personnel.edit', 'personnel.create'])
+                : doesLegacyRoleGrantAnyPermission(adminDoc.get('adminRole', 'ADMIN'), ['personnel.approve', 'personnel.edit', 'personnel.create'])
+            ) &&
+            (targetCity == '' || adminDoc.get('city', '').upper() == targetCity.upper())
+          )
+      );
+    }
+
+    // Evaluates whether a single permission list satisfies all granular field-level checks for an InstitutionUnit update
+    function doesPermListAllowUnitUpdate(perms, oldUnit, newUnit) {
+      return newUnit.diff(oldUnit).affectedKeys().hasAny(['groupNames', 'groupMembers'])
+        ? perms.hasAny(['personnel.edit', 'personnel.create', 'personnel.delete', 'group.edit', 'group.create', 'institution.edit'])
+        : (
+          ('numGroups' in newUnit.diff(oldUnit).affectedKeys())
+            ? perms.hasAny(['group.create', 'group.edit', 'group.delete', 'institution.edit'])
+            : perms.hasAny(['institution.edit', 'shift.edit', 'shift.create', 'settings.edit', 'personnel.edit', 'group.edit'])
+        );
+    }
+
+    function isOnlySingleGroupModifiedInUnit(gIdx, oldUnit, newUnit) {
+      return gIdx >= 0 &&
+        gIdx < oldUnit.numGroups &&
+        newUnit.numGroups == oldUnit.numGroups &&
+        newUnit.groupNames.size() == oldUnit.numGroups &&
+        newUnit.groupMembers.size() == oldUnit.numGroups &&
+        newUnit.diff(oldUnit).affectedKeys().hasOnly(['groupNames', 'groupMembers', 'refGroupIdx', 'updatedAt']) &&
+        (gIdx == 0 || (
+          newUnit.groupNames[0:gIdx] == oldUnit.groupNames[0:gIdx] &&
+          newUnit.groupMembers[0:gIdx] == oldUnit.groupMembers[0:gIdx]
+        )) &&
+        (gIdx + 1 >= oldUnit.numGroups || (
+          newUnit.groupNames[gIdx + 1:oldUnit.numGroups] == oldUnit.groupNames[gIdx + 1:oldUnit.numGroups] &&
+          newUnit.groupMembers[gIdx + 1:oldUnit.numGroups] == oldUnit.groupMembers[gIdx + 1:oldUnit.numGroups]
+        ));
+    }
+
+    function doesSingleAssignmentAllowUnitUpdate(assign, unitId, oldUnit, newUnit) {
+      return doesSingleAssignmentMatchScope(assign, unitId, oldUnit, assign.get('groupIdx', -1)) && (
+        assign.get('tier', '') == 'GROUP_ADMIN'
+          ? (
+            isOnlySingleGroupModifiedInUnit(assign.get('groupIdx', -1), oldUnit, newUnit) &&
+            assign.get('permissions', []).hasAny(['group.edit', 'personnel.edit', 'personnel.create', 'personnel.delete'])
+          )
+          : doesPermListAllowUnitUpdate(assign.get('permissions', []), oldUnit, newUnit)
+      );
+    }
+
+    function canAdminRecordUpdateUnit(adminDoc, unitId, oldUnit, newUnit) {
+      return adminDoc.get('assignments', []).size() > 0
+        ? (
+          (adminDoc.get('assignments', []).size() > 0 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[0], unitId, oldUnit, newUnit)) ||
+          (adminDoc.get('assignments', []).size() > 1 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[1], unitId, oldUnit, newUnit)) ||
+          (adminDoc.get('assignments', []).size() > 2 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[2], unitId, oldUnit, newUnit)) ||
+          (adminDoc.get('assignments', []).size() > 3 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[3], unitId, oldUnit, newUnit)) ||
+          (adminDoc.get('assignments', []).size() > 4 && doesSingleAssignmentAllowUnitUpdate(adminDoc.get('assignments', [])[4], unitId, oldUnit, newUnit))
+        )
+        : (
+          doesTopLevelAdminMatchScope(adminDoc, oldUnit, -1) && (
+            ('permissions' in adminDoc && adminDoc.permissions is list)
+              ? doesPermListAllowUnitUpdate(adminDoc.get('permissions', []), oldUnit, newUnit)
+              : (adminDoc.get('adminRole', 'ADMIN') != 'GROUP_SUPERVISOR')
+          )
+        );
+    }
+
+    // Legacy helper compatibility wrapper: checks if caller has institution-level administrative scope over unitData
+    function isAdminScopedToUnitData(unitId, unitData) {
+      return hasUnitDataAnyPermission(
+        unitId,
+        unitData,
+        ['institution.edit', 'shift.edit', 'personnel.edit', 'group.edit', 'group.create', 'settings.edit'],
+        -1
+      );
+    }
+
+    function isParentUnitBureauAdmin(unitId) {
+      return isSuperAdmin() || (
+        hasAuthorizedAdminDoc() &&
+        exists(/databases/$(database)/documents/units/$(unitId)) &&
+        isAdminScopedToUnitData(unitId, get(/databases/$(database)/documents/units/$(unitId)).data)
+      );
+    }
+
+    // Subordinate Admin Delegation Helpers (Requirement 6)
+    // Only explicit 'permissions' containing 'admin.create' or legacy DIRECTOR / TEST_ADMIN can delegate subordinate admins
+    function canCallerDelegatePermList(callerDoc, targetPerms) {
+      return ('permissions' in callerDoc && callerDoc.permissions is list)
+        ? targetPerms.hasOnly(callerDoc.permissions)
+        : (
+          callerDoc.get('adminRole', '') == 'DIRECTOR' ||
+          (callerDoc.get('adminRole', '') == 'TEST_ADMIN' && !('leave.approve_director' in targetPerms))
+        );
+    }
+
+    function isCallerSubordinateManager(callerDoc) {
+      let tier = callerDoc.get('hierarchyTier', '');
+      let role = callerDoc.get('adminRole', 'ADMIN');
+      return (tier in ['PROVINCE_ADMIN', 'INSTITUTION_ADMIN'] || (tier == '' && role != 'GROUP_SUPERVISOR')) && (
+        ('permissions' in callerDoc && callerDoc.permissions is list)
+          ? ('admin.create' in callerDoc.permissions)
+          : (role in ['DIRECTOR', 'TEST_ADMIN'])
+      );
+    }
+
+    function canCallerManageSubordinateAdmins() {
+      return isVerifiedUser() &&
+        hasAuthorizedAdminDoc() &&
+        isCallerSubordinateManager(getCallerAdminDoc());
+    }
+
+    function canCallerDelegateSubordinateDoc(isDelete) {
+      let callerDoc = getCallerAdminDoc();
+      let targetData = isDelete ? resource.data : request.resource.data;
+      let callerTier = callerDoc.get('hierarchyTier', '');
+      let callerCity = callerDoc.get('city', '').upper();
+      let callerUnit = callerDoc.get('unitCode', '').upper();
+      let targetTier = targetData.get('hierarchyTier', '');
+      let targetRole = targetData.get('adminRole', 'ADMIN');
+      return isCallerSubordinateManager(callerDoc) &&
+        (targetTier in ['INSTITUTION_ADMIN', 'GROUP_ADMIN'] || (targetTier == '' && targetRole != 'DIRECTOR')) &&
+        targetData.get('unitCode', '').size() >= 2 &&
+        (
+          callerTier == 'PROVINCE_ADMIN'
+            ? (
+              callerCity.size() >= 2 &&
+              callerCity != 'ALL' &&
+              targetData.get('city', '').upper() == callerCity
+            )
+            : (
+              callerUnit.size() >= 2 &&
+              targetData.get('unitCode', '').upper() == callerUnit &&
+              (callerCity == '' || targetData.get('city', '').upper() == callerCity)
+            )
+        ) &&
+        // Strict Permission Subset Check: Caller can NEVER grant a permission they do not hold!
+        (
+          ('permissions' in targetData && targetData.permissions is list)
+            ? canCallerDelegatePermList(callerDoc, targetData.permissions)
+            : (
+              targetRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] &&
+              canCallerDelegatePermList(callerDoc, ['admin.panel.access', 'personnel.edit', 'shift.edit', 'leave.approve_bureau', 'leave.approve_gs'])
+            )
+        ) &&
+        // If target has assignments array, subordinate delegations are strictly limited to 1 scoped assignment within caller's scope and permission subset
+        (
+          !('assignments' in targetData) ||
+          (
+            targetData.assignments is list &&
+            targetData.assignments.size() == 1 &&
+            targetData.assignments[0].tier in ['INSTITUTION_ADMIN', 'GROUP_ADMIN'] &&
+            canCallerDelegatePermList(callerDoc, targetData.assignments[0].permissions) &&
+            (
+              callerTier == 'PROVINCE_ADMIN'
+                ? targetData.assignments[0].city.upper() == callerCity
+                : targetData.assignments[0].unitCode.upper() == callerUnit
+            )
+          )
+        );
     }
 
     function isValidTimeHHMM(val) {
-      return val is string && val.size() == 5 && val.matches('^[0-2][0-9]:[0-5][0-9]$');
+      return val is string && val.matches('^[0-2][0-9]:[0-5][0-9]$');
     }
 
     function isValidISODate(val) {
-      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+      return val is string && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
-    // 2. Entity Validation Blueprint: AuthorizedAdmin
-    function isValidAuthorizedAdmin(data, adminEmail) {
-      return data.keys().hasAll([
-        'email',
-        'name',
-        'institutionType',
-        'unitCode',
-        'addedByEmail',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'email',
-        'name',
-        'institutionType',
-        'unitCode',
-        'adminRole',
-        'assignedGroupIdx',
-        'addedByEmail',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.email is string && data.email.size() >= 5 && data.email.size() <= 120 && data.email == adminEmail &&
-      data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
-      data.institutionType is string && data.institutionType.size() >= 2 && data.institutionType.size() <= 40 &&
-      data.unitCode is string && data.unitCode.size() <= 40 &&
-      (!('adminRole' in data) || (
-        data.adminRole is string &&
-        data.adminRole.size() >= 5 &&
-        data.adminRole.size() <= 20 &&
-        data.adminRole in ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'UNIT_SUPERVISOR', 'TEST_ADMIN', 'GROUP_SUPERVISOR', 'ADMIN'] &&
+    // Validates one scoped assignment using local let bindings to avoid call-by-name AST macro expansion.
+    // Permission key allowlist verification across top-level + all assignments is consolidated into a single
+    // .hasOnly(validPermissionKeysList()) pass inside canWriteAuthorizedAdmin to prevent ERR1000.
+    function isValidScopedAssignmentAt(assigns, idx, assignKeys, validRoles) {
+      let a = assigns[idx];
+      let t = a.tier;
+      return a.size() == 10 &&
+        a.keys().hasOnly(assignKeys) &&
+        a.id.size() > 0 &&
+        a.adminRole in validRoles &&
+        a.city.size() > 1 && a.city.upper() != 'ALL' &&
+        a.permissions is list && a.permissions.size() <= 52 &&
         (
-          data.adminRole != 'UNIT_SUPERVISOR' ||
-          data.unitCode.size() > 0 ||
-          data.institutionType != 'ALL'
-        )
-      )) &&
-      (!('assignedGroupIdx' in data) || (
-        data.assignedGroupIdx is int &&
-        data.assignedGroupIdx >= -1 &&
-        data.assignedGroupIdx <= 9
-      )) &&
-      data.addedByEmail is string && data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 120 &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+          (t == 'GROUP_ADMIN' && a.groupIdx >= 0 && a.groupIdx <= 9 && a.unitCode.size() >= 2) ||
+          ((t == 'PROVINCE_ADMIN' || t == 'INSTITUTION_ADMIN') && a.groupIdx == -1)
+        );
+    }
+
+    // 2. Entity Validation & Authorization Gate: AuthorizedAdmin
+    // Splits Super Admin (1..5 assignments) and Subordinate Admin (strictly 1 assignment + downward delegation)
+    // onto mutually exclusive branches so neither path ever expands both 5-slot validation and delegation checks together.
+    function canWriteAuthorizedAdmin(adminEmail, isUpdate) {
+      let data = request.resource.data;
+      let callerEmail = request.auth.token.email.lower();
+      let validPerms = validPermissionKeysList();
+      let validRoles = ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'UNIT_SUPERVISOR', 'TEST_ADMIN', 'GROUP_SUPERVISOR', 'ADMIN'];
+      let assignKeys = ['id', 'tier', 'adminRole', 'city', 'unitId', 'unitCode', 'institutionType', 'groupIdx', 'permissions', 'assignedByEmail'];
+      let hasAssigns = 'assignments' in data;
+      let assigns = data.get('assignments', []);
+      let n = assigns.size();
+      let topPerms = data.get('permissions', []);
+      return isVerifiedUser() &&
+        isValidEmailKey(adminEmail) &&
+        data.updatedAt == request.time &&
+        (
+          isUpdate
+            ? (data.email == resource.data.email && data.createdAt == resource.data.createdAt)
+            : (data.addedByEmail == callerEmail && data.createdAt == request.time)
+        ) &&
+        data.keys().hasOnly([
+          'email', 'name', 'institutionType', 'unitCode', 'adminRole', 'assignedGroupIdx',
+          'hierarchyTier', 'city', 'permissions', 'assignments', 'addedByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.email == adminEmail &&
+        data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.institutionType.size() >= 2 && data.institutionType.size() <= 40 &&
+        data.unitCode.size() <= 40 &&
+        (!('adminRole' in data) || (
+          data.adminRole in validRoles &&
+          (data.adminRole != 'UNIT_SUPERVISOR' || data.unitCode.size() > 0 || data.institutionType != 'ALL')
+        )) &&
+        (!('assignedGroupIdx' in data) || (data.assignedGroupIdx >= -1 && data.assignedGroupIdx <= 9)) &&
+        (!('hierarchyTier' in data) || (
+          (data.hierarchyTier == 'GROUP_ADMIN' && 'assignedGroupIdx' in data && data.assignedGroupIdx >= 0 && data.assignedGroupIdx <= 9 && data.unitCode.size() >= 2) ||
+          (data.hierarchyTier == 'INSTITUTION_ADMIN' && (data.unitCode.size() >= 2 || data.institutionType != 'ALL')) ||
+          data.hierarchyTier == 'PROVINCE_ADMIN'
+        )) &&
+        (!('city' in data) || (data.city.size() >= 2 && data.city.size() <= 50 && data.city.upper() != 'ALL')) &&
+        (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 52)) &&
+        data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 120 &&
+        data.createdAt is timestamp &&
+        (
+          isSuperAdmin()
+            ? (
+                hasAssigns
+                  ? (
+                      data.assignments is list &&
+                      n >= 1 && n <= 5 &&
+                      isValidScopedAssignmentAt(assigns, 0, assignKeys, validRoles) &&
+                      (n < 2 || isValidScopedAssignmentAt(assigns, 1, assignKeys, validRoles)) &&
+                      (n < 3 || isValidScopedAssignmentAt(assigns, 2, assignKeys, validRoles)) &&
+                      (n < 4 || isValidScopedAssignmentAt(assigns, 3, assignKeys, validRoles)) &&
+                      (n < 5 || isValidScopedAssignmentAt(assigns, 4, assignKeys, validRoles)) &&
+                      (
+                        topPerms
+                          .concat(assigns[0].permissions)
+                          .concat(n > 1 ? assigns[1].permissions : [])
+                          .concat(n > 2 ? assigns[2].permissions : [])
+                          .concat(n > 3 ? assigns[3].permissions : [])
+                          .concat(n > 4 ? assigns[4].permissions : [])
+                      ).hasOnly(validPerms)
+                    )
+                  : topPerms.hasOnly(validPerms)
+              )
+            : (
+                adminEmail != 'tufanuysal4545@gmail.com' &&
+                adminEmail != callerEmail &&
+                (!isUpdate || (resource.data.addedByEmail == callerEmail && data.addedByEmail == resource.data.addedByEmail)) &&
+                (
+                  hasAssigns
+                    ? (
+                        data.assignments is list &&
+                        n == 1 &&
+                        isValidScopedAssignmentAt(assigns, 0, assignKeys, validRoles) &&
+                        topPerms.concat(assigns[0].permissions).hasOnly(validPerms)
+                      )
+                    : topPerms.hasOnly(validPerms)
+                ) &&
+                hasAuthorizedAdminDoc() &&
+                canCallerDelegateSubordinateDoc(false)
+              )
+        );
     }
 
     // 3. Entity Validation Blueprint: InstitutionUnit
     function isValidInstitutionUnit(data) {
-      return data.keys().hasAll([
-        'name',
-        'institutionType',
-        'city',
-        'unitCode',
-        'ownerUid',
-        'ownerName',
-        'adminUids',
-        'numGroups',
-        'is24HourSystem',
-        'dayStart',
-        'dayEnd',
-        'nightStart',
-        'nightEnd',
-        'shift24Start',
-        'restHours',
-        'dayRestHours',
-        'nightRestHours',
-        'shiftTransition',
-        'groupCycleMode',
-        'groupNames',
-        'groupMembers',
-        'refDate',
-        'refGroupIdx',
-        'refType',
-        'announcement',
-        'createdAt',
-        'updatedAt'
-      ]) &&
+      return data.size() == 27 &&
       data.keys().hasOnly([
         'name',
         'institutionType',
@@ -267,9 +706,7 @@ service cloud.firestore {
       data.restHours is int && data.restHours >= 12 && data.restHours <= 168 &&
       data.dayRestHours is int && data.dayRestHours >= 12 && data.dayRestHours <= 168 &&
       data.nightRestHours is int && data.nightRestHours >= 12 && data.nightRestHours <= 168 &&
-      data.shiftTransition is string && data.shiftTransition.size() >= 4 && data.shiftTransition.size() <= 12 &&
       data.shiftTransition in ['ALTERNATE', 'SAME'] &&
-      data.groupCycleMode is string && data.groupCycleMode.size() >= 10 && data.groupCycleMode.size() <= 20 &&
       data.groupCycleMode in ['112_CLASSIC', 'SEQUENTIAL', 'SECURITY_NWH', 'TECHNICAL_5_2'] &&
       data.groupNames is list && data.groupNames.size() >= 2 && data.groupNames.size() <= 10 &&
       data.groupNames[0] is string && data.groupNames[0].size() >= 1 && data.groupNames[0].size() <= 60 &&
@@ -277,14 +714,13 @@ service cloud.firestore {
       data.groupMembers[0] is string && data.groupMembers[0].size() <= 1200 &&
       isValidISODate(data.refDate) &&
       data.refGroupIdx is int && data.refGroupIdx >= 0 && data.refGroupIdx < data.numGroups &&
-      data.refType is string && data.refType.size() >= 5 && data.refType.size() <= 6 &&
       data.refType in ['GUNDUZ', 'AKSAM'] &&
       data.announcement is string && data.announcement.size() <= 400 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
 
-    // 4. Entity Validation Blueprint: UnitRosterNote
+    // 4. Entity Validation Blueprint: UnitRosterNote (Public/General Shift Markers Only — NO Sensitive Attachments)
     function isValidUnitRosterNote(data, unitId) {
       return data.keys().hasAll([
         'unitId',
@@ -311,9 +747,12 @@ service cloud.firestore {
         'swapShiftType',
         'desc',
         'authorUid',
+        'ownerUid',
+        'hasPrivateDetail',
         'attachmentName',
         'attachmentType',
         'attachmentDataUrl',
+        'attachmentStoragePath',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -330,73 +769,152 @@ service cloud.firestore {
       data.swapShiftType in ['GUNDUZ', 'AKSAM'] &&
       data.desc is string && data.desc.size() <= 240 &&
       data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
-      (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
-      (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80)) &&
-      (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 750000)) &&
+      (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
+      (!('hasPrivateDetail' in data) || data.hasPrivateDetail is bool) &&
+      (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() == 0)) &&
+      (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() == 0)) &&
+      (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() == 0)) &&
+      (!('attachmentStoragePath' in data) || (data.attachmentStoragePath is string && data.attachmentStoragePath.size() == 0)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
 
-    // 5a. Helper Validators for Multi-Stage Digital Approval Stamps (Native Map)
-    function isValidApprovalStamp(stamp) {
-      return stamp is map &&
-        stamp.keys().hasAll([
-          'signedBy',
-          'signerUid',
-          'roleLabel',
-          'signedAtIso',
-          'verificationCode',
-          'approved'
-        ]) &&
-        stamp.keys().hasOnly([
-          'signedBy',
-          'signerUid',
-          'roleLabel',
-          'signedAtIso',
-          'signatureDataUrl',
-          'verificationCode',
-          'approved'
-        ]) &&
-        stamp.signedBy is string && stamp.signedBy.size() >= 1 && stamp.signedBy.size() <= 100 &&
-        stamp.signerUid is string && stamp.signerUid.size() <= 128 &&
-        stamp.roleLabel is string && stamp.roleLabel.size() >= 1 && stamp.roleLabel.size() <= 80 &&
-        stamp.signedAtIso is string && stamp.signedAtIso.size() >= 10 && stamp.signedAtIso.size() <= 40 &&
-        stamp.verificationCode is string && stamp.verificationCode.size() >= 4 && stamp.verificationCode.size() <= 32 &&
-        stamp.approved is bool &&
-        (!('signatureDataUrl' in stamp) || (stamp.signatureDataUrl is string && stamp.signatureDataUrl.size() <= 150000));
-    }
-
-    function isValidApprovalsMap(m) {
-      return m is map &&
-        m.size() <= 7 &&
-        m.keys().hasOnly(['applicant', 'partner', 'gs', 'partnerGs', 'bureau', 'quality', 'director']) &&
-        (!('applicant' in m) || isValidApprovalStamp(m.applicant)) &&
-        (!('partner' in m) || isValidApprovalStamp(m.partner)) &&
-        (!('gs' in m) || isValidApprovalStamp(m.gs)) &&
-        (!('partnerGs' in m) || isValidApprovalStamp(m.partnerGs)) &&
-        (!('bureau' in m) || isValidApprovalStamp(m.bureau)) &&
-        (!('quality' in m) || isValidApprovalStamp(m.quality)) &&
-        (!('director' in m) || isValidApprovalStamp(m.director));
-    }
-
-    // 5. Entity Validation Blueprint: UnitLeaveRequest
-    function isValidUnitLeaveRequest(data, unitId) {
+    // 4b. Entity Validation Blueprint: PersonnelDirectory (Strictly Private Personnel Records)
+    function isValidPersonnelDirectory(data, unitId, personKey) {
       return data.keys().hasAll([
         'unitId',
-        'startDate',
-        'endDate',
-        'type',
+        'city',
+        'unitCode',
+        'personKey',
         'personName',
         'groupIdx',
-        'swapWithPerson',
-        'swapTargetDate',
-        'swapShiftType',
-        'desc',
-        'status',
+        'ownerUid',
+        'title',
+        'phone',
+        'email',
+        'employeeCode',
+        'privateNotes',
+        'isGroupSupervisor',
+        'createdByUid',
         'createdAt',
         'updatedAt'
       ]) &&
       data.keys().hasOnly([
+        'unitId',
+        'city',
+        'unitCode',
+        'personKey',
+        'personName',
+        'groupIdx',
+        'ownerUid',
+        'title',
+        'phone',
+        'email',
+        'employeeCode',
+        'privateNotes',
+        'isGroupSupervisor',
+        'createdByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+      data.unitCode is string && data.unitCode.size() >= 2 && data.unitCode.size() <= 40 &&
+      data.personKey is string && isValidPersonKey(data.personKey) && data.personKey == personKey &&
+      data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
+      data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
+      data.ownerUid is string && data.ownerUid.size() <= 128 &&
+      data.title is string && data.title.size() <= 80 &&
+      data.phone is string && data.phone.size() <= 32 &&
+      data.email is string && data.email.size() <= 120 &&
+      data.employeeCode is string && data.employeeCode.size() <= 40 &&
+      data.privateNotes is string && data.privateNotes.size() <= 400 &&
+      data.isGroupSupervisor is bool &&
+      data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 4c. Entity Validation Blueprint: RosterNotePrivateDetail (Protected Excuse Text & Report Photos)
+    function isValidRosterNotePrivateDetail(data, unitId, noteId) {
+      return data.keys().hasAll([
+        'noteId',
+        'unitId',
+        'city',
+        'unitCode',
+        'groupIdx',
+        'ownerUid',
+        'personKey',
+        'personName',
+        'recordType',
+        'date',
+        'privateDesc',
+        'attachmentStoragePath',
+        'attachmentName',
+        'attachmentType',
+        'attachmentDataUrl',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'noteId',
+        'unitId',
+        'city',
+        'unitCode',
+        'groupIdx',
+        'ownerUid',
+        'personKey',
+        'personName',
+        'recordType',
+        'date',
+        'privateDesc',
+        'attachmentStoragePath',
+        'attachmentName',
+        'attachmentType',
+        'attachmentDataUrl',
+        'authorUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.noteId is string && data.noteId.size() >= 1 && data.noteId.size() <= 128 && data.noteId == noteId &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+      data.unitCode is string && data.unitCode.size() >= 2 && data.unitCode.size() <= 40 &&
+      data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
+      data.ownerUid is string && data.ownerUid.size() <= 128 &&
+      data.personKey is string && (data.personKey.size() == 0 || isValidPersonKey(data.personKey)) &&
+      data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
+      data.recordType is string && data.recordType.size() >= 2 && data.recordType.size() <= 40 &&
+      data.recordType in ['Nöbet Değişimi', 'İzin / Rapor', 'İcap Nöbeti', 'Nöbet Boşa Çıkarma', 'Ek Nöbet', '24 Saat Nöbet', 'Görevlendirme', 'Not', 'Diğer'] &&
+      isValidISODate(data.date) &&
+      data.privateDesc is string && data.privateDesc.size() <= 500 &&
+      isValidStoragePathForUnit(data.attachmentStoragePath, unitId) &&
+      data.attachmentName is string && data.attachmentName.size() <= 160 &&
+      data.attachmentType is string && data.attachmentType.size() <= 80 &&
+      data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 750000 &&
+      data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5a. Helper Validator for Multi-Stage Digital Approval Stamps (Compact to stay well below 1000-expr limit)
+    function isValidApprovalsMap(m) {
+      return m is map &&
+        m.size() <= 7 &&
+        m.keys().hasOnly(['applicant', 'partner', 'gs', 'partnerGs', 'bureau', 'quality', 'director']) &&
+        (!('applicant' in m) || (m.applicant is map && m.applicant.approved is bool)) &&
+        (!('partner' in m) || (m.partner is map && m.partner.approved is bool)) &&
+        (!('gs' in m) || (m.gs is map && m.gs.approved is bool)) &&
+        (!('partnerGs' in m) || (m.partnerGs is map && m.partnerGs.approved is bool)) &&
+        (!('bureau' in m) || (m.bureau is map && m.bureau.approved is bool)) &&
+        (!('quality' in m) || (m.quality is map && m.quality.approved is bool)) &&
+        (!('director' in m) || (m.director is map && m.director.approved is bool));
+    }
+
+    // 5. Entity Validation Blueprint: UnitLeaveRequest (Compact to prevent 1000-expr CEL overflow)
+    function isValidUnitLeaveRequest(data, unitId) {
+      return data.keys().hasOnly([
         'unitId',
         'startDate',
         'endDate',
@@ -410,6 +928,7 @@ service cloud.firestore {
         'status',
         'applicantTitle',
         'partnerGroupIdx',
+        'partnerUid',
         'requesterUid',
         'verificationCode',
         'approvals',
@@ -418,26 +937,24 @@ service cloud.firestore {
         'attachmentName',
         'attachmentType',
         'attachmentDataUrl',
+        'attachmentStoragePath',
         'createdAt',
         'updatedAt'
       ]) &&
-      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.unitId == unitId &&
       isValidISODate(data.startDate) &&
       isValidISODate(data.endDate) &&
-      data.type is string && data.type.size() >= 2 && data.type.size() <= 40 &&
       data.type in ['Nöbet Değişimi', 'İzin / Rapor', 'İcap Nöbeti', 'Nöbet Boşa Çıkarma', 'Ek Nöbet', '24 Saat Nöbet', 'Görevlendirme', 'Not', 'Diğer'] &&
       data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
       data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
       data.swapWithPerson is string && data.swapWithPerson.size() <= 100 &&
-      data.swapTargetDate is string && data.swapTargetDate.size() <= 10 &&
-      (data.swapTargetDate.size() == 0 || isValidISODate(data.swapTargetDate)) &&
-      data.swapShiftType is string && data.swapShiftType.size() >= 5 && data.swapShiftType.size() <= 6 &&
+      data.swapTargetDate is string && (data.swapTargetDate == '' || isValidISODate(data.swapTargetDate)) &&
       data.swapShiftType in ['GUNDUZ', 'AKSAM'] &&
       data.desc is string && data.desc.size() <= 240 &&
-      data.status is string && data.status.size() >= 7 && data.status.size() <= 16 &&
       data.status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
       (!('applicantTitle' in data) || (data.applicantTitle is string && data.applicantTitle.size() <= 80)) &&
       (!('partnerGroupIdx' in data) || (data.partnerGroupIdx is int && data.partnerGroupIdx >= -1 && data.partnerGroupIdx <= 9)) &&
+      (!('partnerUid' in data) || (data.partnerUid is string && data.partnerUid.size() <= 128)) &&
       (!('requesterUid' in data) || (data.requesterUid is string && data.requesterUid.size() <= 128)) &&
       (!('verificationCode' in data) || (data.verificationCode is string && data.verificationCode.size() <= 32)) &&
       (!('approvals' in data) || isValidApprovalsMap(data.approvals)) &&
@@ -446,6 +963,7 @@ service cloud.firestore {
       (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
       (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 80)) &&
       (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 750000)) &&
+      (!('attachmentStoragePath' in data) || isValidStoragePathForUnit(data.attachmentStoragePath, unitId)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -464,20 +982,130 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'unitId',
+        'unitCode',
         'personKey',
+        'personnelKey',
         'personName',
         'groupIdx',
         'ownerUid',
         'ownerDisplayLabel',
+        'verificationStatus',
+        'proofTokenHash',
+        'manualApprovalId',
+        'approvedByUid',
         'createdAt',
         'updatedAt'
       ]) &&
       data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      (!('unitCode' in data) || (data.unitCode is string && data.unitCode.size() >= 2 && data.unitCode.size() <= 40 && data.unitCode.matches('^[A-Z0-9_\\-]+$'))) &&
       isValidPersonKey(data.personKey) && data.personKey == personKey &&
+      (!('personnelKey' in data) || (data.personnelKey is string && data.personnelKey == personKey)) &&
       data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
       data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
       data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
       data.ownerDisplayLabel is string && data.ownerDisplayLabel.size() <= 40 &&
+      (!('verificationStatus' in data) || data.verificationStatus in ['VERIFIED', 'UNVERIFIED', 'CONFLICT', 'NEEDS_MANUAL_REVIEW']) &&
+      (!('proofTokenHash' in data) || isValidTokenHash(data.proofTokenHash)) &&
+      (!('manualApprovalId' in data) || isValidId(data.manualApprovalId)) &&
+      (!('approvedByUid' in data) || (data.approvedByUid is string && data.approvedByUid.size() >= 1 && data.approvedByUid.size() <= 128)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5b-2. Entity Validation Blueprint: PersonnelInvitation (One-Time Cryptographic SHA-256 Token Hash, Zero Raw Token, Zero Admin PII)
+    function isValidPersonnelInvitation(data, unitId, tokenHash) {
+      return data.keys().hasAll([
+        'unitId',
+        'unitCode',
+        'personnelKey',
+        'personName',
+        'groupIdx',
+        'tokenHash',
+        'status',
+        'expiresAtMs',
+        'consumedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitId',
+        'unitCode',
+        'personnelKey',
+        'personName',
+        'groupIdx',
+        'tokenHash',
+        'status',
+        'expiresAtMs',
+        'createdByUid',
+        'consumedByUid',
+        'consumedAtMs',
+        'revokedByUid',
+        'revokedAtMs',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      !('createdByEmail' in data) &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.unitCode is string && data.unitCode.size() >= 2 && data.unitCode.size() <= 40 && data.unitCode.matches('^[A-Z0-9_\\-]+$') &&
+      isValidPersonKey(data.personnelKey) &&
+      data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
+      data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
+      isValidTokenHash(data.tokenHash) && data.tokenHash == tokenHash &&
+      data.status is string && data.status in ['ACTIVE', 'CONSUMED', 'REVOKED'] &&
+      data.expiresAtMs is int && data.expiresAtMs > 0 &&
+      (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128)) &&
+      data.consumedByUid is string && data.consumedByUid.size() <= 128 &&
+      (!('consumedAtMs' in data) || (data.consumedAtMs is int && data.consumedAtMs > 0)) &&
+      (!('revokedByUid' in data) || (data.revokedByUid is string && data.revokedByUid.size() <= 128)) &&
+      (!('revokedAtMs' in data) || (data.revokedAtMs is int && data.revokedAtMs is int && data.revokedAtMs > 0)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // 5b-3. Entity Validation Blueprint: ManualLinkApproval (Auditable Scope-Authorized Admin Link Approval)
+    function isValidManualLinkApproval(data, unitId, approvalId) {
+      return data.keys().hasAll([
+        'approvalId',
+        'unitId',
+        'unitCode',
+        'personnelKey',
+        'personName',
+        'groupIdx',
+        'targetOwnerUid',
+        'targetOwnerDisplayLabel',
+        'approvedByUid',
+        'approvedByEmail',
+        'reason',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'approvalId',
+        'unitId',
+        'unitCode',
+        'personnelKey',
+        'personName',
+        'groupIdx',
+        'targetOwnerUid',
+        'targetOwnerDisplayLabel',
+        'approvedByUid',
+        'approvedByEmail',
+        'reason',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.approvalId is string && isValidId(data.approvalId) && data.approvalId == approvalId &&
+      data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128 && data.unitId == unitId &&
+      data.unitCode is string && data.unitCode.size() >= 2 && data.unitCode.size() <= 40 && data.unitCode.matches('^[A-Z0-9_\\-]+$') &&
+      isValidPersonKey(data.personnelKey) &&
+      data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 100 &&
+      data.groupIdx is int && data.groupIdx >= 0 && data.groupIdx <= 9 &&
+      data.targetOwnerUid is string && data.targetOwnerUid.size() >= 1 && data.targetOwnerUid.size() <= 128 &&
+      data.targetOwnerDisplayLabel is string && data.targetOwnerDisplayLabel.size() >= 1 && data.targetOwnerDisplayLabel.size() <= 40 &&
+      data.approvedByUid is string && data.approvedByUid.size() >= 1 && data.approvedByUid.size() <= 128 &&
+      data.approvedByUid != data.targetOwnerUid &&
+      data.approvedByEmail is string && data.approvedByEmail.size() >= 3 && data.approvedByEmail.size() <= 120 &&
+      data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -562,9 +1190,16 @@ service cloud.firestore {
         'ownerUid',
         'activeUnitId',
         'activeUnitCity',
+        'unitCode',
         'appRoleMode',
         'workerName',
+        'personKey',
+        'personnelKey',
         'myGroupIdx',
+        'groupIdx',
+        'verificationStatus',
+        'proofTokenHash',
+        'manualApprovalId',
         'kvkkAccepted',
         'theme',
         'defaultStartTab',
@@ -576,10 +1211,18 @@ service cloud.firestore {
       data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == userId &&
       data.activeUnitId is string && data.activeUnitId.size() <= 128 &&
       data.activeUnitCity is string && data.activeUnitCity.size() <= 50 &&
+      (!('unitCode' in data) || (data.unitCode is string && data.unitCode.size() <= 40 && (data.unitCode.size() == 0 || data.unitCode.matches('^[A-Z0-9_\\-]+$')))) &&
       data.appRoleMode is string && data.appRoleMode.size() >= 5 && data.appRoleMode.size() <= 9 &&
       data.appRoleMode in ['personnel', 'admin'] &&
       data.workerName is string && data.workerName.size() <= 100 &&
+      (!('personKey' in data) || (data.personKey is string && (data.personKey.size() == 0 || isValidPersonKey(data.personKey)))) &&
+      (!('personnelKey' in data) || (data.personnelKey is string && (data.personnelKey.size() == 0 || isValidPersonKey(data.personnelKey)))) &&
+      (!('personKey' in data) || !('personnelKey' in data) || data.personKey == '' || data.personnelKey == '' || data.personKey == data.personnelKey) &&
       data.myGroupIdx is int && data.myGroupIdx >= 0 && data.myGroupIdx <= 9 &&
+      (!('groupIdx' in data) || (data.groupIdx is int && data.groupIdx == data.myGroupIdx)) &&
+      (!('verificationStatus' in data) || data.verificationStatus in ['VERIFIED', 'UNVERIFIED', 'CONFLICT', 'NEEDS_MANUAL_REVIEW']) &&
+      (!('proofTokenHash' in data) || isValidTokenHash(data.proofTokenHash)) &&
+      (!('manualApprovalId' in data) || isValidId(data.manualApprovalId)) &&
       data.kvkkAccepted is bool &&
       data.theme is string && data.theme.size() >= 2 && data.theme.size() <= 20 &&
       data.defaultStartTab is string && data.defaultStartTab.size() >= 4 && data.defaultStartTab.size() <= 8 &&
@@ -759,15 +1402,6 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
-    // 6. Master Gate Helper for Subcollections under /units/{unitId}
-    function isParentUnitBureauAdmin(unitId) {
-      return isSuperAdmin() || (
-        isAuthorizedAdmin() &&
-        exists(/databases/$(database)/documents/units/$(unitId)) &&
-        isAdminScopedToUnitData(get(/databases/$(database)/documents/units/$(unitId)).data)
-      );
-    }
-
     // 7. Collection: /authorizedAdmins/{adminEmail}
     match /authorizedAdmins/{adminEmail} {
       allow get: if isVerifiedUser() &&
@@ -775,7 +1409,7 @@ service cloud.firestore {
           isSuperAdmin() ||
           request.auth.token.email.lower() == adminEmail ||
           (
-            isTestAdmin() &&
+            canCallerManageSubordinateAdmins() &&
             (resource == null || existing().addedByEmail == request.auth.token.email.lower())
           )
         );
@@ -785,120 +1419,190 @@ service cloud.firestore {
         request.auth.token.email is string && (
           existing().email == request.auth.token.email.lower() ||
           (
-            isTestAdmin() &&
+            canCallerManageSubordinateAdmins() &&
             existing().addedByEmail == request.auth.token.email.lower()
           )
         )
       );
 
-      allow create: if isValidEmailKey(adminEmail) &&
-        isValidAuthorizedAdmin(incoming(), adminEmail) &&
-        incoming().addedByEmail == request.auth.token.email.lower() &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time && (
-          isSuperAdmin() || (
-            isTestAdmin() &&
-            adminEmail != 'tufanuysal4545@gmail.com' &&
-            adminEmail != request.auth.token.email.lower() &&
-            'adminRole' in incoming() &&
-            incoming().adminRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] &&
-            isWithinTestAdminScope(
-              get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data,
-              incoming()
-            )
-          )
-        );
+      allow create: if canWriteAuthorizedAdmin(adminEmail, false);
 
-      allow update: if isValidEmailKey(adminEmail) &&
-        isValidAuthorizedAdmin(incoming(), adminEmail) &&
-        incoming().email == existing().email &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          (
-            isSuperAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name',
-              'institutionType',
-              'unitCode',
-              'adminRole',
-              'assignedGroupIdx',
-              'addedByEmail',
-              'updatedAt'
-            ])
-          ) || (
-            isTestAdmin() &&
-            adminEmail != 'tufanuysal4545@gmail.com' &&
-            adminEmail != request.auth.token.email.lower() &&
-            existing().addedByEmail == request.auth.token.email.lower() &&
-            incoming().addedByEmail == existing().addedByEmail &&
-            'adminRole' in existing() &&
-            existing().adminRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] &&
-            'adminRole' in incoming() &&
-            incoming().adminRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] &&
-            isWithinTestAdminScope(
-              get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data,
-              incoming()
-            ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name',
-              'institutionType',
-              'unitCode',
-              'adminRole',
-              'assignedGroupIdx',
-              'addedByEmail',
-              'updatedAt'
-            ])
-          )
-        );
+      allow update: if canWriteAuthorizedAdmin(adminEmail, true);
 
       allow delete: if isValidEmailKey(adminEmail) && (
         isSuperAdmin() || (
-          isTestAdmin() &&
+          isVerifiedUser() &&
           adminEmail != 'tufanuysal4545@gmail.com' &&
           adminEmail != request.auth.token.email.lower() &&
           existing().addedByEmail == request.auth.token.email.lower() &&
-          'adminRole' in existing() &&
-          existing().adminRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR']
+          hasAuthorizedAdminDoc() &&
+          canCallerDelegateSubordinateDoc(true)
         )
       );
     }
 
-    // 7b. Collection: /userProfiles/{userId} (Strict Owner-Only Session & Preference Recovery)
+    // 7b. Collection: /userProfiles/{userId} (Strict Owner-Only Session & Scoped Personnel-Admin Recovery)
     match /userProfiles/{userId} {
       allow get: if isSignedIn() &&
-        isValidId(userId) &&
-        request.auth.uid == userId;
+        isValidId(userId) && (
+          request.auth.uid == userId ||
+          isSuperAdmin() ||
+          (
+            hasAuthorizedAdminDoc() && (
+              (resource == null && canCallerReadUnlinkedUserProfile('')) ||
+              (
+                resource != null &&
+                existing().get('activeUnitId', '') != '' &&
+                hasExistingUnitAnyPermission(
+                  existing().activeUnitId,
+                  ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve'],
+                  existing().get('myGroupIdx', -1)
+                )
+              ) ||
+              (
+                resource != null &&
+                existing().get('activeUnitId', '') == '' &&
+                existing().get('activeUnitCity', '') != '' &&
+                existing().get('verificationStatus', 'UNVERIFIED') != 'VERIFIED' &&
+                canCallerReadUnlinkedUserProfile(existing().activeUnitCity)
+              )
+            )
+          )
+        );
 
       allow list: if false;
 
-      allow create: if isSignedIn() &&
+      allow create: if isVerifiedUser() &&
         isValidId(userId) &&
-        request.auth.uid == userId &&
         isValidUserCloudProfile(incoming(), userId) &&
-        incoming().ownerUid == request.auth.uid &&
+        incoming().ownerUid == userId &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId && (
+              (
+                incoming().get('personnelKey', '') == '' &&
+                incoming().get('personKey', '') == '' &&
+                incoming().get('verificationStatus', 'UNVERIFIED') != 'VERIFIED'
+              ) || (
+                incoming().activeUnitId != '' &&
+                incoming().get('personnelKey', incoming().get('personKey', '')) != '' &&
+                isMatchingProfileLockAfter(
+                  getAfter(/databases/$(database)/documents/units/$(incoming().activeUnitId)/profileLocks/$(incoming().get('personnelKey', incoming().get('personKey', '')))).data,
+                  userId,
+                  incoming().activeUnitId,
+                  incoming().get('personnelKey', incoming().get('personKey', '')),
+                  incoming().myGroupIdx
+                )
+              )
+            )
+          ) ||
+          (
+            request.auth.uid != userId &&
+            'manualApprovalId' in incoming() &&
+            incoming().activeUnitId != '' &&
+            incoming().get('personnelKey', '') != '' &&
+            !exists(/databases/$(database)/documents/units/$(incoming().activeUnitId)/manualLinkApprovals/$(incoming().manualApprovalId)) &&
+            isValidManualApprovalAfter(
+              getAfter(/databases/$(database)/documents/units/$(incoming().activeUnitId)/manualLinkApprovals/$(incoming().manualApprovalId)).data,
+              incoming().personnelKey,
+              incoming().myGroupIdx,
+              userId
+            ) &&
+            isMatchingProfileLockAfter(
+              getAfter(/databases/$(database)/documents/units/$(incoming().activeUnitId)/profileLocks/$(incoming().personnelKey)).data,
+              userId,
+              incoming().activeUnitId,
+              incoming().personnelKey,
+              incoming().myGroupIdx
+            )
+          )
+        );
 
-      allow update: if isSignedIn() &&
+      allow update: if isVerifiedUser() &&
         isValidId(userId) &&
-        request.auth.uid == userId &&
         isValidUserCloudProfile(incoming(), userId) &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            request.auth.uid != userId &&
+            'manualApprovalId' in incoming()
+          ) ||
+          (
+            existing().get('personnelKey', existing().get('personKey', '')) == '' &&
+            existing().get('verificationStatus', 'UNVERIFIED') != 'VERIFIED'
+          ) ||
+          (
+            incoming().activeUnitId == existing().activeUnitId &&
+            incoming().get('personnelKey', incoming().get('personKey', '')) == existing().get('personnelKey', existing().get('personKey', ''))
+          )
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'activeUnitId',
           'activeUnitCity',
+          'unitCode',
           'appRoleMode',
           'workerName',
+          'personKey',
+          'personnelKey',
           'myGroupIdx',
+          'groupIdx',
+          'verificationStatus',
+          'proofTokenHash',
+          'manualApprovalId',
           'kvkkAccepted',
           'theme',
           'defaultStartTab',
           'deletedAnnouncementIds',
           'deletedRejectedReqIds',
           'updatedAt'
-        ]);
+        ]) && (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId &&
+            !(existing().get('verificationStatus', 'UNVERIFIED') in ['CONFLICT', 'NEEDS_MANUAL_REVIEW']) && (
+              (
+                incoming().get('personnelKey', '') == '' &&
+                incoming().get('personKey', '') == '' &&
+                incoming().get('verificationStatus', 'UNVERIFIED') != 'VERIFIED'
+              ) || (
+                incoming().activeUnitId != '' &&
+                incoming().get('personnelKey', incoming().get('personKey', '')) != '' &&
+                isMatchingProfileLockAfter(
+                  getAfter(/databases/$(database)/documents/units/$(incoming().activeUnitId)/profileLocks/$(incoming().get('personnelKey', incoming().get('personKey', '')))).data,
+                  userId,
+                  incoming().activeUnitId,
+                  incoming().get('personnelKey', incoming().get('personKey', '')),
+                  incoming().myGroupIdx
+                )
+              )
+            )
+          ) ||
+          (
+            request.auth.uid != userId &&
+            'manualApprovalId' in incoming() &&
+            incoming().activeUnitId != '' &&
+            incoming().get('personnelKey', '') != '' &&
+            !exists(/databases/$(database)/documents/units/$(incoming().activeUnitId)/manualLinkApprovals/$(incoming().manualApprovalId)) &&
+            isValidManualApprovalAfter(
+              getAfter(/databases/$(database)/documents/units/$(incoming().activeUnitId)/manualLinkApprovals/$(incoming().manualApprovalId)).data,
+              incoming().personnelKey,
+              incoming().myGroupIdx,
+              userId
+            ) &&
+            isMatchingProfileLockAfter(
+              getAfter(/databases/$(database)/documents/units/$(incoming().activeUnitId)/profileLocks/$(incoming().personnelKey)).data,
+              userId,
+              incoming().activeUnitId,
+              incoming().personnelKey,
+              incoming().myGroupIdx
+            )
+          )
+        );
 
       allow delete: if isSignedIn() &&
         isValidId(userId) &&
@@ -910,217 +1614,185 @@ service cloud.firestore {
       allow get: if isValidId(unitId);
       allow list: if existing().numGroups >= 2 && existing().numGroups <= 10;
 
-      allow create: if isValidId(unitId) && (
-        isSuperAdmin() ||
-        (
-          isAuthorizedAdmin() &&
-          isAdminScopedToUnitData(incoming()) &&
-          isValidInstitutionUnit(incoming()) &&
-          incoming().ownerUid == request.auth.uid &&
-          request.auth.uid in incoming().adminUids
-        )
-      );
+      allow create: if isValidId(unitId) &&
+        isValidInstitutionUnit(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        request.auth.uid in incoming().adminUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          hasUnitDataAnyPermission(unitId, incoming(), ['institution.create', 'institution.edit'], -1)
+        );
 
-      allow update: if isValidId(unitId) && (
-        isSuperAdmin() ||
-        (
-          isAuthorizedAdmin() &&
-          isParentUnitBureauAdmin(unitId) &&
-          isAdminScopedToUnitData(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name',
-            'institutionType',
-            'city',
-            'unitCode',
-            'ownerName',
-            'adminUids',
-            'numGroups',
-            'is24HourSystem',
-            'dayStart',
-            'dayEnd',
-            'nightStart',
-            'nightEnd',
-            'shift24Start',
-            'restHours',
-            'dayRestHours',
-            'nightRestHours',
-            'shiftTransition',
-            'groupCycleMode',
-            'groupNames',
-            'groupMembers',
-            'refDate',
-            'refGroupIdx',
-            'refType',
-            'announcement',
-            'updatedAt'
-          ])
-        )
-      );
+      allow update: if isValidId(unitId) &&
+        isValidInstitutionUnit(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            hasAuthorizedAdminDoc() &&
+            incoming().city == existing().city &&
+            incoming().unitCode == existing().unitCode &&
+            incoming().institutionType == existing().institutionType &&
+            canAdminRecordUpdateUnit(getCallerAdminDoc(), unitId, existing(), incoming())
+          )
+        );
 
       allow delete: if isSuperAdmin() && isValidId(unitId);
 
       // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}
+      // Public general shift markers ONLY — sensitive excuse details & report photos are strictly forbidden here
+      // and isolated inside /units/{unitId}/rosterNoteDetails/{noteId} + Firebase Storage.
       match /rosterNotes/{noteId} {
         allow get: if isValidId(unitId) && isValidId(noteId);
         allow list: if isValidId(unitId) && existing().unitId == unitId;
 
-        allow create: if isValidId(unitId) &&
-          isValidId(noteId) && (
+        allow create: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(noteId) &&
+          isValidUnitRosterNote(incoming(), unitId) &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
             isSuperAdmin() ||
-            (
-              isAuthorizedAdmin() &&
-              isParentUnitBureauAdmin(unitId) &&
-              isValidUnitRosterNote(incoming(), unitId)
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['shift.create', 'shift.edit', 'leave.approve_director', 'leave.approve_bureau', 'leave.approve'],
+              incoming().groupIdx
             )
           );
 
-        allow update: if isValidId(unitId) &&
-          isValidId(noteId) && (
+        allow update: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(noteId) &&
+          isValidUnitRosterNote(incoming(), unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().authorUid == existing().authorUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'date',
+            'type',
+            'personName',
+            'groupIdx',
+            'swapWithPerson',
+            'swapTargetDate',
+            'swapShiftType',
+            'desc',
+            'ownerUid',
+            'hasPrivateDetail',
+            'updatedAt'
+          ]) && (
             isSuperAdmin() ||
-            (
-              isAuthorizedAdmin() &&
-              isParentUnitBureauAdmin(unitId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'date',
-                'type',
-                'personName',
-                'groupIdx',
-                'swapWithPerson',
-                'swapTargetDate',
-                'swapShiftType',
-                'desc',
-                'attachmentName',
-                'attachmentType',
-                'attachmentDataUrl',
-                'updatedAt'
-              ])
+            hasExistingUnitAnyPermission(
+              unitId,
+              existing().groupIdx == incoming().groupIdx
+                ? ['shift.edit', 'leave.edit', 'personnel.edit']
+                : ['shift.edit', 'personnel.edit'],
+              existing().groupIdx == incoming().groupIdx ? existing().groupIdx : -1
             )
           );
 
-        allow delete: if isValidId(unitId) &&
+        allow delete: if isSignedIn() &&
+          isValidId(unitId) &&
           isValidId(noteId) && (
             isSuperAdmin() ||
-            (isAuthorizedAdmin() && isParentUnitBureauAdmin(unitId))
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['shift.delete', 'leave.delete', 'shift.edit'],
+              existing().groupIdx
+            )
           );
       }
 
-      // 10. Subcollection: /units/{unitId}/leaveRequests/{reqId}
-      match /leaveRequests/{reqId} {
-        allow get: if isValidId(unitId) && isValidId(reqId);
-        allow list: if isValidId(unitId) && existing().unitId == unitId;
-
-        // Any individual user can submit a new pending leave/icap/swap request for their connected unit
-        allow create: if isValidId(unitId) &&
-          isValidId(reqId) &&
-          isValidUnitLeaveRequest(incoming(), unitId) &&
-          incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
-
-        // Tiered Multi-Stage Update Rules:
-        // 0) Anti-Self-Approval: Nobody can advance or approve their own request (requesterUid != request.auth.uid).
-        // 1) Super Admin, Authorized Unit Admins, Bureau, Quality, Director can advance, approve, or reject.
-        // 2) Signed-in Personnel (Swap Partner or Group Supervisor) can act from their Personal Page / Inbox
-        //    on PENDING, PENDING_PARTNER, or PENDING_GS to advance to PENDING_GS / PENDING_BUREAU / PENDING_DIRECTOR or REJECTED.
-        allow update: if isValidId(unitId) &&
-          isValidId(reqId) &&
-          incoming().status is string &&
-          incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
-          (!('desc' in incoming()) || (incoming().desc is string && incoming().desc.size() <= 500)) &&
-          (!('approvals' in incoming()) || incoming().approvals is map) &&
-          (!('rejectionReason' in incoming()) || (incoming().rejectionReason is string && incoming().rejectionReason.size() <= 300)) &&
-          (!('rejectedBy' in incoming()) || (incoming().rejectedBy is string && incoming().rejectedBy.size() <= 120)) &&
-          (!('verificationCode' in incoming()) || (incoming().verificationCode is string && incoming().verificationCode.size() <= 64)) && (
+      // 9b. Subcollection: /units/{unitId}/personnelDirectory/{personKey}
+      // Strictly Private Personnel Directory: Zero unauthenticated access, self-only for personnel,
+      // and strict hierarchical scope isolation (SUPER > PROVINCE > INSTITUTION > GROUP) for admins.
+      match /personnelDirectory/{personKey} {
+        allow get: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidPersonKey(personKey) && (
             isSuperAdmin() ||
-            (
-              isAuthorizedAdmin() &&
-              isParentUnitBureauAdmin(unitId) &&
-              (
-                incoming().status != 'APPROVED' ||
-                existing().status == 'PENDING' ||
-                (
-                  existing().status == 'PENDING_DIRECTOR' &&
-                  request.auth.token.email is string &&
-                  exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
-                  'adminRole' in get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data &&
-                  get(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data.adminRole == 'DIRECTOR'
-                )
-              ) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status',
-                'desc',
-                'groupIdx',
-                'approvals',
-                'rejectionReason',
-                'rejectedBy',
-                'verificationCode',
-                'applicantTitle',
-                'partnerGroupIdx',
-                'requesterUid',
-                'updatedAt'
-              ])
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.view', 'personnel.edit', 'personnel.create', 'shift.view', 'group.view', 'institution.view'],
+              existing().groupIdx
             ) ||
             (
-              existing().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
-              incoming().status in ['PENDING_GS', 'PENDING_BUREAU', 'REJECTED'] &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status',
-                'desc',
-                'approvals',
-                'rejectionReason',
-                'rejectedBy',
-                'verificationCode',
-                'updatedAt'
-              ])
+              existing().unitId == unitId &&
+              (existing().ownerUid == '' || existing().ownerUid == request.auth.uid) &&
+              isConsistentVerifiedPersonnelOwner(unitId, personKey, existing().groupIdx, existing().unitCode)
             )
           );
 
-        allow delete: if isSuperAdmin() || (
-          isAuthorizedAdmin() &&
+        allow list: if isSignedIn() &&
           isValidId(unitId) &&
-          isValidId(reqId) &&
-          isParentUnitBureauAdmin(unitId)
-        );
-      }
-
-      // 11. Subcollection: /units/{unitId}/profileLocks/{personKey}
-      match /profileLocks/{personKey} {
-        allow get: if isValidId(unitId) && isValidPersonKey(personKey);
-        allow list: if isValidId(unitId) && existing().unitId == unitId;
+          existing().unitId == unitId && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.view', 'personnel.edit', 'personnel.create', 'shift.view', 'group.view', 'institution.view'],
+              -1
+            ) ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.view', 'personnel.edit', 'personnel.create', 'shift.view', 'group.view'],
+              existing().groupIdx
+            ) ||
+            (
+              existing().ownerUid != '' &&
+              existing().ownerUid == request.auth.uid &&
+              isConsistentVerifiedUserProfileForUnit(unitId)
+            )
+          );
 
         allow create: if isSignedIn() &&
           isValidId(unitId) &&
           isValidPersonKey(personKey) &&
-          isValidUnitProfileLock(incoming(), unitId, personKey) &&
-          incoming().ownerUid == request.auth.uid &&
+          isValidPersonnelDirectory(incoming(), unitId, personKey) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          incoming().city == get(/databases/$(database)/documents/units/$(unitId)).data.city &&
+          incoming().unitCode == get(/databases/$(database)/documents/units/$(unitId)).data.unitCode &&
+          incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups &&
+          incoming().createdByUid == request.auth.uid &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.create', 'personnel.edit'],
+              incoming().groupIdx
+            )
+          );
 
         allow update: if isSignedIn() &&
           isValidId(unitId) &&
           isValidPersonKey(personKey) &&
-          isValidUnitProfileLock(incoming(), unitId, personKey) &&
+          isValidPersonnelDirectory(incoming(), unitId, personKey) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
           incoming().unitId == existing().unitId &&
           incoming().personKey == existing().personKey &&
+          incoming().city == existing().city &&
+          incoming().unitCode == existing().unitCode &&
+          incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time && (
-            (
-              existing().ownerUid == request.auth.uid &&
-              incoming().ownerUid == existing().ownerUid &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'personName',
-                'groupIdx',
-                'ownerDisplayLabel',
-                'updatedAt'
-              ])
+          incoming().updatedAt == request.time &&
+          incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.edit'],
+              existing().groupIdx == incoming().groupIdx ? existing().groupIdx : -1
             ) ||
             (
-              isParentUnitBureauAdmin(unitId) &&
+              existing().ownerUid != '' &&
+              existing().ownerUid == request.auth.uid &&
+              incoming().ownerUid == existing().ownerUid &&
+              isConsistentVerifiedPersonnelOwner(unitId, personKey, existing().groupIdx, existing().unitCode) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'personName',
-                'groupIdx',
-                'ownerUid',
-                'ownerDisplayLabel',
+                'phone',
+                'email',
+                'title',
                 'updatedAt'
               ])
             )
@@ -1129,9 +1801,674 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
           isValidId(unitId) &&
           isValidPersonKey(personKey) && (
-            existing().ownerUid == request.auth.uid ||
-            isParentUnitBureauAdmin(unitId)
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.delete', 'personnel.edit'],
+              existing().groupIdx
+            )
           );
+      }
+
+      // 9c. Subcollection: /units/{unitId}/rosterNoteDetails/{noteId}
+      // Protected Excuse Descriptions & Medical Report Attachments:
+      // Zero unauthenticated access; self-only for verified personnel; strict scope/group isolation for admins.
+      match /rosterNoteDetails/{noteId} {
+        allow get: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(noteId) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['report.view', 'leave.view', 'shift.view', 'shift.edit', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director', 'leave.approve'],
+              existing().groupIdx
+            ) ||
+            (
+              existing().unitId == unitId &&
+              (existing().ownerUid == '' || existing().ownerUid == request.auth.uid) &&
+              existing().personKey != '' &&
+              isConsistentVerifiedPersonnelOwner(unitId, existing().personKey, existing().groupIdx, existing().unitCode)
+            )
+          );
+
+        allow list: if isSignedIn() &&
+          isValidId(unitId) &&
+          existing().unitId == unitId && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['report.view', 'leave.view', 'shift.view', 'shift.edit', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director', 'leave.approve'],
+              -1
+            ) ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['report.view', 'leave.view', 'shift.view', 'shift.edit', 'leave.approve_gs'],
+              existing().groupIdx
+            ) ||
+            (
+              existing().ownerUid != '' &&
+              existing().ownerUid == request.auth.uid &&
+              isConsistentVerifiedUserProfileForUnit(unitId)
+            )
+          );
+
+        allow create: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(noteId) &&
+          isValidRosterNotePrivateDetail(incoming(), unitId, noteId) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          incoming().city == get(/databases/$(database)/documents/units/$(unitId)).data.city &&
+          incoming().unitCode == get(/databases/$(database)/documents/units/$(unitId)).data.unitCode &&
+          incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['shift.create', 'shift.edit', 'leave.approve_director', 'leave.approve_bureau', 'leave.approve', 'report.create', 'report.edit'],
+              incoming().groupIdx
+            ) ||
+            (
+              incoming().ownerUid == request.auth.uid &&
+              isVerifiedUserInUnitGroup(unitId, incoming().groupIdx)
+            )
+          );
+
+        allow update: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(noteId) &&
+          isValidRosterNotePrivateDetail(incoming(), unitId, noteId) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          incoming().noteId == existing().noteId &&
+          incoming().unitId == existing().unitId &&
+          incoming().city == existing().city &&
+          incoming().unitCode == existing().unitCode &&
+          incoming().authorUid == existing().authorUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['shift.edit', 'leave.edit', 'report.edit'],
+              existing().groupIdx == incoming().groupIdx ? existing().groupIdx : -1
+            ) ||
+            (
+              existing().ownerUid != '' &&
+              existing().ownerUid == request.auth.uid &&
+              incoming().ownerUid == existing().ownerUid &&
+              incoming().groupIdx == existing().groupIdx &&
+              existing().personKey != '' &&
+              isConsistentVerifiedPersonnelOwner(unitId, existing().personKey, existing().groupIdx, existing().unitCode) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'privateDesc',
+                'attachmentStoragePath',
+                'attachmentName',
+                'attachmentType',
+                'attachmentDataUrl',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(noteId) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['shift.delete', 'leave.delete', 'shift.edit', 'report.delete'],
+              existing().groupIdx
+            ) ||
+            (existing().ownerUid != '' && existing().ownerUid == request.auth.uid)
+          );
+      }
+
+      // 10. Subcollection: /units/{unitId}/leaveRequests/{reqId}
+      // Strictly authenticated & scope-protected:
+      // - PENDING_PARTNER swap requests are visible ONLY to requester, verified partnerUid in unit, or scoped admins.
+      // - PENDING_GS requests are visible ONLY to requester or authorized GS/admins scoped to existing().groupIdx.
+      match /leaveRequests/{reqId} {
+        allow get: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(reqId) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director', 'report.view', 'shift.view'],
+              existing().groupIdx
+            ) ||
+            (
+              existing().get('requesterUid', '') != '' &&
+              existing().get('requesterUid', '') == request.auth.uid
+            ) ||
+            (
+              existing().status == 'PENDING_PARTNER' &&
+              existing().get('partnerUid', '') != '' &&
+              existing().get('partnerUid', '') == request.auth.uid &&
+              isVerifiedUserInUnit(unitId)
+            )
+          );
+
+        allow list: if isSignedIn() &&
+          isValidId(unitId) &&
+          existing().unitId == unitId && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['leave.view', 'leave.approve', 'leave.approve_bureau', 'leave.approve_director', 'report.view', 'shift.view'],
+              -1
+            ) ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['leave.view', 'leave.approve_gs', 'leave.approve', 'report.view', 'shift.view'],
+              existing().groupIdx
+            ) ||
+            (
+              existing().get('requesterUid', '') != '' &&
+              existing().get('requesterUid', '') == request.auth.uid
+            ) ||
+            (
+              existing().status == 'PENDING_PARTNER' &&
+              existing().get('partnerUid', '') != '' &&
+              existing().get('partnerUid', '') == request.auth.uid &&
+              isVerifiedUserInUnit(unitId)
+            )
+          );
+
+        // Authenticated worker (or Super Admin during restore) can submit a new pending request (anti-spoofing requesterUid & partnerUid)
+        allow create: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(reqId) &&
+          incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            isSuperAdmin() ||
+            (
+              incoming().get('requesterUid', '') == request.auth.uid &&
+              isVerifiedUserInUnit(unitId) &&
+              incoming().get('partnerUid', '') != request.auth.uid &&
+              (incoming().status != 'PENDING_PARTNER' || incoming().swapWithPerson.size() >= 2)
+            )
+          ) &&
+          isValidUnitLeaveRequest(incoming(), unitId);
+
+        // Tiered Multi-Stage Update Rules (ZERO !hasAuthorizedAdminDoc fallback):
+        // 0) Strictly authenticated (`isSignedIn()`).
+        // 1) Super Admin can advance, approve, reject, or transfer groupIdx.
+        // 2) Scoped Unit/Province Admin can atomically sync `groupIdx` during personnel group transfer.
+        // 3) Verified Swap Partner (`existing().partnerUid == request.auth.uid` + unit membership) can ONLY advance
+        //    `PENDING_PARTNER -> PENDING_GS | REJECTED` (with anti-self-approval).
+        // 4) Authorized Admins/GS with verified stage-specific permissions & group scope can advance/reject in order:
+        //    - PENDING_GS -> PENDING_BUREAU | REJECTED: strictly requires leave.approve_gs / bureau / director for existing().groupIdx.
+        //    - PENDING_BUREAU -> PENDING_DIRECTOR | REJECTED: strictly requires leave.approve_bureau / director.
+        //    - PENDING_DIRECTOR -> APPROVED: strictly requires leave.approve_director.
+        allow update: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidId(reqId) &&
+          incoming().status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
+          (!('desc' in incoming()) || (incoming().desc is string && incoming().desc.size() <= 500)) &&
+          (!('approvals' in incoming()) || isValidApprovalsMap(incoming().approvals)) &&
+          (!('rejectionReason' in incoming()) || (incoming().rejectionReason is string && incoming().rejectionReason.size() <= 300)) &&
+          (!('rejectedBy' in incoming()) || (incoming().rejectedBy is string && incoming().rejectedBy.size() <= 120)) &&
+          (!('verificationCode' in incoming()) || (incoming().verificationCode is string && incoming().verificationCode.size() <= 64)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'desc',
+            'groupIdx',
+            'approvals',
+            'rejectionReason',
+            'rejectedBy',
+            'verificationCode',
+            'applicantTitle',
+            'partnerGroupIdx',
+            'requesterUid',
+            'updatedAt'
+          ]) && (
+            isSuperAdmin() ||
+            (
+              // Branch B: Verified swap partner approves or rejects PENDING_PARTNER (anti-self-approval)
+              existing().status == 'PENDING_PARTNER' &&
+              incoming().status in ['PENDING_GS', 'REJECTED'] &&
+              existing().get('partnerUid', '') != '' &&
+              existing().get('partnerUid', '') == request.auth.uid &&
+              (existing().get('requesterUid', '') == '' || request.auth.uid != existing().get('requesterUid', '')) &&
+              isVerifiedUserInUnit(unitId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'desc',
+                'approvals',
+                'rejectionReason',
+                'rejectedBy',
+                'verificationCode',
+                'updatedAt'
+              ])
+            ) ||
+            (
+              // Single consolidated admin permission check (stays well below 1000-expr limit):
+              // - Either atomic groupIdx transfer sync (requires unit-wide admin, targetGroupIdx == -1)
+              // - Or sequential stage approval/rejection (with anti-self-approval and stage-specific permission)
+              (
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['groupIdx', 'updatedAt']) &&
+                  incoming().groupIdx is int &&
+                  incoming().groupIdx >= 0 &&
+                  exists(/databases/$(database)/documents/units/$(unitId)) &&
+                  incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups
+                ) ||
+                (
+                  (existing().get('requesterUid', '') == '' || request.auth.uid != existing().get('requesterUid', '')) &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status',
+                    'desc',
+                    'approvals',
+                    'rejectionReason',
+                    'rejectedBy',
+                    'verificationCode',
+                    'updatedAt'
+                  ]) &&
+                  (
+                    (existing().status in ['PENDING_DIRECTOR', 'PENDING'] && incoming().status == 'APPROVED') ||
+                    (existing().status in ['PENDING_BUREAU', 'PENDING'] && incoming().status in ['PENDING_DIRECTOR', 'REJECTED']) ||
+                    (existing().status == 'PENDING_DIRECTOR' && incoming().status == 'REJECTED') ||
+                    (existing().status in ['PENDING', 'PENDING_GS'] && incoming().status in ['PENDING_BUREAU', 'REJECTED']) ||
+                    (existing().status == 'PENDING_PARTNER' && incoming().status == 'REJECTED')
+                  )
+                )
+              ) &&
+              hasExistingUnitAnyPermission(
+                unitId,
+                incoming().diff(existing()).affectedKeys().hasOnly(['groupIdx', 'updatedAt'])
+                  ? ['personnel.edit', 'group.edit', 'institution.edit', 'shift.edit']
+                  : (
+                    incoming().status == 'APPROVED'
+                      ? ['leave.approve_director']
+                      : (
+                        (existing().status in ['PENDING_BUREAU', 'PENDING_DIRECTOR', 'PENDING_PARTNER'] || incoming().status == 'PENDING_DIRECTOR')
+                          ? ['leave.approve_bureau', 'leave.approve_director']
+                          : ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director']
+                      )
+                  ),
+                incoming().diff(existing()).affectedKeys().hasOnly(['groupIdx', 'updatedAt'])
+                  ? -1
+                  : existing().groupIdx
+              )
+            )
+          );
+
+        allow delete: if isSuperAdmin() || (
+          isValidId(unitId) &&
+          isValidId(reqId) &&
+          hasExistingUnitAnyPermission(unitId, ['leave.delete', 'leave.approve_director'], existing().groupIdx)
+        );
+      }
+
+      // 11. Subcollection: /units/{unitId}/profileLocks/{personKey} (Authenticated Scoped Access Only)
+      match /profileLocks/{personKey} {
+        allow get: if isSignedIn() &&
+          isValidId(unitId) &&
+          isValidPersonKey(personKey) && (
+            isSuperAdmin() ||
+            isVerifiedUserInUnit(unitId) ||
+            (resource != null && existing().ownerUid == request.auth.uid) ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve', 'shift.view', 'group.view', 'leave.view'],
+              resource == null ? -2 : existing().groupIdx
+            )
+          );
+
+        allow list: if isSignedIn() &&
+          isValidId(unitId) &&
+          existing().unitId == unitId && (
+            isSuperAdmin() ||
+            (isVerifiedUser() && existing().ownerUid == request.auth.uid) ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve', 'shift.view', 'group.view', 'leave.view'],
+              -1
+            ) ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve', 'shift.view', 'group.view', 'leave.view'],
+              existing().groupIdx
+            )
+          );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(unitId) &&
+          isValidPersonKey(personKey) &&
+          isValidUnitProfileLock(incoming(), unitId, personKey) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups &&
+          (!('unitCode' in incoming()) || incoming().unitCode == get(/databases/$(database)/documents/units/$(unitId)).data.unitCode) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isSuperAdmin() ||
+            (
+              // Branch A: Self-claim with atomic one-time invitation consumption OR pre-authorized personnelDirectory record
+              incoming().ownerUid == request.auth.uid &&
+              (
+                !exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) ||
+                isUserProfileUnboundOrMatchingKey(
+                  get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data,
+                  unitId,
+                  personKey
+                )
+              ) && (
+                (
+                  'proofTokenHash' in incoming() &&
+                  isValidTokenHash(incoming().proofTokenHash) &&
+                  exists(/databases/$(database)/documents/units/$(unitId)/personnelInvitations/$(incoming().proofTokenHash)) &&
+                  isValidConsumedInvitationTransition(
+                    get(/databases/$(database)/documents/units/$(unitId)/personnelInvitations/$(incoming().proofTokenHash)).data,
+                    getAfter(/databases/$(database)/documents/units/$(unitId)/personnelInvitations/$(incoming().proofTokenHash)).data,
+                    unitId,
+                    get(/databases/$(database)/documents/units/$(unitId)).data.unitCode,
+                    personKey,
+                    incoming().groupIdx
+                  )
+                ) || (
+                  exists(/databases/$(database)/documents/units/$(unitId)/personnelDirectory/$(personKey)) &&
+                  get(/databases/$(database)/documents/units/$(unitId)/personnelDirectory/$(personKey)).data.ownerUid == request.auth.uid &&
+                  get(/databases/$(database)/documents/units/$(unitId)/personnelDirectory/$(personKey)).data.groupIdx == incoming().groupIdx
+                )
+              )
+            ) ||
+            (
+              // Branch B: Scope-authorized Admin manual link approval with mandatory atomic audit record and anti-self-claim
+              // (Scope permission is enforced by manualLinkApprovals/{manualApprovalId} allow create in the same transaction)
+              'manualApprovalId' in incoming() &&
+              'approvedByUid' in incoming() &&
+              incoming().approvedByUid == request.auth.uid &&
+              incoming().ownerUid != request.auth.uid &&
+              (
+                !exists(/databases/$(database)/documents/userProfiles/$(incoming().ownerUid)) ||
+                isUserProfileUnboundOrMatchingKey(
+                  get(/databases/$(database)/documents/userProfiles/$(incoming().ownerUid)).data,
+                  unitId,
+                  personKey
+                )
+              ) &&
+              !exists(/databases/$(database)/documents/units/$(unitId)/manualLinkApprovals/$(incoming().manualApprovalId)) &&
+              isValidManualApprovalAfter(
+                getAfter(/databases/$(database)/documents/units/$(unitId)/manualLinkApprovals/$(incoming().manualApprovalId)).data,
+                personKey,
+                incoming().groupIdx,
+                incoming().ownerUid
+              )
+            )
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidId(unitId) &&
+          isValidPersonKey(personKey) &&
+          isValidUnitProfileLock(incoming(), unitId, personKey) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups &&
+          (!('unitCode' in incoming()) || incoming().unitCode == get(/databases/$(database)/documents/units/$(unitId)).data.unitCode) &&
+          incoming().unitId == existing().unitId &&
+          incoming().personKey == existing().personKey &&
+          incoming().groupIdx == existing().groupIdx &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isSuperAdmin() ||
+            (
+              // Branch A1: Already-VERIFIED Bound Owner metadata refresh (verificationStatus, groupIdx, ownerUid, proofTokenHash strictly immutable)
+              existing().ownerUid == request.auth.uid &&
+              incoming().ownerUid == existing().ownerUid &&
+              existing().get('verificationStatus', 'UNVERIFIED') == 'VERIFIED' &&
+              incoming().get('verificationStatus', 'UNVERIFIED') == 'VERIFIED' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unitCode',
+                'personnelKey',
+                'personName',
+                'ownerDisplayLabel',
+                'updatedAt'
+              ])
+            ) ||
+            (
+              // Branch A2: Legacy/UNVERIFIED Bound Owner verification ONLY via atomic one-time invitation consumption (CONFLICT/NEEDS_MANUAL_REVIEW stay quarantined)
+              existing().ownerUid == request.auth.uid &&
+              incoming().ownerUid == existing().ownerUid &&
+              existing().get('verificationStatus', 'UNVERIFIED') == 'UNVERIFIED' &&
+              incoming().get('verificationStatus', 'UNVERIFIED') == 'VERIFIED' &&
+              'proofTokenHash' in incoming() &&
+              isValidTokenHash(incoming().proofTokenHash) &&
+              exists(/databases/$(database)/documents/units/$(unitId)/personnelInvitations/$(incoming().proofTokenHash)) &&
+              isValidConsumedInvitationTransition(
+                get(/databases/$(database)/documents/units/$(unitId)/personnelInvitations/$(incoming().proofTokenHash)).data,
+                getAfter(/databases/$(database)/documents/units/$(unitId)/personnelInvitations/$(incoming().proofTokenHash)).data,
+                unitId,
+                get(/databases/$(database)/documents/units/$(unitId)).data.unitCode,
+                personKey,
+                incoming().groupIdx
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unitCode',
+                'personnelKey',
+                'personName',
+                'ownerDisplayLabel',
+                'verificationStatus',
+                'proofTokenHash',
+                'updatedAt'
+              ])
+            ) ||
+            (
+              // Branch B: Scope-authorized Admin non-ownership metadata update (cannot change ownerUid, groupIdx, or promote verificationStatus without manualLinkApprovals)
+              incoming().ownerUid == existing().ownerUid &&
+              incoming().get('verificationStatus', 'UNVERIFIED') == existing().get('verificationStatus', 'UNVERIFIED') &&
+              hasExistingUnitPermission(unitId, 'personnel.edit', existing().groupIdx) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unitCode',
+                'personnelKey',
+                'personName',
+                'ownerDisplayLabel',
+                'updatedAt'
+              ])
+            ) ||
+            (
+              // Branch C: Scope-authorized Admin ownership transfer ONLY via atomic manualLinkApprovals record and anti-self-claim
+              // (Scope permission is enforced by manualLinkApprovals/{manualApprovalId} allow create in the same transaction)
+              'manualApprovalId' in incoming() &&
+              'approvedByUid' in incoming() &&
+              incoming().approvedByUid == request.auth.uid &&
+              incoming().ownerUid != request.auth.uid &&
+              (
+                !exists(/databases/$(database)/documents/userProfiles/$(incoming().ownerUid)) ||
+                isUserProfileUnboundOrMatchingKey(
+                  get(/databases/$(database)/documents/userProfiles/$(incoming().ownerUid)).data,
+                  unitId,
+                  personKey
+                )
+              ) &&
+              !exists(/databases/$(database)/documents/units/$(unitId)/manualLinkApprovals/$(incoming().manualApprovalId)) &&
+              isValidManualApprovalAfter(
+                getAfter(/databases/$(database)/documents/units/$(unitId)/manualLinkApprovals/$(incoming().manualApprovalId)).data,
+                personKey,
+                incoming().groupIdx,
+                incoming().ownerUid
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'unitCode',
+                'personnelKey',
+                'personName',
+                'groupIdx',
+                'ownerUid',
+                'ownerDisplayLabel',
+                'verificationStatus',
+                'manualApprovalId',
+                'approvedByUid',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(unitId) &&
+          isValidPersonKey(personKey) && (
+            existing().ownerUid == request.auth.uid ||
+            hasExistingUnitAnyPermission(unitId, ['personnel.delete', 'personnel.edit'], existing().groupIdx)
+          );
+      }
+
+      // 11b. Subcollection: /units/{unitId}/personnelInvitations/{tokenHash} (One-Time SHA-256 Personnel Ownership Invitations, Zero PII)
+      match /personnelInvitations/{tokenHash} {
+        allow get: if isValidId(unitId) &&
+          isValidTokenHash(tokenHash) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve'],
+              resource == null ? -1 : existing().groupIdx
+            ) ||
+            (
+              isVerifiedUser() &&
+              (
+                !exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) || (
+                  get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.get('activeUnitId', '') in ['', unitId] &&
+                  (
+                    resource == null ||
+                    get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.get('personnelKey', '') in ['', existing().personnelKey]
+                  )
+                )
+              ) &&
+              (
+                resource == null ||
+                existing().status != 'CONSUMED' ||
+                existing().consumedByUid == request.auth.uid
+              )
+            )
+          );
+
+        allow list: if isValidId(unitId) && (
+          isSuperAdmin() ||
+          hasExistingUnitAnyPermission(
+            unitId,
+            ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve'],
+            existing().groupIdx
+          )
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(unitId) &&
+          isValidTokenHash(tokenHash) &&
+          isValidPersonnelInvitation(incoming(), unitId, tokenHash) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          incoming().unitCode == get(/databases/$(database)/documents/units/$(unitId)).data.unitCode &&
+          incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups &&
+          incoming().status == 'ACTIVE' &&
+          incoming().consumedByUid == '' &&
+          (!('createdByUid' in incoming()) || incoming().createdByUid == '' || incoming().createdByUid == request.auth.uid) &&
+          incoming().expiresAtMs > request.time.toMillis() &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.edit', 'personnel.create', 'personnel.approve'],
+              incoming().groupIdx
+            )
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidId(unitId) &&
+          isValidTokenHash(tokenHash) &&
+          isValidPersonnelInvitation(incoming(), unitId, tokenHash) &&
+          incoming().unitId == existing().unitId &&
+          incoming().unitCode == existing().unitCode &&
+          incoming().personnelKey == existing().personnelKey &&
+          incoming().personName == existing().personName &&
+          incoming().groupIdx == existing().groupIdx &&
+          incoming().tokenHash == existing().tokenHash &&
+          incoming().expiresAtMs == existing().expiresAtMs &&
+          incoming().get('createdByUid', '') == existing().get('createdByUid', '') &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isSuperAdmin() ||
+            (
+              // Branch A: Verified user atomically consumes an ACTIVE, unexpired invitation
+              existing().status == 'ACTIVE' &&
+              existing().consumedByUid == '' &&
+              existing().expiresAtMs > request.time.toMillis() &&
+              incoming().status == 'CONSUMED' &&
+              incoming().consumedByUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'consumedByUid',
+                'consumedAtMs',
+                'updatedAt'
+              ])
+            ) ||
+            (
+              // Branch B: Scope-authorized Admin revokes an ACTIVE invitation
+              existing().status == 'ACTIVE' &&
+              incoming().status == 'REVOKED' &&
+              incoming().consumedByUid == existing().consumedByUid &&
+              incoming().get('revokedByUid', '') == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'revokedByUid',
+                'revokedAtMs',
+                'updatedAt'
+              ]) &&
+              hasExistingUnitAnyPermission(
+                unitId,
+                ['personnel.edit', 'personnel.create', 'personnel.approve'],
+                existing().groupIdx
+              )
+            )
+          );
+
+        allow delete: if isSuperAdmin() &&
+          isValidId(unitId) &&
+          isValidTokenHash(tokenHash);
+      }
+
+      // 11c. Subcollection: /units/{unitId}/manualLinkApprovals/{approvalId} (Auditable Scope-Authorized Admin Link Approvals)
+      match /manualLinkApprovals/{approvalId} {
+        allow get: if isValidId(unitId) &&
+          isValidId(approvalId) && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve'],
+              resource == null ? -1 : existing().groupIdx
+            )
+          );
+
+        allow list: if isValidId(unitId) && (
+          isSuperAdmin() ||
+          hasExistingUnitAnyPermission(
+            unitId,
+            ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve'],
+            existing().groupIdx
+          )
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(unitId) &&
+          isValidId(approvalId) &&
+          isValidManualLinkApproval(incoming(), unitId, approvalId) &&
+          exists(/databases/$(database)/documents/units/$(unitId)) &&
+          incoming().unitCode == get(/databases/$(database)/documents/units/$(unitId)).data.unitCode &&
+          incoming().groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups &&
+          incoming().approvedByUid == request.auth.uid &&
+          incoming().targetOwnerUid != request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isSuperAdmin() ||
+            hasExistingUnitAnyPermission(
+              unitId,
+              ['personnel.edit', 'personnel.create', 'personnel.approve'],
+              incoming().groupIdx
+            )
+          );
+
+        allow update: if false;
+        allow delete: if isSuperAdmin() && isValidId(unitId) && isValidId(approvalId);
       }
 
       // 12. Subcollection: /units/{unitId}/tableMeta/{metaId} (Shared Table Theme, Title & Cell Highlights)
@@ -1140,45 +2477,43 @@ service cloud.firestore {
         allow list: if false;
 
         allow create: if isValidId(unitId) &&
-          isValidId(metaId) && (
+          isValidId(metaId) &&
+          isValidUnitTableMeta(incoming(), unitId) && (
             isSuperAdmin() ||
-            (
-              isAuthorizedAdmin() &&
-              isParentUnitBureauAdmin(unitId) &&
-              isValidUnitTableMeta(incoming(), unitId)
-            )
+            hasExistingUnitAnyPermission(unitId, ['shift.edit', 'settings.edit', 'institution.edit'], -1)
           );
 
         allow update: if isValidId(unitId) &&
-          isValidId(metaId) && (
+          isValidId(metaId) &&
+          isValidUnitTableMeta(incoming(), unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tableTheme',
+            'fontSize',
+            'rowDensity',
+            'highlightWeekends',
+            'zebraGroups',
+            'colorizeShiftCodes',
+            'showTotalsColumn',
+            'highlightToday',
+            'boldGroupDividers',
+            'showLegend',
+            'customTitle',
+            'cellHighlights',
+            'pdfDocMetaJson',
+            'updatedByUid',
+            'updatedAt'
+          ]) && (
             isSuperAdmin() ||
-            (
-              isAuthorizedAdmin() &&
-              isParentUnitBureauAdmin(unitId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'tableTheme',
-                'fontSize',
-                'rowDensity',
-                'highlightWeekends',
-                'zebraGroups',
-                'colorizeShiftCodes',
-                'showTotalsColumn',
-                'highlightToday',
-                'boldGroupDividers',
-                'showLegend',
-                'customTitle',
-                'cellHighlights',
-                'pdfDocMetaJson',
-                'updatedByUid',
-                'updatedAt'
-              ])
-            )
+            hasExistingUnitAnyPermission(unitId, ['shift.edit', 'settings.edit', 'institution.edit'], -1)
           );
 
         allow delete: if isValidId(unitId) &&
           isValidId(metaId) && (
             isSuperAdmin() ||
-            (isAuthorizedAdmin() && isParentUnitBureauAdmin(unitId))
+            hasExistingUnitAnyPermission(unitId, ['shift.delete', 'settings.delete', 'institution.edit'], -1)
           );
       }
 
@@ -1198,7 +2533,12 @@ service cloud.firestore {
           );
 
         allow update: if isValidId(unitId) &&
-          isValidId(annId) && (
+          isValidId(annId) &&
+          isValidUnitAnnouncement(incoming(), unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().authorUid == existing().authorUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
             isSuperAdmin() ||
             (
               isAuthorizedAdmin() &&
@@ -1242,7 +2582,11 @@ service cloud.firestore {
 
           allow update: if isValidId(unitId) &&
             isValidId(annId) &&
-            isValidId(chunkId) && (
+            isValidId(chunkId) &&
+            isValidUnitAnnouncementChunk(incoming(), unitId, annId) &&
+            incoming().unitId == existing().unitId &&
+            incoming().announcementId == existing().announcementId &&
+            incoming().createdAt == existing().createdAt && (
               isSuperAdmin() ||
               (
                 isAuthorizedAdmin() &&
@@ -1318,6 +2662,21 @@ service cloud.firestore {
         ]);
 
       allow delete: if isSuperAdmin() && isValidId(docId) && docId == 'release';
+    }
+
+    // 16. Collection: /securityRateLimits/{bucketId} (Authoritative Server Admin SDK Only — Zero Client Access)
+    match /securityRateLimits/{bucketId} {
+      allow read, write: if false;
+    }
+
+    // 17. Collection: /securityReplayNonces/{nonceId} (Authoritative Server Admin SDK Only — Zero Client Access)
+    match /securityReplayNonces/{nonceId} {
+      allow read, write: if false;
+    }
+
+    // 18. Collection: /ephemeralCalendarExports/{exportId} (Authoritative Server Admin SDK Only — Multi-Instance Cloud Run Export TTL Store)
+    match /ephemeralCalendarExports/{exportId} {
+      allow read, write: if false;
     }
   }
 }

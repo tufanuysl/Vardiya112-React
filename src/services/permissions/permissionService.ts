@@ -112,7 +112,15 @@ export async function queryDevicePermission(kind: PermissionKind): Promise<Permi
 }
 
 export async function requestMicrophonePermission(): Promise<PermissionCheckOutcome> {
-  const NativeSpeech = getNativePlugin('SpeechRecognition');
+  let NativeSpeech = getNativePlugin('SpeechRecognition');
+  if (!NativeSpeech && getPlatformInfo().isNative) {
+    try {
+      const mod = await import('@capacitor-community/speech-recognition');
+      NativeSpeech = mod?.SpeechRecognition || null;
+    } catch {
+      NativeSpeech = null;
+    }
+  }
   if (NativeSpeech && typeof NativeSpeech.requestPermissions === 'function') {
     try {
       const res = await NativeSpeech.requestPermissions();

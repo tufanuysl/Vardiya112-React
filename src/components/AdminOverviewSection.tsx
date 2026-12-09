@@ -7,13 +7,14 @@ import {
   ChevronRight,
   Clock,
   FileSpreadsheet,
-  Megaphone,
+  History,
   Repeat,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import {
   AppSettings,
+  AuthorizedAdminDoc,
   InstitutionUnitDoc,
   UnitAnnouncementDoc,
   UnitLeaveRequestDoc,
@@ -21,9 +22,16 @@ import {
 } from '../types';
 import { getInstitutionMeta } from '../services/institutionUnitService';
 import { isTechnicalTeamMode, trDateFormatter } from '../shiftEngine';
+import {
+  AdminDashboardCategoryKey,
+  AdminHierarchyScopeBanner,
+  resolveAdminUiContext,
+} from './AdminHierarchyAssignmentPanel';
 
 export type OverviewTargetSection =
+  | 'units'
   | 'staff'
+  | 'admins'
   | 'shifts'
   | 'operations'
   | 'announcements'
@@ -41,6 +49,12 @@ interface LiveDutySummary {
 interface AdminOverviewSectionProps {
   isLight: boolean;
   adminDisplayName: string;
+  isSuperAdmin?: boolean;
+  myAdminDoc?: AuthorizedAdminDoc | null;
+  userEmail?: string | null;
+  userUid?: string | null;
+  activeAssignmentId?: string | null;
+  onSwitchAssignment?: (assignmentId: string) => void;
   editingUnitDoc: InstitutionUnitDoc | null;
   unitName: string;
   unitCity: string;
@@ -67,6 +81,12 @@ interface AdminOverviewSectionProps {
 export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
   isLight,
   adminDisplayName,
+  isSuperAdmin = false,
+  myAdminDoc = null,
+  userEmail = null,
+  userUid = null,
+  activeAssignmentId,
+  onSwitchAssignment,
   editingUnitDoc,
   unitName,
   unitCity,
@@ -103,6 +123,28 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
     return `${hh}:${mm}`;
   }, [clockNow]);
 
+  const uiContext = useMemo(
+    () =>
+      resolveAdminUiContext({
+        isSuperAdmin,
+        userEmail,
+        userUid,
+        myAdminDoc,
+        activeUnit: editingUnitDoc,
+        allUnits,
+        activeAssignmentId,
+      }),
+    [
+      isSuperAdmin,
+      userEmail,
+      userUid,
+      myAdminDoc,
+      editingUnitDoc,
+      allUnits,
+      activeAssignmentId,
+    ]
+  );
+
   const cardSurface = isLight
     ? 'bg-white border-slate-200/90'
     : 'bg-[#0e1525]/95 border-slate-800/90';
@@ -124,21 +166,21 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
     : `${draftSettings.dayStart}–${draftSettings.dayEnd} / ${draftSettings.nightStart}–${draftSettings.nightEnd}`;
 
   const primaryAlert = useMemo(() => {
-    if (pendingLeaveRequests.length > 0) {
+    if (pendingLeaveRequests.length > 0 && uiContext.canManageLeaveAndSwaps) {
       return {
-        title: `${pendingLeaveRequests.length} personel talebi onay bekliyor`,
-        actionLabel: 'İncele',
+        title: `${pendingLeaveRequests.length} personel izin/becayiş talebi onay bekliyor`,
+        actionLabel: 'Onay Ekranını Aç',
         onClick: () => onNavigate('operations', 'pending'),
       };
     }
-    if (hasUnsavedUnitChanges) {
+    if (hasUnsavedUnitChanges && uiContext.canManageSettings) {
       return {
         title: 'Kaydedilmemiş vardiya değişiklikleri var',
-        actionLabel: 'Aç',
+        actionLabel: 'Ayarları Aç',
         onClick: () => onNavigate('shifts', 'rules'),
       };
     }
-    if (emptyGroupsCount > 0) {
+    if (emptyGroupsCount > 0 && uiContext.canManagePersonnelAndGroups) {
       return {
         title: `${emptyGroupsCount} grupta personel atanmamış`,
         actionLabel: 'Düzenle',
@@ -146,62 +188,108 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
       };
     }
     return null;
-  }, [pendingLeaveRequests.length, hasUnsavedUnitChanges, emptyGroupsCount, onNavigate]);
+  }, [
+    pendingLeaveRequests.length,
+    hasUnsavedUnitChanges,
+    emptyGroupsCount,
+    uiContext,
+    onNavigate,
+  ]);
 
-  const quickModules = [
-    {
-      id: 'staff-personnel',
-      title: 'Personel ve Sıralama',
-      meta: `${totalPersonnelCount} personel · ${numGroups} grup`,
-      icon: <Users className="w-4 h-4 text-orange-500 shrink-0" />,
-      onClick: () => onNavigate('staff', 'personnel'),
-    },
-    {
-      id: 'shifts-rules',
-      title: 'Vardiya ve Saatler',
-      meta: `${shiftSystemSummary} · ${shiftHoursSummary}`,
-      icon: <CalendarClock className="w-4 h-4 text-amber-500 shrink-0" />,
-      onClick: () => onNavigate('shifts', 'rules'),
-    },
-    {
-      id: 'shifts-ref',
-      title: 'Referans ve Döngü',
-      meta: `${trDateFormatter(refDate)} (${
-        draftSettings.is24HourSystem ? '24s' : refType === 'GUNDUZ' ? 'S' : 'A'
-      }) · ${refGroupName}`,
-      icon: <Clock className="w-4 h-4 text-orange-500 shrink-0" />,
-      onClick: () => onNavigate('shifts', 'reference'),
-    },
-    {
-      id: 'operations',
-      title: 'İzin ve İcap İşlemleri',
-      meta:
-        pendingLeaveRequests.length > 0
-          ? `${pendingLeaveRequests.length} bekleyen talep`
-          : `${recentCloudNotes.length} çizelge kaydı`,
-      badge: pendingLeaveRequests.length > 0 ? String(pendingLeaveRequests.length) : undefined,
-      icon: <Repeat className="w-4 h-4 text-orange-500 shrink-0" />,
-      onClick: () =>
-        onNavigate('operations', pendingLeaveRequests.length > 0 ? 'pending' : 'add'),
-    },
-    {
-      id: 'announcements',
-      title: 'Resmi Duyurular',
-      meta:
-        recentAnnouncements.length > 0
-          ? `${recentAnnouncements.length} aktif duyuru`
-          : 'Duyuru yayınla',
-      icon: <Megaphone className="w-4 h-4 text-amber-500 shrink-0" />,
-      onClick: () => onNavigate('announcements'),
-    },
-    {
-      id: 'security',
-      title: 'Veri ve Yetkiler',
-      meta: `${allUnitsCount} kurum · Bulut aktif`,
-      icon: <ShieldCheck className="w-4 h-4 text-orange-500 shrink-0" />,
-      onClick: () => onNavigate('security_data'),
-    },
-  ];
+  const categoryCards = useMemo(() => {
+    const mapCategoryCard = (key: AdminDashboardCategoryKey) => {
+      switch (key) {
+        case 'institution_management':
+          return {
+            id: key,
+            title: 'Kurum Yönetimi',
+            meta: `${allUnitsCount} aktif kurum · ${unitCity || 'İl'} (${
+              editingUnitDoc?.unitCode || 'KURUM'
+            })`,
+            badge: undefined,
+            icon: <Building2 className="w-4 h-4 text-orange-500 shrink-0" />,
+            onClick: () => onNavigate('units'),
+          };
+        case 'personnel_and_groups':
+          return {
+            id: key,
+            title: 'Personel ve Nöbet Grupları',
+            meta:
+              uiContext.lockedGroupIdx !== null
+                ? `Yalnızca ${
+                    editingUnitDoc?.groupNames[uiContext.lockedGroupIdx] ||
+                    `${uiContext.lockedGroupIdx + 1}. Grup`
+                  } kapsamı`
+                : `${totalPersonnelCount} personel · ${numGroups} nöbet grubu`,
+            badge: undefined,
+            icon: <Users className="w-4 h-4 text-orange-500 shrink-0" />,
+            onClick: () => onNavigate('staff', 'personnel'),
+          };
+        case 'admin_assignments':
+          return {
+            id: key,
+            title: 'Yönetici Atamaları',
+            meta: `Hiyerarşik yetki devri · Çoklu görev (${uiContext.delegablePermissions.length} devredilebilir izin)`,
+            badge: undefined,
+            icon: <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0" />,
+            onClick: () => onNavigate('admins'),
+          };
+        case 'leave_and_swap_approvals':
+          return {
+            id: key,
+            title: 'İzin ve Becayiş Onayları',
+            meta:
+              pendingLeaveRequests.length > 0
+                ? `${pendingLeaveRequests.length} bekleyen onay talebi`
+                : `${recentCloudNotes.length} resmi izin/becayiş kaydı`,
+            badge:
+              pendingLeaveRequests.length > 0 ? String(pendingLeaveRequests.length) : undefined,
+            icon: <Repeat className="w-4 h-4 text-orange-500 shrink-0" />,
+            onClick: () =>
+              onNavigate('operations', pendingLeaveRequests.length > 0 ? 'pending' : 'create'),
+          };
+        case 'institution_settings':
+          return {
+            id: key,
+            title: 'Kurum Ayarları',
+            meta: `${shiftSystemSummary} · ${shiftHoursSummary} · Ref: ${trDateFormatter(refDate)} (${
+              draftSettings.is24HourSystem ? '24s' : refType === 'GUNDUZ' ? 'S' : 'A'
+            } · ${refGroupName}) · ${recentAnnouncements.length} duyuru`,
+            badge: undefined,
+            icon: <CalendarClock className="w-4 h-4 text-amber-500 shrink-0" />,
+            onClick: () => onNavigate('shifts', 'rules'),
+          };
+        case 'permissions_and_history':
+          return {
+            id: key,
+            title: 'Yetki ve İşlem Geçmişi',
+            meta: `${uiContext.effectivePermissions.length} efektif izin · Dijital imza ve denetim geçmişi`,
+            badge: undefined,
+            icon: <History className="w-4 h-4 text-cyan-400 shrink-0" />,
+            onClick: () => onNavigate('security_data', 'history'),
+          };
+      }
+    };
+
+    return uiContext.visibleCategories.map((cat) => mapCategoryCard(cat.key));
+  }, [
+    uiContext,
+    allUnitsCount,
+    unitCity,
+    editingUnitDoc,
+    totalPersonnelCount,
+    numGroups,
+    pendingLeaveRequests.length,
+    recentCloudNotes.length,
+    shiftSystemSummary,
+    shiftHoursSummary,
+    refDate,
+    draftSettings.is24HourSystem,
+    refType,
+    refGroupName,
+    recentAnnouncements.length,
+    onNavigate,
+  ]);
 
   const showDistinctDutyMembers = Boolean(
     liveDuty.onDutyMembers &&
@@ -212,18 +300,26 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-3">
-      {/* 1. UNIFIED LIVE DUTY & ACTIVE UNIT COMMAND CARD */}
+      {/* HIERARCHICAL TIER, ACTIVE SCOPE & MULTI-ASSIGNMENT SWITCHER BANNER */}
+      <AdminHierarchyScopeBanner
+        uiContext={uiContext}
+        allUnits={allUnits}
+        onSwitchAssignment={onSwitchAssignment}
+        compact
+      />
+
+      {/* 1. UNIFIED LIVE DUTY & ACTIVE UNIT COMMAND CARD (No duplicate actions) */}
       <section
         className={`rounded-2xl border p-3.5 sm:p-4 flex flex-col gap-3 shrink-0 ${cardSurface}`}
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-center sm:text-left">
           <div className="min-w-0 flex-1">
             <div className={`text-[11px] font-semibold leading-snug ${mutedText}`}>
-              Yönetim Merkezi · {adminDisplayName}
+              Yönetici Ana Ekranı · {adminDisplayName}
             </div>
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-1.5 gap-y-0.5 mt-0.5">
               <h2 className="text-sm sm:text-base font-extrabold tracking-tight leading-snug">
-                {editingUnitDoc?.name || unitName || 'Yeni Kurum Taslağı'}
+                {editingUnitDoc?.name || unitName || 'Kurum Seçilmedi'}
               </h2>
               <span className={`text-[11px] font-mono ${mutedText}`}>· {unitCity}</span>
             </div>
@@ -240,7 +336,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                 className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-                <span>Çizelgeyi Aç</span>
+                <span>Nöbet Çizelgesi</span>
               </button>
             )}
           </div>
@@ -275,39 +371,16 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               </div>
             )}
           </div>
-
-          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigate('shifts', 'reference')}
-              className={`min-h-[34px] px-3 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
-                isLight
-                  ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
-                  : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-              }`}
-            >
-              Referans: {trDateFormatter(refDate)}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onNavigate('operations', pendingLeaveRequests.length > 0 ? 'pending' : 'add')
-              }
-              className="min-h-[34px] px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold transition cursor-pointer"
-            >
-              + İzin / İcap İşle
-            </button>
-          </div>
         </div>
 
-        {/* Centered Wrapped Quick Unit Switcher (Zero horizontal scrolling, full names) */}
+        {/* Centered Wrapped Quick Unit Switcher (Filtered to units in caller's scope) */}
         {allUnits.length > 1 && (
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 pt-0.5">
             <span
               className={`inline-flex items-center gap-1 text-[11px] font-bold pr-1 ${mutedText}`}
             >
               <Building2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-              <span>Birimler:</span>
+              <span>Kapsamdaki Birimler:</span>
             </span>
             {allUnits.map((unit) => {
               const isSelected = editingUnitDoc?.id === unit.id;
@@ -335,7 +408,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         )}
       </section>
 
-      {/* 2. COMPACT ALERT BAR (No truncated text) */}
+      {/* 2. COMPACT ALERT BAR */}
       {primaryAlert && (
         <div
           className={`px-3 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 shrink-0 ${
@@ -358,14 +431,14 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         </div>
       )}
 
-      {/* 3. DIRECT 2x3 QUICK ACCESS GRID (Centered thumb-friendly cards, zero truncated labels) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 shrink-0">
-        {quickModules.map((mod) => (
+      {/* 3. 6 AUTHORIZED ADMIN CATEGORIES GRID (Unauthorized categories strictly hidden) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 shrink-0">
+        {categoryCards.map((mod) => (
           <button
             key={mod.id}
             type="button"
             onClick={mod.onClick}
-            className={`p-3 sm:p-3.5 rounded-2xl border text-center sm:text-left flex flex-col items-center sm:items-stretch justify-between gap-2 transition cursor-pointer ${cardSurface} ${
+            className={`p-3.5 rounded-2xl border text-left flex flex-col justify-between gap-2.5 transition cursor-pointer ${cardSurface} ${
               isLight
                 ? 'hover:border-orange-300 hover:bg-orange-50/30'
                 : 'hover:border-orange-500/40 hover:bg-[#131c31]'
@@ -393,9 +466,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
 
             <div className="w-full min-w-0">
               <div className="text-xs sm:text-sm font-extrabold leading-snug">{mod.title}</div>
-              <div className={`text-[10.5px] sm:text-[11px] leading-snug mt-0.5 ${mutedText}`}>
-                {mod.meta}
-              </div>
+              <div className={`text-[11px] leading-snug mt-0.5 ${mutedText}`}>{mod.meta}</div>
             </div>
           </button>
         ))}

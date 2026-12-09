@@ -37,6 +37,7 @@ import {
 import { SignaturePadBox, getSavedSignatureFromStorage } from './SignaturePadBox';
 import {
   advanceUnitLeaveRequestStageInCloud,
+  getActiveAdminAssignmentId,
   rejectOrDeleteUnitLeaveRequestInCloud,
 } from '../services/institutionUnitService';
 import { trDateFormatter } from '../shiftEngine';
@@ -89,6 +90,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
   const isSwap = requestDoc.type === 'Nöbet Değişimi';
   const stageMeta = useMemo(() => getRequestStageMeta(requestDoc), [requestDoc]);
   const steps = useMemo(() => getWorkflowStepsForRequest(requestDoc), [requestDoc]);
+  const activeAssignmentId = getActiveAdminAssignmentId();
   const permission = useMemo(
     () =>
       canUserSignCurrentStage({
@@ -99,6 +101,8 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         isAuthorizedAdmin,
         isAdminPortal,
         unit,
+        activeAssignmentId,
+        knownUnits: unit ? [unit] : undefined,
         fallbackGroupMembers,
         fallbackGroupNames,
       }),
@@ -110,6 +114,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
       isAuthorizedAdmin,
       isAdminPortal,
       unit,
+      activeAssignmentId,
       fallbackGroupMembers,
       fallbackGroupNames,
     ]
@@ -136,6 +141,9 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         isAdminPortal,
         overrideNextStatus: !forceFinal ? permission.personalNextStatus : undefined,
         overrideApprovalKey: !forceFinal ? permission.personalApprovalKey : undefined,
+        unit,
+        myAdminDoc,
+        activeAssignmentId,
       });
 
       if (res.nextStatus === 'APPROVED') {

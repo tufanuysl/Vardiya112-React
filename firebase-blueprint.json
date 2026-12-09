@@ -40,9 +40,30 @@
           "type": "integer",
           "description": "Grup Sorumlusu (GS) yetkisi için atanmış grup indeksi (-1: tüm gruplar / geçersiz, 0-9: belirli grup)"
         },
+        "hierarchyTier": {
+          "type": "string",
+          "description": "Yönetici hiyerarşik seviyesi (PROVINCE_ADMIN, INSTITUTION_ADMIN, GROUP_ADMIN)",
+          "enum": ["PROVINCE_ADMIN", "INSTITUTION_ADMIN", "GROUP_ADMIN"],
+          "minLength": 11,
+          "maxLength": 20
+        },
+        "city": {
+          "type": "string",
+          "description": "Yetkili olduğu il adı (belirli bir il, örn. Kütahya, Manisa)",
+          "minLength": 2,
+          "maxLength": 50
+        },
+        "permissions": {
+          "type": "array",
+          "description": "Kişiye özel granüler yetki anahtarları listesi"
+        },
+        "assignments": {
+          "type": "array",
+          "description": "Çoklu il, kurum veya nöbet grubu yönetici atamaları listesi (en fazla 5 atama)"
+        },
         "addedByEmail": {
           "type": "string",
-          "description": "Yetkiyi veren Ana Yöneticinin e-posta adresi",
+          "description": "Yetkiyi veren üst yöneticinin e-posta adresi",
           "minLength": 5,
           "maxLength": 120
         },
@@ -337,6 +358,16 @@
           "minLength": 0,
           "maxLength": 750000
         },
+        "ownerUid": {
+          "type": "string",
+          "description": "Varsa doğrulanmış personel UID bağlamı",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "hasPrivateDetail": {
+          "type": "boolean",
+          "description": "Korumalı rosterNoteDetails kaydı bulunup bulunmadığı"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -353,6 +384,95 @@
         "swapTargetDate",
         "swapShiftType",
         "desc",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PersonnelDirectory": {
+      "title": "PersonnelDirectory",
+      "description": "Kuruma ve nöbet grubuna bağlı, herkese kapalı özel personel dizini kaydı (telefon, e-posta, sicil, unvan, özel notlar ve doğrulanmış UID eşlemesi).",
+      "type": "object",
+      "properties": {
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "unitCode": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "personKey": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-z0-9_\\-]+$" },
+        "personName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "groupIdx": { "type": "integer" },
+        "ownerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "employeeCode": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "privateNotes": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "isGroupSupervisor": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "unitId",
+        "city",
+        "unitCode",
+        "personKey",
+        "personName",
+        "groupIdx",
+        "ownerUid",
+        "title",
+        "phone",
+        "email",
+        "employeeCode",
+        "privateNotes",
+        "isGroupSupervisor",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RosterNotePrivateDetail": {
+      "title": "RosterNotePrivateDetail",
+      "description": "Herkese açık nöbet çizelgesinden ayrıştırılmış hassas mazeret açıklamaları ve rapor fotoğrafı / belge referanslarını tutan korumalı kayıt.",
+      "type": "object",
+      "properties": {
+        "noteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "unitCode": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "groupIdx": { "type": "integer" },
+        "ownerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "personKey": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "personName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "recordType": {
+          "type": "string",
+          "enum": ["Nöbet Değişimi", "İzin / Rapor", "İcap Nöbeti", "Nöbet Boşa Çıkarma", "Ek Nöbet", "24 Saat Nöbet", "Görevlendirme", "Not", "Diğer"]
+        },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "privateDesc": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "attachmentStoragePath": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "attachmentName": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "attachmentType": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "attachmentDataUrl": { "type": "string", "minLength": 0, "maxLength": 750000 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "noteId",
+        "unitId",
+        "city",
+        "unitCode",
+        "groupIdx",
+        "ownerUid",
+        "personKey",
+        "personName",
+        "recordType",
+        "date",
+        "privateDesc",
+        "attachmentStoragePath",
+        "attachmentName",
+        "attachmentType",
+        "attachmentDataUrl",
         "authorUid",
         "createdAt",
         "updatedAt"
@@ -443,6 +563,12 @@
         "requesterUid": {
           "type": "string",
           "description": "Talebi oluşturan doğrulanmış kullanıcının Firebase Auth UID değeri",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "partnerUid": {
+          "type": "string",
+          "description": "Nöbet değişimi karşı personelinin doğrulanmış Firebase Auth UID değeri",
           "minLength": 0,
           "maxLength": 128
         },
@@ -1094,7 +1220,19 @@
       "schema": {
         "$ref": "UnitRosterNote"
       },
-      "description": "Kurum birimine ait resmi becayiş, izin, icap, not ve görevlendirme kayıtları"
+      "description": "Kurum birimine ait genel vardiya tablosu için hassas veriden arındırılmış nöbet işaret kayıtları"
+    },
+    "/units/{unitId}/personnelDirectory/{personKey}": {
+      "schema": {
+        "$ref": "PersonnelDirectory"
+      },
+      "description": "Yalnızca doğrulanmış personel sahibi ve kapsam dahilindeki yetkili yöneticilerin erişebildiği özel personel dizini"
+    },
+    "/units/{unitId}/rosterNoteDetails/{noteId}": {
+      "schema": {
+        "$ref": "RosterNotePrivateDetail"
+      },
+      "description": "Mazeret açıklamaları ve sağlık raporu eklerini herkese açık çizelgeden ayıran korumalı özel kayıt koleksiyonu"
     },
     "/units/{unitId}/leaveRequests/{reqId}": {
       "schema": {

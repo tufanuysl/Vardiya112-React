@@ -4,8 +4,8 @@ import {
   CalendarClock,
   Clock,
   Download,
-  Eye,
   FileSpreadsheet,
+  History,
   LayoutDashboard,
   LogOut,
   Megaphone,
@@ -17,16 +17,19 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import { InstitutionUnitDoc } from '../types';
+import { AuthorizedAdminDoc, InstitutionUnitDoc } from '../types';
 import { AdminSection } from './BureauAdminModal';
 import { getInstitutionMeta } from '../services/institutionUnitService';
 import { trDateFormatter } from '../shiftEngine';
 import { isCapacitorNative } from '../services/platform/platformService';
+import { resolveAdminUiContext } from './AdminHierarchyAssignmentPanel';
 
 export type AdminWorkspaceView =
   | 'roster'
   | 'overview'
+  | 'units'
   | 'staff'
+  | 'admins'
   | 'shifts'
   | 'operations'
   | 'announcements'
@@ -50,6 +53,10 @@ interface AdminWorkspaceShellProps {
   adminDisplayName: string;
   adminRoleLabel?: string;
   isSuperAdmin: boolean;
+  myAdminDoc?: AuthorizedAdminDoc | null;
+  userEmail?: string | null;
+  userUid?: string | null;
+  activeAssignmentId?: string | null;
   onOpenPersonnelPanelPicker?: () => void;
   onSwitchToPersonnelMode?: () => void;
   onOpenFirstLaunchScreen?: () => void;
@@ -58,23 +65,25 @@ interface AdminWorkspaceShellProps {
 }
 
 const VIEW_LABELS: Record<AdminWorkspaceView, string> = {
-  overview: 'Karşılama ve Genel Bakış',
+  overview: 'Yönetici Ana Ekranı',
   roster: 'Nöbet Çizelgesi',
-  staff: 'Personel ve Gruplar',
-  shifts: 'Vardiya Sistemi',
-  operations: 'Nöbet İşlemleri',
-  announcements: 'Duyuru ve Notlar',
-  security_data: 'Veri ve Güvenlik',
+  units: 'Kurum Yönetimi',
+  staff: 'Personel ve Nöbet Grupları',
+  admins: 'Yönetici Atamaları',
+  shifts: 'Kurum Ayarları',
+  operations: 'İzin ve Becayiş Onayları',
+  announcements: 'Duyurular',
+  security_data: 'Yetki ve İşlem Geçmişi',
   app_settings: 'Uygulama Ayarları',
 };
 
 export const mapAdminSectionToWorkspaceView = (section?: AdminSection): AdminWorkspaceView => {
   if (!section || section === 'overview') return 'overview';
+  if (section === 'units' || section === 'identity') return 'units';
   if (section === 'staff' || section === 'personnel' || section === 'groups') return 'staff';
+  if (section === 'admins') return 'admins';
   if (
     section === 'shifts' ||
-    section === 'units' ||
-    section === 'identity' ||
     section === 'shift_ref' ||
     section === 'shift_system' ||
     section === 'reference'
@@ -83,7 +92,7 @@ export const mapAdminSectionToWorkspaceView = (section?: AdminSection): AdminWor
   }
   if (section === 'operations' || section === 'records') return 'operations';
   if (section === 'announcements') return 'announcements';
-  if (section === 'security_data' || section === 'admins') return 'security_data';
+  if (section === 'security_data') return 'security_data';
   if (section === 'app_settings') return 'app_settings';
   return 'overview';
 };
@@ -105,7 +114,10 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   adminDisplayName,
   adminRoleLabel,
   isSuperAdmin,
-  onOpenPersonnelPanelPicker,
+  myAdminDoc = null,
+  userEmail = null,
+  userUid = null,
+  activeAssignmentId = null,
   onSwitchToPersonnelMode,
   onSignOut,
   children,
@@ -158,17 +170,37 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
     }, 0);
   }, [activeUnit]);
 
+  const uiContext = useMemo(
+    () =>
+      resolveAdminUiContext({
+        isSuperAdmin,
+        userEmail,
+        userUid,
+        myAdminDoc,
+        activeUnit,
+        allUnits,
+        activeAssignmentId,
+      }),
+    [isSuperAdmin, userEmail, userUid, myAdminDoc, activeUnit, allUnits, activeAssignmentId]
+  );
+
   const navItems: Array<{
     id: AdminWorkspaceView;
     label: string;
     icon: React.ReactNode;
     count?: number;
     highlight?: boolean;
-  }> = useMemo(
-    () => [
+  }> = useMemo(() => {
+    const items: Array<{
+      id: AdminWorkspaceView;
+      label: string;
+      icon: React.ReactNode;
+      count?: number;
+      highlight?: boolean;
+    }> = [
       {
         id: 'overview',
-        label: 'Karşılama & Genel Bakış',
+        label: 'Yönetici Ana Ekranı',
         icon: <LayoutDashboard className="w-[18px] h-[18px] shrink-0" />,
       },
       {
@@ -176,42 +208,67 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
         label: 'Nöbet Çizelgesi',
         icon: <FileSpreadsheet className="w-[18px] h-[18px] shrink-0" />,
       },
-      {
+    ];
+
+    if (uiContext.canManageInstitutions) {
+      items.push({
+        id: 'units',
+        label: 'Kurum Yönetimi',
+        icon: <Building2 className="w-[18px] h-[18px] shrink-0" />,
+        count: allUnits.length > 0 ? allUnits.length : undefined,
+      });
+    }
+    if (uiContext.canManagePersonnelAndGroups) {
+      items.push({
         id: 'staff',
-        label: 'Personel ve Gruplar',
+        label: 'Personel ve Nöbet Grupları',
         icon: <Users className="w-[18px] h-[18px] shrink-0" />,
-      },
-      {
-        id: 'shifts',
-        label: 'Vardiya Sistemi',
-        icon: <CalendarClock className="w-[18px] h-[18px] shrink-0" />,
-      },
-      {
+      });
+    }
+    if (uiContext.canManageAdmins) {
+      items.push({
+        id: 'admins',
+        label: 'Yönetici Atamaları',
+        icon: <ShieldCheck className="w-[18px] h-[18px] shrink-0" />,
+      });
+    }
+    if (uiContext.canManageLeaveAndSwaps) {
+      items.push({
         id: 'operations',
-        label: 'Nöbet İşlemleri',
+        label: 'İzin ve Becayiş Onayları',
         icon: <Repeat className="w-[18px] h-[18px] shrink-0" />,
         count: pendingLeaveRequestsCount > 0 ? pendingLeaveRequestsCount : undefined,
         highlight: pendingLeaveRequestsCount > 0,
-      },
-      {
+      });
+    }
+    if (uiContext.canManageSettings) {
+      items.push({
+        id: 'shifts',
+        label: 'Kurum Ayarları',
+        icon: <CalendarClock className="w-[18px] h-[18px] shrink-0" />,
+      });
+      items.push({
         id: 'announcements',
         label: 'Duyurular',
         icon: <Megaphone className="w-[18px] h-[18px] shrink-0" />,
         count: activeAnnouncementsCount > 0 ? activeAnnouncementsCount : undefined,
-      },
-      {
+      });
+    }
+    if (uiContext.canViewHistory) {
+      items.push({
         id: 'security_data',
-        label: 'Veri ve Güvenlik',
-        icon: <ShieldCheck className="w-[18px] h-[18px] shrink-0" />,
-      },
-      {
-        id: 'app_settings',
-        label: 'Uygulama Ayarları',
-        icon: <Settings2 className="w-[18px] h-[18px] shrink-0" />,
-      },
-    ],
-    [pendingLeaveRequestsCount, activeAnnouncementsCount]
-  );
+        label: 'Yetki ve İşlem Geçmişi',
+        icon: <History className="w-[18px] h-[18px] shrink-0" />,
+      });
+    }
+    items.push({
+      id: 'app_settings',
+      label: 'Uygulama Ayarları',
+      icon: <Settings2 className="w-[18px] h-[18px] shrink-0" />,
+    });
+
+    return items;
+  }, [uiContext, allUnits.length, pendingLeaveRequestsCount, activeAnnouncementsCount]);
 
   const sidebarSurface = isLight
     ? 'bg-white border-slate-200/90 text-slate-900'
@@ -261,7 +318,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
               )}
             </button>
 
-            {!sidebarCollapsed && (
+            {!sidebarCollapsed && uiContext.canManageInstitutions && (
               <button
                 type="button"
                 onClick={onRequestNewUnit}
@@ -388,10 +445,14 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
           }`}
         >
           {!sidebarCollapsed && (
-            <div className="px-1 min-w-0">
+            <div className="px-1 min-w-0 space-y-0.5">
               <div className="text-xs font-bold truncate">{adminDisplayName}</div>
-              <div className={`text-[11px] truncate ${mutedText}`}>
-                {adminRoleLabel || (isSuperAdmin ? 'Ana Yönetici' : 'Yetkili Kurum Admini')}
+              <div className={`text-[11px] font-semibold truncate ${mutedText}`}>
+                {uiContext.tierMeta.label}
+              </div>
+              <div className={`text-[10px] truncate opacity-80 ${mutedText}`}>
+                {adminRoleLabel ? `${adminRoleLabel} · ` : ''}
+                {uiContext.activeScopeSummary}
               </div>
             </div>
           )}
@@ -408,25 +469,6 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
               <Download className="w-3.5 h-3.5 shrink-0" />
               {!sidebarCollapsed && <span>Android APK İndir</span>}
             </a>
-          )}
-
-          {onOpenPersonnelPanelPicker && (
-            <button
-              type="button"
-              onClick={onOpenPersonnelPanelPicker}
-              title="Kayıtlı Personel Bireysel Paneline Gir"
-              aria-label="Personel Paneline Gir"
-              className={`min-h-[40px] rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                sidebarCollapsed ? 'w-10 px-0' : 'w-full px-3'
-              } ${
-                isLight
-                  ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-800'
-                  : 'bg-indigo-950/45 hover:bg-indigo-900/55 border-indigo-500/35 text-indigo-200'
-              }`}
-            >
-              <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              {!sidebarCollapsed && <span>Personel Paneline Gir</span>}
-            </button>
           )}
 
           {onSwitchToPersonnelMode && (

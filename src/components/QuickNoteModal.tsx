@@ -29,6 +29,7 @@ import {
   addUnitRosterNoteRangeToCloud,
   submitUnitLeaveRequestToCloud,
 } from '../services/institutionUnitService';
+import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import {
   Trash2,
   ArrowRight,
@@ -800,17 +801,21 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                           <span>Formu İncele</span>
                         </button>
                       )}
-                      {req.attachmentDataUrl && (
+                      {(req.attachmentDataUrl || req.attachmentStoragePath) && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={async () => {
+                            const resolvedUrl =
+                              req.attachmentDataUrl ||
+                              (await resolvePrivateAttachmentDownloadUrl(req.attachmentStoragePath));
+                            if (!resolvedUrl) return;
                             setPreviewDoc({
                               title: `${req.personName} · Rapor Fotoğrafı`,
                               fileName: req.attachmentName || 'rapor_fotografi.jpg',
                               mimeType: req.attachmentType || 'image/jpeg',
-                              dataUrl: req.attachmentDataUrl!,
-                            })
-                          }
+                              dataUrl: resolvedUrl,
+                            });
+                          }}
                           className="px-2 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[10.5px] font-bold flex items-center gap-1 shrink-0 transition cursor-pointer"
                           title="Rapor Fotoğrafını Görüntüle"
                         >
@@ -909,9 +914,11 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                 {groupedDayNotes.map((grp) => {
                   const firstItem = grp.items[0];
                   const isCloudBacked = grp.items.some((it) => Boolean(it.cloudNoteId));
-                  const attachedItem = grp.items.find((it) => Boolean(it.attachmentDataUrl));
+                  const attachedItem = grp.items.find((it) =>
+                    Boolean(it.attachmentDataUrl || it.attachmentStoragePath)
+                  );
                   const canViewAttachment =
-                    Boolean(attachedItem?.attachmentDataUrl) &&
+                    Boolean(attachedItem?.attachmentDataUrl || attachedItem?.attachmentStoragePath) &&
                     (isAdminBureauMode ||
                       !activeWorkerIdentity ||
                       !grp.personName ||
@@ -953,24 +960,31 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                         <div className="text-xs truncate mt-0.5">{grp.desc}</div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        {canViewAttachment && attachedItem?.attachmentDataUrl && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPreviewDoc({
-                                title: `${grp.personName || 'Personel'} · Rapor Fotoğrafı`,
-                                fileName: attachedItem.attachmentName || 'rapor_fotografi.jpg',
-                                mimeType: attachedItem.attachmentType || 'image/jpeg',
-                                dataUrl: attachedItem.attachmentDataUrl!,
-                              })
-                            }
-                            className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-300 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer"
-                            title="Rapor Fotoğrafını Görüntüle"
-                          >
-                            <Eye className="w-3 h-3" />
-                            <span>Rapor</span>
-                          </button>
-                        )}
+                        {canViewAttachment &&
+                          (attachedItem?.attachmentDataUrl || attachedItem?.attachmentStoragePath) && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const resolvedUrl =
+                                  attachedItem.attachmentDataUrl ||
+                                  (await resolvePrivateAttachmentDownloadUrl(
+                                    attachedItem.attachmentStoragePath
+                                  ));
+                                if (!resolvedUrl) return;
+                                setPreviewDoc({
+                                  title: `${grp.personName || 'Personel'} · Rapor Fotoğrafı`,
+                                  fileName: attachedItem.attachmentName || 'rapor_fotografi.jpg',
+                                  mimeType: attachedItem.attachmentType || 'image/jpeg',
+                                  dataUrl: resolvedUrl,
+                                });
+                              }}
+                              className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-300 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer"
+                              title="Rapor Fotoğrafını Görüntüle"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>Rapor</span>
+                            </button>
+                          )}
                         {!isCloudBacked && firstItem && (
                           <button
                             type="button"

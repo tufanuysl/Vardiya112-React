@@ -37,6 +37,7 @@ import {
 } from '../../services/institutionUnitService';
 import { VardiyaGoogleAuthCard } from '../VardiyaGoogleAuthCard';
 import { ReportPhotoUploadBox } from '../ReportPhotoUploadBox';
+import { resolvePrivateAttachmentDownloadUrl } from '../../services/privateAttachmentService';
 import { type ReportPhotoAttachment } from '../../utils/reportPhotoUtils';
 import { type PreviewDocumentItem } from '../DocumentViewerModal';
 import {
@@ -348,17 +349,32 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
 
                       {isAuthorizedAdmin && activeUnit ? (
                         <div className="flex items-center gap-1 shrink-0">
-                          {req.attachmentDataUrl && (
+                          {(req.attachmentDataUrl || req.attachmentStoragePath) && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setPreviewDoc({
-                                  title: `${req.personName} · Rapor Fotoğrafı`,
-                                  fileName: req.attachmentName || 'rapor_fotografi.jpg',
-                                  mimeType: req.attachmentType || 'image/jpeg',
-                                  dataUrl: req.attachmentDataUrl!,
-                                })
-                              }
+                              onClick={async () => {
+                                try {
+                                  const resolvedUrl =
+                                    req.attachmentDataUrl ||
+                                    (await resolvePrivateAttachmentDownloadUrl(
+                                      req.attachmentStoragePath
+                                    ));
+                                  if (!resolvedUrl) {
+                                    setEntryError(
+                                      'Rapor dosyasına erişilemedi veya bu belgeyi görüntüleme yetkiniz bulunmuyor.'
+                                    );
+                                    return;
+                                  }
+                                  setPreviewDoc({
+                                    title: `${req.personName} · Rapor Fotoğrafı`,
+                                    fileName: req.attachmentName || 'rapor_fotografi.jpg',
+                                    mimeType: req.attachmentType || 'image/jpeg',
+                                    dataUrl: resolvedUrl,
+                                  });
+                                } catch {
+                                  setEntryError('Rapor dosyası yüklenirken bir hata oluştu.');
+                                }
+                              }}
                               className="px-2 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
                               title="Rapor Fotoğrafını Görüntüle"
                             >
@@ -481,17 +497,32 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                         </div>
                       ) : (
                         <div className="flex items-center gap-1 shrink-0">
-                          {req.attachmentDataUrl && (
+                          {(req.attachmentDataUrl || req.attachmentStoragePath) && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setPreviewDoc({
-                                  title: `${req.personName} · Rapor Fotoğrafı`,
-                                  fileName: req.attachmentName || 'rapor_fotografi.jpg',
-                                  mimeType: req.attachmentType || 'image/jpeg',
-                                  dataUrl: req.attachmentDataUrl!,
-                                })
-                              }
+                              onClick={async () => {
+                                try {
+                                  const resolvedUrl =
+                                    req.attachmentDataUrl ||
+                                    (await resolvePrivateAttachmentDownloadUrl(
+                                      req.attachmentStoragePath
+                                    ));
+                                  if (!resolvedUrl) {
+                                    setEntryError(
+                                      'Rapor dosyasına erişilemedi veya bu belgeyi görüntüleme yetkiniz bulunmuyor.'
+                                    );
+                                    return;
+                                  }
+                                  setPreviewDoc({
+                                    title: `${req.personName} · Rapor Fotoğrafı`,
+                                    fileName: req.attachmentName || 'rapor_fotografi.jpg',
+                                    mimeType: req.attachmentType || 'image/jpeg',
+                                    dataUrl: resolvedUrl,
+                                  });
+                                } catch {
+                                  setEntryError('Rapor dosyası yüklenirken bir hata oluştu.');
+                                }
+                              }}
                               className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Eye className="w-3 h-3" />
@@ -1123,7 +1154,9 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
               </div>
 
               {matchingCloudNotesForDate.map((grp) => {
-                const attachedNote = grp.items.find((cn) => Boolean(cn.attachmentDataUrl));
+                const attachedNote = grp.items.find((cn) =>
+                  Boolean(cn.attachmentDataUrl || cn.attachmentStoragePath)
+                );
                 return (
                   <div
                     key={grp.key}
@@ -1150,24 +1183,40 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {attachedNote?.attachmentDataUrl && isAuthorizedAdmin && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPreviewDoc({
-                              title: `${grp.personName} · Rapor Fotoğrafı`,
-                              fileName: attachedNote.attachmentName || 'rapor_fotografi.jpg',
-                              mimeType: attachedNote.attachmentType || 'image/jpeg',
-                              dataUrl: attachedNote.attachmentDataUrl!,
-                            })
-                          }
-                          className="px-2 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
-                          title="Rapor Fotoğrafını Görüntüle"
-                        >
-                          <Eye className="w-3 h-3" />
-                          <span>Rapor</span>
-                        </button>
-                      )}
+                      {(attachedNote?.attachmentDataUrl || attachedNote?.attachmentStoragePath) &&
+                        isAuthorizedAdmin && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const resolvedUrl =
+                                  attachedNote.attachmentDataUrl ||
+                                  (await resolvePrivateAttachmentDownloadUrl(
+                                    attachedNote.attachmentStoragePath
+                                  ));
+                                if (!resolvedUrl) {
+                                  setEntryError(
+                                    'Rapor dosyasına erişilemedi veya bu belgeyi görüntüleme yetkiniz bulunmuyor.'
+                                  );
+                                  return;
+                                }
+                                setPreviewDoc({
+                                  title: `${grp.personName} · Rapor Fotoğrafı`,
+                                  fileName: attachedNote.attachmentName || 'rapor_fotografi.jpg',
+                                  mimeType: attachedNote.attachmentType || 'image/jpeg',
+                                  dataUrl: resolvedUrl,
+                                });
+                              } catch {
+                                setEntryError('Rapor dosyası yüklenirken bir hata oluştu.');
+                              }
+                            }}
+                            className="px-2 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                            title="Rapor Fotoğrafını Görüntüle"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Rapor</span>
+                          </button>
+                        )}
                       {isAuthorizedAdmin && activeUnit && (
                         <button
                           type="button"

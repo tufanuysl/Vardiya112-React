@@ -58,6 +58,7 @@ import {
   addUnitRosterNoteRangeToCloud,
   submitUnitLeaveRequestToCloud,
 } from '../services/institutionUnitService';
+import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
 import { PWAInstallButton } from './PWAInstallButton';
 import { saveOrShareFile } from '../services/files/fileService';
@@ -67,7 +68,7 @@ import { isCapacitorNative } from '../services/platform/platformService';
 import {
   acquireMicrophoneStream,
   ensureMicrophoneAccess,
-  getNativeSpeechRecognitionPlugin,
+  ensureNativeSpeechRecognitionPlugin,
   getWebSpeechRecognitionCtor,
   pickBestAudioRecordingMimeType,
   transcribeVoiceAudioBlob,
@@ -395,6 +396,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const recordAutoStopTimerRef = useRef<number | null>(null);
   const activeVoiceModeRef = useRef<'none' | 'native' | 'web-speech' | 'recorder'>('none');
   const nativePartialListenerRef = useRef<any>(null);
+  const nativeListeningListenerRef = useRef<any>(null);
+  const nativeStopResolverRef = useRef<(() => void) | null>(null);
   const shouldKeepListeningRef = useRef<number | null>(null);
   const uncommittedInterimRef = useRef<string>('');
   const pauseCommitTimerRef = useRef<number | null>(null);
@@ -437,6 +440,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   };
 
   const cleanupNativeSpeech = async () => {
+    if (nativeStopResolverRef.current) {
+      const resolveWait = nativeStopResolverRef.current;
+      nativeStopResolverRef.current = null;
+      resolveWait();
+    }
     if (nativePartialListenerRef.current) {
       try {
         await nativePartialListenerRef.current.remove?.();
@@ -445,10 +453,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       }
       nativePartialListenerRef.current = null;
     }
-    const nativePlugin = getNativeSpeechRecognitionPlugin();
+    if (nativeListeningListenerRef.current) {
+      try {
+        await nativeListeningListenerRef.current.remove?.();
+      } catch {
+        // ignore
+      }
+      nativeListeningListenerRef.current = null;
+    }
+    const nativePlugin = await ensureNativeSpeechRecognitionPlugin();
     if (nativePlugin && activeVoiceModeRef.current === 'native') {
       try {
-        await nativePlugin.stop?.();
+        // Android SpeechRecognition.stop() does not resolve the Capacitor call promise; guard with timeout.
+        await Promise.race([
+          Promise.resolve(nativePlugin.stop?.()),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
+        ]);
       } catch {
         // ignore
       }
@@ -478,6 +498,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       mediaRecorderRef.current = null;
     }
     audioChunksRef.current = [];
+    uncommittedInterimRef.current = '';
     cleanupMediaStream();
     void cleanupNativeSpeech();
     activeVoiceModeRef.current = 'none';
@@ -697,6 +718,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         if (chunks.length > 0) {
           const audioBlob = new Blob(chunks, { type: finalType });
           void transcribeRecordedAudio(groupIdx, audioBlob);
+        } else {
+          setVoiceErrorMsg('Ses kaydı alınamadı. Mikrofon iznini kontrol edip tekrar deneyin.');
         }
       };
 
@@ -707,7 +730,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setListeningGroupIdx(groupIdx);
       setInterimSpeech('');
       setVoiceErrorMsg(null);
-      recorder.start(250);
+      try {
+        recorder.start(250);
+      } catch {
+        recorder.start();
+      }
       showTemporaryFeedback('Ses kaydediliyor...');
 
       // Auto-stop after 20 seconds so recording never hangs
@@ -739,7 +766,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   };
 
   const startNativeCapacitorSpeech = async (groupIdx: number): Promise<boolean> => {
-    const nativePlugin = getNativeSpeechRecognitionPlugin();
+    const nativePlugin = await ensureNativeSpeechRecognitionPlugin();
     if (!nativePlugin || typeof nativePlugin.start !== 'function') {
       return false;
     }
@@ -768,20 +795,51 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setVoiceErrorMsg(null);
       showTemporaryFeedback('Dinleniyor...');
 
-      let lastPartial = '';
       if (typeof nativePlugin.addListener === 'function') {
         nativePartialListenerRef.current = await nativePlugin.addListener(
           'partialResults',
           (data: { matches?: string[] }) => {
             const first = data?.matches?.[0] || '';
             if (first) {
-              lastPartial = first;
               uncommittedInterimRef.current = first;
               setInterimSpeech(first);
             }
           }
         );
       }
+
+      // With partialResults: true, nativePlugin.start() resolves immediately once listening starts
+      // on both Android and iOS; wait for listeningState:'stopped' or manual stop before committing.
+      const sessionEndedPromise = new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(maxWaitTimer);
+          nativeStopResolverRef.current = null;
+          resolve();
+        };
+        const maxWaitTimer = window.setTimeout(finish, 25_000);
+        nativeStopResolverRef.current = finish;
+
+        if (typeof nativePlugin.addListener === 'function') {
+          void nativePlugin
+            .addListener('listeningState', (data: { status?: string }) => {
+              if (data?.status === 'stopped') {
+                // Allow trailing onResults partialResults event on Android to arrive cleanly
+                window.setTimeout(finish, 450);
+              }
+            })
+            .then((handle: any) => {
+              if (settled) {
+                void handle?.remove?.();
+              } else {
+                nativeListeningListenerRef.current = handle;
+              }
+            })
+            .catch(() => {});
+        }
+      });
 
       const result = await nativePlugin.start({
         language: 'tr-TR',
@@ -791,7 +849,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         popup: false,
       });
 
-      const spokenText = (result?.matches?.[0] || lastPartial || '').trim();
+      const directMatch = (result?.matches?.[0] || '').trim();
+      if (!directMatch) {
+        await sessionEndedPromise;
+      }
+
+      const spokenText = (directMatch || uncommittedInterimRef.current || '').trim();
       await cleanupNativeSpeech();
       activeVoiceModeRef.current = 'none';
       setVoiceModeLabel('none');
@@ -812,7 +875,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       await cleanupNativeSpeech();
       activeVoiceModeRef.current = 'none';
       setVoiceModeLabel('none');
+      shouldKeepListeningRef.current = null;
       setListeningGroupIdx(null);
+      uncommittedInterimRef.current = '';
+      setInterimSpeech('');
       return false;
     }
   };
@@ -992,8 +1058,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     // Abort any other group's active voice session
     abortAllVoiceSessions();
 
-    // Layer 1: Native Capacitor SpeechRecognition plugin (if installed in APK)
-    if (getNativeSpeechRecognitionPlugin()) {
+    // Layer 1: Native Capacitor SpeechRecognition plugin (dynamically registered in Capacitor 8 builds)
+    const nativeSpeechPlugin = await ensureNativeSpeechRecognitionPlugin();
+    if (nativeSpeechPlugin) {
       const handledNative = await startNativeCapacitorSpeech(groupIdx);
       if (handledNative) return;
     }
@@ -3293,7 +3360,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               ) : (
                 groupedNotes.map((grp) => {
                   const hasCloudNote = grp.items.some((it) => Boolean(it.cloudNoteId));
-                  const attachedItem = grp.items.find((it) => Boolean(it.attachmentDataUrl));
+                  const attachedItem = grp.items.find((it) =>
+                    Boolean(it.attachmentDataUrl || it.attachmentStoragePath)
+                  );
                   return (
                     <div key={grp.key} className="py-3 flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
@@ -3319,17 +3388,33 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         <div className="text-xs text-slate-400 mt-0.5 truncate">{grp.desc}</div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {attachedItem?.attachmentDataUrl && (
+                        {(attachedItem?.attachmentDataUrl ||
+                          attachedItem?.attachmentStoragePath) && (
                           <button
                             type="button"
-                            onClick={() =>
-                              setPreviewDoc({
-                                title: `${grp.personName || 'Personel'} · Rapor Fotoğrafı`,
-                                fileName: attachedItem.attachmentName || 'rapor_fotografi.jpg',
-                                mimeType: attachedItem.attachmentType || 'image/jpeg',
-                                dataUrl: attachedItem.attachmentDataUrl!,
-                              })
-                            }
+                            onClick={async () => {
+                              try {
+                                const resolvedUrl =
+                                  attachedItem.attachmentDataUrl ||
+                                  (await resolvePrivateAttachmentDownloadUrl(
+                                    attachedItem.attachmentStoragePath
+                                  ));
+                                if (!resolvedUrl) {
+                                  showTemporaryFeedback(
+                                    'Ek dosya açılamadı veya erişim yetkiniz yok'
+                                  );
+                                  return;
+                                }
+                                setPreviewDoc({
+                                  title: `${grp.personName || 'Personel'} · Rapor Fotoğrafı`,
+                                  fileName: attachedItem.attachmentName || 'rapor_fotografi.jpg',
+                                  mimeType: attachedItem.attachmentType || 'image/jpeg',
+                                  dataUrl: resolvedUrl,
+                                });
+                              } catch {
+                                showTemporaryFeedback('Ek dosya yüklenirken hata oluştu');
+                              }
+                            }}
                             className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-400 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer"
                             title="Rapor Fotoğrafını Görüntüle"
                           >
@@ -4666,17 +4751,32 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {req.attachmentDataUrl && (
+                          {(req.attachmentDataUrl || req.attachmentStoragePath) && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setPreviewDoc({
-                                  title: `${req.type} · Ekli Rapor`,
-                                  fileName: req.attachmentName || 'rapor_eki.jpg',
-                                  mimeType: req.attachmentType || 'image/jpeg',
-                                  dataUrl: req.attachmentDataUrl!,
-                                })
-                              }
+                              onClick={async () => {
+                                try {
+                                  const resolvedUrl =
+                                    req.attachmentDataUrl ||
+                                    (await resolvePrivateAttachmentDownloadUrl(
+                                      req.attachmentStoragePath
+                                    ));
+                                  if (!resolvedUrl) {
+                                    showTemporaryFeedback(
+                                      'Rapor eki açılamadı veya erişim yetkiniz yok'
+                                    );
+                                    return;
+                                  }
+                                  setPreviewDoc({
+                                    title: `${req.type} · Ekli Rapor`,
+                                    fileName: req.attachmentName || 'rapor_eki.jpg',
+                                    mimeType: req.attachmentType || 'image/jpeg',
+                                    dataUrl: resolvedUrl,
+                                  });
+                                } catch {
+                                  showTemporaryFeedback('Rapor eki yüklenirken hata oluştu');
+                                }
+                              }}
                               className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
                                 isLight
                                   ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'

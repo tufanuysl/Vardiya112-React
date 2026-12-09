@@ -8,7 +8,7 @@ import {
   getPermissionDeniedGuide,
   requestMicrophonePermission,
 } from '../permissions/permissionService';
-import { getNativePlugin, getPlatformInfo } from '../platform/platformService';
+import { getNativePlugin, getPlatformInfo, isCapacitorNative } from '../platform/platformService';
 
 export interface VoiceInputCapabilities {
   hasNativeSpeechPlugin: boolean;
@@ -20,6 +20,18 @@ export interface VoiceInputCapabilities {
 
 export function getNativeSpeechRecognitionPlugin(): any | null {
   return getNativePlugin('SpeechRecognition');
+}
+
+export async function ensureNativeSpeechRecognitionPlugin(): Promise<any | null> {
+  const existing = getNativeSpeechRecognitionPlugin();
+  if (existing) return existing;
+  if (!isCapacitorNative()) return null;
+  try {
+    const mod = await import('@capacitor-community/speech-recognition');
+    return (mod?.SpeechRecognition as any) || null;
+  } catch {
+    return null;
+  }
 }
 
 export function getWebSpeechRecognitionCtor(): (new () => any) | null {
@@ -58,8 +70,20 @@ export function pickBestAudioRecordingMimeType(): string | undefined {
   }
   const { isIOS } = getPlatformInfo();
   const candidates = isIOS
-    ? ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
-    : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    ? [
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus',
+      ]
+    : [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
 
   return candidates.find((mime) => MediaRecorder.isTypeSupported(mime));
 }
@@ -97,7 +121,11 @@ export async function ensureMicrophoneAccess(): Promise<void> {
 export async function transcribeVoiceAudioBlob(audioBlob: Blob): Promise<string> {
   try {
     const base64Data = await blobToBase64(audioBlob);
-    const mimeType = (audioBlob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
+    const rawMime = (audioBlob.type || (getPlatformInfo().isIOS ? 'audio/mp4' : 'audio/webm'))
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const mimeType = rawMime === 'video/mp4' ? 'audio/mp4' : rawMime;
     const data = await apiPostJson<{ transcript?: string; error?: string }>(
       API_ENDPOINTS.VOICE_TRANSCRIBE,
       { base64Data, mimeType },

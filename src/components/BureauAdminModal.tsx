@@ -37,6 +37,7 @@ import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { VardiyaGoogleAuthCard } from './VardiyaGoogleAuthCard';
+import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import {
   addAuthorizedAdminToCloud,
   addUnitAnnouncementToCloud,
@@ -48,6 +49,7 @@ import {
   canManageSubordinateAdmins,
   deleteUnitAnnouncementFromCloud,
   deleteUnitRosterNoteFromCloud,
+  getActiveAdminAssignmentId,
   getInstitutionMeta,
   INSTITUTION_TYPES,
   isBuiltInInstitutionType,
@@ -55,6 +57,7 @@ import {
   isRemovedExternalInstitutionType,
   isTestAdminRole,
   isUserSuperAdmin,
+  manageUnitShiftGroupInCloud,
   TEST_ADMIN_ASSIGNABLE_ROLES,
   KUTAHYA_TECHNICAL_DEFAULT_REF,
   KUTAHYA_TECHNICAL_DEFAULT_STAFF,
@@ -66,9 +69,11 @@ import {
   sanitizeInstitutionType,
   sanitizeUnitCode,
   saveInstitutionUnitToCloud,
+  setActiveAdminAssignmentId,
   subscribeToAllAuthorizedAdmins,
   subscribeToMyAdminDoc,
   updateUnitRosterStructureInCloud,
+  validateUnitGroupOperation,
 } from '../services/institutionUnitService';
 import {
   SHIFT_PRESETS,
@@ -111,6 +116,7 @@ import { AdminOverviewSection, OverviewTargetSection } from './AdminOverviewSect
 import { AdminAppSettingsSection } from './AdminAppSettingsSection';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
 import { AdminSecurityDataSection } from './AdminSecurityDataSection';
+import { resolveAdminUiContext } from './AdminHierarchyAssignmentPanel';
 import {
   AlertTriangle,
   ArrowDown,
@@ -188,6 +194,7 @@ interface BureauAdminModalProps {
   }) => void;
   onSwitchToPersonnelMode?: () => void;
   onOpenFirstLaunchScreen?: () => void;
+  onSwitchAssignment?: (assignmentId: string) => void;
   appUpdate?: AppUpdateState;
   onClose: () => void;
 }
@@ -222,7 +229,7 @@ type CanonicalAdminSection =
 type StaffSubTab = 'personnel' | 'groups';
 type ShiftsSubTab = 'rules' | 'reference' | 'institution';
 type InstitutionSubView = 'identity' | 'directory';
-type SecuritySubTab = 'security' | 'backup';
+type SecuritySubTab = 'security' | 'history' | 'backup';
 type RecordsSubView = 'pending' | 'create' | 'history';
 type IdentityCategoryTab = 'acil' | 'destek' | 'custom';
 
@@ -283,10 +290,18 @@ const resolveAdminRoute = (sec?: AdminSection, subTab?: string): ResolvedAdminRo
 
   if (sec === 'announcements') return { section: 'announcements' };
 
-  if (sec === 'security_data' || sec === 'admins') {
+  if (sec === 'admins') {
     return {
       section: 'security_data',
-      securityTab: subTab === 'backup' ? 'backup' : 'security',
+      securityTab: 'security',
+    };
+  }
+
+  if (sec === 'security_data') {
+    return {
+      section: 'security_data',
+      securityTab:
+        subTab === 'backup' ? 'backup' : subTab === 'security' ? 'security' : 'history',
     };
   }
 
@@ -322,6 +337,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   onInspectPersonnelPanel,
   onSwitchToPersonnelMode,
   onOpenFirstLaunchScreen,
+  onSwitchAssignment,
   appUpdate,
   onClose,
 }) => {
@@ -580,19 +596,70 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     return () => unsub();
   }, [currentUser?.email]);
 
-  const isAuthorizedAdmin = canAccessAdminPortal(isSuperAdmin, myAdminDoc);
+  const [activeAssignmentIdState, setActiveAssignmentIdState] = useState<string | null>(() =>
+    getActiveAdminAssignmentId()
+  );
+
+  const handleAssignmentSwitch = (assignmentId: string) => {
+    setActiveAdminAssignmentId(assignmentId);
+    setActiveAssignmentIdState(assignmentId);
+    onSwitchAssignment?.(assignmentId);
+  };
+
+  const uiContext = useMemo(
+    () =>
+      resolveAdminUiContext({
+        isSuperAdmin,
+        userEmail: currentUser?.email,
+        userUid: currentUser?.uid,
+        myAdminDoc,
+        activeUnit: editingUnitDoc || activeUnit,
+        allUnits,
+        activeAssignmentId: activeAssignmentIdState,
+      }),
+    [
+      isSuperAdmin,
+      currentUser?.email,
+      currentUser?.uid,
+      myAdminDoc,
+      editingUnitDoc,
+      activeUnit,
+      allUnits,
+      activeAssignmentIdState,
+    ]
+  );
+
+  // Enforce GROUP_ADMIN group isolation on personnel filter
+  useEffect(() => {
+    if (uiContext.lockedGroupIdx !== null) {
+      setPersonnelGroupFilter(uiContext.lockedGroupIdx);
+    }
+  }, [uiContext.lockedGroupIdx]);
+
+  const isAuthorizedAdmin = canAccessAdminPortal(isSuperAdmin, myAdminDoc, {
+    activeAssignmentId: activeAssignmentIdState,
+    knownUnits: allUnits,
+  });
 
   const pendingLeaveRequests = useMemo(
-    () => activeUnitLeaveRequests.filter((r) => isLeaveRequestPendingStatus(r.status)),
-    [activeUnitLeaveRequests]
+    () =>
+      activeUnitLeaveRequests.filter(
+        (r) =>
+          isLeaveRequestPendingStatus(r.status) &&
+          (uiContext.lockedGroupIdx === null || r.groupIdx === uiContext.lockedGroupIdx)
+      ),
+    [activeUnitLeaveRequests, uiContext.lockedGroupIdx]
   );
 
   const approvedFormRequests = useMemo(
     () =>
       activeUnitLeaveRequests.filter(
-        (r) => r.status === 'APPROVED' && (r.type === 'İzin / Rapor' || r.type === 'Nöbet Değişimi')
+        (r) =>
+          r.status === 'APPROVED' &&
+          (r.type === 'İzin / Rapor' || r.type === 'Nöbet Değişimi') &&
+          (uiContext.lockedGroupIdx === null || r.groupIdx === uiContext.lockedGroupIdx)
       ),
-    [activeUnitLeaveRequests]
+    [activeUnitLeaveRequests, uiContext.lockedGroupIdx]
   );
 
   const filteredWorkflowRequests = useMemo(() => {
@@ -607,7 +674,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   }, [pendingStageFilter, pendingLeaveRequests, approvedFormRequests]);
 
   const isTestAdmin = isTestAdminRole(isSuperAdmin, myAdminDoc);
-  const canManageAdmins = canManageSubordinateAdmins(isSuperAdmin, myAdminDoc);
+  const canManageAdmins = canManageSubordinateAdmins(isSuperAdmin, myAdminDoc, {
+    activeAssignmentId: activeAssignmentIdState,
+    knownUnits: allUnits,
+  });
 
   useEffect(() => {
     if (isTestAdmin) {
@@ -624,24 +694,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   }, [isTestAdmin, myAdminDoc?.institutionType, myAdminDoc?.unitCode, newAdminRole]);
 
   useEffect(() => {
-    if (isSuperAdmin) {
+    if (isSuperAdmin || canManageAdmins) {
       const unsub = subscribeToAllAuthorizedAdmins((list) => {
         setAllAuthorizedAdmins(list);
       });
       return () => unsub();
     }
-    if (isTestAdmin && currentUser?.email) {
-      const unsub = subscribeToAllAuthorizedAdmins(
-        (list) => {
-          setAllAuthorizedAdmins(list);
-        },
-        { addedByEmail: currentUser.email }
-      );
-      return () => unsub();
-    }
     setAllAuthorizedAdmins([]);
     return undefined;
-  }, [isSuperAdmin, isTestAdmin, currentUser?.email]);
+  }, [isSuperAdmin, canManageAdmins, currentUser?.email]);
 
   // Sync editor fields when editingUnitDoc changes
   useEffect(() => {
@@ -896,7 +957,30 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   }, [allPersonnelByGroup, groupNames]);
 
   const handleChangeGroupCount = (nextCount: number) => {
+    if (!uiContext.canManageGroupsStructure) {
+      onTriggerToast(
+        'Yetki Kısıtı',
+        'Nöbet grubu ekleme veya azaltma yetkiniz bulunmuyor (yalnızca kendi grubunuzu yönetebilirsiniz).'
+      );
+      return;
+    }
     const clamped = Math.max(2, Math.min(10, nextCount));
+    if (editingUnitDoc && clamped < numGroups) {
+      const validation = validateUnitGroupOperation({
+        unit: editingUnitDoc,
+        action: 'delete',
+        targetGroupIdx: numGroups - 1,
+        newNumGroups: clamped,
+        adminDoc: myAdminDoc,
+        isSuperAdmin,
+        activeAssignmentId: activeAssignmentIdState,
+        knownUnits: allUnits,
+      });
+      if (!validation.allowed) {
+        onTriggerToast('Grup Silme Engellendi', validation.reason || 'Bu grup silinemez.');
+        return;
+      }
+    }
     setNumGroups(clamped);
     setGroupNames((prev) => {
       const copy = [...prev];
@@ -1071,6 +1155,37 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const handleRemoveSpecificGroup = (gIdx: number) => {
     if (numGroups <= 2) return;
+    if (!uiContext.canManageGroupsStructure) {
+      onTriggerToast(
+        'Yetki Kısıtı',
+        'Grup Yöneticisi nöbet grubu silemez; yalnızca kendi grubunun personel listesini düzenleyebilir.'
+      );
+      return;
+    }
+    const membersInTarget = allPersonnelByGroup[gIdx] || [];
+    if (membersInTarget.length > 0) {
+      onTriggerToast(
+        'Personel Koruması Aktif',
+        `${groupNames[gIdx] || `${gIdx + 1}. Grup`} içinde ${membersInTarget.length} kayıtlı personel bulunuyor. Personel verilerini korumak için önce bu personelleri başka bir gruba aktarın.`
+      );
+      return;
+    }
+    if (editingUnitDoc) {
+      const validation = validateUnitGroupOperation({
+        unit: editingUnitDoc,
+        action: 'delete',
+        targetGroupIdx: gIdx,
+        newNumGroups: numGroups - 1,
+        adminDoc: myAdminDoc,
+        isSuperAdmin,
+        activeAssignmentId: activeAssignmentIdState,
+        knownUnits: allUnits,
+      });
+      if (!validation.allowed) {
+        onTriggerToast('Grup Silinemedi', validation.reason || 'Bu grup silinemez.');
+        return;
+      }
+    }
     const nextCount = numGroups - 1;
     setGroupNames((prev) => {
       const copy = Array.from({ length: numGroups }, (_, i) => prev[i] || `${i + 1}. Grup`);
@@ -1493,14 +1608,50 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const handlePublishUnitToServer = async (): Promise<string | null> => {
     if (!currentUser || !isAuthorizedAdmin) return null;
-    if (!canAdminCreateInstitutionCategory(unitType, myAdminDoc, isSuperAdmin)) {
+
+    // GROUP_ADMIN single-group isolated save path (never modifies other groups or unit-level settings)
+    if (uiContext.lockedGroupIdx !== null && editingUnitDoc) {
+      setSavingUnit(true);
+      setAuthError('');
+      try {
+        const gIdx = uiContext.lockedGroupIdx;
+        const updatedUnit = await manageUnitShiftGroupInCloud({
+          unit: editingUnitDoc,
+          operation: 'edit',
+          targetGroupIdx: gIdx,
+          groupName: groupNames[gIdx] || `${gIdx + 1}. Grup`,
+          groupMembers: groupMembers[gIdx] || '',
+          adminDoc: myAdminDoc,
+          activeAssignmentId: activeAssignmentIdState,
+        });
+        onSelectActiveUnit(updatedUnit, gIdx);
+        onTriggerToast(
+          'Nöbet Grubu Güncellendi',
+          `${updatedUnit.groupNames[gIdx] || `${gIdx + 1}. Grup`} personel listesi buluta kaydedildi.`
+        );
+        return updatedUnit.id;
+      } catch (err) {
+        setAuthError(formatFriendlyError(err, 'Nöbet grubu güncellenirken hata oluştu.'));
+        return null;
+      } finally {
+        setSavingUnit(false);
+      }
+    }
+
+    if (!canAdminCreateInstitutionCategory(unitType, myAdminDoc, isSuperAdmin, {
+      activeAssignmentId: activeAssignmentIdState,
+      knownUnits: allUnits,
+    })) {
       onTriggerToast(
         'Yetki Kapsamı Dışında',
         'Yalnızca sorumlu olduğunuz 112 AÇM birim kategorisinde kayıt yapabilirsiniz.'
       );
       return null;
     }
-    const lockedCode = !isSuperAdmin ? sanitizeUnitCode(myAdminDoc?.unitCode || '') : '';
+    const lockedCode =
+      !isSuperAdmin && uiContext.hierarchyTier === 'INSTITUTION_ADMIN'
+        ? sanitizeUnitCode(uiContext.activeUnitCode || myAdminDoc?.unitCode || '')
+        : '';
     if (lockedCode && sanitizeUnitCode(unitCode) !== lockedCode) {
       onTriggerToast(
         'Kurum Kodu Yetki Kısıtı',
@@ -2495,52 +2646,72 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     highlight?: boolean;
   }
 
-  // Strictly 7 unified, non-overlapping admin categories
+  // Role-filtered admin navigation (unauthorized categories hidden)
   const sidebarNavItems: SidebarNavItem[] = [
     {
       id: 'overview',
-      label: 'Genel Bakış',
+      label: 'Yönetici Ana Ekranı',
       shortLabel: 'Genel',
       icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
     },
-    {
-      id: 'staff',
-      label: 'Personel ve Gruplar',
-      shortLabel: 'Personel',
-      icon: <Users className="w-4 h-4 shrink-0" />,
-      count: totalPersonnelCount,
-    },
-    {
-      id: 'shifts',
-      label: 'Vardiya Sistemi',
-      shortLabel: 'Vardiya',
-      icon: <CalendarClock className="w-4 h-4 shrink-0" />,
-      count: numGroups,
-    },
-    {
-      id: 'operations',
-      label: 'Nöbet İşlemleri',
-      shortLabel: 'Nöbetler',
-      icon: <Repeat className="w-4 h-4 shrink-0" />,
-      count:
-        pendingLeaveRequests.length > 0
-          ? pendingLeaveRequests.length
-          : groupedCloudNotes.length,
-      highlight: pendingLeaveRequests.length > 0,
-    },
-    {
-      id: 'announcements',
-      label: 'Duyuru ve Notlar',
-      shortLabel: 'Duyurular',
-      icon: <Megaphone className="w-4 h-4 shrink-0" />,
-      count: activeUnitAnnouncements.length,
-    },
-    {
-      id: 'security_data',
-      label: 'Veri ve Güvenlik',
-      shortLabel: 'Güvenlik',
-      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
-    },
+    ...(uiContext.canManagePersonnelAndGroups
+      ? [
+          {
+            id: 'staff' as CanonicalAdminSection,
+            label: 'Personel ve Nöbet Grupları',
+            shortLabel: 'Personel',
+            icon: <Users className="w-4 h-4 shrink-0" />,
+            count: totalPersonnelCount,
+          },
+        ]
+      : []),
+    ...(uiContext.canManageSettings || uiContext.canManageInstitutions
+      ? [
+          {
+            id: 'shifts' as CanonicalAdminSection,
+            label: 'Kurum & Vardiya Ayarları',
+            shortLabel: 'Kurum',
+            icon: <CalendarClock className="w-4 h-4 shrink-0" />,
+            count: numGroups,
+          },
+        ]
+      : []),
+    ...(uiContext.canManageLeaveAndSwaps
+      ? [
+          {
+            id: 'operations' as CanonicalAdminSection,
+            label: 'İzin ve Becayiş Onayları',
+            shortLabel: 'Onaylar',
+            icon: <Repeat className="w-4 h-4 shrink-0" />,
+            count:
+              pendingLeaveRequests.length > 0
+                ? pendingLeaveRequests.length
+                : groupedCloudNotes.length,
+            highlight: pendingLeaveRequests.length > 0,
+          },
+        ]
+      : []),
+    ...(uiContext.canManageSettings
+      ? [
+          {
+            id: 'announcements' as CanonicalAdminSection,
+            label: 'Duyuru ve Notlar',
+            shortLabel: 'Duyurular',
+            icon: <Megaphone className="w-4 h-4 shrink-0" />,
+            count: activeUnitAnnouncements.length,
+          },
+        ]
+      : []),
+    ...(uiContext.canManageAdmins || uiContext.canViewHistory
+      ? [
+          {
+            id: 'security_data' as CanonicalAdminSection,
+            label: uiContext.canManageAdmins ? 'Yönetici & Yetki Geçmişi' : 'Yetki ve İşlem Geçmişi',
+            shortLabel: 'Yetkiler',
+            icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+          },
+        ]
+      : []),
     {
       id: 'app_settings',
       label: 'Uygulama Ayarları',
@@ -3328,6 +3499,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <AdminOverviewSection
                     isLight={isLight}
                     adminDisplayName={currentUser?.displayName || 'Yönetici'}
+                    isSuperAdmin={isSuperAdmin}
+                    myAdminDoc={myAdminDoc}
+                    userEmail={currentUser?.email}
+                    userUid={currentUser?.uid}
+                    activeAssignmentId={activeAssignmentIdState}
+                    onSwitchAssignment={handleAssignmentSwitch}
                     editingUnitDoc={editingUnitDoc}
                     unitName={unitName}
                     unitCity={unitCity}
@@ -4935,55 +5112,70 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <div>
                         <h3 className="text-base font-bold">Grup Yönetimi</h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
-                          Grup sayısını, isimlerini ve döngü sıralamasını düzenleyin. Sıralama değişiklikleri referans grubu otomatik korur.
+                          {uiContext.lockedGroupIdx !== null
+                            ? `Grup Yöneticisi (GROUP_ADMIN) yetkisiyle yalnızca ${
+                                groupNames[uiContext.lockedGroupIdx] ||
+                                `${uiContext.lockedGroupIdx + 1}. Grup`
+                              } kapsamını düzenleyebilirsiniz.`
+                            : 'Grup sayısını, isimlerini ve döngü sıralamasını düzenleyin. İçi dolu nöbet grupları personeli taşınmadan silinemez.'}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={numGroups <= 2}
-                            onClick={() => {
-                              const lastIdx = numGroups - 1;
-                              const lastMembers = allPersonnelByGroup[lastIdx] || [];
-                              if (lastMembers.length > 0 || refGroupIdx === lastIdx) {
-                                setConfirmDialog({
-                                  title: `${groupNames[lastIdx] || `${lastIdx + 1}. Grup`} Kaldırılsın mı?`,
-                                  description: `Bu grupta ${lastMembers.length} kayıtlı personel bulunuyor. Grubu kaldırırsanız grup sayısı ${numGroups - 1} olarak güncellenecek.`,
-                                  confirmLabel: 'Grubu Kaldır',
-                                  variant: 'danger',
-                                  onConfirm: () => {
-                                    handleRemoveSpecificGroup(lastIdx);
-                                    setConfirmDialog(null);
-                                  },
-                                });
-                              } else {
-                                handleRemoveSpecificGroup(lastIdx);
-                              }
-                            }}
-                            aria-label="Grup azalt"
-                            className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
-                              isLight
-                                ? 'bg-white border-slate-300 text-slate-700'
-                                : 'bg-slate-900 border-slate-700 text-slate-200'
-                            }`}
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="text-xs font-extrabold px-2 tabular-nums">
-                            {numGroups} Grup
-                          </span>
-                          <button
-                            type="button"
-                            disabled={numGroups >= 10}
-                            onClick={() => handleChangeGroupCount(numGroups + 1)}
-                            className="h-9 px-3 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-35 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Grup Ekle</span>
-                          </button>
+                      {uiContext.canManageGroupsStructure && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={numGroups <= 2}
+                              onClick={() => {
+                                const lastIdx = numGroups - 1;
+                                const lastMembers = allPersonnelByGroup[lastIdx] || [];
+                                if (lastMembers.length > 0) {
+                                  setAuthError(
+                                    `${groupNames[lastIdx] || `${lastIdx + 1}. Grup`} içinde ${
+                                      lastMembers.length
+                                    } kayıtlı personel bulunuyor. Personeli başka gruba aktarmadan veya listeden kaldırmadan dolu nöbet grubunu silemezsiniz.`
+                                  );
+                                  return;
+                                }
+                                if (refGroupIdx === lastIdx) {
+                                  setConfirmDialog({
+                                    title: `${groupNames[lastIdx] || `${lastIdx + 1}. Grup`} Kaldırılsın mı?`,
+                                    description: `Bu grup mevcut referans grubu olarak işaretli. Kaldırırsanız grup sayısı ${numGroups - 1} olarak güncellenecek.`,
+                                    confirmLabel: 'Grubu Kaldır',
+                                    variant: 'danger',
+                                    onConfirm: () => {
+                                      handleRemoveSpecificGroup(lastIdx);
+                                      setConfirmDialog(null);
+                                    },
+                                  });
+                                } else {
+                                  handleRemoveSpecificGroup(lastIdx);
+                                }
+                              }}
+                              aria-label="Grup azalt"
+                              className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
+                                isLight
+                                  ? 'bg-white border-slate-300 text-slate-700'
+                                  : 'bg-slate-900 border-slate-700 text-slate-200'
+                              }`}
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="text-xs font-extrabold px-2 tabular-nums">
+                              {numGroups} Grup
+                            </span>
+                            <button
+                              type="button"
+                              disabled={numGroups >= 10}
+                              onClick={() => handleChangeGroupCount(numGroups + 1)}
+                              className="h-9 px-3 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-35 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Grup Ekle</span>
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
 
                     <div
@@ -4992,6 +5184,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       }`}
                     >
                       {Array.from({ length: numGroups }, (_, gIdx) => {
+                        if (uiContext.lockedGroupIdx !== null && uiContext.lockedGroupIdx !== gIdx) {
+                          return null;
+                        }
                         const members = allPersonnelByGroup[gIdx] || [];
                         const isRef = refGroupIdx === gIdx;
                         return (
@@ -5051,34 +5246,38 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             </div>
 
                             <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
-                              <button
-                                type="button"
-                                disabled={gIdx === 0}
-                                onClick={() => handleMoveGroupOrder(gIdx, -1)}
-                                title="Grubu Yukarı Taşı"
-                                aria-label="Grubu Yukarı Taşı"
-                                className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
-                                  isLight
-                                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-                                }`}
-                              >
-                                <ArrowUp className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={gIdx === numGroups - 1}
-                                onClick={() => handleMoveGroupOrder(gIdx, 1)}
-                                title="Grubu Aşağı Taşı"
-                                aria-label="Grubu Aşağı Taşı"
-                                className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
-                                  isLight
-                                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-                                }`}
-                              >
-                                <ArrowDown className="w-4 h-4" aria-hidden="true" />
-                              </button>
+                              {uiContext.canManageGroupsStructure && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={gIdx === 0}
+                                    onClick={() => handleMoveGroupOrder(gIdx, -1)}
+                                    title="Grubu Yukarı Taşı"
+                                    aria-label="Grubu Yukarı Taşı"
+                                    className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                      isLight
+                                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                    }`}
+                                  >
+                                    <ArrowUp className="w-4 h-4" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={gIdx === numGroups - 1}
+                                    onClick={() => handleMoveGroupOrder(gIdx, 1)}
+                                    title="Grubu Aşağı Taşı"
+                                    aria-label="Grubu Aşağı Taşı"
+                                    className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                      isLight
+                                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                    }`}
+                                  >
+                                    <ArrowDown className="w-4 h-4" aria-hidden="true" />
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -5095,15 +5294,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 <Users className="w-3.5 h-3.5 text-orange-500" />
                                 <span>Personeller</span>
                               </button>
-                              {numGroups > 2 && (
+                              {uiContext.canManageGroupsStructure && numGroups > 2 && (
                                 <button
                                   type="button"
+                                  disabled={members.length > 0}
                                   onClick={() => {
                                     const gLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
-                                    if (members.length > 0 || isRef) {
+                                    if (members.length > 0) {
+                                      setAuthError(
+                                        `${gLabel} içinde ${members.length} personel kayıtlı. Personeli taşımadan dolu nöbet grubunu silemezsiniz.`
+                                      );
+                                      return;
+                                    }
+                                    if (isRef) {
                                       setConfirmDialog({
                                         title: `${gLabel} Silinsin mi?`,
-                                        description: `${gLabel} silinecek ve bu gruptaki ${members.length} personel kaydı kaldırılacak.`,
+                                        description: `${gLabel} mevcut referans grubudur. Boş olan bu grubu silmek istediğinizden emin misiniz?`,
                                         confirmLabel: 'Grubu Sil',
                                         variant: 'danger',
                                         onConfirm: () => {
@@ -5115,9 +5321,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       handleRemoveSpecificGroup(gIdx);
                                     }
                                   }}
-                                  title="Grubu Sil"
+                                  title={
+                                    members.length > 0
+                                      ? `Grupta ${members.length} personel var — önce personeli başka gruba aktarın`
+                                      : 'Grubu Sil'
+                                  }
                                   aria-label="Grubu Sil"
-                                  className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                                  className={`w-9 h-9 rounded-xl border flex items-center justify-center transition disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer ${
                                     isLight
                                       ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
                                       : 'bg-slate-900 hover:bg-rose-950/60 border-slate-700 text-rose-400'
@@ -5671,7 +5881,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </p>
                       </div>
 
-                      {totalPersonnelCount > 0 && (
+                      {totalPersonnelCount > 0 && uiContext.lockedGroupIdx === null && (
                         <button
                           type="button"
                           onClick={() => {
@@ -5699,6 +5909,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       )}
                     </div>
 
+                    {uiContext.lockedGroupIdx !== null && (
+                      <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-emerald-300">
+                        🔒 Grup Yöneticisi (GROUP_ADMIN) kapsamı aktif: Yalnızca{' '}
+                        <strong>
+                          {groupNames[uiContext.lockedGroupIdx] ||
+                            `${uiContext.lockedGroupIdx + 1}. Grup`}
+                        </strong>{' '}
+                        personelini görüntüleyebilir ve düzenleyebilirsiniz.
+                      </div>
+                    )}
+
                     {/* Arama ve Grup Filtresi */}
                     <div className="space-y-2.5">
                       <div className="relative">
@@ -5722,51 +5943,56 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setPersonnelGroupFilter('ALL')}
-                          className={`min-h-[32px] px-3 py-1 rounded-xl text-xs font-semibold border transition cursor-pointer tabular-nums ${
-                            personnelGroupFilter === 'ALL'
-                              ? 'bg-orange-600 border-orange-500 text-white'
-                              : isLight
-                              ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
-                          }`}
-                        >
-                          Tümü ({totalPersonnelCount})
-                        </button>
-                        {Array.from({ length: numGroups }, (_, idx) => {
-                          const isSelected = personnelGroupFilter === idx;
-                          return (
-                            <button
-                              key={`pfilter-${idx}`}
-                              type="button"
-                              onClick={() => setPersonnelGroupFilter(idx)}
-                              className={`h-8 px-3 rounded-xl text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
-                                isSelected
-                                  ? 'bg-orange-600 border-orange-500 text-white'
-                                  : isLight
-                                  ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
-                              }`}
-                            >
-                              {groupNames[idx] || `${idx + 1}. Grup`} ({allPersonnelByGroup[idx]?.length || 0})
-                            </button>
-                          );
-                        })}
-                      </div>
+                      {uiContext.lockedGroupIdx === null && (
+                        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPersonnelGroupFilter('ALL')}
+                            className={`min-h-[32px] px-3 py-1 rounded-xl text-xs font-semibold border transition cursor-pointer tabular-nums ${
+                              personnelGroupFilter === 'ALL'
+                                ? 'bg-orange-600 border-orange-500 text-white'
+                                : isLight
+                                ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                                : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            Tümü ({totalPersonnelCount})
+                          </button>
+                          {Array.from({ length: numGroups }, (_, idx) => {
+                            const isSelected = personnelGroupFilter === idx;
+                            return (
+                              <button
+                                key={`pfilter-${idx}`}
+                                type="button"
+                                onClick={() => setPersonnelGroupFilter(idx)}
+                                className={`h-8 px-3 rounded-xl text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                                  isSelected
+                                    ? 'bg-orange-600 border-orange-500 text-white'
+                                    : isLight
+                                    ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                }`}
+                              >
+                                {groupNames[idx] || `${idx + 1}. Grup`} ({allPersonnelByGroup[idx]?.length || 0})
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     {/* Grup Personel Kartları (2-column grid on desktop when viewing all groups) */}
                     <div
                       className={
-                        personnelGroupFilter === 'ALL'
+                        personnelGroupFilter === 'ALL' && uiContext.lockedGroupIdx === null
                           ? 'grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'
                           : 'space-y-4 max-w-3xl'
                       }
                     >
                       {Array.from({ length: numGroups }, (_, gIdx) => {
+                        if (uiContext.lockedGroupIdx !== null && uiContext.lockedGroupIdx !== gIdx) {
+                          return null;
+                        }
                         if (personnelGroupFilter !== 'ALL' && personnelGroupFilter !== gIdx) {
                           return null;
                         }
@@ -6290,6 +6516,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 isAuthorizedAdmin,
                                 isAdminPortal: true,
                                 unit: activeUnit,
+                                activeAssignmentId: activeAssignmentIdState,
+                                knownUnits: allUnits,
                                 fallbackGroupMembers: settings.groupMembers,
                                 fallbackGroupNames: settings.groupNames,
                               });
@@ -6367,9 +6595,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     </div>
                                   )}
 
-                                  {req.attachmentDataUrl && (
+                                  {(req.attachmentDataUrl || req.attachmentStoragePath) && (
                                     <div className="pt-1 flex items-center gap-2">
-                                      {!req.attachmentType?.includes('pdf') && (
+                                      {req.attachmentDataUrl && !req.attachmentType?.includes('pdf') && (
                                         <button
                                           type="button"
                                           onClick={() =>
@@ -6394,15 +6622,34 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       )}
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          setLocalPreviewDoc({
-                                            title: `${req.personName} · Rapor Fotoğrafı`,
-                                            fileName:
-                                              req.attachmentName || 'rapor_fotografi.jpg',
-                                            mimeType: req.attachmentType || 'image/jpeg',
-                                            dataUrl: req.attachmentDataUrl!,
-                                          })
-                                        }
+                                        onClick={async () => {
+                                          try {
+                                            const resolvedUrl =
+                                              req.attachmentDataUrl ||
+                                              (await resolvePrivateAttachmentDownloadUrl(
+                                                req.attachmentStoragePath
+                                              ));
+                                            if (!resolvedUrl) {
+                                              onTriggerToast?.(
+                                                'Dosya Açılamadı',
+                                                'Ek dosya görüntülenemedi veya bu belgeye erişim yetkiniz bulunmuyor.'
+                                              );
+                                              return;
+                                            }
+                                            setLocalPreviewDoc({
+                                              title: `${req.personName} · Rapor Fotoğrafı`,
+                                              fileName:
+                                                req.attachmentName || 'rapor_fotografi.jpg',
+                                              mimeType: req.attachmentType || 'image/jpeg',
+                                              dataUrl: resolvedUrl,
+                                            });
+                                          } catch {
+                                            onTriggerToast?.(
+                                              'Dosya Açılamadı',
+                                              'Ek dosya yüklenirken bir hata oluştu.'
+                                            );
+                                          }
+                                        }}
                                         className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
                                           isLight
                                             ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-800'
@@ -6486,6 +6733,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                   overrideNextStatus: stagePerm.personalNextStatus,
                                                   overrideApprovalKey: stagePerm.personalApprovalKey,
                                                   isAdminPortal: true,
+                                                  unit: activeUnit,
+                                                  myAdminDoc,
+                                                  activeAssignmentId: activeAssignmentIdState,
                                                 });
                                                 if (res.nextStatus === 'APPROVED') {
                                                   onTriggerToast(
@@ -6505,7 +6755,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                               } else {
                                                 const addedDays = await approveUnitLeaveRequestInCloud(
                                                   req,
-                                                  signerLabel
+                                                  signerLabel,
+                                                  undefined,
+                                                  {
+                                                    unit: activeUnit,
+                                                    myAdminDoc,
+                                                    activeAssignmentId: activeAssignmentIdState,
+                                                  }
                                                 );
                                                 onTriggerToast(
                                                   'Talep Onaylandı',
@@ -7086,7 +7342,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           >
                             {filteredCloudNotes.map((grp) => {
                               const attachedNote = grp.items.find((it) =>
-                                Boolean(it.attachmentDataUrl)
+                                Boolean(it.attachmentDataUrl || it.attachmentStoragePath)
                               );
                               return (
                               <div
@@ -7189,18 +7445,38 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       <span className="sm:hidden">Form</span>
                                     </button>
                                   )}
-                                  {attachedNote?.attachmentDataUrl && (
+                                  {(attachedNote?.attachmentDataUrl ||
+                                    attachedNote?.attachmentStoragePath) && (
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        setLocalPreviewDoc({
-                                          title: `${grp.personName} · Rapor Fotoğrafı`,
-                                          fileName:
-                                            attachedNote.attachmentName || 'rapor_fotografi.jpg',
-                                          mimeType: attachedNote.attachmentType || 'image/jpeg',
-                                          dataUrl: attachedNote.attachmentDataUrl!,
-                                        })
-                                      }
+                                      onClick={async () => {
+                                        try {
+                                          const resolvedUrl =
+                                            attachedNote.attachmentDataUrl ||
+                                            (await resolvePrivateAttachmentDownloadUrl(
+                                              attachedNote.attachmentStoragePath
+                                            ));
+                                          if (!resolvedUrl) {
+                                            onTriggerToast?.(
+                                              'Dosya Açılamadı',
+                                              'Ek dosya görüntülenemedi veya bu belgeye erişim yetkiniz bulunmuyor.'
+                                            );
+                                            return;
+                                          }
+                                          setLocalPreviewDoc({
+                                            title: `${grp.personName} · Rapor Fotoğrafı`,
+                                            fileName:
+                                              attachedNote.attachmentName || 'rapor_fotografi.jpg',
+                                            mimeType: attachedNote.attachmentType || 'image/jpeg',
+                                            dataUrl: resolvedUrl,
+                                          });
+                                        } catch {
+                                          onTriggerToast?.(
+                                            'Dosya Açılamadı',
+                                            'Ek dosya yüklenirken bir hata oluştu.'
+                                          );
+                                        }
+                                      }}
                                       className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                                         isLight
                                           ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-800'
@@ -7287,9 +7563,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     currentUser={currentUser}
                     isSuperAdmin={isSuperAdmin}
                     myAdminDoc={myAdminDoc}
+                    activeUnit={editingUnitDoc || activeUnit}
+                    activeUnitLeaveRequests={activeUnitLeaveRequests}
                     allUnits={allUnits}
                     allAuthorizedAdmins={allAuthorizedAdmins}
                     allCategoryMetas={allCategoryMetas}
+                    onSwitchAssignment={handleAssignmentSwitch}
                     newAdminEmail={newAdminEmail}
                     newAdminName={newAdminName}
                     newAdminInstType={newAdminInstType}

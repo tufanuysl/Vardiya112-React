@@ -5,11 +5,35 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import nodemailer from 'nodemailer';
+import type {
+  AdminPermissionKey,
+  AuthorizedAdminDoc,
+  InstitutionUnitDoc,
+} from './src/types.ts';
+import {
+  type AdminTargetScope,
+  hasAdminPermission,
+  isKnownPermissionKey,
+  isVerifiedSuperAdminUser,
+  resolveEffectivePermissions,
+} from './src/utils/adminPermissions.ts';
+import { getApps, initializeApp, type App as FirebaseAdminApp } from 'firebase-admin/app';
+import { getAppCheck as getAdminAppCheck } from 'firebase-admin/app-check';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import {
+  FieldValue,
+  Timestamp as AdminTimestamp,
+  getFirestore as getAdminFirestore,
+  type Firestore as AdminFirestore,
+  type Transaction as AdminTransaction,
+} from 'firebase-admin/firestore';
+import { getStorage as getAdminStorage } from 'firebase-admin/storage';
+import type { Firestore as ClientFirestore } from 'firebase/firestore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
+export const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const FIREBASE_PROJECT_ID = 'vardiya112';
@@ -35,11 +59,14 @@ const securityAuditLog: SecurityAuditEntry[] = [];
 const MAX_AUDIT_LOG_ENTRIES = 200;
 
 function getClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
+  // Rely strictly on Express proxy-aware `req.ip` (governed by `app.set('trust proxy', 1)`),
+  // NEVER manually parsing attacker-controlled leftmost `X-Forwarded-For` values.
+  const trustedIp = typeof req.ip === 'string' ? req.ip.trim() : '';
+  if (trustedIp) {
+    return trustedIp;
   }
-  return req.ip || req.socket?.remoteAddress || 'unknown';
+  const remoteAddr = typeof req.socket?.remoteAddress === 'string' ? req.socket.remoteAddress.trim() : '';
+  return remoteAddr || 'unknown';
 }
 
 function hashIpForAudit(ip: string): string {
@@ -106,6 +133,8 @@ const STATIC_TRUSTED_ORIGINS = new Set<string>([
   'https://ais-mob-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
   'https://vardiya112-210334845324.europe-west1.run.app',
   'https://vardiya112-695298772500.europe-west1.run.app',
+  'https://vardiya112-staging.firebaseapp.com',
+  'https://vardiya112-staging.web.app',
   'https://vardiya112.firebaseapp.com',
   'https://vardiya112.web.app',
   'capacitor://localhost',
@@ -160,7 +189,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With'
+        'Content-Type, Authorization, X-Requested-With, X-Firebase-AppCheck'
       );
       res.setHeader('Access-Control-Max-Age', '600');
     } else if (req.path.startsWith('/api/')) {
@@ -203,7 +232,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 app.use(express.json({ limit: '16mb' }));
 
 // ============================================================================
-// 4. SLIDING-WINDOW PER-IP RATE LIMITER
+// 4. SLIDING-WINDOW PER-IP RATE LIMITER (Multi-Instance Firestore + Local Fallback)
 // ============================================================================
 interface RateBucket {
   count: number;
@@ -213,20 +242,108 @@ interface RateBucket {
 const rateBuckets = new Map<string, RateBucket>();
 const MAX_RATE_BUCKET_KEYS = 5000;
 
+export function clearLocalRateLimitBucketsForTests(): void {
+  if (IS_PRODUCTION) {
+    throw new Error('FORBIDDEN: Local rate-limit bucket reset is only allowed in test environments.');
+  }
+  rateBuckets.clear();
+}
+
 function createRateLimiter(options: {
   windowMs: number;
   maxRequests: number;
   routeLabel: string;
 }) {
-  return (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const now = Date.now();
+    const clientIp = getClientIp(req);
+    const adminDb = resolveAuthoritativeAdminFirestore();
+
+    // Multi-instance Cloud Run / Emulator path: enforce shared sliding window in Firestore `securityRateLimits`
+    if (adminDb) {
+      const bucketHash = crypto
+        .createHash('sha256')
+        .update(`${options.routeLabel}:${clientIp}`)
+        .digest('hex')
+        .slice(0, 32);
+      const bucketId = `http_${options.routeLabel.replace(/[^a-zA-Z0-9_-]/g, '_')}_${bucketHash}`;
+      const bucketRef = adminDb.collection('securityRateLimits').doc(bucketId);
+
+      try {
+        const result = await adminDb.runTransaction(async (tx) => {
+          const snap = await tx.get(bucketRef);
+          if (!snap.exists) {
+            const expiresAtMs = now + options.windowMs;
+            tx.set(bucketRef, {
+              bucketId,
+              scopeType: 'IP',
+              routeLabel: options.routeLabel,
+              count: 1,
+              windowStartMs: now,
+              expiresAtMs,
+              expiresAt: AdminTimestamp.fromMillis(expiresAtMs),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            return { allowed: true, count: 1, expiresAtMs };
+          }
+          const data = snap.data() as { count?: number; expiresAtMs?: number };
+          if (typeof data.expiresAtMs !== 'number' || data.expiresAtMs <= now) {
+            const expiresAtMs = now + options.windowMs;
+            tx.set(bucketRef, {
+              bucketId,
+              scopeType: 'IP',
+              routeLabel: options.routeLabel,
+              count: 1,
+              windowStartMs: now,
+              expiresAtMs,
+              expiresAt: AdminTimestamp.fromMillis(expiresAtMs),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            return { allowed: true, count: 1, expiresAtMs };
+          }
+          const nextCount = (typeof data.count === 'number' ? data.count : 0) + 1;
+          if (nextCount > options.maxRequests) {
+            return { allowed: false, count: nextCount, expiresAtMs: data.expiresAtMs };
+          }
+          tx.update(bucketRef, {
+            count: nextCount,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return { allowed: true, count: nextCount, expiresAtMs: data.expiresAtMs };
+        });
+
+        const remaining = Math.max(0, options.maxRequests - result.count);
+        res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
+        res.setHeader('X-RateLimit-Remaining', String(remaining));
+        res.setHeader('X-RateLimit-Store', 'firestore-distributed');
+
+        if (!result.allowed) {
+          const retryAfterSec = Math.max(1, Math.ceil((result.expiresAtMs - now) / 1000));
+          res.setHeader('Retry-After', String(retryAfterSec));
+          logSecurityEvent(
+            'BLOCK',
+            'RATE_LIMIT_EXCEEDED',
+            req,
+            `Exceeded ${options.maxRequests} req/${options.windowMs}ms on ${options.routeLabel} (distributed)`
+          );
+          res.status(429).json({
+            error: `Çok fazla istek gönderildi. Lütfen ${retryAfterSec} saniye bekleyip tekrar deneyin.`,
+          });
+          return;
+        }
+        next();
+        return;
+      } catch {
+        // Fall through to bounded per-instance limiter if Firestore transiently fails on non-invitation routes
+      }
+    }
+
     if (rateBuckets.size > MAX_RATE_BUCKET_KEYS) {
       for (const [k, v] of rateBuckets.entries()) {
         if (now > v.resetAt) rateBuckets.delete(k);
       }
     }
 
-    const clientIp = getClientIp(req);
     const key = `${options.routeLabel}:${clientIp}`;
     const existing = rateBuckets.get(key);
 
@@ -234,6 +351,7 @@ function createRateLimiter(options: {
       rateBuckets.set(key, { count: 1, resetAt: now + options.windowMs });
       res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
       res.setHeader('X-RateLimit-Remaining', String(options.maxRequests - 1));
+      res.setHeader('X-RateLimit-Store', 'in-memory-local');
       next();
       return;
     }
@@ -242,6 +360,7 @@ function createRateLimiter(options: {
     const remaining = Math.max(0, options.maxRequests - existing.count);
     res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
     res.setHeader('X-RateLimit-Remaining', String(remaining));
+    res.setHeader('X-RateLimit-Store', 'in-memory-local');
 
     if (existing.count > options.maxRequests) {
       const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
@@ -320,10 +439,232 @@ function decodeBase64UrlJson<T>(segment: string): T | null {
   }
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<{
+export interface VerifiedFirebaseTokenUser {
   uid: string;
   email?: string;
-} | null> {
+  emailVerified: boolean;
+  rawToken: string;
+}
+
+export interface LargeExportStorageAdapter {
+  upload(params: {
+    objectPath: string;
+    buffer: Buffer;
+    mimeType: string;
+    filename: string;
+  }): Promise<void>;
+  download(objectPath: string): Promise<Buffer | null>;
+  getSignedReadUrl?(params: {
+    objectPath: string;
+    expiresAtMs: number;
+    filename: string;
+    mimeType: string;
+    inline: boolean;
+  }): Promise<string | null>;
+}
+
+interface ServerAdminTestOverrides {
+  verifyIdToken?: ((idToken: string) => Promise<VerifiedFirebaseTokenUser | null>) | null;
+  fetchAdminDoc?: ((email: string, idToken: string) => Promise<AuthorizedAdminDoc | null>) | null;
+  fetchUnitDoc?: ((unitId: string, idToken?: string) => Promise<InstitutionUnitDoc | null>) | null;
+  resolveUserDb?: ((user: VerifiedFirebaseTokenUser) => ClientFirestore | null) | null;
+  db?: ClientFirestore | null;
+  adminDb?: AdminFirestore | null;
+  forceFirestoreUnavailable?: boolean | null;
+  firestoreProjectId?: string | null;
+  generateContentOverride?:
+    | ((params: { model: string; contents: unknown; config?: unknown }) => Promise<{ text?: string }>)
+    | null;
+  checkTokenRevoked?: ((uid: string, rawToken: string) => Promise<boolean>) | null;
+  verifyAppCheckToken?: ((token: string) => Promise<{ appId?: string } | null>) | null;
+  storageExportAdapter?: LargeExportStorageAdapter | null;
+}
+
+let serverAdminTestOverrides: ServerAdminTestOverrides | null = null;
+
+export function setServerAdminTestOverrides(overrides: ServerAdminTestOverrides | null): void {
+  if (IS_PRODUCTION && overrides !== null) {
+    throw new Error('FORBIDDEN: Server admin test overrides cannot be enabled in production.');
+  }
+  serverAdminTestOverrides = overrides;
+}
+
+function isStagingServerRuntime(): boolean {
+  const appEnv = (process.env.APP_ENV || process.env.VITE_APP_ENV || '').trim().toLowerCase();
+  const kService = (process.env.K_SERVICE || '').trim().toLowerCase();
+  const explicitProject = (process.env.FIREBASE_PROJECT_ID || '').trim().toLowerCase();
+  return appEnv === 'staging' || kService.includes('staging') || explicitProject.includes('-staging');
+}
+
+function getActiveFirebaseProjectId(): string {
+  const emulatorHost = (process.env.FIRESTORE_EMULATOR_HOST || '').trim();
+  const storageEmulatorHost = (process.env.STORAGE_EMULATOR_HOST || '').trim();
+  if (emulatorHost || storageEmulatorHost) {
+    return (
+      (serverAdminTestOverrides?.firestoreProjectId || '').trim() ||
+      (process.env.FIREBASE_PROJECT_ID || '').trim() ||
+      'demo-vardiya112'
+    );
+  }
+
+  const explicit =
+    (serverAdminTestOverrides?.firestoreProjectId || '').trim() ||
+    (process.env.FIREBASE_PROJECT_ID || '').trim() ||
+    (process.env.GCLOUD_PROJECT || '').trim() ||
+    (process.env.GOOGLE_CLOUD_PROJECT || '').trim();
+
+  if (isStagingServerRuntime()) {
+    if (!explicit || explicit === FIREBASE_PROJECT_ID || !explicit.includes('-staging')) {
+      return '';
+    }
+    return explicit;
+  }
+
+  return explicit || FIREBASE_PROJECT_ID;
+}
+
+function getActiveStorageBucketName(): string {
+  const explicit = (process.env.FIREBASE_STORAGE_BUCKET || '').trim();
+  if (explicit) return explicit;
+  const projectId = getActiveFirebaseProjectId();
+  if (!projectId) return '';
+  return `${projectId}.firebasestorage.app`;
+}
+
+function isGcsSignedUrlRedirectEnabled(): boolean {
+  const flag = (process.env.USE_GCS_SIGNED_URL_REDIRECT || '').trim().toLowerCase();
+  if (flag === 'true' || flag === '1') return true;
+  if (flag === 'false' || flag === '0') return false;
+  return Boolean((process.env.K_SERVICE || '').trim());
+}
+
+function isRevocationCheckEnabled(): boolean {
+  const flag = (process.env.ENABLE_FIREBASE_REVOCATION_CHECK || '').trim().toLowerCase();
+  if (flag === 'true' || flag === '1') return true;
+  if (flag === 'false' || flag === '0') return false;
+  return Boolean((process.env.K_SERVICE || '').trim());
+}
+
+function isAppCheckEnforced(): boolean {
+  const flag = (process.env.ENFORCE_APP_CHECK || '').trim().toLowerCase();
+  return flag === 'true' || flag === '1';
+}
+
+async function requireAppCheckIfEnforced(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  if (!isAppCheckEnforced()) {
+    next();
+    return;
+  }
+  const appCheckToken =
+    typeof req.headers['x-firebase-appcheck'] === 'string'
+      ? req.headers['x-firebase-appcheck'].trim()
+      : '';
+  if (!appCheckToken || appCheckToken.length < 20) {
+    logSecurityEvent('BLOCK', 'MISSING_APP_CHECK_TOKEN', req, 'X-Firebase-AppCheck header required');
+    res.status(401).json({
+      code: 'APP_CHECK_REQUIRED',
+      error: 'Uygulama doğrulama belirteci (App Check) eksik veya geçersiz.',
+    });
+    return;
+  }
+
+  // Test override (strictly blocked in production via setServerAdminTestOverrides)
+  if (!IS_PRODUCTION && serverAdminTestOverrides?.verifyAppCheckToken) {
+    try {
+      const verified = await serverAdminTestOverrides.verifyAppCheckToken(appCheckToken);
+      if (!verified) {
+        logSecurityEvent('BLOCK', 'INVALID_APP_CHECK_TOKEN', req, 'App Check verification failed');
+        res.status(401).json({
+          code: 'APP_CHECK_INVALID',
+          error: 'Uygulama doğrulama belirteci (App Check) doğrulanamadı.',
+        });
+        return;
+      }
+      next();
+      return;
+    } catch {
+      logSecurityEvent('BLOCK', 'INVALID_APP_CHECK_TOKEN', req, 'App Check verification threw');
+      res.status(401).json({
+        code: 'APP_CHECK_INVALID',
+        error: 'Uygulama doğrulama belirteci (App Check) doğrulanamadı.',
+      });
+      return;
+    }
+  }
+
+  // Cryptographic Firebase Admin App Check verification (fail-closed if Admin SDK unavailable)
+  const adminApp = resolveAuthoritativeAdminApp();
+  if (!adminApp) {
+    logSecurityEvent(
+      'BLOCK',
+      'APP_CHECK_VERIFIER_UNAVAILABLE',
+      req,
+      'ENFORCE_APP_CHECK=true but Admin SDK app is unavailable (fail-closed)'
+    );
+    res.status(503).json({
+      code: 'APP_CHECK_UNAVAILABLE',
+      error: 'Uygulama doğrulama servisi (App Check) şu an kullanılamıyor.',
+    });
+    return;
+  }
+
+  try {
+    await getAdminAppCheck(adminApp).verifyToken(appCheckToken);
+    next();
+  } catch {
+    logSecurityEvent(
+      'BLOCK',
+      'INVALID_APP_CHECK_TOKEN',
+      req,
+      'Firebase Admin App Check cryptographic verification failed'
+    );
+    res.status(401).json({
+      code: 'APP_CHECK_INVALID',
+      error: 'Uygulama doğrulama belirteci (App Check) geçersiz veya süresi dolmuş.',
+    });
+  }
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseTokenUser | null> {
+  if (serverAdminTestOverrides?.verifyIdToken) {
+    const user = await serverAdminTestOverrides.verifyIdToken(idToken);
+    if (!user) return null;
+    if (serverAdminTestOverrides?.checkTokenRevoked) {
+      const revoked = await serverAdminTestOverrides.checkTokenRevoked(user.uid, idToken);
+      if (revoked) return null;
+    }
+    return user;
+  }
+
+  // On Cloud Run staging/production (or Auth Emulator) with Firebase Admin ADC & revocation check enabled,
+  // lazily initialize Admin App even on cold-start first request and verify both signature AND revocation state (`checkRevoked: true`).
+  const isFirestoreOnlyEmulator =
+    Boolean((process.env.FIRESTORE_EMULATOR_HOST || '').trim()) &&
+    !Boolean((process.env.FIREBASE_AUTH_EMULATOR_HOST || '').trim());
+  const adminAppForAuth =
+    isRevocationCheckEnabled() && !isFirestoreOnlyEmulator ? resolveAuthoritativeAdminApp() : null;
+  if (adminAppForAuth) {
+    try {
+      const decoded = await getAdminAuth(adminAppForAuth).verifyIdToken(idToken, true);
+      const normalizedEmail =
+        typeof decoded.email === 'string' && decoded.email.trim().length > 0
+          ? decoded.email.trim()
+          : undefined;
+      return {
+        uid: decoded.uid,
+        email: normalizedEmail,
+        emailVerified: decoded.email_verified === true,
+        rawToken: idToken,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   const parts = idToken.split('.');
   if (parts.length !== 3) return null;
 
@@ -336,14 +677,16 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
     exp?: number;
     iat?: number;
     email?: string;
+    email_verified?: boolean;
   }>(payloadSeg);
 
   if (!header || !payload) return null;
   if (header.alg !== 'RS256' || !header.kid) return null;
 
+  const activeProjectId = getActiveFirebaseProjectId();
   const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.aud !== FIREBASE_PROJECT_ID) return null;
-  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+  if (payload.aud !== activeProjectId) return null;
+  if (payload.iss !== `https://securetoken.google.com/${activeProjectId}`) return null;
   if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) return null;
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) return null;
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
@@ -360,9 +703,16 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
   const isValid = verifier.verify(certPem, signatureBuf);
   if (!isValid) return null;
 
+  const normalizedEmail =
+    typeof payload.email === 'string' && payload.email.trim().length > 0
+      ? payload.email.trim()
+      : undefined;
+
   return {
     uid: payload.sub,
-    email: payload.email,
+    email: normalizedEmail,
+    emailVerified: payload.email_verified === true,
+    rawToken: idToken,
   };
 }
 
@@ -396,11 +746,541 @@ async function requireFirebaseAuth(
       });
       return;
     }
+    res.locals.firebaseUser = verifiedUser;
     next();
   } catch {
     logSecurityEvent('WARN', 'AUTH_VERIFICATION_ERROR', req, 'Token verification failed');
     res.status(401).json({ error: 'Kimlik doğrulaması yapılamadı.' });
   }
+}
+
+// ============================================================================
+// 5B. SERVER-SIDE FIRESTORE REST ADMIN DOCUMENT & PERMISSION VERIFICATION
+// ============================================================================
+interface FirestoreRestValue {
+  nullValue?: null;
+  booleanValue?: boolean;
+  integerValue?: string | number;
+  doubleValue?: number;
+  stringValue?: string;
+  timestampValue?: string;
+  arrayValue?: { values?: FirestoreRestValue[] };
+  mapValue?: { fields?: Record<string, FirestoreRestValue> };
+}
+
+function parseFirestoreRestValue(val: FirestoreRestValue | undefined): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue ?? '');
+  if ('timestampValue' in val) return String(val.timestampValue ?? '');
+  if ('arrayValue' in val) {
+    const arr = val.arrayValue?.values;
+    return Array.isArray(arr) ? arr.map((item) => parseFirestoreRestValue(item)) : [];
+  }
+  if ('mapValue' in val) {
+    return parseFirestoreRestFields(val.mapValue?.fields);
+  }
+  return undefined;
+}
+
+export function parseFirestoreRestFields(
+  fields?: Record<string, FirestoreRestValue>
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (!fields || typeof fields !== 'object') return result;
+  for (const [key, rawVal] of Object.entries(fields)) {
+    result[key] = parseFirestoreRestValue(rawVal);
+  }
+  return result;
+}
+
+function getFirestoreRestBaseUrl(): string {
+  const projectId = getActiveFirebaseProjectId();
+  const emulatorHost = (process.env.FIRESTORE_EMULATOR_HOST || '').trim();
+  if (emulatorHost) {
+    const baseHost = emulatorHost.startsWith('http') ? emulatorHost : `http://${emulatorHost}`;
+    return `${baseHost}/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+  }
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
+}
+
+export async function fetchAdminDocViaFirestoreRest(
+  email: string,
+  idToken: string,
+  explicitAdminDb?: AdminFirestore | null
+): Promise<AuthorizedAdminDoc | null> {
+  if (serverAdminTestOverrides?.fetchAdminDoc) {
+    return serverAdminTestOverrides.fetchAdminDoc(email, idToken);
+  }
+
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+
+  const adminDb = resolveAuthoritativeAdminFirestore(explicitAdminDb);
+  if (adminDb) {
+    try {
+      const snap = await adminDb.collection('authorizedAdmins').doc(cleanEmail).get();
+      if (!snap.exists) return null;
+      const parsed = (snap.data() || {}) as Record<string, unknown>;
+      return {
+        email: String(parsed.email || cleanEmail)
+          .trim()
+          .toLowerCase(),
+        name: String(parsed.name || ''),
+        institutionType: (parsed.institutionType as AuthorizedAdminDoc['institutionType']) || 'ALL',
+        unitCode: String(parsed.unitCode || ''),
+        adminRole: parsed.adminRole as AuthorizedAdminDoc['adminRole'],
+        assignedGroupIdx:
+          typeof parsed.assignedGroupIdx === 'number' ? parsed.assignedGroupIdx : undefined,
+        addedByEmail: String(parsed.addedByEmail || ''),
+        uid: typeof parsed.uid === 'string' ? parsed.uid : undefined,
+        needsReview: typeof parsed.needsReview === 'boolean' ? parsed.needsReview : undefined,
+        hierarchyTier: parsed.hierarchyTier as AuthorizedAdminDoc['hierarchyTier'],
+        city: typeof parsed.city === 'string' ? parsed.city : undefined,
+        permissions: Array.isArray(parsed.permissions)
+          ? (parsed.permissions as AdminPermissionKey[])
+          : undefined,
+        assignments: Array.isArray(parsed.assignments)
+          ? (parsed.assignments as AuthorizedAdminDoc['assignments'])
+          : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const url = `${getFirestoreRestBaseUrl()}/authorizedAdmins/${encodeURIComponent(cleanEmail)}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    const resp = await fetch(url, { headers, signal: controller.signal });
+    if (resp.status === 404) return null;
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, FirestoreRestValue> };
+    if (!json || !json.fields) return null;
+    const parsed = parseFirestoreRestFields(json.fields);
+    return {
+      email: String(parsed.email || cleanEmail)
+        .trim()
+        .toLowerCase(),
+      name: String(parsed.name || ''),
+      institutionType: (parsed.institutionType as AuthorizedAdminDoc['institutionType']) || 'ALL',
+      unitCode: String(parsed.unitCode || ''),
+      adminRole: parsed.adminRole as AuthorizedAdminDoc['adminRole'],
+      assignedGroupIdx:
+        typeof parsed.assignedGroupIdx === 'number' ? parsed.assignedGroupIdx : undefined,
+      addedByEmail: String(parsed.addedByEmail || ''),
+      uid: typeof parsed.uid === 'string' ? parsed.uid : undefined,
+      needsReview: typeof parsed.needsReview === 'boolean' ? parsed.needsReview : undefined,
+      hierarchyTier: parsed.hierarchyTier as AuthorizedAdminDoc['hierarchyTier'],
+      city: typeof parsed.city === 'string' ? parsed.city : undefined,
+      permissions: Array.isArray(parsed.permissions)
+        ? (parsed.permissions as AdminPermissionKey[])
+        : undefined,
+      assignments: Array.isArray(parsed.assignments)
+        ? (parsed.assignments as AuthorizedAdminDoc['assignments'])
+        : undefined,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function fetchUnitDocViaFirestoreRest(
+  unitId: string,
+  idToken?: string,
+  explicitAdminDb?: AdminFirestore | null
+): Promise<InstitutionUnitDoc | null> {
+  if (serverAdminTestOverrides?.fetchUnitDoc) {
+    return serverAdminTestOverrides.fetchUnitDoc(unitId, idToken);
+  }
+
+  const cleanUnitId = (unitId || '').trim();
+  if (!cleanUnitId || cleanUnitId.includes('/')) return null;
+
+  const adminDb = resolveAuthoritativeAdminFirestore(explicitAdminDb);
+  if (adminDb) {
+    try {
+      const snap = await adminDb.collection('units').doc(cleanUnitId).get();
+      if (!snap.exists) return null;
+      const parsed = (snap.data() || {}) as Record<string, unknown>;
+      return {
+        id: String(parsed.id || cleanUnitId),
+        name: String(parsed.name || ''),
+        institutionType: (parsed.institutionType as InstitutionUnitDoc['institutionType']) || 'CAGRI_ALICI',
+        city: String(parsed.city || ''),
+        unitCode: String(parsed.unitCode || ''),
+        ownerUid: String(parsed.ownerUid || ''),
+        ownerName: String(parsed.ownerName || ''),
+        adminUids: Array.isArray(parsed.adminUids) ? (parsed.adminUids as string[]) : [],
+        numGroups: typeof parsed.numGroups === 'number' ? parsed.numGroups : 5,
+        is24HourSystem: Boolean(parsed.is24HourSystem),
+        dayStart: String(parsed.dayStart || '09:00'),
+        dayEnd: String(parsed.dayEnd || '19:00'),
+        nightStart: String(parsed.nightStart || '19:00'),
+        nightEnd: String(parsed.nightEnd || '09:00'),
+        shift24Start: String(parsed.shift24Start || '08:00'),
+        restHours: typeof parsed.restHours === 'number' ? parsed.restHours : 48,
+        dayRestHours: typeof parsed.dayRestHours === 'number' ? parsed.dayRestHours : 48,
+        nightRestHours: typeof parsed.nightRestHours === 'number' ? parsed.nightRestHours : 48,
+        shiftTransition: (parsed.shiftTransition as InstitutionUnitDoc['shiftTransition']) || 'ALTERNATE',
+        groupCycleMode: (parsed.groupCycleMode as InstitutionUnitDoc['groupCycleMode']) || '112_CLASSIC',
+        groupNames: Array.isArray(parsed.groupNames) ? (parsed.groupNames as string[]) : [],
+        groupMembers: Array.isArray(parsed.groupMembers) ? (parsed.groupMembers as string[]) : [],
+        refDate: String(parsed.refDate || ''),
+        refGroupIdx: typeof parsed.refGroupIdx === 'number' ? parsed.refGroupIdx : 0,
+        refType: (parsed.refType as InstitutionUnitDoc['refType']) || 'GUNDUZ',
+        announcement: String(parsed.announcement || ''),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const url = `${getFirestoreRestBaseUrl()}/units/${encodeURIComponent(cleanUnitId)}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    const resp = await fetch(url, { headers, signal: controller.signal });
+    if (resp.status === 404) return null;
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, FirestoreRestValue> };
+    if (!json || !json.fields) return null;
+    const parsed = parseFirestoreRestFields(json.fields);
+    return {
+      id: String(parsed.id || cleanUnitId),
+      name: String(parsed.name || ''),
+      institutionType: (parsed.institutionType as InstitutionUnitDoc['institutionType']) || 'CAGRI_ALICI',
+      city: String(parsed.city || ''),
+      unitCode: String(parsed.unitCode || ''),
+      ownerUid: String(parsed.ownerUid || ''),
+      ownerName: String(parsed.ownerName || ''),
+      adminUids: Array.isArray(parsed.adminUids) ? (parsed.adminUids as string[]) : [],
+      numGroups: typeof parsed.numGroups === 'number' ? parsed.numGroups : 5,
+      is24HourSystem: Boolean(parsed.is24HourSystem),
+      dayStart: String(parsed.dayStart || '09:00'),
+      dayEnd: String(parsed.dayEnd || '19:00'),
+      nightStart: String(parsed.nightStart || '19:00'),
+      nightEnd: String(parsed.nightEnd || '09:00'),
+      shift24Start: String(parsed.shift24Start || '08:00'),
+      restHours: typeof parsed.restHours === 'number' ? parsed.restHours : 48,
+      dayRestHours: typeof parsed.dayRestHours === 'number' ? parsed.dayRestHours : 48,
+      nightRestHours: typeof parsed.nightRestHours === 'number' ? parsed.nightRestHours : 48,
+      shiftTransition: (parsed.shiftTransition as InstitutionUnitDoc['shiftTransition']) || 'ALTERNATE',
+      groupCycleMode: (parsed.groupCycleMode as InstitutionUnitDoc['groupCycleMode']) || '112_CLASSIC',
+      groupNames: Array.isArray(parsed.groupNames) ? (parsed.groupNames as string[]) : [],
+      groupMembers: Array.isArray(parsed.groupMembers) ? (parsed.groupMembers as string[]) : [],
+      refDate: String(parsed.refDate || ''),
+      refGroupIdx: typeof parsed.refGroupIdx === 'number' ? parsed.refGroupIdx : 0,
+      refType: (parsed.refType as InstitutionUnitDoc['refType']) || 'GUNDUZ',
+      announcement: String(parsed.announcement || ''),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export interface ServerAdminVerificationResult {
+  status: 200 | 401 | 403;
+  allowed: boolean;
+  uid?: string;
+  email?: string;
+  effectiveTier?: string;
+  grantedPermissions?: AdminPermissionKey[];
+  adminDoc?: AuthorizedAdminDoc | null;
+  unitDoc?: InstitutionUnitDoc | null;
+  isSuperAdmin?: boolean;
+  error?: string;
+}
+
+/**
+ * Verifies:
+ * 1) Cryptographic Firebase ID token (`401` if missing, malformed, expired, or unverified email)
+ * 2) `/authorizedAdmins/{email}` document from Firestore (`403` if missing, UID mismatch, or ambiguous)
+ * 3) Authoritative target unit document from Firestore (`targetScope` supplied by client NEVER overrides `targetUnitDoc`)
+ * 4) Target scope (city / unitId / unitCode / groupIdx) and explicit permission via central permission engine (`403` if denied)
+ */
+export async function verifyServerAdminPermission(params: {
+  authHeader?: string | null;
+  requiredPermission: AdminPermissionKey | string;
+  targetScope?: AdminTargetScope | null;
+  unitId?: string | null;
+  activeAssignmentId?: string | null;
+  adminDb?: AdminFirestore | null;
+}): Promise<ServerAdminVerificationResult> {
+  const authHeader = params.authHeader || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return {
+      status: 401,
+      allowed: false,
+      error: 'Bu işlem için oturum açmanız gerekiyor (Bearer kimlik anahtarı eksik).',
+    };
+  }
+
+  const rawToken = authHeader.slice('Bearer '.length).trim();
+  if (!rawToken || rawToken.length < 16 || rawToken.length > 4096) {
+    return {
+      status: 401,
+      allowed: false,
+      error: 'Geçersiz oturum anahtarı formatı.',
+    };
+  }
+
+  let verifiedUser: VerifiedFirebaseTokenUser | null = null;
+  try {
+    verifiedUser = await verifyFirebaseIdToken(rawToken);
+  } catch {
+    verifiedUser = null;
+  }
+
+  if (!verifiedUser || !verifiedUser.uid || typeof verifiedUser.email !== 'string' || !verifiedUser.email.trim()) {
+    return {
+      status: 401,
+      allowed: false,
+      error: 'Oturum süresi dolmuş veya kimlik anahtarı doğrulanamadı.',
+    };
+  }
+
+  if (verifiedUser.emailVerified !== true) {
+    return {
+      status: 401,
+      allowed: false,
+      error: 'Yönetici işlemleri için doğrulanmış e-posta hesabı zorunludur.',
+    };
+  }
+
+  const { requiredPermission } = params;
+  if (!isKnownPermissionKey(requiredPermission)) {
+    return {
+      status: 403,
+      allowed: false,
+      error: 'Geçersiz veya tanınmayan yönetici yetki anahtarı.',
+    };
+  }
+
+  const cleanEmail = verifiedUser.email.trim().toLowerCase();
+  const isSuper = isVerifiedSuperAdminUser({
+    uid: verifiedUser.uid,
+    email: cleanEmail,
+    emailVerified: verifiedUser.emailVerified,
+  });
+
+  let adminDoc: AuthorizedAdminDoc | null = null;
+  if (!isSuper) {
+    adminDoc = await fetchAdminDocViaFirestoreRest(cleanEmail, rawToken, params.adminDb);
+    if (!adminDoc) {
+      return {
+        status: 403,
+        allowed: false,
+        error: 'Bu işlem için tanımlı yönetici yetki kaydınız bulunmuyor.',
+      };
+    }
+    if (adminDoc.uid && adminDoc.uid.trim() !== '' && adminDoc.uid.trim() !== verifiedUser.uid) {
+      return {
+        status: 403,
+        allowed: false,
+        error: 'Yönetici kaydı kimliği (UID) mevcut oturumla eşleşmiyor.',
+      };
+    }
+  }
+
+  const requestedUnitId = (params.unitId || params.targetScope?.unitId || '').trim();
+  if (
+    params.unitId &&
+    params.targetScope?.unitId &&
+    params.unitId.trim() !== params.targetScope.unitId.trim()
+  ) {
+    return {
+      status: 403,
+      allowed: false,
+      error: 'UNIT_ID_MISMATCH: İstemci tarafından gönderilen unitId ile targetScope.unitId uyuşmuyor.',
+    };
+  }
+
+  let targetUnitDoc: InstitutionUnitDoc | null = null;
+  if (requestedUnitId) {
+    targetUnitDoc = await fetchUnitDocViaFirestoreRest(requestedUnitId, rawToken, params.adminDb);
+    if (!targetUnitDoc) {
+      return {
+        status: 403,
+        allowed: false,
+        error: 'İşlem yapılmak istenen kurum kaydı doğrulanamadı.',
+      };
+    }
+
+    // BULGU-02: Never trust client-supplied targetScope over authoritative Firestore unitDoc
+    if (
+      params.targetScope?.unitCode &&
+      params.targetScope.unitCode.trim() !== '' &&
+      params.targetScope.unitCode.trim().toUpperCase() !== targetUnitDoc.unitCode.trim().toUpperCase()
+    ) {
+      return {
+        status: 403,
+        allowed: false,
+        error: `UNIT_CODE_MISMATCH: İstemci tarafından gönderilen kurum kodu (${params.targetScope.unitCode}) kurumun resmi koduyla (${targetUnitDoc.unitCode}) uyuşmuyor.`,
+      };
+    }
+    if (
+      params.targetScope?.city &&
+      params.targetScope.city.trim() !== '' &&
+      params.targetScope.city.trim().toLocaleLowerCase('tr-TR') !==
+        targetUnitDoc.city.trim().toLocaleLowerCase('tr-TR')
+    ) {
+      return {
+        status: 403,
+        allowed: false,
+        error: `CITY_SCOPE_MISMATCH: İstemci tarafından gönderilen il kapsamı (${params.targetScope.city}) kurumun resmi iliyle (${targetUnitDoc.city}) uyuşmuyor.`,
+      };
+    }
+    if (
+      params.targetScope?.institutionType &&
+      params.targetScope.institutionType.trim() !== '' &&
+      params.targetScope.institutionType.trim() !== targetUnitDoc.institutionType.trim()
+    ) {
+      return {
+        status: 403,
+        allowed: false,
+        error: `INSTITUTION_TYPE_MISMATCH: İstemci tarafından gönderilen kurum türü (${params.targetScope.institutionType}) kurumun resmi türüyle (${targetUnitDoc.institutionType}) uyuşmuyor.`,
+      };
+    }
+  } else if (
+    !isSuper &&
+    params.targetScope &&
+    (params.targetScope.unitCode ||
+      typeof params.targetScope.groupIdx === 'number' ||
+      (params.targetScope.city &&
+        adminDoc?.city &&
+        params.targetScope.city.trim().toLocaleLowerCase('tr-TR') !==
+          adminDoc.city.trim().toLocaleLowerCase('tr-TR')))
+  ) {
+    // Reject attempts to supply unverified targetScope without an authoritative unitId
+    return {
+      status: 403,
+      allowed: false,
+      error: 'UNVERIFIED_TARGET_SCOPE: Kurum kimliği (unitId) doğrulanmadan kapsam yetkisi verilemez.',
+    };
+  }
+
+  // Authoritative targetUnitDoc fields ALWAYS take precedence over client-supplied targetScope
+  const effectiveTargetScope: AdminTargetScope | null =
+    targetUnitDoc || params.targetScope || params.activeAssignmentId
+      ? {
+          city: targetUnitDoc?.city ?? params.targetScope?.city ?? null,
+          unitId: targetUnitDoc?.id ?? (requestedUnitId || null),
+          unitCode: targetUnitDoc?.unitCode ?? params.targetScope?.unitCode ?? null,
+          institutionType:
+            targetUnitDoc?.institutionType ?? params.targetScope?.institutionType ?? null,
+          groupIdx:
+            params.targetScope?.groupIdx !== undefined ? params.targetScope.groupIdx : null,
+          unitNumGroups:
+            targetUnitDoc?.numGroups ?? params.targetScope?.unitNumGroups ?? null,
+          activeAssignmentId:
+            params.targetScope?.activeAssignmentId ?? params.activeAssignmentId ?? null,
+        }
+      : null;
+
+  const knownUnits = targetUnitDoc ? [targetUnitDoc] : [];
+  const hasPerm = hasAdminPermission({
+    user: {
+      uid: verifiedUser.uid,
+      email: cleanEmail,
+      emailVerified: verifiedUser.emailVerified,
+    },
+    isSuperAdmin: isSuper,
+    adminDoc,
+    unit: targetUnitDoc,
+    permission: requiredPermission,
+    targetScope: effectiveTargetScope,
+    knownUnits,
+  });
+
+  const resolution = resolveEffectivePermissions({
+    user: {
+      uid: verifiedUser.uid,
+      email: cleanEmail,
+      emailVerified: verifiedUser.emailVerified,
+    },
+    isSuperAdmin: isSuper,
+    adminDoc,
+    unit: targetUnitDoc,
+    targetScope: effectiveTargetScope,
+    knownUnits,
+  });
+
+  if (!hasPerm || !resolution.allowed) {
+    return {
+      status: 403,
+      allowed: false,
+      error:
+        resolution.denialReason ||
+        'Bu kapsamda istenen yönetici işlemini gerçekleştirme yetkiniz bulunmuyor.',
+    };
+  }
+
+  return {
+    status: 200,
+    allowed: true,
+    uid: verifiedUser.uid,
+    email: cleanEmail,
+    effectiveTier: resolution.effectiveTier || undefined,
+    grantedPermissions: resolution.grantedPermissions,
+    adminDoc,
+    unitDoc: targetUnitDoc,
+    isSuperAdmin: isSuper,
+  };
+}
+
+export function requireAdminPermission(
+  requiredPermission: AdminPermissionKey,
+  resolveScope?: (req: Request) => {
+    targetScope?: AdminTargetScope | null;
+    unitId?: string | null;
+    activeAssignmentId?: string | null;
+  }
+) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const scopeParams = resolveScope ? resolveScope(req) : {};
+    const check = await verifyServerAdminPermission({
+      authHeader: req.headers.authorization,
+      requiredPermission,
+      targetScope: scopeParams.targetScope ?? null,
+      unitId: scopeParams.unitId ?? null,
+      activeAssignmentId: scopeParams.activeAssignmentId ?? null,
+    });
+
+    if (!check.allowed) {
+      logSecurityEvent(
+        'BLOCK',
+        check.status === 401 ? 'ADMIN_AUTH_UNAUTHENTICATED' : 'ADMIN_AUTH_FORBIDDEN',
+        req,
+        `Permission=${requiredPermission} denied (${check.status})`
+      );
+      res.status(check.status).json({ error: check.error });
+      return;
+    }
+
+    res.locals.adminAuth = check;
+    next();
+  };
 }
 
 // ============================================================================
@@ -416,10 +1296,25 @@ const ALLOWED_SCHEDULE_MIMES = new Set([
 const ALLOWED_AUDIO_MIMES = new Set([
   'audio/webm',
   'audio/mp4',
+  'audio/x-m4a',
+  'audio/m4a',
+  'audio/aac',
   'audio/ogg',
   'audio/wav',
   'audio/mpeg',
+  'audio/3gpp',
+  'audio/flac',
+  'video/webm',
+  'video/mp4',
 ]);
+
+function normalizeAudioMimeForGemini(rawMime: string): string {
+  if (rawMime === 'audio/x-m4a' || rawMime === 'audio/m4a' || rawMime === 'video/mp4') {
+    return 'audio/mp4';
+  }
+  if (rawMime === 'video/webm') return 'audio/webm';
+  return rawMime;
+}
 
 function verifyFileMagicBytes(buffer: Buffer, mimeType: string): boolean {
   if (buffer.length < 12) return false;
@@ -465,24 +1360,70 @@ function sanitizePlainText(input: unknown, maxLen = 60): string {
     .slice(0, maxLen);
 }
 
+class GeminiApiHttpError extends Error {
+  readonly status: 429 | 502 | 503 | 504;
+  readonly code: string;
+
+  constructor(status: 429 | 502 | 503 | 504, code: string, message: string) {
+    super(message);
+    this.name = 'GeminiApiHttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function resolveFirestoreAdminMode(adminDb: AdminFirestore | null): string {
+  if (!adminDb) return 'unavailable';
+  if (serverAdminTestOverrides?.adminDb) return 'injected';
+  if ((process.env.FIRESTORE_EMULATOR_HOST || '').trim()) return 'emulator';
+  return 'cloud-run-adc';
+}
+
 // ============================================================================
 // 7. ROUTES
 // ============================================================================
 app.get('/api/health', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const geminiConfigured = Boolean(
+    (process.env.GEMINI_API_KEY || '').trim() ||
+      (!IS_PRODUCTION && serverAdminTestOverrides?.generateContentOverride)
+  );
+  const adminDb = resolveAuthoritativeAdminFirestore();
+  const firestoreAdminReady = Boolean(adminDb);
+  const largeExportStorage = resolveLargeExportStorageAdapter();
   res.json({
     ok: true,
     app: 'Vardiya 112',
     environment: IS_PRODUCTION ? 'production' : 'development',
     apiVersion: 1,
     timestamp: new Date().toISOString(),
+    uptimeSec: Math.floor(process.uptime()),
+    services: {
+      geminiConfigured,
+      scheduleAnalyzeReady: geminiConfigured,
+      voiceTranscribeReady: geminiConfigured,
+      firestoreAdminReady,
+      firestoreAdminMode: resolveFirestoreAdminMode(adminDb),
+      firestoreDatabaseId: (process.env.FIREBASE_DATABASE_ID || '(default)').trim() || '(default)',
+      firestoreRegion: (process.env.FIRESTORE_LOCATION || 'europe-west1').trim() || 'europe-west1',
+      revocationCheckEnabled: isRevocationCheckEnabled(),
+      appCheckEnforced: isAppCheckEnforced(),
+      multiInstanceExportMode: firestoreAdminReady ? 'firestore-ttl' : 'in-memory-local',
+      rateLimitStoreMode: firestoreAdminReady ? 'firestore-distributed' : 'in-memory-local',
+      largeExportStorageMode: largeExportStorage ? largeExportStorage.mode : 'local-memory-only',
+      storageBucketConfigured: Boolean(getActiveStorageBucketName()),
+    },
   });
 });
 
 function getGenAIClient() {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
-    throw new Error('Sunucu yapay zeka anahtarı yapılandırılmamış.');
+    throw new GeminiApiHttpError(
+      503,
+      'AI_NOT_CONFIGURED',
+      'Sunucu yapay zeka anahtarı yapılandırılmamış.'
+    );
   }
   return new GoogleGenAI({
     apiKey,
@@ -494,9 +1435,86 @@ function getGenAIClient() {
   });
 }
 
+async function generateGeminiContentResilient(
+  params: { model: string; contents: unknown; config?: unknown },
+  defaultTimeoutMs: number
+): Promise<{ text?: string }> {
+  const envTimeout = Number(process.env.GEMINI_TIMEOUT_MS);
+  const timeoutMs =
+    Number.isFinite(envTimeout) && envTimeout >= 100 && envTimeout <= 120000
+      ? envTimeout
+      : defaultTimeoutMs;
+
+  const invokeOnce = async (): Promise<{ text?: string }> => {
+    const callPromise =
+      !IS_PRODUCTION && serverAdminTestOverrides?.generateContentOverride
+        ? serverAdminTestOverrides.generateContentOverride(params)
+        : (async () => {
+            const ai = getGenAIClient();
+            return ai.models.generateContent(params as Parameters<typeof ai.models.generateContent>[0]);
+          })();
+
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        callPromise,
+        new Promise<never>((_resolve, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(
+              new GeminiApiHttpError(
+                504,
+                'AI_TIMEOUT',
+                'Yapay zeka servisi zaman aşımına uğradı. Lütfen tekrar deneyin.'
+              )
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+  };
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await invokeOnce();
+    } catch (err: unknown) {
+      lastError = err;
+      if (err instanceof GeminiApiHttpError) {
+        // Retry once only on transient timeout; never retry missing config
+        if (err.code === 'AI_NOT_CONFIGURED') throw err;
+        if (attempt === 1) throw err;
+      } else {
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+          throw new GeminiApiHttpError(
+            429,
+            'AI_QUOTA_EXCEEDED',
+            'Yapay zeka kullanım kotası geçici olarak doldu. Kısa süre sonra tekrar deneyin.'
+          );
+        }
+        const isTransient = /503|504|UNAVAILABLE|ECONNRESET|ETIMEDOUT|temporarily/i.test(msg);
+        if (!isTransient || attempt === 1) {
+          throw err;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+  throw lastError;
+}
+
+function stripMarkdownJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
 app.post(
   '/api/shift-schedule/analyze',
   aiRateLimiter,
+  requireAppCheckIfEnforced,
   requireFirebaseAuth,
   async (req: Request, res: Response) => {
     try {
@@ -567,8 +1585,6 @@ app.post(
             .filter(Boolean)
         : ['1. Grup', '2. Grup', '3. Grup', '4. Grup', '5. Grup'];
 
-      const ai = getGenAIClient();
-
       const promptText = `Sen 112 Acil Çağrı Merkezi (112 AÇM) vardiya ve nöbet çizelgelerini okuyan uzman bir yapay zeka asistanısın.
 Kullanıcı bir 112 AÇM vardiya/nöbet listesi belgesi (PDF veya fotoğraf) yükledi.
 Mevcut sistem bağlamı:
@@ -589,8 +1605,9 @@ GÖREVİN:
 4. Kullanıcının doğrudan referans alabileceği en güvenilir başlangıç nöbet bilgisini suggestedReference alanında öner.
 5. Belgenin anlaşılır Türkçe özetini documentSummary alanına yaz.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateGeminiContentResilient(
+        {
+          model: 'gemini-4-hydrogen',
         contents: {
           parts: [
             {
@@ -753,12 +1770,40 @@ GÖREVİN:
             ],
           },
         },
-      });
+      }, 45000);
 
-      const rawText = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawText);
+      const rawText = stripMarkdownJsonFences(response.text ?? '');
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawText || '{}') as Record<string, unknown>;
+      } catch {
+        res.status(502).json({
+          code: 'AI_INVALID_RESPONSE',
+          error: 'Yapay zeka belgeden geçerli bir çizelge formatı üretemedi. Daha net bir görsel veya PDF ile tekrar deneyin.',
+        });
+        return;
+      }
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        typeof parsed.documentSummary !== 'string' ||
+        typeof parsed.detectedSystem !== 'object'
+      ) {
+        res.status(502).json({
+          code: 'AI_INVALID_RESPONSE',
+          error: 'Yapay zeka yanıtı eksik alanlar içeriyor. Lütfen tekrar deneyin.',
+        });
+        return;
+      }
       res.json(parsed);
     } catch (error: unknown) {
+      if (error instanceof GeminiApiHttpError) {
+        res.status(error.status).json({
+          code: error.code,
+          error: error.message,
+        });
+        return;
+      }
       console.error('Shift schedule analysis error:', error);
       const errMsg = IS_PRODUCTION
         ? 'Vardiya listesi analiz edilirken bir hata oluştu.'
@@ -772,16 +1817,319 @@ GÖREVİN:
   }
 );
 
-// Temporary in-memory store for native .ics Calendar downloads/redirects (10-min TTL, max 100 items)
+// Ephemeral export store for .ics / PNG / PDF downloads & share handoffs (10-min TTL).
+// Backed by shared Firestore `ephemeralCalendarExports` (with TTL `expiresAt`) when Admin Firestore
+// is available (Cloud Run min-instances >= 2 / Emulator) so POST on Instance A can be served by GET on Instance B.
 const icsStore = new Map<string, { content: string; filename: string; createdAt: number }>();
+const imageStore = new Map<
+  string,
+  { buffer: Buffer; filename: string; mimeType: string; createdAt: number }
+>();
+const pdfStore = new Map<string, { buffer: Buffer; filename: string; createdAt: number }>();
 const EXPORT_TOKEN_TTL_MS = 10 * 60 * 1000;
 const MAX_EXPORT_STORE_ITEMS = 100;
+const MAX_FIRESTORE_SHARED_EXPORT_BYTES = 650 * 1024; // Safe under Firestore 1 MiB document limit after base64 overhead
+
+export function clearEphemeralLocalExportCachesForTests(): void {
+  if (IS_PRODUCTION) {
+    throw new Error('FORBIDDEN: Local export cache reset is only allowed in test environments.');
+  }
+  icsStore.clear();
+  imageStore.clear();
+  pdfStore.clear();
+}
+
+function resolveLargeExportStorageAdapter(): {
+  adapter: LargeExportStorageAdapter;
+  mode: 'gcs-signed-url' | 'gcs-stream';
+  bucketName: string;
+} | null {
+  const bucketName = getActiveStorageBucketName();
+  if (!IS_PRODUCTION && serverAdminTestOverrides?.storageExportAdapter) {
+    return {
+      adapter: serverAdminTestOverrides.storageExportAdapter,
+      mode: isGcsSignedUrlRedirectEnabled() ? 'gcs-signed-url' : 'gcs-stream',
+      bucketName,
+    };
+  }
+
+  const storageEmulatorHost = (process.env.STORAGE_EMULATOR_HOST || '').trim();
+  const isCloudRunRuntime =
+    process.env.STAGE3_TEST_IMPORT !== '1' &&
+    (Boolean((process.env.K_SERVICE || '').trim()) || IS_PRODUCTION);
+  if (!storageEmulatorHost && !isCloudRunRuntime) {
+    return null;
+  }
+
+  const adminApp = resolveAuthoritativeAdminApp();
+  if (!adminApp || !bucketName) return null;
+
+  const bucket = getAdminStorage(adminApp).bucket(bucketName);
+  const adapter: LargeExportStorageAdapter = {
+    async upload({ objectPath, buffer, mimeType, filename }) {
+      const file = bucket.file(objectPath);
+      await file.save(buffer, {
+        resumable: false,
+        contentType: mimeType,
+        metadata: {
+          cacheControl: 'no-store',
+          metadata: {
+            ephemeralExport: 'true',
+            filename,
+          },
+        },
+      });
+    },
+    async download(objectPath) {
+      try {
+        const [buf] = await bucket.file(objectPath).download();
+        return buf;
+      } catch {
+        return null;
+      }
+    },
+    async getSignedReadUrl({ objectPath, expiresAtMs, filename, mimeType, inline }) {
+      // Storage Emulator does not provide IAM signBlob keys; fall back cleanly to Admin SDK streaming.
+      if (storageEmulatorHost) return null;
+      try {
+        const disposition = `${inline ? 'inline' : 'attachment'}; filename="${filename.replace(/"/g, '')}"`;
+        const [signedUrl] = await bucket.file(objectPath).getSignedUrl({
+          version: 'v4',
+          action: 'read',
+          expires: expiresAtMs,
+          responseType: mimeType,
+          responseDisposition: disposition,
+        });
+        return typeof signedUrl === 'string' && signedUrl.startsWith('https://') ? signedUrl : null;
+      } catch {
+        // Gracefully fall back to streaming if roles/iam.serviceAccountTokenCreator is not granted yet
+        return null;
+      }
+    },
+  };
+
+  const mode = !storageEmulatorHost && isGcsSignedUrlRedirectEnabled() ? 'gcs-signed-url' : 'gcs-stream';
+  return { adapter, mode, bucketName };
+}
+
+async function persistSharedEphemeralExport(
+  id: string,
+  payload: {
+    kind: 'ics' | 'image' | 'pdf';
+    filename: string;
+    mimeType: string;
+    contentText?: string;
+    contentBase64?: string;
+    buffer?: Buffer;
+    sizeBytes: number;
+    createdAt: number;
+  }
+): Promise<{
+  shared: boolean;
+  storageBackend: 'firestore' | 'gcs' | 'local-memory';
+  signedUrl?: string | null;
+}> {
+  const adminDb = resolveAuthoritativeAdminFirestore();
+  if (!adminDb) {
+    return { shared: false, storageBackend: 'local-memory' };
+  }
+
+  const forceGcs = (process.env.EXPORT_STORAGE_MODE || '').trim().toLowerCase() === 'gcs';
+  const needsGcs = payload.sizeBytes > MAX_FIRESTORE_SHARED_EXPORT_BYTES || (forceGcs && payload.kind !== 'ics');
+
+  if (needsGcs) {
+    const gcs = resolveLargeExportStorageAdapter();
+    if (!gcs) {
+      return { shared: false, storageBackend: 'local-memory' };
+    }
+    const rawBuffer =
+      payload.buffer ||
+      (payload.contentBase64
+        ? Buffer.from(payload.contentBase64, 'base64')
+        : Buffer.from(payload.contentText || '', 'utf-8'));
+    const objectPath = `ephemeralExports/${payload.kind}/${id}/${payload.filename}`;
+    try {
+      await gcs.adapter.upload({
+        objectPath,
+        buffer: rawBuffer,
+        mimeType: payload.mimeType,
+        filename: payload.filename,
+      });
+      await adminDb.collection('ephemeralCalendarExports').doc(id).set({
+        kind: payload.kind,
+        storageBackend: 'gcs',
+        gcsPath: objectPath,
+        gcsBucket: gcs.bucketName,
+        filename: payload.filename,
+        mimeType: payload.mimeType,
+        sizeBytes: payload.sizeBytes,
+        createdAtMs: payload.createdAt,
+        expiresAt: AdminTimestamp.fromMillis(payload.createdAt + EXPORT_TOKEN_TTL_MS),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      let signedUrl: string | null = null;
+      if (isGcsSignedUrlRedirectEnabled() && gcs.adapter.getSignedReadUrl) {
+        signedUrl = await gcs.adapter.getSignedReadUrl({
+          objectPath,
+          expiresAtMs: payload.createdAt + EXPORT_TOKEN_TTL_MS,
+          filename: payload.filename,
+          mimeType: payload.mimeType,
+          inline: false,
+        });
+      }
+      return { shared: true, storageBackend: 'gcs', signedUrl };
+    } catch {
+      return { shared: false, storageBackend: 'local-memory' };
+    }
+  }
+
+  try {
+    await adminDb.collection('ephemeralCalendarExports').doc(id).set({
+      kind: payload.kind,
+      storageBackend: 'firestore',
+      filename: payload.filename,
+      mimeType: payload.mimeType,
+      ...(payload.contentText !== undefined ? { contentText: payload.contentText } : {}),
+      ...(payload.contentBase64 !== undefined ? { contentBase64: payload.contentBase64 } : {}),
+      sizeBytes: payload.sizeBytes,
+      createdAtMs: payload.createdAt,
+      expiresAt: AdminTimestamp.fromMillis(payload.createdAt + EXPORT_TOKEN_TTL_MS),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return { shared: true, storageBackend: 'firestore' };
+  } catch {
+    return { shared: false, storageBackend: 'local-memory' };
+  }
+}
+
+async function readSharedEphemeralExportMetadata(
+  id: string,
+  expectedKind: 'ics' | 'image' | 'pdf'
+): Promise<{
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  storageBackend: 'firestore' | 'gcs';
+  gcsPath?: string;
+  createdAtMs: number;
+} | null> {
+  const adminDb = resolveAuthoritativeAdminFirestore();
+  if (!adminDb) return null;
+  try {
+    const docRef = adminDb.collection('ephemeralCalendarExports').doc(id);
+    const snap = await docRef.get();
+    if (!snap.exists) return null;
+    const data = snap.data() as Record<string, unknown>;
+    if (data.kind !== expectedKind) return null;
+    const createdAtMs = typeof data.createdAtMs === 'number' ? data.createdAtMs : 0;
+    if (!createdAtMs || Date.now() - createdAtMs > EXPORT_TOKEN_TTL_MS) {
+      await docRef.delete().catch(() => {});
+      return null;
+    }
+    const filename = typeof data.filename === 'string' ? data.filename : 'vardiya_112';
+    const mimeType = typeof data.mimeType === 'string' ? data.mimeType : 'application/octet-stream';
+    const sizeBytes = typeof data.sizeBytes === 'number' ? data.sizeBytes : 0;
+    const storageBackend = data.storageBackend === 'gcs' ? 'gcs' : 'firestore';
+    const gcsPath = typeof data.gcsPath === 'string' ? data.gcsPath : undefined;
+    return { filename, mimeType, sizeBytes, storageBackend, gcsPath, createdAtMs };
+  } catch {
+    return null;
+  }
+}
+
+async function readSharedEphemeralExport(
+  id: string,
+  expectedKind: 'ics' | 'image' | 'pdf',
+  options?: { allowSignedUrlRedirect?: boolean; inline?: boolean }
+): Promise<{
+  filename: string;
+  mimeType: string;
+  buffer: Buffer | null;
+  contentText?: string;
+  signedUrl?: string | null;
+  storageBackend: 'firestore' | 'gcs';
+} | null> {
+  const adminDb = resolveAuthoritativeAdminFirestore();
+  if (!adminDb) return null;
+  try {
+    const docRef = adminDb.collection('ephemeralCalendarExports').doc(id);
+    const snap = await docRef.get();
+    if (!snap.exists) return null;
+    const data = snap.data() as Record<string, unknown>;
+    if (data.kind !== expectedKind) return null;
+    const createdAtMs = typeof data.createdAtMs === 'number' ? data.createdAtMs : 0;
+    if (!createdAtMs || Date.now() - createdAtMs > EXPORT_TOKEN_TTL_MS) {
+      await docRef.delete().catch(() => {});
+      return null;
+    }
+    const filename = typeof data.filename === 'string' ? data.filename : 'vardiya_112';
+    const mimeType = typeof data.mimeType === 'string' ? data.mimeType : 'application/octet-stream';
+
+    if (data.storageBackend === 'gcs' && typeof data.gcsPath === 'string' && data.gcsPath.startsWith('ephemeralExports/')) {
+      const gcs = resolveLargeExportStorageAdapter();
+      if (!gcs) return null;
+      const remainingExpiresAtMs = Math.max(Date.now() + 60_000, createdAtMs + EXPORT_TOKEN_TTL_MS);
+      if (
+        options?.allowSignedUrlRedirect &&
+        isGcsSignedUrlRedirectEnabled() &&
+        gcs.adapter.getSignedReadUrl
+      ) {
+        const signedUrl = await gcs.adapter.getSignedReadUrl({
+          objectPath: data.gcsPath,
+          expiresAtMs: remainingExpiresAtMs,
+          filename,
+          mimeType,
+          inline: Boolean(options.inline),
+        });
+        if (signedUrl) {
+          return {
+            filename,
+            mimeType,
+            buffer: null,
+            signedUrl,
+            storageBackend: 'gcs',
+          };
+        }
+      }
+      const downloaded = await gcs.adapter.download(data.gcsPath);
+      if (!downloaded) return null;
+      return {
+        filename,
+        mimeType,
+        buffer: downloaded,
+        storageBackend: 'gcs',
+      };
+    }
+
+    if (expectedKind === 'ics' && typeof data.contentText === 'string') {
+      return {
+        filename,
+        mimeType,
+        contentText: data.contentText,
+        buffer: Buffer.from(data.contentText, 'utf-8'),
+        storageBackend: 'firestore',
+      };
+    }
+    if (typeof data.contentBase64 === 'string' && data.contentBase64.length > 0) {
+      return {
+        filename,
+        mimeType,
+        buffer: Buffer.from(data.contentBase64, 'base64'),
+        storageBackend: 'firestore',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 app.post(
   '/api/calendar/ics',
   exportRateLimiter,
+  requireAppCheckIfEnforced,
   requireFirebaseAuth,
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const { icsContent, filename } = req.body || {};
     if (
       typeof icsContent !== 'string' ||
@@ -814,52 +2162,68 @@ app.post(
       createdAt: now,
     });
 
+    const persisted = await persistSharedEphemeralExport(id, {
+      kind: 'ics',
+      filename: safeFilename,
+      mimeType: 'text/calendar',
+      contentText: icsContent,
+      sizeBytes: Buffer.byteLength(icsContent, 'utf-8'),
+      createdAt: now,
+    });
+
     res.json({
       id,
       downloadUrl: `/api/calendar/ics/${id}/${safeFilename}`,
       inlineUrl: `/api/calendar/ics/${id}/${safeFilename}?inline=1`,
+      storageBackend: persisted.storageBackend,
     });
   }
 );
 
-app.get('/api/calendar/ics/:id/:filename', exportRateLimiter, (req: Request, res: Response) => {
+app.get('/api/calendar/ics/:id/:filename', exportRateLimiter, async (req: Request, res: Response) => {
   const id = String(req.params.id || '');
   if (!/^[a-f0-9]{32}$/.test(id)) {
     res.status(400).send('Geçersiz indirme bağlantısı.');
     return;
   }
 
-  const entry = icsStore.get(id);
-  if (!entry || Date.now() - entry.createdAt > EXPORT_TOKEN_TTL_MS) {
+  let filename = '';
+  let buf: Buffer | null = null;
+  const localEntry = icsStore.get(id);
+  if (localEntry && Date.now() - localEntry.createdAt <= EXPORT_TOKEN_TTL_MS) {
+    filename = localEntry.filename;
+    buf = Buffer.from(localEntry.content, 'utf-8');
+  } else {
     icsStore.delete(id);
+    const shared = await readSharedEphemeralExport(id, 'ics');
+    if (shared && shared.buffer) {
+      filename = shared.filename;
+      buf = shared.buffer;
+    }
+  }
+
+  if (!buf) {
     res.status(404).send('Takvim dosyası süresi doldu veya bulunamadı.');
     return;
   }
 
   const isInline = req.query.inline === '1';
-  const buf = Buffer.from(entry.content, 'utf-8');
-
   res.writeHead(200, {
     'Content-Type': 'text/calendar',
     'X-Content-Type-Options': 'nosniff',
-    'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${entry.filename}"`,
+    'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${filename}"`,
     'Content-Length': String(buf.length),
     'Cache-Control': 'no-cache, no-store, must-revalidate',
   });
   res.end(buf);
 });
 
-// Temporary in-memory store for Calendar PNG/JPEG/WebP sharing/downloading (10-min TTL, max 100 items)
-const imageStore = new Map<
-  string,
-  { buffer: Buffer; filename: string; mimeType: string; createdAt: number }
->();
-
 app.post(
   '/api/calendar/image',
   exportRateLimiter,
+  requireAppCheckIfEnforced,
   requireFirebaseAuth,
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const { base64Data, filename } = req.body || {};
     if (typeof base64Data !== 'string' || base64Data.length < 32) {
       res.status(400).json({ error: 'Geçersiz görsel verisi.' });
@@ -919,49 +2283,85 @@ app.post(
       createdAt: now,
     });
 
+    const persisted = await persistSharedEphemeralExport(id, {
+      kind: 'image',
+      filename: safeFilename,
+      mimeType: detectedMime,
+      contentBase64: buffer.length <= MAX_FIRESTORE_SHARED_EXPORT_BYTES ? cleanBase64 : undefined,
+      buffer,
+      sizeBytes: buffer.length,
+      createdAt: now,
+    });
+
     res.json({
       id,
       downloadUrl: `/api/calendar/image/${id}/${safeFilename}`,
       inlineUrl: `/api/calendar/image/${id}/${safeFilename}?inline=1`,
       shareUrl: `/api/calendar/share/image/${id}/${safeFilename}`,
+      storageBackend: persisted.storageBackend,
+      ...(persisted.signedUrl ? { signedUrl: persisted.signedUrl } : {}),
     });
   }
 );
 
-app.get('/api/calendar/image/:id/:filename', exportRateLimiter, (req: Request, res: Response) => {
+app.get('/api/calendar/image/:id/:filename', exportRateLimiter, async (req: Request, res: Response) => {
   const id = String(req.params.id || '');
   if (!/^[a-f0-9]{32}$/.test(id)) {
     res.status(400).send('Geçersiz görsel bağlantısı.');
     return;
   }
 
-  const entry = imageStore.get(id);
-  if (!entry || Date.now() - entry.createdAt > EXPORT_TOKEN_TTL_MS) {
+  const isInline = req.query.inline === '1';
+  const forceDirectStream = req.query.direct === '1';
+  let filename = '';
+  let mimeType = 'image/png';
+  let buffer: Buffer | null = null;
+  const localEntry = imageStore.get(id);
+  if (localEntry && Date.now() - localEntry.createdAt <= EXPORT_TOKEN_TTL_MS) {
+    filename = localEntry.filename;
+    mimeType = localEntry.mimeType || 'image/png';
+    buffer = localEntry.buffer;
+  } else {
     imageStore.delete(id);
+    const shared = await readSharedEphemeralExport(id, 'image', {
+      allowSignedUrlRedirect: !forceDirectStream,
+      inline: isInline,
+    });
+    if (shared) {
+      if (shared.signedUrl) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('X-Export-Storage', 'gcs-signed-url');
+        res.redirect(302, shared.signedUrl);
+        return;
+      }
+      filename = shared.filename;
+      mimeType = shared.mimeType || 'image/png';
+      buffer = shared.buffer;
+    }
+  }
+
+  if (!buffer) {
     res.status(404).send('Görsel süresi doldu veya bulunamadı.');
     return;
   }
 
-  const isInline = req.query.inline === '1';
-  const encodedName = encodeURIComponent(entry.filename);
+  const encodedName = encodeURIComponent(filename);
   res.writeHead(200, {
-    'Content-Type': entry.mimeType || 'image/png',
+    'Content-Type': mimeType,
     'X-Content-Type-Options': 'nosniff',
-    'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${entry.filename}"; filename*=UTF-8''${encodedName}`,
-    'Content-Length': String(entry.buffer.length),
+    'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${filename}"; filename*=UTF-8''${encodedName}`,
+    'Content-Length': String(buffer.length),
     'Cache-Control': 'no-cache, no-store, must-revalidate',
   });
-  res.end(entry.buffer);
+  res.end(buffer);
 });
-
-// Temporary in-memory store for PDF sharing/downloading on iOS Safari & Android WebView (10-min TTL, max 100 items)
-const pdfStore = new Map<string, { buffer: Buffer; filename: string; createdAt: number }>();
 
 app.post(
   '/api/calendar/pdf',
   exportRateLimiter,
+  requireAppCheckIfEnforced,
   requireFirebaseAuth,
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const { base64Data, filename } = req.body || {};
     if (typeof base64Data !== 'string' || base64Data.length < 32) {
       res.status(400).json({ error: 'Geçersiz PDF verisi.' });
@@ -1015,39 +2415,74 @@ app.post(
       createdAt: now,
     });
 
+    const persisted = await persistSharedEphemeralExport(id, {
+      kind: 'pdf',
+      filename: safeFilename,
+      mimeType: 'application/pdf',
+      contentBase64: buffer.length <= MAX_FIRESTORE_SHARED_EXPORT_BYTES ? cleanBase64 : undefined,
+      buffer,
+      sizeBytes: buffer.length,
+      createdAt: now,
+    });
+
     res.json({
       id,
       downloadUrl: `/api/calendar/pdf/${id}/${safeFilename}`,
       inlineUrl: `/api/calendar/pdf/${id}/${safeFilename}?inline=1`,
       shareUrl: `/api/calendar/share/pdf/${id}/${safeFilename}`,
+      storageBackend: persisted.storageBackend,
+      ...(persisted.signedUrl ? { signedUrl: persisted.signedUrl } : {}),
     });
   }
 );
 
-app.get('/api/calendar/pdf/:id/:filename', exportRateLimiter, (req: Request, res: Response) => {
+app.get('/api/calendar/pdf/:id/:filename', exportRateLimiter, async (req: Request, res: Response) => {
   const id = String(req.params.id || '');
   if (!/^[a-f0-9]{32}$/.test(id)) {
     res.status(400).send('Geçersiz PDF bağlantısı.');
     return;
   }
 
-  const entry = pdfStore.get(id);
-  if (!entry || Date.now() - entry.createdAt > EXPORT_TOKEN_TTL_MS) {
+  const isInline = req.query.inline === '1';
+  const forceDirectStream = req.query.direct === '1';
+  let filename = '';
+  let buffer: Buffer | null = null;
+  const localEntry = pdfStore.get(id);
+  if (localEntry && Date.now() - localEntry.createdAt <= EXPORT_TOKEN_TTL_MS) {
+    filename = localEntry.filename;
+    buffer = localEntry.buffer;
+  } else {
     pdfStore.delete(id);
+    const shared = await readSharedEphemeralExport(id, 'pdf', {
+      allowSignedUrlRedirect: !forceDirectStream,
+      inline: isInline,
+    });
+    if (shared) {
+      if (shared.signedUrl) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('X-Export-Storage', 'gcs-signed-url');
+        res.redirect(302, shared.signedUrl);
+        return;
+      }
+      filename = shared.filename;
+      buffer = shared.buffer;
+    }
+  }
+
+  if (!buffer) {
     res.status(404).send('PDF bağlantısının süresi doldu veya bulunamadı.');
     return;
   }
 
-  const isInline = req.query.inline === '1';
-  const encodedName = encodeURIComponent(entry.filename);
+  const encodedName = encodeURIComponent(filename);
   res.writeHead(200, {
     'Content-Type': 'application/pdf',
     'X-Content-Type-Options': 'nosniff',
-    'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${entry.filename}"; filename*=UTF-8''${encodedName}`,
-    'Content-Length': String(entry.buffer.length),
+    'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="${filename}"; filename*=UTF-8''${encodedName}`,
+    'Content-Length': String(buffer.length),
     'Cache-Control': 'no-cache, no-store, must-revalidate',
   });
-  res.end(entry.buffer);
+  res.end(buffer);
 });
 
 function escapeHtmlAttr(str: string): string {
@@ -1060,7 +2495,7 @@ function escapeHtmlAttr(str: string): string {
 }
 
 // Instant direct-file share handoff page for Android APK (shares the real PNG/PDF file via Chrome Web Share API — no Drive, no link)
-app.get('/api/calendar/share/:kind/:id/:filename', exportRateLimiter, (req: Request, res: Response) => {
+app.get('/api/calendar/share/:kind/:id/:filename', exportRateLimiter, async (req: Request, res: Response) => {
   const kind = String(req.params.kind || '');
   const id = String(req.params.id || '');
   if ((kind !== 'image' && kind !== 'pdf') || !/^[a-f0-9]{32}$/.test(id)) {
@@ -1075,24 +2510,38 @@ app.get('/api/calendar/share/:kind/:id/:filename', exportRateLimiter, (req: Requ
 
   if (kind === 'image') {
     const entry = imageStore.get(id);
-    if (!entry || now - entry.createdAt > EXPORT_TOKEN_TTL_MS) {
+    if (entry && now - entry.createdAt <= EXPORT_TOKEN_TTL_MS) {
+      fileName = entry.filename;
+      mimeType = entry.mimeType || 'image/png';
+      sizeBytes = entry.buffer.length;
+    } else {
       imageStore.delete(id);
-      res.status(404).send('Dosyanın süresi doldu. Uygulamadan tekrar paylaşın.');
-      return;
+      const sharedMeta = await readSharedEphemeralExportMetadata(id, 'image');
+      if (!sharedMeta) {
+        res.status(404).send('Dosyanın süresi doldu. Uygulamadan tekrar paylaşın.');
+        return;
+      }
+      fileName = sharedMeta.filename;
+      mimeType = sharedMeta.mimeType || 'image/png';
+      sizeBytes = sharedMeta.sizeBytes;
     }
-    fileName = entry.filename;
-    mimeType = entry.mimeType || 'image/png';
-    sizeBytes = entry.buffer.length;
   } else {
     const entry = pdfStore.get(id);
-    if (!entry || now - entry.createdAt > EXPORT_TOKEN_TTL_MS) {
+    if (entry && now - entry.createdAt <= EXPORT_TOKEN_TTL_MS) {
+      fileName = entry.filename;
+      mimeType = 'application/pdf';
+      sizeBytes = entry.buffer.length;
+    } else {
       pdfStore.delete(id);
-      res.status(404).send('Dosyanın süresi doldu. Uygulamadan tekrar paylaşın.');
-      return;
+      const sharedMeta = await readSharedEphemeralExportMetadata(id, 'pdf');
+      if (!sharedMeta) {
+        res.status(404).send('Dosyanın süresi doldu. Uygulamadan tekrar paylaşın.');
+        return;
+      }
+      fileName = sharedMeta.filename;
+      mimeType = 'application/pdf';
+      sizeBytes = sharedMeta.sizeBytes;
     }
-    fileName = entry.filename;
-    mimeType = 'application/pdf';
-    sizeBytes = entry.buffer.length;
   }
 
   const encodedName = encodeURIComponent(fileName);
@@ -1255,10 +2704,11 @@ app.get('/api/calendar/share/:kind/:id/:filename', exportRateLimiter, (req: Requ
   res.send(html);
 });
 
-// Server-side Turkish Audio Transcription for Android WebView / Capacitor
+// Server-side Turkish Audio Transcription for Android WebView / iOS Safari / Capacitor
 app.post(
   '/api/voice/transcribe',
   aiRateLimiter,
+  requireAppCheckIfEnforced,
   requireFirebaseAuth,
   async (req: Request, res: Response) => {
     try {
@@ -1269,7 +2719,9 @@ app.post(
       }
 
       const rawMime =
-        typeof mimeType === 'string' ? mimeType.split(';')[0].trim().toLowerCase() : 'audio/webm';
+        typeof mimeType === 'string' && mimeType.trim().length > 0
+          ? mimeType.split(';')[0].trim().toLowerCase()
+          : 'audio/webm';
       if (!ALLOWED_AUDIO_MIMES.has(rawMime)) {
         logSecurityEvent('BLOCK', 'INVALID_AUDIO_MIME', req, `Rejected audio mime=${rawMime}`);
         res.status(400).json({ error: 'Desteklenmeyen ses formatı.' });
@@ -1279,34 +2731,48 @@ app.post(
       const cleanBase64 = base64Data.replace(/^data:[^;]+;base64,/, '').trim();
       const audioBuffer = Buffer.from(cleanBase64, 'base64');
       const MAX_AUDIO_BYTES = 6 * 1024 * 1024; // 6 MB
-      if (audioBuffer.length === 0 || audioBuffer.length > MAX_AUDIO_BYTES) {
+      if (audioBuffer.length < 16 || audioBuffer.length > MAX_AUDIO_BYTES) {
         logSecurityEvent('BLOCK', 'AUDIO_SIZE_EXCEEDED', req, `Audio bytes=${audioBuffer.length}`);
-        res.status(400).json({ error: 'Ses kaydı boyutu çok büyük (Maksimum 6 MB).' });
+        res.status(400).json({
+          error:
+            audioBuffer.length < 16
+              ? 'Ses kaydı çok kısa veya boş.'
+              : 'Ses kaydı boyutu çok büyük (Maksimum 6 MB).',
+        });
         return;
       }
 
-      const ai = getGenAIClient();
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: rawMime,
-                data: cleanBase64,
+      const geminiMime = normalizeAudioMimeForGemini(rawMime);
+      const response = await generateGeminiContentResilient(
+        {
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: geminiMime,
+                  data: cleanBase64,
+                },
               },
-            },
-            {
-              text: 'Bu Türkçe ses kaydını yazıya dök. Konuşmacı 112 vardiya grubu için personel isimleri (ad soyad) söylüyor olabilir. Yalnızca duyduğun isimleri virgülle ayrılmış düz metin olarak yaz, başka hiçbir açıklama ekleme.',
-            },
-          ],
+              {
+                text: 'Bu Türkçe ses kaydını yazıya dök. Konuşmacı 112 vardiya grubu için personel isimleri (ad soyad) söylüyor olabilir. Yalnızca duyduğun isimleri virgülle ayrılmış düz metin olarak yaz, başka hiçbir açıklama ekleme.',
+              },
+            ],
+          },
         },
-      });
+        25000
+      );
 
       const transcript = (response.text ?? '').trim();
       res.json({ transcript });
     } catch (error: unknown) {
+      if (error instanceof GeminiApiHttpError) {
+        res.status(error.status).json({
+          code: error.code,
+          error: error.message,
+        });
+        return;
+      }
       console.error('Voice transcription error:', error);
       const errMsg = IS_PRODUCTION
         ? 'Ses kaydı metne çevrilirken bir hata oluştu.'
@@ -1857,6 +3323,1581 @@ app.get('/api/apk/download', exportRateLimiter, handleApkDownload);
 app.get('/api/apk/download/:filename', exportRateLimiter, handleApkDownload);
 app.get('/Vardiya112.apk', exportRateLimiter, handleApkDownload);
 
+// ============================================================================
+// ADMIN PERMISSION VERIFICATION ENDPOINT (Server-Side Central Engine Check)
+// ============================================================================
+app.post('/api/admin/verify-permission', exportRateLimiter, async (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+    string,
+    unknown
+  >;
+  const requiredPermission =
+    typeof body.permission === 'string' && body.permission.trim()
+      ? body.permission.trim()
+      : 'admin.panel.access';
+  const unitId = typeof body.unitId === 'string' ? body.unitId.trim() : null;
+  const activeAssignmentId =
+    typeof body.activeAssignmentId === 'string' ? body.activeAssignmentId.trim() : null;
+  const targetScope: AdminTargetScope | null =
+    body.targetScope && typeof body.targetScope === 'object'
+      ? {
+          city:
+            typeof (body.targetScope as Record<string, unknown>).city === 'string'
+              ? String((body.targetScope as Record<string, unknown>).city)
+              : null,
+          unitId:
+            typeof (body.targetScope as Record<string, unknown>).unitId === 'string'
+              ? String((body.targetScope as Record<string, unknown>).unitId)
+              : unitId,
+          unitCode:
+            typeof (body.targetScope as Record<string, unknown>).unitCode === 'string'
+              ? String((body.targetScope as Record<string, unknown>).unitCode)
+              : null,
+          institutionType:
+            typeof (body.targetScope as Record<string, unknown>).institutionType === 'string'
+              ? String((body.targetScope as Record<string, unknown>).institutionType)
+              : null,
+          groupIdx:
+            typeof (body.targetScope as Record<string, unknown>).groupIdx === 'number'
+              ? Number((body.targetScope as Record<string, unknown>).groupIdx)
+              : null,
+          unitNumGroups:
+            typeof (body.targetScope as Record<string, unknown>).unitNumGroups === 'number'
+              ? Number((body.targetScope as Record<string, unknown>).unitNumGroups)
+              : null,
+          activeAssignmentId,
+        }
+      : unitId || activeAssignmentId
+      ? { unitId, activeAssignmentId }
+      : null;
+
+  const result = await verifyServerAdminPermission({
+    authHeader: req.headers.authorization,
+    requiredPermission,
+    targetScope,
+    unitId,
+    activeAssignmentId,
+  });
+
+  if (!result.allowed) {
+    logSecurityEvent(
+      'BLOCK',
+      result.status === 401 ? 'ADMIN_VERIFY_UNAUTHENTICATED' : 'ADMIN_VERIFY_FORBIDDEN',
+      req,
+      `Permission=${requiredPermission} rejected with HTTP ${result.status}`
+    );
+    res.status(result.status).json({
+      allowed: false,
+      error: result.error,
+    });
+    return;
+  }
+
+  res.status(200).json({
+    allowed: true,
+    effectiveTier: result.effectiveTier,
+    grantedPermissions: result.grantedPermissions,
+  });
+});
+
+// ============================================================================
+// STAGE 6.4A.1 / 6.4A.2 / 6.4A.4: PERSONNEL INVITATION & OWNERSHIP PROOF ENDPOINTS
+// (Authoritative Firebase Admin SDK Firestore Layer — Fail-Closed HTTP 503, Zero In-Memory Fallbacks, 100% Request-Scoped)
+// ============================================================================
+const MAX_BOUNDED_SECURITY_CACHE_ENTRIES = 256;
+const DEFAULT_SERVER_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SERVER_INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface DistributedRateLimitBucket {
+  bucketId: string;
+  scopeType: 'IP' | 'UID';
+  count: number;
+  windowStartMs: number;
+  expiresAtMs: number;
+}
+
+interface DistributedReplayNonceRecord {
+  nonceId: string;
+  uid: string;
+  endpoint: string;
+  expiresAtMs: number;
+}
+
+let cachedEmulatorAdminApp: FirebaseAdminApp | null = null;
+let cachedEmulatorAdminKey = '';
+let cachedCloudRunAdminApp: FirebaseAdminApp | null = null;
+
+/**
+ * Resolves the authoritative Firebase Admin App shared across Firestore, Auth (`checkRevoked: true`),
+ * App Check (`verifyToken`), and Cloud Storage (>650 KB ephemeral exports).
+ * - Emulator mode: ONLY connects when `FIRESTORE_EMULATOR_HOST` or `STORAGE_EMULATOR_HOST` is explicitly set (defaults to `demo-vardiya112`).
+ * - Cloud Run staging/production mode: Uses Application Default Credentials (ADC) with zero hardcoded service account keys.
+ */
+function resolveAuthoritativeAdminApp(): FirebaseAdminApp | null {
+  const emulatorHost = (process.env.FIRESTORE_EMULATOR_HOST || '').trim();
+  const storageEmulatorHost = (process.env.STORAGE_EMULATOR_HOST || '').trim();
+  if (emulatorHost || storageEmulatorHost) {
+    const projectId =
+      (serverAdminTestOverrides?.firestoreProjectId || '').trim() ||
+      (process.env.FIREBASE_PROJECT_ID || '').trim() ||
+      'demo-vardiya112';
+    const storageBucket = getActiveStorageBucketName();
+    const cacheKey = `${emulatorHost}|${storageEmulatorHost}|${projectId}|${storageBucket}`;
+    try {
+      if (!cachedEmulatorAdminApp || cachedEmulatorAdminKey !== cacheKey) {
+        const appName = `vardiya112-emu-${crypto.createHash('sha256').update(cacheKey).digest('hex').slice(0, 12)}`;
+        const existing = getApps().find((a) => a.name === appName);
+        cachedEmulatorAdminApp = existing || initializeApp({ projectId, storageBucket }, appName);
+        cachedEmulatorAdminKey = cacheKey;
+      }
+      return cachedEmulatorAdminApp;
+    } catch {
+      return null;
+    }
+  }
+
+  // Cloud Run / Production ADC path (never activated in local dev/test without explicit Cloud Run runtime)
+  const isCloudRunRuntime =
+    process.env.STAGE3_TEST_IMPORT !== '1' &&
+    (Boolean((process.env.K_SERVICE || '').trim()) || IS_PRODUCTION);
+  if (isCloudRunRuntime) {
+    const projectId = getActiveFirebaseProjectId();
+    if (!projectId) {
+      console.error(
+        '[SECURITY:BLOCK] Staging runtime requires explicit staging FIREBASE_PROJECT_ID (refusing fallback to production).'
+      );
+      return null;
+    }
+    const storageBucket = getActiveStorageBucketName();
+    try {
+      if (!cachedCloudRunAdminApp) {
+        const appName = 'vardiya112-server-adc';
+        const existing = getApps().find((a) => a.name === appName);
+        cachedCloudRunAdminApp =
+          existing ||
+          initializeApp(
+            storageBucket ? { projectId, storageBucket } : { projectId },
+            appName
+          );
+      }
+      return cachedCloudRunAdminApp;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolves an authoritative server-side Firebase Admin Firestore instance:
+ * - Local/Emulator mode: ONLY connects when `FIRESTORE_EMULATOR_HOST` is explicitly set (targeting `demo-vardiya112` by default; NEVER silently connects to live `vardiya112`).
+ * - Cloud Run production mode: Uses Application Default Credentials (ADC) with least-privilege `roles/datastore.user` IAM (zero hardcoded service account keys).
+ * - Fail-closed: Returns `null` whenever Firestore is unavailable or disabled so invitation endpoints immediately return HTTP 503 Service Unavailable with zero in-memory Map fallback.
+ */
+export function resolveAuthoritativeAdminFirestore(
+  explicitAdminDb?: AdminFirestore | null
+): AdminFirestore | null {
+  if (serverAdminTestOverrides?.forceFirestoreUnavailable) {
+    return null;
+  }
+  if (explicitAdminDb) {
+    return explicitAdminDb;
+  }
+  if (serverAdminTestOverrides?.adminDb) {
+    return serverAdminTestOverrides.adminDb;
+  }
+
+  // Guard: If only STORAGE_EMULATOR_HOST is set without FIRESTORE_EMULATOR_HOST in local dev, do NOT connect Firestore to live project!
+  const emulatorHost = (process.env.FIRESTORE_EMULATOR_HOST || '').trim();
+  const isCloudRunRuntime =
+    process.env.STAGE3_TEST_IMPORT !== '1' &&
+    (Boolean((process.env.K_SERVICE || '').trim()) || IS_PRODUCTION);
+  if (!emulatorHost && !isCloudRunRuntime) {
+    return null;
+  }
+
+  const adminApp = resolveAuthoritativeAdminApp();
+  if (!adminApp) return null;
+  try {
+    const databaseId = (process.env.FIREBASE_DATABASE_ID || '(default)').trim() || '(default)';
+    return databaseId === '(default)'
+      ? getAdminFirestore(adminApp)
+      : getAdminFirestore(adminApp, databaseId);
+  } catch {
+    return null;
+  }
+}
+
+class ServerFirestoreUnavailableError extends Error {
+  constructor(message = 'Sunucu Firestore katmanına ulaşılamadığı için işlem reddedildi (503).') {
+    super(message);
+    this.name = 'ServerFirestoreUnavailableError';
+  }
+}
+
+class ServerInvitationError extends Error {
+  readonly status: 400 | 401 | 403 | 409 | 503;
+  readonly code: string;
+
+  constructor(status: 400 | 401 | 403 | 409 | 503, code: string, message: string) {
+    super(message);
+    this.name = 'ServerInvitationError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function sanitizeSecurityDocId(prefix: string, rawKey: string): string {
+  const digest = crypto.createHash('sha256').update(rawKey, 'utf8').digest('hex').slice(0, 32);
+  const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32);
+  return `${safePrefix}_${digest}`;
+}
+
+function evictBoundedTtlMap<V extends { expiresAtMs: number }>(
+  map: Map<string, V>,
+  maxEntries = MAX_BOUNDED_SECURITY_CACHE_ENTRIES,
+  nowMs = Date.now()
+): void {
+  for (const [k, v] of map.entries()) {
+    if (nowMs >= v.expiresAtMs) {
+      map.delete(k);
+    }
+  }
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function buildPersonLockKey(personName: string): string {
+  const trMap: Record<string, string> = {
+    ç: 'c',
+    Ç: 'c',
+    ğ: 'g',
+    Ğ: 'g',
+    ı: 'i',
+    İ: 'i',
+    I: 'i',
+    ö: 'o',
+    Ö: 'o',
+    ş: 's',
+    Ş: 's',
+    ü: 'u',
+    Ü: 'u',
+  };
+  const replaced = (personName || '')
+    .trim()
+    .split('')
+    .map((ch) => trMap[ch] || ch)
+    .join('')
+    .toLowerCase();
+  return replaced
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+}
+
+function isSamePersonNameTR(a?: string | null, b?: string | null): boolean {
+  const normA = (a || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+  const normB = (b || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+  return Boolean(normA) && normA === normB;
+}
+
+function isGenericGroupLabel(label?: string | null): boolean {
+  const raw = (label || '').trim();
+  if (!raw) return true;
+  const norm = raw
+    .toLocaleLowerCase('tr-TR')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    /^(\d+\s*\.?\s*(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|bölük|boluk|posta)|(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|posta)\s*\d+|[a-zçğıöşü]\s*(grubu|grup|vardiyası|vardiyasi|ekibi))$/i.test(
+      norm
+    )
+  ) {
+    return true;
+  }
+  if (/^\d+\s*\.?$/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveSlotPersonnelList(
+  groupName?: string | null,
+  groupMembersRaw?: string | null
+): string[] {
+  const explicitMembers = (groupMembersRaw || '')
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (explicitMembers.length > 0) {
+    return explicitMembers;
+  }
+  const cleanGroupName = (groupName || '').trim();
+  if (cleanGroupName && !isGenericGroupLabel(cleanGroupName)) {
+    return [cleanGroupName];
+  }
+  return [];
+}
+
+function generateSecureInvitationToken(byteLength = 32): string {
+  const safeBytes = Math.max(32, Math.min(64, Math.floor(byteLength)));
+  const buf = crypto.randomBytes(safeBytes);
+  return buf
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function clampServerText(value: unknown, maxLen: number, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : fallback;
+}
+
+export interface ServerInvitationControllerInstance {
+  readonly instanceId: string;
+  getLocalCacheStats(): {
+    rateCacheSize: number;
+    replayCacheSize: number;
+    maxEntries: number;
+  };
+  clearLocalInstanceCaches(): void;
+  handleCreatePersonnelInvitation(params: {
+    authHeader?: string | null;
+    clientKey?: string;
+    unitId?: string;
+    unitCode?: string;
+    personName?: string;
+    personnelKey?: string;
+    groupIdx?: number;
+    expiresInMs?: number;
+    revokeExistingActive?: boolean;
+    requestNonce?: string;
+    targetScope?: AdminTargetScope | null;
+    db?: ClientFirestore | null;
+    adminDb?: AdminFirestore | null;
+  }): Promise<{
+    status: 200 | 400 | 401 | 403 | 409 | 429 | 503;
+    body: Record<string, unknown>;
+  }>;
+  handleConsumePersonnelInvitation(params: {
+    authHeader?: string | null;
+    clientKey?: string;
+    unitId?: string;
+    unitCode?: string;
+    personName?: string;
+    personnelKey?: string;
+    groupIdx?: number;
+    invitationToken?: string;
+    requestNonce?: string;
+    db?: ClientFirestore | null;
+    adminDb?: AdminFirestore | null;
+  }): Promise<{
+    status: 200 | 400 | 401 | 403 | 409 | 429 | 503;
+    body: Record<string, unknown>;
+  }>;
+}
+
+export function createServerInvitationControllerInstance(
+  instanceId = 'cloud-run-default'
+): ServerInvitationControllerInstance {
+  // Strictly bounded per-instance local read-through negative-hint caches (never a fallback store!)
+  const localRateCache = new Map<string, DistributedRateLimitBucket>();
+  const localReplayCache = new Map<string, DistributedReplayNonceRecord>();
+
+  async function runFirestoreTxWithContentionRetry<T>(
+    adminDb: AdminFirestore,
+    fn: (tx: AdminTransaction) => Promise<T>,
+    maxOuterRounds = 4
+  ): Promise<T> {
+    let lastErr: unknown = null;
+    for (let round = 0; round < maxOuterRounds; round++) {
+      try {
+        return await adminDb.runTransaction(fn, { maxAttempts: 10 });
+      } catch (err) {
+        lastErr = err;
+        if (err instanceof ServerInvitationError || err instanceof ServerFirestoreUnavailableError) {
+          throw err;
+        }
+        const errCode = (err as { code?: number | string })?.code;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const isContention =
+          errCode === 10 ||
+          errCode === 'aborted' ||
+          errCode === 'ABORTED' ||
+          /aborted|contention|concurrent/i.test(errMsg);
+        if (!isContention || round + 1 >= maxOuterRounds) {
+          throw err;
+        }
+        const jitterMs = 20 + Math.floor(Math.random() * 60) * (round + 1);
+        await new Promise((resolve) => setTimeout(resolve, jitterMs));
+      }
+    }
+    throw lastErr;
+  }
+
+  async function checkDistributedRateLimit(options: {
+    adminDb: AdminFirestore;
+    bucketPrefix: string;
+    rawKey: string;
+    scopeType: 'IP' | 'UID';
+    maxRequests: number;
+    windowMs: number;
+  }): Promise<{ allowed: boolean; retryAfterSec: number }> {
+    const now = Date.now();
+    evictBoundedTtlMap(localRateCache, MAX_BOUNDED_SECURITY_CACHE_ENTRIES, now);
+
+    const bucketId = sanitizeSecurityDocId(options.bucketPrefix, options.rawKey);
+    const localExisting = localRateCache.get(bucketId);
+    if (localExisting && now < localExisting.expiresAtMs && localExisting.count >= options.maxRequests) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((localExisting.expiresAtMs - now) / 1000)),
+      };
+    }
+
+    const bucketRef = options.adminDb.collection('securityRateLimits').doc(bucketId);
+    try {
+      const txRes = await runFirestoreTxWithContentionRetry(options.adminDb, async (tx) => {
+        const snap = await tx.get(bucketRef);
+        if (!snap.exists) {
+          const created: DistributedRateLimitBucket = {
+            bucketId,
+            scopeType: options.scopeType,
+            count: 1,
+            windowStartMs: now,
+            expiresAtMs: now + options.windowMs,
+          };
+          tx.set(bucketRef, {
+            ...created,
+            expiresAt: AdminTimestamp.fromMillis(created.expiresAtMs),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return { allowed: true, retryAfterSec: 0, bucket: created };
+        }
+        const data = snap.data() as DistributedRateLimitBucket;
+        if (typeof data.expiresAtMs !== 'number' || data.expiresAtMs <= now) {
+          const resetBucket: DistributedRateLimitBucket = {
+            bucketId,
+            scopeType: options.scopeType,
+            count: 1,
+            windowStartMs: now,
+            expiresAtMs: now + options.windowMs,
+          };
+          tx.set(bucketRef, {
+            ...resetBucket,
+            expiresAt: AdminTimestamp.fromMillis(resetBucket.expiresAtMs),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return { allowed: true, retryAfterSec: 0, bucket: resetBucket };
+        }
+        if (data.count >= options.maxRequests) {
+          return {
+            allowed: false,
+            retryAfterSec: Math.max(1, Math.ceil((data.expiresAtMs - now) / 1000)),
+            bucket: data,
+          };
+        }
+        const updatedBucket: DistributedRateLimitBucket = {
+          bucketId,
+          scopeType: options.scopeType,
+          count: data.count + 1,
+          windowStartMs: data.windowStartMs,
+          expiresAtMs: data.expiresAtMs,
+        };
+        tx.update(bucketRef, {
+          count: updatedBucket.count,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return { allowed: true, retryAfterSec: 0, bucket: updatedBucket };
+      });
+
+      if (!txRes.allowed) {
+        localRateCache.set(bucketId, txRes.bucket);
+        evictBoundedTtlMap(localRateCache, MAX_BOUNDED_SECURITY_CACHE_ENTRIES, now);
+      }
+      return { allowed: txRes.allowed, retryAfterSec: txRes.retryAfterSec };
+    } catch {
+      throw new ServerFirestoreUnavailableError(
+        'Rate-limit doğrulaması için Firestore katmanına ulaşılamadı (fail-closed 503).'
+      );
+    }
+  }
+
+  async function claimDistributedReplayNonce(options: {
+    adminDb: AdminFirestore;
+    noncePrefix: string;
+    rawNonce: string;
+    uid: string;
+    endpoint: string;
+    ttlMs?: number;
+  }): Promise<boolean> {
+    const now = Date.now();
+    const ttlMs = options.ttlMs ?? 24 * 60 * 60 * 1000;
+    evictBoundedTtlMap(localReplayCache, MAX_BOUNDED_SECURITY_CACHE_ENTRIES, now);
+
+    const nonceId = sanitizeSecurityDocId(options.noncePrefix, options.rawNonce);
+    const localHit = localReplayCache.get(nonceId);
+    if (localHit && now < localHit.expiresAtMs) {
+      return false;
+    }
+
+    const nonceRef = options.adminDb.collection('securityReplayNonces').doc(nonceId);
+    try {
+      const claimed = await runFirestoreTxWithContentionRetry(options.adminDb, async (tx) => {
+        const snap = await tx.get(nonceRef);
+        if (snap.exists) {
+          const existingData = snap.data() as Partial<DistributedReplayNonceRecord>;
+          if (typeof existingData.expiresAtMs !== 'number' || existingData.expiresAtMs > now) {
+            return false;
+          }
+        }
+        const expiresAtMs = now + ttlMs;
+        tx.set(nonceRef, {
+          nonceId,
+          uid: options.uid || 'server',
+          endpoint: options.endpoint,
+          expiresAtMs,
+          expiresAt: AdminTimestamp.fromMillis(expiresAtMs),
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return true;
+      });
+
+      localReplayCache.set(nonceId, {
+        nonceId,
+        uid: options.uid || 'server',
+        endpoint: options.endpoint,
+        expiresAtMs: now + ttlMs,
+      });
+      evictBoundedTtlMap(localReplayCache, MAX_BOUNDED_SECURITY_CACHE_ENTRIES, now);
+      return claimed;
+    } catch {
+      throw new ServerFirestoreUnavailableError(
+        'Replay koruması için Firestore katmanına ulaşılamadı (fail-closed 503).'
+      );
+    }
+  }
+
+  return {
+    instanceId,
+    getLocalCacheStats() {
+      const now = Date.now();
+      evictBoundedTtlMap(localRateCache, MAX_BOUNDED_SECURITY_CACHE_ENTRIES, now);
+      evictBoundedTtlMap(localReplayCache, MAX_BOUNDED_SECURITY_CACHE_ENTRIES, now);
+      return {
+        rateCacheSize: localRateCache.size,
+        replayCacheSize: localReplayCache.size,
+        maxEntries: MAX_BOUNDED_SECURITY_CACHE_ENTRIES,
+      };
+    },
+    clearLocalInstanceCaches() {
+      localRateCache.clear();
+      localReplayCache.clear();
+    },
+
+    async handleCreatePersonnelInvitation(params) {
+      // 0) Fail-Closed Authoritative Firestore Resolution (ZERO in-memory fallback!)
+      const adminDb = resolveAuthoritativeAdminFirestore(params.adminDb);
+      if (!adminDb) {
+        return {
+          status: 503,
+          body: {
+            allowed: false,
+            code: 'FIRESTORE_UNAVAILABLE',
+            error:
+              'Sunucu Firestore veritabanı bağlantısı doğrulanamadığı için davet oluşturma işlemi güvenli biçimde reddedildi (503).',
+          },
+        };
+      }
+
+      const authHeader = params.authHeader || '';
+      let preVerifiedUser: VerifiedFirebaseTokenUser | null = null;
+      if (authHeader.startsWith('Bearer ')) {
+        try {
+          preVerifiedUser = await verifyFirebaseIdToken(authHeader.slice('Bearer '.length).trim());
+        } catch {
+          preVerifiedUser = null;
+        }
+      }
+
+      try {
+        // 1) Distributed Authoritative Firestore IP Rate Limit (15 req / 60s)
+        const ipKey = (params.clientKey || 'anon-ip').slice(0, 128);
+        const ipRl = await checkDistributedRateLimit({
+          adminDb,
+          bucketPrefix: 'inv_create_ip',
+          rawKey: ipKey,
+          scopeType: 'IP',
+          maxRequests: 15,
+          windowMs: 60_000,
+        });
+        if (!ipRl.allowed) {
+          return {
+            status: 429,
+            body: {
+              allowed: false,
+              code: 'RATE_LIMITED',
+              error: 'Çok fazla personel davet isteği gönderildi (IP sınırı). Lütfen kısa süre bekleyin.',
+              retryAfterSec: ipRl.retryAfterSec,
+            },
+          };
+        }
+
+        // 2) Distributed Authoritative Firestore UID Rate Limit (15 req / 60s)
+        if (preVerifiedUser?.uid) {
+          const uidRl = await checkDistributedRateLimit({
+            adminDb,
+            bucketPrefix: 'inv_create_uid',
+            rawKey: preVerifiedUser.uid,
+            scopeType: 'UID',
+            maxRequests: 15,
+            windowMs: 60_000,
+          });
+          if (!uidRl.allowed) {
+            return {
+              status: 429,
+              body: {
+                allowed: false,
+                code: 'RATE_LIMITED',
+                error:
+                  'Çok fazla personel davet isteği gönderildi (Kullanıcı UID sınırı). Lütfen kısa süre bekleyin.',
+                retryAfterSec: uidRl.retryAfterSec,
+              },
+            };
+          }
+        }
+
+        const unitId = typeof params.unitId === 'string' ? params.unitId.trim() : '';
+        const unitCode = typeof params.unitCode === 'string' ? params.unitCode.trim().toUpperCase() : '';
+        const personName = typeof params.personName === 'string' ? params.personName.trim() : '';
+        const groupIdx = typeof params.groupIdx === 'number' ? params.groupIdx : -1;
+
+        if (!unitId || !unitCode || personName.length < 2 || !Number.isInteger(groupIdx) || groupIdx < 0) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'INVALID_INPUT',
+              error: 'unitId, unitCode, personName ve geçerli groupIdx zorunludur.',
+            },
+          };
+        }
+
+        const derivedKey = buildPersonLockKey(personName);
+        const requestedPersonnelKey =
+          typeof params.personnelKey === 'string' && params.personnelKey.trim()
+            ? params.personnelKey.trim()
+            : derivedKey;
+        if (!derivedKey || derivedKey.length < 2 || requestedPersonnelKey !== derivedKey) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'PERSONNEL_KEY_MISMATCH',
+              error: 'personnelKey personel adıyla tam eşleşmelidir.',
+            },
+          };
+        }
+
+        // 3) Authoritative Admin Scope Verification (BULGU-02: rejects spoofed targetScope)
+        const targetScope: AdminTargetScope = {
+          ...(params.targetScope || {}),
+          unitId,
+          unitCode,
+          groupIdx,
+        };
+        const checkEdit = await verifyServerAdminPermission({
+          authHeader: params.authHeader,
+          requiredPermission: 'personnel.edit',
+          targetScope,
+          unitId,
+          adminDb,
+        });
+        let finalCheck = checkEdit;
+        if (!finalCheck.allowed && finalCheck.status !== 401) {
+          const checkCreate = await verifyServerAdminPermission({
+            authHeader: params.authHeader,
+            requiredPermission: 'personnel.create',
+            targetScope,
+            unitId,
+            adminDb,
+          });
+          if (checkCreate.allowed) {
+            finalCheck = checkCreate;
+          } else {
+            const checkApprove = await verifyServerAdminPermission({
+              authHeader: params.authHeader,
+              requiredPermission: 'personnel.approve',
+              targetScope,
+              unitId,
+              adminDb,
+            });
+            if (checkApprove.allowed) {
+              finalCheck = checkApprove;
+            }
+          }
+        }
+
+        if (!finalCheck.allowed || !finalCheck.uid) {
+          return {
+            status: finalCheck.status,
+            body: {
+              allowed: false,
+              code: finalCheck.status === 401 ? 'UNAUTHENTICATED' : 'FORBIDDEN_SCOPE',
+              error: finalCheck.error || 'Bu kapsamda personel daveti oluşturma yetkiniz bulunmuyor.',
+            },
+          };
+        }
+
+        // 4) Validate target personnel against authoritative unitDoc roster
+        const unitDoc = finalCheck.unitDoc;
+        if (!unitDoc) {
+          return {
+            status: 403,
+            body: {
+              allowed: false,
+              code: 'UNIT_NOT_FOUND',
+              error: 'Kurum kaydı doğrulanamadı.',
+            },
+          };
+        }
+        const authoritativeUnitCode = unitDoc.unitCode.trim().toUpperCase();
+        if (authoritativeUnitCode !== unitCode) {
+          return {
+            status: 403,
+            body: {
+              allowed: false,
+              code: 'UNIT_CODE_MISMATCH',
+              error: 'Kurum kodu resmi kurum kaydıyla uyuşmuyor.',
+            },
+          };
+        }
+        if (groupIdx < 0 || groupIdx >= unitDoc.numGroups) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'GROUP_IDX_MISMATCH',
+              error: 'Grup indeksi kurumun geçerli grup aralığı dışında.',
+            },
+          };
+        }
+
+        const matchingRosterEntries: Array<{ groupIdx: number; memberName: string; key: string }> = [];
+        for (let g = 0; g < unitDoc.numGroups; g++) {
+          const slotList = resolveSlotPersonnelList(unitDoc.groupNames?.[g], unitDoc.groupMembers?.[g]);
+          for (const memberName of slotList) {
+            const memberKey = buildPersonLockKey(memberName);
+            if (memberKey === derivedKey) {
+              matchingRosterEntries.push({ groupIdx: g, memberName, key: memberKey });
+            }
+          }
+        }
+        if (matchingRosterEntries.length === 0) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'PERSONNEL_NOT_FOUND',
+              error: `"${personName}" kurumun resmi personel listesinde bulunamadı.`,
+            },
+          };
+        }
+        if (matchingRosterEntries.length > 1) {
+          return {
+            status: 409,
+            body: {
+              allowed: false,
+              code: 'NEEDS_MANUAL_REVIEW',
+              error: `"${personName}" kurum listesinde mükerrer bulundu.`,
+            },
+          };
+        }
+        const officialEntry = matchingRosterEntries[0];
+        if (!isSamePersonNameTR(officialEntry.memberName, personName)) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'PERSONNEL_NAME_MISMATCH',
+              error: 'Personel adı resmi kayıtla birebir eşleşmiyor.',
+            },
+          };
+        }
+        if (officialEntry.groupIdx !== groupIdx) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'GROUP_IDX_MISMATCH',
+              error: `"${officialEntry.memberName}" resmi listede ${officialEntry.groupIdx + 1}. Grupta kayıtlıdır.`,
+            },
+          };
+        }
+
+        // 5) Authoritative Firestore Atomic Replay Nonce Check
+        const nonce = typeof params.requestNonce === 'string' ? params.requestNonce.trim() : '';
+        if (nonce) {
+          const claimed = await claimDistributedReplayNonce({
+            adminDb,
+            noncePrefix: 'inv_create_nonce',
+            rawNonce: nonce,
+            uid: String(finalCheck.uid),
+            endpoint: '/api/personnel/invitations/create',
+          });
+          if (!claimed) {
+            return {
+              status: 409,
+              body: {
+                allowed: false,
+                code: 'REPLAY_DETECTED',
+                error: 'Tekrarlanan (replay) davet oluşturma isteği engellendi.',
+              },
+            };
+          }
+        }
+
+        // 6) Request-Scoped Atomic Firestore Invitation Creation (Admin SDK, Zero Global Context, Zero PII)
+        const nowMs = Date.now();
+        const ttlMs =
+          typeof params.expiresInMs === 'number'
+            ? Math.max(1000, Math.min(MAX_SERVER_INVITATION_TTL_MS, Math.floor(params.expiresInMs)))
+            : DEFAULT_SERVER_INVITATION_TTL_MS;
+        const expiresAtMs = nowMs + ttlMs;
+        const rawToken = generateSecureInvitationToken(32);
+        const tokenHash = crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
+
+        const unitRef = adminDb.collection('units').doc(unitId);
+        const lockRef = unitRef.collection('profileLocks').doc(derivedKey);
+        const invColRef = unitRef.collection('personnelInvitations');
+        const invRef = invColRef.doc(tokenHash);
+        const revokeExisting = params.revokeExistingActive ?? true;
+
+        await runFirestoreTxWithContentionRetry(adminDb, async (tx) => {
+          const [lockSnap, activeInvSnap] = await Promise.all([
+            tx.get(lockRef),
+            tx.get(
+              invColRef.where('personnelKey', '==', derivedKey).where('status', '==', 'ACTIVE')
+            ),
+          ]);
+
+          if (lockSnap.exists) {
+            throw new ServerInvitationError(
+              409,
+              'INVITATION_CONFLICT',
+              `CONFLICT: "${officialEntry.memberName}" (${derivedKey}) kaydı zaten doğrulanmış bir kullanıcı hesabına bağlıdır.`
+            );
+          }
+
+          const activeDocs = activeInvSnap.docs.filter((d) => {
+            const data = d.data() as { expiresAtMs?: number };
+            return typeof data.expiresAtMs === 'number' && data.expiresAtMs > nowMs;
+          });
+          if (activeDocs.length > 0 && !revokeExisting) {
+            throw new ServerInvitationError(
+              409,
+              'ACTIVE_INVITATION_EXISTS',
+              `ACTIVE_INVITATION_EXISTS: "${officialEntry.memberName}" için zaten aktif bir davet bulunmaktadır.`
+            );
+          }
+
+          for (const oldDoc of activeDocs) {
+            tx.update(oldDoc.ref, {
+              status: 'REVOKED',
+              revokedByUid: String(finalCheck.uid),
+              revokedAtMs: nowMs,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+
+          // Zero PII: NEVER store createdByEmail, createdByUid, or rawToken in Firestore
+          tx.set(invRef, {
+            unitId,
+            unitCode: authoritativeUnitCode,
+            personnelKey: derivedKey,
+            personName: officialEntry.memberName,
+            groupIdx: officialEntry.groupIdx,
+            tokenHash,
+            status: 'ACTIVE',
+            expiresAtMs,
+            consumedByUid: '',
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        });
+
+        return {
+          status: 200,
+          body: {
+            allowed: true,
+            unitId,
+            unitCode: authoritativeUnitCode,
+            personName: officialEntry.memberName,
+            personnelKey: derivedKey,
+            groupIdx: officialEntry.groupIdx,
+            tokenHash,
+            rawToken,
+            expiresAtMs,
+          },
+        };
+      } catch (err) {
+        if (err instanceof ServerFirestoreUnavailableError) {
+          return {
+            status: 503,
+            body: {
+              allowed: false,
+              code: 'FIRESTORE_UNAVAILABLE',
+              error: err.message,
+            },
+          };
+        }
+        if (err instanceof ServerInvitationError) {
+          return {
+            status: err.status,
+            body: {
+              allowed: false,
+              code: err.code,
+              error: err.message,
+            },
+          };
+        }
+        return {
+          status: 503,
+          body: {
+            allowed: false,
+            code: 'FIRESTORE_UNAVAILABLE',
+            error: 'Davet kaydı Firestore üzerine yazılamadı (fail-closed 503).',
+          },
+        };
+      }
+    },
+
+    async handleConsumePersonnelInvitation(params) {
+      // 0) Fail-Closed Authoritative Firestore Resolution (ZERO in-memory fallback!)
+      const adminDb = resolveAuthoritativeAdminFirestore(params.adminDb);
+      if (!adminDb) {
+        return {
+          status: 503,
+          body: {
+            allowed: false,
+            code: 'FIRESTORE_UNAVAILABLE',
+            error:
+              'Sunucu Firestore veritabanı bağlantısı doğrulanamadığı için davet doğrulama işlemi güvenli biçimde reddedildi (503).',
+          },
+        };
+      }
+
+      const authHeader = params.authHeader || '';
+      let verifiedUser: VerifiedFirebaseTokenUser | null = null;
+      if (authHeader.startsWith('Bearer ')) {
+        const idToken = authHeader.slice('Bearer '.length).trim();
+        try {
+          verifiedUser = await verifyFirebaseIdToken(idToken);
+        } catch {
+          verifiedUser = null;
+        }
+      }
+
+      try {
+        // 1) Distributed Authoritative Firestore IP Rate Limit (10 req / 60s)
+        const ipKey = (params.clientKey || 'anon-ip').slice(0, 128);
+        const ipRl = await checkDistributedRateLimit({
+          adminDb,
+          bucketPrefix: 'inv_consume_ip',
+          rawKey: ipKey,
+          scopeType: 'IP',
+          maxRequests: 10,
+          windowMs: 60_000,
+        });
+        if (!ipRl.allowed) {
+          return {
+            status: 429,
+            body: {
+              allowed: false,
+              code: 'RATE_LIMITED',
+              error: 'Çok fazla davet doğrulama denemesi yapıldı (IP sınırı). Lütfen bekleyin.',
+              retryAfterSec: ipRl.retryAfterSec,
+            },
+          };
+        }
+
+        if (!authHeader.startsWith('Bearer ')) {
+          return {
+            status: 401,
+            body: {
+              allowed: false,
+              code: 'UNAUTHENTICATED',
+              error: 'Davet tüketmek için doğrulanmış kullanıcı oturumu zorunludur.',
+            },
+          };
+        }
+        if (
+          !verifiedUser ||
+          !verifiedUser.uid ||
+          typeof verifiedUser.email !== 'string' ||
+          !verifiedUser.email.trim() ||
+          verifiedUser.emailVerified !== true
+        ) {
+          return {
+            status: 401,
+            body: {
+              allowed: false,
+              code: 'UNAUTHENTICATED',
+              error: 'Doğrulanmış e-posta adresine (emailVerified=true) sahip oturum zorunludur.',
+            },
+          };
+        }
+
+        // 2) Distributed Authoritative Firestore UID Rate Limit (10 req / 60s)
+        const uidRl = await checkDistributedRateLimit({
+          adminDb,
+          bucketPrefix: 'inv_consume_uid',
+          rawKey: verifiedUser.uid,
+          scopeType: 'UID',
+          maxRequests: 10,
+          windowMs: 60_000,
+        });
+        if (!uidRl.allowed) {
+          return {
+            status: 429,
+            body: {
+              allowed: false,
+              code: 'RATE_LIMITED',
+              error: 'Çok fazla davet doğrulama denemesi yapıldı (Kullanıcı UID sınırı). Lütfen bekleyin.',
+              retryAfterSec: uidRl.retryAfterSec,
+            },
+          };
+        }
+
+        const rawInvitationToken =
+          typeof params.invitationToken === 'string' ? params.invitationToken.trim() : '';
+        if (rawInvitationToken.length < 16 || rawInvitationToken.length > 256) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'INVITATION_INVALID',
+              error: 'Geçerli bir tek kullanımlık personel davet kodu zorunludur.',
+            },
+          };
+        }
+
+        const unitId = typeof params.unitId === 'string' ? params.unitId.trim() : '';
+        const unitCode = typeof params.unitCode === 'string' ? params.unitCode.trim().toUpperCase() : '';
+        const personName = typeof params.personName === 'string' ? params.personName.trim() : '';
+        const groupIdx = typeof params.groupIdx === 'number' ? params.groupIdx : -1;
+
+        if (!unitId || !unitCode || personName.length < 2 || !Number.isInteger(groupIdx) || groupIdx < 0) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'INVALID_INPUT',
+              error: 'Davet tüketimi için unitId, unitCode, personName ve geçerli groupIdx zorunludur.',
+            },
+          };
+        }
+
+        const derivedKey = buildPersonLockKey(personName);
+        const requestedPersonnelKey =
+          typeof params.personnelKey === 'string' && params.personnelKey.trim()
+            ? params.personnelKey.trim()
+            : derivedKey;
+        if (!derivedKey || derivedKey.length < 2 || requestedPersonnelKey !== derivedKey) {
+          return {
+            status: 400,
+            body: {
+              allowed: false,
+              code: 'PERSONNEL_KEY_MISMATCH',
+              error: 'personnelKey personel adıyla tam eşleşmelidir.',
+            },
+          };
+        }
+
+        const tokenHash = crypto.createHash('sha256').update(rawInvitationToken, 'utf8').digest('hex');
+        const nonce = typeof params.requestNonce === 'string' ? params.requestNonce.trim() : '';
+
+        // 3) Authoritative Firestore Request Nonce Replay Check
+        if (nonce) {
+          const nonceClaimed = await claimDistributedReplayNonce({
+            adminDb,
+            noncePrefix: 'inv_consume_nonce',
+            rawNonce: nonce,
+            uid: verifiedUser.uid,
+            endpoint: '/api/personnel/invitations/consume',
+          });
+          if (!nonceClaimed) {
+            return {
+              status: 409,
+              body: {
+                allowed: false,
+                code: 'INVITATION_REPLAY_DETECTED',
+                error: 'Tekrarlanan (replay) davet tüketim isteği engellendi.',
+              },
+            };
+          }
+        }
+
+        // 4) Request-Scoped Single Atomic Firestore Transaction:
+        //    personnelInvitations (CONSUMED) + profileLocks (VERIFIED) + userProfiles (VERIFIED, preferences preserved)
+        const unitRef = adminDb.collection('units').doc(unitId);
+        const invRef = unitRef.collection('personnelInvitations').doc(tokenHash);
+        const lockRef = unitRef.collection('profileLocks').doc(derivedKey);
+        const userProfileRef = adminDb.collection('userProfiles').doc(verifiedUser.uid);
+
+        const existingLocksForUidQuery = unitRef
+          .collection('profileLocks')
+          .where('ownerUid', '==', verifiedUser.uid);
+
+        const txOutcome = await runFirestoreTxWithContentionRetry(adminDb, async (tx) => {
+          const [unitSnap, invSnap, lockSnap, userProfileSnap, existingLocksForUidSnap] =
+            await Promise.all([
+              tx.get(unitRef),
+              tx.get(invRef),
+              tx.get(lockRef),
+              tx.get(userProfileRef),
+              tx.get(existingLocksForUidQuery),
+            ]);
+
+          if (!unitSnap.exists) {
+            throw new ServerInvitationError(
+              400,
+              'INVITATION_INVALID',
+              `UNIT_NOT_FOUND: "${unitId}" kurumu bulunamadı.`
+            );
+          }
+
+          for (const d of existingLocksForUidSnap.docs) {
+            const lk = d.data() as { personnelKey?: string; personKey?: string };
+            const lkKey = (lk.personnelKey || lk.personKey || d.id || '').trim();
+            if (lkKey && lkKey !== derivedKey) {
+              throw new ServerInvitationError(
+                409,
+                'INVITATION_REPLAY_DETECTED',
+                `CONFLICT: Kullanıcı hesabı bu kurumda zaten "${lkKey}" personel kaydına bağlıdır.`
+              );
+            }
+          }
+
+          const unitData = unitSnap.data() as InstitutionUnitDoc;
+          const authoritativeUnitCode = String(unitData.unitCode || '').trim().toUpperCase();
+          if (!authoritativeUnitCode || authoritativeUnitCode !== unitCode) {
+            throw new ServerInvitationError(
+              400,
+              'INVITATION_INVALID',
+              'UNIT_CODE_MISMATCH: Kurum kodu resmi kurum kaydıyla uyuşmuyor.'
+            );
+          }
+
+          const numGroups = typeof unitData.numGroups === 'number' ? unitData.numGroups : 0;
+          if (groupIdx < 0 || groupIdx >= numGroups) {
+            throw new ServerInvitationError(
+              400,
+              'INVITATION_INVALID',
+              'GROUP_IDX_MISMATCH: Grup indeksi geçersiz.'
+            );
+          }
+
+          if (!invSnap.exists) {
+            throw new ServerInvitationError(
+              400,
+              'INVITATION_INVALID',
+              'Geçersiz veya sistemde kayıtlı olmayan personel davet kodu.'
+            );
+          }
+
+          const invData = invSnap.data() as {
+            unitId?: string;
+            unitCode?: string;
+            personnelKey?: string;
+            personName?: string;
+            groupIdx?: number;
+            status?: string;
+            expiresAtMs?: number;
+            consumedByUid?: string;
+          };
+
+          if (invData.status === 'REVOKED') {
+            throw new ServerInvitationError(
+              409,
+              'INVITATION_REVOKED',
+              'INVITATION_REVOKED: Bu personel daveti yönetici tarafından iptal edilmiştir.'
+            );
+          }
+          if (invData.status === 'CONSUMED' || (invData.consumedByUid && invData.consumedByUid !== '')) {
+            throw new ServerInvitationError(
+              409,
+              'INVITATION_REPLAY_DETECTED',
+              'INVITATION_ALREADY_CONSUMED: Bu tek kullanımlık davet kodu daha önce kullanılmıştır.'
+            );
+          }
+          if (invData.status !== 'ACTIVE') {
+            throw new ServerInvitationError(
+              400,
+              'INVITATION_INVALID',
+              'Davet kaydı aktif durumda değildir.'
+            );
+          }
+          const nowMs = Date.now();
+          if (typeof invData.expiresAtMs !== 'number' || invData.expiresAtMs <= nowMs) {
+            throw new ServerInvitationError(
+              409,
+              'INVITATION_EXPIRED',
+              'INVITATION_EXPIRED: Bu personel davetinin geçerlilik süresi dolmuştur.'
+            );
+          }
+
+          const matchingRosterEntries: Array<{ groupIdx: number; memberName: string; key: string }> = [];
+          for (let g = 0; g < numGroups; g++) {
+            const slotList = resolveSlotPersonnelList(unitData.groupNames?.[g], unitData.groupMembers?.[g]);
+            for (const memberName of slotList) {
+              const memberKey = buildPersonLockKey(memberName);
+              if (memberKey === derivedKey) {
+                matchingRosterEntries.push({ groupIdx: g, memberName, key: memberKey });
+              }
+            }
+          }
+          if (matchingRosterEntries.length !== 1) {
+            throw new ServerInvitationError(
+              400,
+              'INVITATION_PERSONNEL_MISMATCH',
+              'Personel kaydı kurum listesinde tekil olarak doğrulanamadı.'
+            );
+          }
+          const officialEntry = matchingRosterEntries[0];
+          if (
+            !isSamePersonNameTR(officialEntry.memberName, personName) ||
+            officialEntry.groupIdx !== groupIdx
+          ) {
+            throw new ServerInvitationError(
+              400,
+              'INVITATION_PERSONNEL_MISMATCH',
+              'Personel adı veya nöbet grubu resmi liste ile uyuşmuyor.'
+            );
+          }
+
+          if (
+            invData.unitId !== unitId ||
+            String(invData.unitCode || '').trim().toUpperCase() !== authoritativeUnitCode ||
+            invData.personnelKey !== derivedKey ||
+            !isSamePersonNameTR(invData.personName, officialEntry.memberName) ||
+            invData.groupIdx !== officialEntry.groupIdx
+          ) {
+            throw new ServerInvitationError(
+              400,
+              'INVITATION_PERSONNEL_MISMATCH',
+              'Davet kodu belirtilen kurum, personel veya nöbet grubu ile eşleşmiyor.'
+            );
+          }
+
+          if (lockSnap.exists) {
+            const existingLock = lockSnap.data() as {
+              ownerUid?: string;
+              verificationStatus?: string;
+            };
+            if (existingLock.ownerUid && existingLock.ownerUid !== verifiedUser!.uid) {
+              throw new ServerInvitationError(
+                409,
+                'INVITATION_REPLAY_DETECTED',
+                'CONFLICT: Personel profil kilidi zaten başka bir kullanıcı hesabına bağlıdır.'
+              );
+            }
+            if (existingLock.verificationStatus && existingLock.verificationStatus !== 'VERIFIED') {
+              throw new ServerInvitationError(
+                409,
+                'INVITATION_REPLAY_DETECTED',
+                'CONFLICT: Profil kilidi çakışma/inceleme durumunda.'
+              );
+            }
+          }
+
+          const existingProfile = userProfileSnap.exists
+            ? (userProfileSnap.data() as Record<string, unknown>)
+            : null;
+          if (existingProfile) {
+            const existingBoundKey = String(
+              existingProfile.personnelKey || existingProfile.personKey || ''
+            ).trim();
+            const existingActiveUnitId = String(existingProfile.activeUnitId || '').trim();
+            if (existingBoundKey && existingActiveUnitId && existingActiveUnitId !== unitId) {
+              throw new ServerInvitationError(
+                409,
+                'INVITATION_REPLAY_DETECTED',
+                `CONFLICT: Kullanıcı hesabı zaten başka bir kuruma ("${existingActiveUnitId}") bağlıdır. Kurum değişikliği yalnızca yetkili atomik devir ile yapılabilir.`
+              );
+            }
+            if (existingBoundKey && existingBoundKey !== derivedKey) {
+              throw new ServerInvitationError(
+                409,
+                'INVITATION_REPLAY_DETECTED',
+                `CONFLICT: Kullanıcı hesabı zaten "${existingBoundKey}" kaydına bağlıdır.`
+              );
+            }
+            const existingStatus = String(existingProfile.verificationStatus || '');
+            if (
+              existingStatus === 'CONFLICT' ||
+              existingStatus === 'NEEDS_MANUAL_REVIEW' ||
+              (existingBoundKey && existingStatus && existingStatus !== 'VERIFIED')
+            ) {
+              throw new ServerInvitationError(
+                409,
+                'INVITATION_REPLAY_DETECTED',
+                'CONFLICT: Kullanıcı profili doğrulama çakışması durumunda.'
+              );
+            }
+          }
+
+          const safeCity = clampServerText(unitData.city, 50, 'Kütahya');
+          const preservedRoleMode = existingProfile?.appRoleMode === 'admin' ? 'admin' : 'personnel';
+          const preservedTheme = clampServerText(existingProfile?.theme, 20, 'dark');
+          const preservedStartTab =
+            existingProfile?.defaultStartTab === 'calendar' ? 'calendar' : 'home';
+          const preservedKvkk =
+            typeof existingProfile?.kvkkAccepted === 'boolean' ? existingProfile.kvkkAccepted : true;
+
+          // Write 0: Atomically mark invitation CONSUMED
+          tx.update(invRef, {
+            status: 'CONSUMED',
+            consumedByUid: verifiedUser!.uid,
+            consumedAtMs: nowMs,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+
+          // Write 1: Atomically bind /units/{unitId}/profileLocks/{personnelKey}
+          if (lockSnap.exists) {
+            tx.update(lockRef, {
+              unitCode: authoritativeUnitCode,
+              personnelKey: derivedKey,
+              personName: officialEntry.memberName,
+              groupIdx: officialEntry.groupIdx,
+              ownerDisplayLabel: 'Doğrulanmış Google Hesabı',
+              verificationStatus: 'VERIFIED',
+              proofTokenHash: tokenHash,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          } else {
+            tx.set(lockRef, {
+              unitId,
+              unitCode: authoritativeUnitCode,
+              personKey: derivedKey,
+              personnelKey: derivedKey,
+              personName: officialEntry.memberName,
+              groupIdx: officialEntry.groupIdx,
+              ownerUid: verifiedUser!.uid,
+              ownerDisplayLabel: 'Doğrulanmış Google Hesabı',
+              verificationStatus: 'VERIFIED',
+              proofTokenHash: tokenHash,
+              createdAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+
+          // Write 2: Atomically bind /userProfiles/{uid} while strictly preserving preferences & createdAt
+          if (userProfileSnap.exists) {
+            tx.update(userProfileRef, {
+              activeUnitId: unitId,
+              activeUnitCity: safeCity,
+              unitCode: authoritativeUnitCode,
+              appRoleMode: preservedRoleMode,
+              workerName: officialEntry.memberName,
+              personKey: derivedKey,
+              personnelKey: derivedKey,
+              myGroupIdx: officialEntry.groupIdx,
+              groupIdx: officialEntry.groupIdx,
+              verificationStatus: 'VERIFIED',
+              proofTokenHash: tokenHash,
+              kvkkAccepted: preservedKvkk,
+              theme: preservedTheme.length >= 2 ? preservedTheme : 'dark',
+              defaultStartTab: preservedStartTab,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          } else {
+            tx.set(userProfileRef, {
+              ownerUid: verifiedUser!.uid,
+              activeUnitId: unitId,
+              activeUnitCity: safeCity,
+              unitCode: authoritativeUnitCode,
+              appRoleMode: preservedRoleMode,
+              workerName: officialEntry.memberName,
+              personKey: derivedKey,
+              personnelKey: derivedKey,
+              myGroupIdx: officialEntry.groupIdx,
+              groupIdx: officialEntry.groupIdx,
+              verificationStatus: 'VERIFIED',
+              proofTokenHash: tokenHash,
+              kvkkAccepted: preservedKvkk,
+              theme: preservedTheme.length >= 2 ? preservedTheme : 'dark',
+              defaultStartTab: preservedStartTab,
+              createdAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+
+          return {
+            unitId,
+            unitCode: authoritativeUnitCode,
+            personnelKey: derivedKey,
+            personName: officialEntry.memberName,
+            groupIdx: officialEntry.groupIdx,
+            tokenHash,
+          };
+        });
+
+        await claimDistributedReplayNonce({
+          adminDb,
+          noncePrefix: 'inv_consume_token',
+          rawNonce: tokenHash,
+          uid: verifiedUser.uid,
+          endpoint: '/api/personnel/invitations/consume',
+        });
+
+        return {
+          status: 200,
+          body: {
+            allowed: true,
+            uid: verifiedUser.uid,
+            unitId: txOutcome.unitId,
+            unitCode: txOutcome.unitCode,
+            personnelKey: txOutcome.personnelKey,
+            personName: txOutcome.personName,
+            groupIdx: txOutcome.groupIdx,
+            tokenHash: txOutcome.tokenHash,
+          },
+        };
+      } catch (err) {
+        if (err instanceof ServerFirestoreUnavailableError) {
+          return {
+            status: 503,
+            body: {
+              allowed: false,
+              code: 'FIRESTORE_UNAVAILABLE',
+              error: err.message,
+            },
+          };
+        }
+        if (err instanceof ServerInvitationError) {
+          return {
+            status: err.status,
+            body: {
+              allowed: false,
+              code: err.code,
+              error: err.message,
+            },
+          };
+        }
+        return {
+          status: 503,
+          body: {
+            allowed: false,
+            code: 'FIRESTORE_UNAVAILABLE',
+            error: 'Davet doğrulama işlemi Firestore üzerinde tamamlanamadı (fail-closed 503).',
+          },
+        };
+      }
+    },
+  };
+}
+
+const defaultInvitationControllerInstance = createServerInvitationControllerInstance('cloud-run-primary');
+
+export function resetInvitationEndpointSecurityStateForTests(): void {
+  defaultInvitationControllerInstance.clearLocalInstanceCaches();
+}
+
+export async function handleServerCreatePersonnelInvitation(params: {
+  authHeader?: string | null;
+  clientKey?: string;
+  unitId?: string;
+  unitCode?: string;
+  personName?: string;
+  personnelKey?: string;
+  groupIdx?: number;
+  expiresInMs?: number;
+  revokeExistingActive?: boolean;
+  requestNonce?: string;
+  targetScope?: AdminTargetScope | null;
+  db?: ClientFirestore | null;
+  adminDb?: AdminFirestore | null;
+}): Promise<{
+  status: 200 | 400 | 401 | 403 | 409 | 429 | 503;
+  body: Record<string, unknown>;
+}> {
+  return defaultInvitationControllerInstance.handleCreatePersonnelInvitation(params);
+}
+
+export async function handleServerConsumePersonnelInvitation(params: {
+  authHeader?: string | null;
+  clientKey?: string;
+  unitId?: string;
+  unitCode?: string;
+  personName?: string;
+  personnelKey?: string;
+  groupIdx?: number;
+  invitationToken?: string;
+  requestNonce?: string;
+  db?: ClientFirestore | null;
+  adminDb?: AdminFirestore | null;
+}): Promise<{
+  status: 200 | 400 | 401 | 403 | 409 | 429 | 503;
+  body: Record<string, unknown>;
+}> {
+  return defaultInvitationControllerInstance.handleConsumePersonnelInvitation(params);
+}
+
+app.post('/api/personnel/invitations/create', requireAppCheckIfEnforced, async (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const result = await handleServerCreatePersonnelInvitation({
+    authHeader: req.headers.authorization,
+    clientKey: getClientIp(req),
+    unitId: typeof body.unitId === 'string' ? body.unitId : undefined,
+    unitCode: typeof body.unitCode === 'string' ? body.unitCode : undefined,
+    personName: typeof body.personName === 'string' ? body.personName : undefined,
+    personnelKey: typeof body.personnelKey === 'string' ? body.personnelKey : undefined,
+    groupIdx: typeof body.groupIdx === 'number' ? body.groupIdx : undefined,
+    expiresInMs: typeof body.expiresInMs === 'number' ? body.expiresInMs : undefined,
+    requestNonce: typeof body.requestNonce === 'string' ? body.requestNonce : undefined,
+  });
+  if (result.status !== 200) {
+    logSecurityEvent(
+      result.status === 429 ? 'WARN' : 'BLOCK',
+      `PERSONNEL_INVITE_CREATE_${result.body.code || result.status}`,
+      req,
+      `HTTP ${result.status}`
+    );
+  }
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/personnel/invitations/consume', requireAppCheckIfEnforced, async (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const result = await handleServerConsumePersonnelInvitation({
+    authHeader: req.headers.authorization,
+    clientKey: getClientIp(req),
+    unitId: typeof body.unitId === 'string' ? body.unitId : undefined,
+    unitCode: typeof body.unitCode === 'string' ? body.unitCode : undefined,
+    personName: typeof body.personName === 'string' ? body.personName : undefined,
+    personnelKey: typeof body.personnelKey === 'string' ? body.personnelKey : undefined,
+    groupIdx: typeof body.groupIdx === 'number' ? body.groupIdx : undefined,
+    invitationToken: typeof body.invitationToken === 'string' ? body.invitationToken : undefined,
+    requestNonce: typeof body.requestNonce === 'string' ? body.requestNonce : undefined,
+  });
+  if (result.status !== 200) {
+    logSecurityEvent(
+      result.status === 429 ? 'WARN' : 'BLOCK',
+      `PERSONNEL_INVITE_CONSUME_${result.body.code || result.status}`,
+      req,
+      `HTTP ${result.status}`
+    );
+  }
+  res.status(result.status).json(result.body);
+});
+
 async function startServer() {
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
@@ -1961,4 +5002,6 @@ export class ErrorOverlay {}
   });
 }
 
-startServer();
+if (process.env.STAGE3_TEST_IMPORT !== '1') {
+  startServer();
+}

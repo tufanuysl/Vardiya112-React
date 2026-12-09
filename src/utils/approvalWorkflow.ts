@@ -1,5 +1,6 @@
 import {
   AdminAuthorityRole,
+  AdminPermissionKey,
   AuthorizedAdminDoc,
   FormApprovalStamp,
   InstitutionUnitDoc,
@@ -10,6 +11,13 @@ import {
 } from '../types';
 import { auth } from '../firebase';
 import { isSamePersonNameTR, verifyGoogleAccountMatchesPerson } from '../shiftEngine';
+import {
+  hasAdminPermission,
+  normalizeAuthorizedAdminDoc,
+  PermissibleAuthUser,
+  ROOT_SUPER_ADMIN_EMAIL,
+  UnitScopeReference,
+} from './adminPermissions';
 
 export interface AdminRoleOption {
   id: AdminAuthorityRole;
@@ -549,7 +557,7 @@ export function findPersonGroupIndicesInRoster(
 
 /**
  * Returns the group indices where the currently authenticated user is genuinely recognized as Grup Sorumlusu (GS):
- * 1) Explicitly assigned GROUP_SUPERVISOR role with assignedGroupIdx in AuthorizedAdminDoc
+ * 1) Explicitly authorized via the central permission engine (`leave.approve_gs`) on a GROUP_ADMIN assignment for `unit`
  * 2) Listed as index 0 (first person = Grup Sorumlusu) in unit.groupMembers[g] or fallbackGroupMembers[g],
  *    matched by active personnel identity (`workerName`), AuthorizedAdminDoc name, or Google account.
  */
@@ -558,10 +566,28 @@ export function getUserSupervisedGroupIndices(
   myAdminDoc?: AuthorizedAdminDoc | null,
   unit?: InstitutionUnitDoc | null,
   fallbackGroupMembers?: string[] | null,
-  fallbackGroupNames?: string[] | null
+  fallbackGroupNames?: string[] | null,
+  options?: {
+    authUser?: PermissibleAuthUser | null;
+    activeAssignmentId?: string | null;
+    knownUnits?: readonly UnitScopeReference[];
+  }
 ): number[] {
   const result = new Set<number>();
   const currentUser = auth.currentUser;
+  const effectiveUser: PermissibleAuthUser | null =
+    options?.authUser !== undefined
+      ? options.authUser
+      : currentUser
+      ? currentUser
+      : myAdminDoc?.email
+      ? {
+          uid: myAdminDoc.uid || 'admin-doc-context',
+          email: myAdminDoc.email,
+          emailVerified: true,
+        }
+      : null;
+
   const cleanWorker = (workerName || '').trim();
   const numGroups = Math.max(
     unit?.numGroups || 0,
@@ -570,51 +596,68 @@ export function getUserSupervisedGroupIndices(
     4
   );
 
-  // Only apply explicit GROUP_SUPERVISOR doc assignment if cleanWorker is empty or matches myAdminDoc.name
   const isEvaluatingAdminDocIdentity =
-    !cleanWorker || (myAdminDoc?.name && isSamePersonNameTR(cleanWorker, myAdminDoc.name));
+    !cleanWorker || Boolean(myAdminDoc?.name && isSamePersonNameTR(cleanWorker, myAdminDoc.name));
 
-  if (isEvaluatingAdminDocIdentity && myAdminDoc?.adminRole === 'GROUP_SUPERVISOR') {
-    if (typeof myAdminDoc.assignedGroupIdx === 'number' && myAdminDoc.assignedGroupIdx >= 0) {
-      result.add(myAdminDoc.assignedGroupIdx);
-    } else {
-      for (let i = 0; i < numGroups; i++) result.add(i);
-    }
-  }
+  let hasExplicitGroupAdminAssignmentForUnit = false;
 
-  for (let gIdx = 0; gIdx < numGroups; gIdx++) {
-    const unitMembers = parseGroupMembersList(unit?.groupMembers?.[gIdx]);
-    const localMembers = parseGroupMembersList(fallbackGroupMembers?.[gIdx]);
-    const unitNameList = parseGroupMembersList(unit?.groupNames?.[gIdx]).filter(
-      (n) => !/^\d+\s*\.\s*grup$/i.test(n) && !/^grup\s*\d+$/i.test(n)
+  if (isEvaluatingAdminDocIdentity && myAdminDoc) {
+    const effectiveKnownUnits: readonly UnitScopeReference[] =
+      unit && unit.id && unit.city
+        ? [
+            ...(options?.knownUnits || []),
+            {
+              id: unit.id,
+              city: unit.city,
+              unitCode: unit.unitCode,
+              institutionType: unit.institutionType,
+              numGroups: unit.numGroups,
+            },
+          ]
+        : options?.knownUnits || [];
+
+    const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, effectiveKnownUnits);
+    const groupAdminAssignments = normalized.effectiveAssignments.filter(
+      (a) => a.tier === 'GROUP_ADMIN'
     );
-    const localNameList = parseGroupMembersList(fallbackGroupNames?.[gIdx]).filter(
-      (n) => !/^\d+\s*\.\s*grup$/i.test(n) && !/^grup\s*\d+$/i.test(n)
-    );
 
-    const primaryLists = [unitMembers, localMembers, unitNameList, localNameList].filter(
-      (arr) => arr.length > 0
-    );
-
-    for (const list of primaryLists) {
-      const gsLeader = list[0];
-      if (!gsLeader) continue;
-
-      if (cleanWorker) {
-        if (isSamePersonNameTR(gsLeader, cleanWorker)) {
-          result.add(gIdx);
-          break;
+    if (unit) {
+      for (const assign of groupAdminAssignments) {
+        const sameUnitId =
+          assign.unitId && unit.id && assign.unitId.toLowerCase() === unit.id.toLowerCase();
+        const sameUnitCode =
+          assign.unitCode &&
+          unit.unitCode &&
+          assign.unitCode.toUpperCase() === unit.unitCode.toUpperCase();
+        if (sameUnitId || sameUnitCode) {
+          hasExplicitGroupAdminAssignmentForUnit = true;
         }
-      } else {
-        const adminDocMatched = Boolean(
-          myAdminDoc?.name && isSamePersonNameTR(gsLeader, myAdminDoc.name)
-        );
-        const googleMatched = Boolean(
-          currentUser && verifyGoogleAccountMatchesPerson(gsLeader, currentUser).matched
-        );
-        if (adminDocMatched || googleMatched) {
+      }
+
+      for (let gIdx = 0; gIdx < numGroups; gIdx++) {
+        const hasGsPermOnGroup = hasAdminPermission({
+          user: effectiveUser,
+          adminDoc: myAdminDoc,
+          permission: 'leave.approve_gs',
+          targetUnit: unit,
+          targetGroupIdx: gIdx,
+          activeAssignmentId: options?.activeAssignmentId ?? null,
+          knownUnits: effectiveKnownUnits,
+        });
+        if (hasGsPermOnGroup) {
           result.add(gIdx);
-          break;
+        }
+      }
+    } else if (groupAdminAssignments.length > 0) {
+      hasExplicitGroupAdminAssignmentForUnit = true;
+      for (const assign of groupAdminAssignments) {
+        if (
+          assign.permissions.includes('leave.approve_gs') &&
+          typeof assign.groupIdx === 'number' &&
+          assign.groupIdx >= 0 &&
+          assign.groupIdx < numGroups
+        ) {
+          result.add(assign.groupIdx);
         }
       }
     }
@@ -625,19 +668,18 @@ export function getUserSupervisedGroupIndices(
 
 /**
  * Checks if the currently logged-in user is authorized to sign/approve a specific leave/swap request
- * at its current workflow stage from their own verified account and active portal mode.
+ * at its current workflow stage from their own verified account, central permission engine resolution, and active portal mode.
  *
  * STRICT RULES:
- * 1) Anti-Self-Approval: Nobody can EVER approve their own leave or swap request at any stage.
- * 2) Strict Portal Isolation:
- *    - Personnel / GS Pages (`!isAdminPortal`): Can ONLY sign personal stages (`PENDING_PARTNER` or `PENDING_GS`).
- *      Kalite Kontrol / İdari Büro (`PENDING_BUREAU`) and Kurum Müdürü (`PENDING_DIRECTOR`) approvals are
- *      STRICTLY FORBIDDEN from any GS or personnel page.
- *    - Admin / Müdür System (`isAdminPortal === true`): Can ONLY sign administrative stages (`PENDING_BUREAU` or `PENDING_DIRECTOR`).
- *      Partner and GS stages cannot be bypassed from the Admin portal.
- * 3) Strict Stage Role Separation in Admin Portal:
- *    - `PENDING_BUREAU` (Kalite Kontrol / İdari Büro): Only `QUALITY_COORD`, `BUREAU_ADMIN`, `UNIT_SUPERVISOR`, `ADMIN`, or `isSuperAdmin` in Admin portal.
- *    - `PENDING_DIRECTOR` (Kurum Müdürü Son Onayı): STRICTLY ONLY `DIRECTOR` (Kurum Müdürü) or `isSuperAdmin` logged into the Admin / Müdür system!
+ * 1) Double-Approval & Terminal Status Protection:
+ *    - Already APPROVED or REJECTED requests cannot be signed again.
+ *    - Any stage whose approval stamp in `req.approvals` already has `approved: true` cannot be signed a second time.
+ * 2) Anti-Self-Approval: Nobody can EVER approve their own leave or swap request at any stage.
+ * 3) Central Permission Engine Integration & Strict Portal Isolation:
+ *    - `PENDING_PARTNER`: Only the verified swap partner on their personal page (`!isAdminPortal`).
+ *    - `PENDING_GS`: Authorized admin with `leave.approve_gs` for the target unit & group OR verified roster Grup Sorumlusu (GS) for that group on the personal/GS page (`!isAdminPortal`). A `GROUP_ADMIN` can ONLY approve requests for their own assigned group (`groupIdx`).
+ *    - `PENDING_BUREAU`: Strictly in Admin Portal (`isAdminPortal === true`) AND requires `leave.approve_bureau` (or `SUPER_ADMIN`) on the target unit.
+ *    - `PENDING_DIRECTOR`: Strictly in Admin Portal (`isAdminPortal === true`) AND strictly requires `leave.approve_director` (or `SUPER_ADMIN`) on the target unit. `PROVINCE_ADMIN` never receives `leave.approve_director` automatically unless explicitly granted.
  */
 export function canUserSignCurrentStage(params: {
   req: UnitLeaveRequestDoc;
@@ -649,6 +691,9 @@ export function canUserSignCurrentStage(params: {
   unit?: InstitutionUnitDoc | null;
   fallbackGroupMembers?: string[] | null;
   fallbackGroupNames?: string[] | null;
+  authUser?: PermissibleAuthUser | null;
+  activeAssignmentId?: string | null;
+  knownUnits?: readonly UnitScopeReference[];
 }): {
   canSign: boolean;
   canDirectFinalApprove: boolean;
@@ -670,20 +715,88 @@ export function canUserSignCurrentStage(params: {
     unit,
     fallbackGroupMembers,
     fallbackGroupNames,
+    authUser,
+    activeAssignmentId,
+    knownUnits,
   } = params;
+
+  // 0. TERMINAL STATUS & DOUBLE-APPROVAL PROTECTION
   if (!isLeaveRequestPendingStatus(req.status)) {
-    return { canSign: false, canDirectFinalApprove: false, reasonLabel: '' };
+    return {
+      canSign: false,
+      canDirectFinalApprove: false,
+      reasonLabel:
+        req.status === 'APPROVED' || req.status === 'REJECTED'
+          ? 'Bu talep zaten sonuçlandırılmış (Onaylandı veya Reddedildi).'
+          : '',
+    };
+  }
+
+  if (req.status === 'PENDING_PARTNER' && req.approvals?.partner?.approved === true) {
+    return {
+      canSign: false,
+      canDirectFinalApprove: false,
+      waitingForLabel: 'Karşı Personel Onayı Tamamlandı',
+      reasonLabel: 'Bu aşama daha önce onaylanmış; aynı aşama iki kez onaylanamaz.',
+    };
+  }
+  if (req.status === 'PENDING_GS' && req.approvals?.gs?.approved === true) {
+    return {
+      canSign: false,
+      canDirectFinalApprove: false,
+      waitingForLabel: 'GS Onayı Tamamlandı',
+      reasonLabel: 'Grup Sorumlusu (GS) aşaması daha önce onaylanmış; aynı aşama iki kez onaylanamaz.',
+    };
+  }
+  if (
+    req.status === 'PENDING_BUREAU' &&
+    (req.approvals?.bureau?.approved === true || req.approvals?.quality?.approved === true)
+  ) {
+    return {
+      canSign: false,
+      canDirectFinalApprove: false,
+      waitingForLabel: 'Büro / Kalite Onayı Tamamlandı',
+      reasonLabel:
+        'Kalite Koordinasyon / İdari Büro aşaması daha önce onaylanmış; aynı aşama iki kez onaylanamaz.',
+    };
+  }
+  if (req.status === 'PENDING_DIRECTOR' && req.approvals?.director?.approved === true) {
+    return {
+      canSign: false,
+      canDirectFinalApprove: false,
+      waitingForLabel: 'Kurum Müdürü Son Onayı Tamamlandı',
+      reasonLabel: 'Kurum Müdürü son onayı daha önce verilmiş; aynı aşama iki kez onaylanamaz.',
+    };
   }
 
   const currentUser = auth.currentUser;
   const cleanWorker = (workerName || '').trim();
+
+  const effectiveAuthUser: PermissibleAuthUser | null =
+    authUser !== undefined
+      ? authUser
+      : currentUser
+      ? currentUser
+      : isSuperAdmin === true
+      ? {
+          uid: 'super-admin-context',
+          email: ROOT_SUPER_ADMIN_EMAIL,
+          emailVerified: true,
+        }
+      : myAdminDoc?.email && isAuthorizedAdmin !== false
+      ? {
+          uid: myAdminDoc.uid || 'admin-doc-context',
+          email: myAdminDoc.email,
+          emailVerified: true,
+        }
+      : null;
 
   // 1. STRICT ANTI-SELF-APPROVAL CHECK
   const isWorkerNameSelf = Boolean(cleanWorker && isSamePersonNameTR(cleanWorker, req.personName));
   const isUnidentifiedAccountSelf =
     !cleanWorker &&
     Boolean(
-      (currentUser?.uid && req.requesterUid && currentUser.uid === req.requesterUid) ||
+      (effectiveAuthUser?.uid && req.requesterUid && effectiveAuthUser.uid === req.requesterUid) ||
         (myAdminDoc?.name && isSamePersonNameTR(myAdminDoc.name, req.personName)) ||
         (currentUser && verifyGoogleAccountMatchesPerson(req.personName, currentUser).matched)
     );
@@ -700,30 +813,66 @@ export function canUserSignCurrentStage(params: {
     };
   }
 
-  const adminRole = myAdminDoc?.adminRole || (isAuthorizedAdmin ? 'ADMIN' : undefined);
+  const effectiveTargetUnit: Partial<InstitutionUnitDoc> | null =
+    unit || (req.unitId ? { id: req.unitId } : null);
+
+  const checkStagePermission = (
+    permission: AdminPermissionKey,
+    targetGroupIdx?: number | null
+  ): boolean => {
+    if (isAuthorizedAdmin === false && !isSuperAdmin) {
+      return false;
+    }
+    if (effectiveTargetUnit) {
+      return hasAdminPermission({
+        user: effectiveAuthUser,
+        adminDoc: myAdminDoc,
+        isSuperAdmin,
+        userEmail: effectiveAuthUser?.email ?? myAdminDoc?.email ?? null,
+        permission,
+        targetUnit: effectiveTargetUnit,
+        targetGroupIdx: targetGroupIdx ?? null,
+        activeAssignmentId: activeAssignmentId ?? null,
+        knownUnits,
+      });
+    }
+    // Fallback only when no unit or req.unitId is provided
+    if (isSuperAdmin && (!effectiveAuthUser?.email || effectiveAuthUser.email === ROOT_SUPER_ADMIN_EMAIL)) {
+      return true;
+    }
+    const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
+    if (!normalized.isValidRecord || normalized.needsReview) {
+      return false;
+    }
+    return normalized.effectiveAssignments.some(
+      (a) =>
+        a.permissions.includes(permission) &&
+        (a.tier !== 'GROUP_ADMIN' ||
+          (typeof targetGroupIdx === 'number' && a.groupIdx === targetGroupIdx))
+    );
+  };
+
   const supervisedGroups = getUserSupervisedGroupIndices(
     workerName,
     myAdminDoc,
     unit,
     fallbackGroupMembers,
-    fallbackGroupNames
+    fallbackGroupNames,
+    {
+      authUser: effectiveAuthUser,
+      activeAssignmentId,
+      knownUnits,
+    }
   );
 
-  // Strict Role Capabilities (ONLY active when logged into the Admin / Müdür Portal `isAdminPortal === true`)
+  // Central Permission Engine stage capabilities (ONLY active when logged into the Admin / Müdür Portal `isAdminPortal === true`)
   const canSignBureauStageInAdminPortal = Boolean(
-    isAdminPortal &&
-      (isSuperAdmin ||
-        (isAuthorizedAdmin &&
-          (adminRole === 'QUALITY_COORD' ||
-            adminRole === 'BUREAU_ADMIN' ||
-            adminRole === 'UNIT_SUPERVISOR' ||
-            adminRole === 'ADMIN')))
+    isAdminPortal && checkStagePermission('leave.approve_bureau')
   );
 
-  // STRICT DIRECTOR GATE: Only Kurum Müdürü (`DIRECTOR`) or Ana Yönetici (`isSuperAdmin`) logged into the Admin / Müdür System can give final approval!
+  // STRICT DIRECTOR GATE: Only an admin with explicit `leave.approve_director` on the target unit (or verified SUPER_ADMIN) logged into the Admin Portal can give final approval!
   const canSignDirectorStageInAdminPortal = Boolean(
-    isAdminPortal &&
-      (isSuperAdmin || (isAuthorizedAdmin && adminRole === 'DIRECTOR'))
+    isAdminPortal && checkStagePermission('leave.approve_director')
   );
 
   const applicantRosterGroups = findPersonGroupIndicesInRoster(
@@ -741,6 +890,20 @@ export function canUserSignCurrentStage(params: {
       )
     : [];
 
+  const effectiveApplicantGroupIdx =
+    applicantRosterGroups.length > 0 ? applicantRosterGroups[0] : req.groupIdx;
+
+  const hasEngineGsForApplicant =
+    checkStagePermission('leave.approve_gs', effectiveApplicantGroupIdx) ||
+    (req.groupIdx !== effectiveApplicantGroupIdx &&
+      checkStagePermission('leave.approve_gs', req.groupIdx));
+  const hasEngineGsForPartner =
+    (typeof req.partnerGroupIdx === 'number' &&
+      req.partnerGroupIdx >= 0 &&
+      checkStagePermission('leave.approve_gs', req.partnerGroupIdx)) ||
+    partnerRosterGroups.some((g) => checkStagePermission('leave.approve_gs', g));
+  const hasEngineGsPermission = hasEngineGsForApplicant || hasEngineGsForPartner;
+
   const isGsForApplicant =
     supervisedGroups.includes(req.groupIdx) ||
     applicantRosterGroups.some((g) => supervisedGroups.includes(g));
@@ -749,10 +912,8 @@ export function canUserSignCurrentStage(params: {
       req.partnerGroupIdx >= 0 &&
       supervisedGroups.includes(req.partnerGroupIdx)) ||
     partnerRosterGroups.some((g) => supervisedGroups.includes(g));
-  const isGsForThisRequest = isGsForApplicant || isGsForPartner;
+  const isGsForThisRequest = hasEngineGsPermission;
 
-  const effectiveApplicantGroupIdx =
-    applicantRosterGroups.length > 0 ? applicantRosterGroups[0] : req.groupIdx;
   const applicantGroupLeader = getGroupLeaderNameForIndex(
     effectiveApplicantGroupIdx,
     unit,
@@ -763,7 +924,7 @@ export function canUserSignCurrentStage(params: {
     applicantGroupLeader && isSamePersonNameTR(applicantGroupLeader, req.personName)
   );
 
-  // 2. STAGE 1: PENDING_PARTNER (Strictly the Swap Partner's own personal page)
+  // 2. STAGE 1: PENDING_PARTNER (Strictly the verified partnerUid owner on their personal page)
   if (req.status === 'PENDING_PARTNER') {
     const partnerName = (req.swapWithPerson || '').trim();
     if (isAdminPortal) {
@@ -771,26 +932,23 @@ export function canUserSignCurrentStage(params: {
         canSign: false,
         canDirectFinalApprove: false,
         waitingForLabel: `1. Karşı Personel (${partnerName || 'Partner'}) Onayı Bekleniyor`,
-        reasonLabel: `Bu aşama yönetici sisteminden onaylanamaz; nöbet değişimi yapılacak karşı personel (${partnerName || 'Partner'}) kendi bireysel sayfasından onaylamalıdır.`,
+        reasonLabel: `Bu aşama yönetici sisteminden onaylanamaz; nöbet değişimi yapılacak karşı personel (${partnerName || 'Partner'}) kendi doğrulanmış hesabından onaylamalıdır.`,
       };
     }
 
-    const isPartnerNameMatch = Boolean(
-      partnerName && cleanWorker && isSamePersonNameTR(cleanWorker, partnerName)
+    const reqPartnerUid = (req.partnerUid || '').trim();
+    const isVerifiedPartner = Boolean(
+      partnerName &&
+        reqPartnerUid &&
+        effectiveAuthUser?.uid &&
+        reqPartnerUid === effectiveAuthUser.uid
     );
-    const isPartnerGoogleMatch = Boolean(
-      !cleanWorker &&
-        partnerName &&
-        currentUser &&
-        verifyGoogleAccountMatchesPerson(partnerName, currentUser).matched
-    );
-    const isVerifiedPartner = Boolean(partnerName && (isPartnerNameMatch || isPartnerGoogleMatch));
 
     if (isVerifiedPartner) {
       return {
         canSign: true,
         canDirectFinalApprove: false,
-        reasonLabel: 'Nöbet değişimi karşı personel onayınız bekleniyor (Kişisel Hesabınız)',
+        reasonLabel: 'Nöbet değişimi karşı personel onayınız bekleniyor (Doğrulanmış Hesabınız)',
         personalActionRole: 'PARTNER',
         personalNextStatus: 'PENDING_GS',
         personalApprovalKey: 'partner',
@@ -801,22 +959,22 @@ export function canUserSignCurrentStage(params: {
     return {
       canSign: false,
       canDirectFinalApprove: false,
-      waitingForLabel: `Karşı Personel (${partnerName || 'Partner'}) Kendi Hesabından Onaylamalı`,
-      reasonLabel: `Bu aşama yalnızca nöbet değişimi yapılacak karşı personel (${partnerName || 'Partner'}) tarafından kendi kişisel sayfasından onaylanabilir.`,
+      waitingForLabel: `Karşı Personel (${partnerName || 'Partner'}) Doğrulanmış Hesabından Onaylamalı`,
+      reasonLabel: !reqPartnerUid
+        ? `Karşı personel (${partnerName || 'Partner'}) için doğrulanmış hesap eşleşmesi bulunamadı; bu aşama doğrulanmış partnerUid olmadan onaylanamaz.`
+        : `Bu aşama yalnızca nöbet değişimi yapılacak karşı personel (${partnerName || 'Partner'}) tarafından kendi doğrulanmış kişisel hesabından onaylanabilir.`,
     };
   }
 
-  // 3. STAGE 2: PENDING_GS (Strictly the Grup Sorumlusu's own personal page)
+  // 3. STAGE 2: PENDING_GS (Strictly verified leave.approve_gs permission and group scope)
   if (req.status === 'PENDING_GS') {
-    const canActAsGs =
-      !isAdminPortal &&
-      (isGsForThisRequest || (isApplicantThemselvesGs && supervisedGroups.length > 0));
+    const canActAsGs = !isAdminPortal && isGsForThisRequest;
 
     if (canActAsGs) {
       return {
         canSign: true,
         canDirectFinalApprove: false,
-        reasonLabel: 'Grup Sorumlusu (GS) onayınız bekleniyor (Kişisel GS Sayfanız)',
+        reasonLabel: 'Grup Sorumlusu (GS) onayınız bekleniyor (Doğrulanmış GS Yetkiniz)',
         personalActionRole: 'GS',
         personalNextStatus: 'PENDING_BUREAU',
         personalApprovalKey: 'gs',
@@ -868,14 +1026,14 @@ export function canUserSignCurrentStage(params: {
     return {
       canSign: false,
       canDirectFinalApprove: false,
-      waitingForLabel: `${expectedGsLabel} Kendi GS Sayfasından Onaylamalı`,
+      waitingForLabel: `${expectedGsLabel} Yetkili GS Hesabından Onaylamalı`,
       reasonLabel: isAdminPortal
-        ? `GS onayı yönetici sisteminden verilemez; yalnızca ${expectedGsLabel} tarafından kendi bireysel GS sayfasından onaylanabilir.`
-        : `GS onayı yalnızca ${expectedGsLabel} tarafından bizzat kendi GS sayfasından yapılabilir.`,
+        ? `GS onayı yönetici sisteminden verilemez; yalnızca bu grup için leave.approve_gs yetkisine sahip ${expectedGsLabel} tarafından onaylanabilir.`
+        : `GS onayı yalnızca bu grup için doğrulanmış leave.approve_gs yetkisine sahip ${expectedGsLabel} tarafından yapılabilir.`,
     };
   }
 
-  // 4. STAGE 3: PENDING_BUREAU (Strictly in Admin Portal: Kalite Koordinasyon / İdari Büro)
+  // 4. STAGE 3: PENDING_BUREAU (Strictly in Admin Portal: requires leave.approve_bureau)
   if (req.status === 'PENDING_BUREAU') {
     if (!isAdminPortal) {
       return {
@@ -913,12 +1071,12 @@ export function canUserSignCurrentStage(params: {
           : 'Kalite Koordinasyon / İdari Büro Onayı Bekleniyor',
       reasonLabel:
         req.type === 'Nöbet Değişimi'
-          ? 'Bu aşama yalnızca İdari Büro Sorumlusu yetkisiyle onaylanıp Kurum Müdürüne iletilebilir.'
-          : 'Bu aşama yalnızca Kalite Koordinasyon veya İdari Büro Sorumlusu yetkisiyle onaylanıp Kurum Müdürüne iletilebilir.',
+          ? 'Bu aşama yalnızca bu kurum için İdari Büro onay yetkisine (leave.approve_bureau) sahip yönetici tarafından onaylanıp Kurum Müdürüne iletilebilir.'
+          : 'Bu aşama yalnızca bu kurum için Kalite Koordinasyon veya İdari Büro onay yetkisine (leave.approve_bureau) sahip yönetici tarafından onaylanıp Kurum Müdürüne iletilebilir.',
     };
   }
 
-  // 5. STAGE 4: PENDING_DIRECTOR or legacy PENDING (Strictly in Admin Portal AND Strictly Kurum Müdürü / DIRECTOR)
+  // 5. STAGE 4: PENDING_DIRECTOR or legacy PENDING (Strictly in Admin Portal AND Strictly leave.approve_director)
   if (req.status === 'PENDING_DIRECTOR' || req.status === 'PENDING') {
     const isOfficialForm = isOfficialFormRequestType(req.type);
 
@@ -959,9 +1117,9 @@ export function canUserSignCurrentStage(params: {
       return {
         canSign: false,
         canDirectFinalApprove: false,
-        waitingForLabel: 'Kurum Müdürü Sistemi Girişi Gerekli',
+        waitingForLabel: 'Kurum Müdürü Son Onay Yetkisi Gerekli',
         reasonLabel:
-          'Kalite Kontrol / İdari Büro onayı tamamlanmıştır. Son onay yalnızca Kurum Müdürü (DIRECTOR) sistemi ile giriş yapan yetkili tarafından verilebilir.',
+          'Kalite Kontrol / İdari Büro onayı tamamlanmıştır. Son onay yalnızca bu kurum için Kurum Müdürü son onay yetkisine (leave.approve_director) sahip yönetici veya Süper Yönetici tarafından verilebilir.',
       };
     }
 
@@ -982,7 +1140,7 @@ export function canUserSignCurrentStage(params: {
       canSign: false,
       canDirectFinalApprove: false,
       waitingForLabel: 'Kurum Müdürü Son Onayı Bekleniyor',
-      reasonLabel: 'Bu aşama yalnızca Kurum Müdürü sistemi ile giriş yapılarak onaylanabilir.',
+      reasonLabel: 'Bu aşama yalnızca Kurum Müdürü son onay yetkisi (leave.approve_director) ile onaylanabilir.',
     };
   }
 

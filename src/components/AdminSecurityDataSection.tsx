@@ -1,11 +1,10 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
-  CheckCircle2,
   Copy,
-  Crown,
   Database,
   Download,
+  History,
   Loader2,
   Lock,
   LogOut,
@@ -13,7 +12,6 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
-  UserPlus,
   X,
 } from 'lucide-react';
 import {
@@ -24,6 +22,7 @@ import {
   InstitutionUnitDoc,
   NoteItem,
   RefRecord,
+  UnitLeaveRequestDoc,
 } from '../types';
 import { toISODate } from '../shiftEngine';
 import { saveOrShareFile } from '../services/files/fileService';
@@ -36,18 +35,13 @@ import {
   importFullFirestoreBackup,
   parseVardiyaBackupJson,
 } from '../services/firestoreMigrationService';
-import {
-  ALL_UNITS_ADMIN_ROLES,
-  canManageSubordinateAdmins,
-  getInstitutionMeta,
-  hasAllUnitsAdminAccess,
-  isTestAdminRole,
-  isUserSuperAdmin,
-  sanitizeUnitCode,
-  TEST_ADMIN_ASSIGNABLE_ROLES,
-} from '../services/institutionUnitService';
-import { ADMIN_ROLE_OPTIONS, getAdminRoleMeta } from '../utils/approvalWorkflow';
+import { getActiveAdminAssignmentId } from '../services/institutionUnitService';
+import { getAdminRoleMeta } from '../utils/approvalWorkflow';
 import { ConfirmDialogState } from './AdminConfirmDialog';
+import {
+  AdminHierarchyAssignmentPanel,
+  resolveAdminUiContext,
+} from './AdminHierarchyAssignmentPanel';
 
 interface CategoryMetaItem {
   id: InstitutionType;
@@ -57,10 +51,12 @@ interface CategoryMetaItem {
 
 interface AdminSecurityDataSectionProps {
   isLight: boolean;
-  initialSubTab?: 'security' | 'backup';
+  initialSubTab?: 'security' | 'history' | 'backup';
   currentUser: User | null;
   isSuperAdmin: boolean;
   myAdminDoc?: AuthorizedAdminDoc | null;
+  activeUnit?: InstitutionUnitDoc | null;
+  activeUnitLeaveRequests?: UnitLeaveRequestDoc[];
   allUnits: InstitutionUnitDoc[];
   allAuthorizedAdmins: AuthorizedAdminDoc[];
   allCategoryMetas: CategoryMetaItem[];
@@ -83,6 +79,7 @@ interface AdminSecurityDataSectionProps {
   onChangeNewAdminGroupIdx: (v: number) => void;
   onAddAuthorizedAdmin: () => Promise<void>;
   onRemoveAuthorizedAdmin: (email: string) => Promise<void>;
+  onSwitchAssignment?: (assignmentId: string) => void;
   onSignOut: () => Promise<void>;
   onResyncFromServer?: () => Promise<void>;
   onUpdateSettings?: (s: AppSettings) => void;
@@ -100,28 +97,15 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   currentUser,
   isSuperAdmin,
   myAdminDoc = null,
+  activeUnit = null,
+  activeUnitLeaveRequests = [],
   allUnits,
   allAuthorizedAdmins,
-  allCategoryMetas,
-  newAdminEmail,
-  newAdminName,
-  newAdminInstType,
-  newAdminUnitCode,
-  newAdminRole,
-  newAdminGroupIdx,
-  savingNewAdmin,
   settings,
   refHistory,
   notes,
   resyncingServer,
-  onChangeNewAdminEmail,
-  onChangeNewAdminName,
-  onChangeNewAdminInstType,
-  onChangeNewAdminUnitCode,
-  onChangeNewAdminRole,
-  onChangeNewAdminGroupIdx,
-  onAddAuthorizedAdmin,
-  onRemoveAuthorizedAdmin,
+  onSwitchAssignment,
   onSignOut,
   onResyncFromServer,
   onUpdateSettings,
@@ -132,7 +116,35 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   onSetConfirmBusy,
   onTriggerToast,
 }) => {
-  const [subTab, setSubTab] = useState<'security' | 'backup'>(initialSubTab);
+  const uiContext = useMemo(
+    () =>
+      resolveAdminUiContext({
+        isSuperAdmin,
+        userEmail: currentUser?.email,
+        userUid: currentUser?.uid,
+        myAdminDoc,
+        activeUnit,
+        allUnits,
+        activeAssignmentId: getActiveAdminAssignmentId(),
+      }),
+    [isSuperAdmin, currentUser?.email, currentUser?.uid, myAdminDoc, activeUnit, allUnits]
+  );
+
+  const canManageAdmins = uiContext.canManageAdmins;
+
+  const [subTab, setSubTab] = useState<'security' | 'history' | 'backup'>(() => {
+    if (initialSubTab === 'security' && !canManageAdmins) return 'history';
+    return initialSubTab;
+  });
+
+  useEffect(() => {
+    if (initialSubTab === 'security' && !canManageAdmins) {
+      setSubTab('history');
+    } else {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab, canManageAdmins]);
+
   const [showJsonPaste, setShowJsonPaste] = useState(false);
   const [importJsonText, setImportJsonText] = useState('');
   const [showDangerZone, setShowDangerZone] = useState(false);
@@ -204,29 +216,11 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
     }
   };
 
-  const isTestAdmin = isTestAdminRole(isSuperAdmin, myAdminDoc);
-  const canManageAdmins = canManageSubordinateAdmins(isSuperAdmin, myAdminDoc);
-  const isRoleAllUnits = ALL_UNITS_ADMIN_ROLES.has(newAdminRole);
-  const isRoleUnitSupervisor = newAdminRole === 'UNIT_SUPERVISOR';
-  const assignableRoleOptions = isSuperAdmin
-    ? ADMIN_ROLE_OPTIONS
-    : ADMIN_ROLE_OPTIONS.filter((opt) => TEST_ADMIN_ASSIGNABLE_ROLES.includes(opt.id));
-  const lockedTestInstType =
-    isTestAdmin && myAdminDoc?.institutionType && myAdminDoc.institutionType !== 'ALL'
-      ? myAdminDoc.institutionType
-      : null;
-  const lockedTestUnitCode =
-    isTestAdmin && myAdminDoc?.unitCode ? sanitizeUnitCode(myAdminDoc.unitCode) : '';
-  const callerEmailLower = (currentUser?.email || '').trim().toLowerCase();
-
   const cardSurface = isLight
     ? 'bg-white border-slate-200/90'
     : 'bg-[#0e1525]/90 border-slate-800/85';
   const borderHairline = isLight ? 'border-slate-200/90' : 'border-slate-800/85';
   const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
-  const labelClass = `block text-xs font-semibold mb-1.5 ${
-    isLight ? 'text-slate-700' : 'text-slate-300'
-  }`;
   const inputClass = `w-full h-10 px-3 rounded-xl border text-sm font-medium outline-none transition ${
     isLight
       ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15'
@@ -319,34 +313,54 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
     <div className="space-y-5 animate-fade-in">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h3 className="text-base font-bold">Veri ve Güvenlik</h3>
+          <h3 className="text-base font-bold">
+            {subTab === 'security'
+              ? 'Yönetici Atamaları ve Yetki Devri'
+              : subTab === 'history'
+              ? 'Yetki ve İşlem Geçmişi'
+              : 'Yedekleme ve Veri Yönetimi'}
+          </h3>
           <p className={`text-xs mt-0.5 ${mutedText}`}>
-            Yönetici yetkileri, oturum güvenliği, JSON yedekleme ve bulut senkronizasyonu.
+            Hiyerarşik yönetici atamaları, çoklu görev kapsamı, efektif izin matrisi ve veri yedekleme.
           </p>
         </div>
 
-        {/* Clean 2-tab internal switcher */}
+        {/* Role-filtered sub-tab switcher */}
         <div
-          className={`grid grid-cols-2 p-1 rounded-xl border shrink-0 ${
+          className={`flex flex-wrap p-1 rounded-xl border shrink-0 gap-1 ${
             isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#080d18] border-slate-800'
           }`}
         >
+          {canManageAdmins && (
+            <button
+              type="button"
+              onClick={() => setSubTab('security')}
+              className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                subTab === 'security'
+                  ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
+                  : mutedText
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Yönetici Atamaları</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setSubTab('security')}
-            className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-              subTab === 'security'
+            onClick={() => setSubTab('history')}
+            className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              subTab === 'history'
                 ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
                 : mutedText
             }`}
           >
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span>Güvenlik ve Yetkiler</span>
+            <History className="w-3.5 h-3.5 shrink-0" />
+            <span>Yetki & Geçmiş</span>
           </button>
           <button
             type="button"
             onClick={() => setSubTab('backup')}
-            className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
               subTab === 'backup'
                 ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
                 : mutedText
@@ -358,12 +372,28 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
         </div>
       </div>
 
-      {/* SUB-TAB 1: SECURITY & ADMIN PERMISSIONS */}
-      {subTab === 'security' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          {/* Active Session Summary */}
-          <section className={`xl:col-span-5 p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
-            <div className="flex items-start justify-between gap-3 flex-wrap">
+      {/* SUB-TAB 1: HIERARCHICAL ADMIN ASSIGNMENTS */}
+      {subTab === 'security' && canManageAdmins && (
+        <AdminHierarchyAssignmentPanel
+          mode="assignments"
+          isSuperAdmin={isSuperAdmin}
+          userEmail={currentUser?.email}
+          userUid={currentUser?.uid}
+          myAdminDoc={myAdminDoc}
+          activeUnit={activeUnit}
+          allUnits={allUnits}
+          authorizedAdmins={allAuthorizedAdmins}
+          cloudLeaveRequests={activeUnitLeaveRequests}
+          onSwitchAssignment={onSwitchAssignment}
+          onShowToast={(msg) => onTriggerToast('Yönetici Ataması', msg)}
+        />
+      )}
+
+      {/* SUB-TAB 2: PERMISSIONS & AUDIT HISTORY + SESSION CARD */}
+      {subTab === 'history' && (
+        <div className="space-y-5">
+          <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 <div
                   className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
@@ -379,58 +409,15 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                     {currentUser?.displayName || 'Yetkili Yönetici'}
                   </div>
                   <div className={`text-xs truncate ${mutedText}`}>
-                    {currentUser?.email || 'Google OAuth oturumu doğrulandı'}
+                    {currentUser?.email || 'Google OAuth oturumu doğrulandı'} ·{' '}
+                    {isSuperAdmin
+                      ? 'Süper Yönetici'
+                      : myAdminDoc?.adminRole
+                      ? getAdminRoleMeta(myAdminDoc.adminRole).shortLabel
+                      : uiContext.tierMeta.label}
                   </div>
                 </div>
               </div>
-
-              <span
-                className={`text-xs font-bold shrink-0 ${
-                  isSuperAdmin
-                    ? 'text-amber-500'
-                    : isTestAdmin
-                    ? 'text-cyan-400'
-                    : 'text-emerald-500'
-                }`}
-              >
-                {isSuperAdmin
-                  ? 'Ana Yönetici'
-                  : myAdminDoc?.adminRole
-                  ? getAdminRoleMeta(myAdminDoc.adminRole).shortLabel
-                  : 'Yetkili Kurum Admini'}
-              </span>
-            </div>
-
-            <div
-              className={`pt-3.5 border-t grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs ${borderHairline}`}
-            >
-              <div className="space-y-0.5">
-                <div className={`text-[11px] font-medium ${mutedText}`}>Yetki Kapsamı</div>
-                <div className="font-semibold flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>
-                    {isSuperAdmin
-                      ? 'Tüm 112 AÇM Birimleri + Yazılım Yetkileri (Ana Yönetici)'
-                      : hasAllUnitsAdminAccess(false, myAdminDoc)
-                      ? 'Tüm Kurumlar ve Birimler'
-                      : myAdminDoc?.unitCode
-                      ? `Kurum Kodu: ${myAdminDoc.unitCode}`
-                      : myAdminDoc?.institutionType && myAdminDoc.institutionType !== 'ALL'
-                      ? `Yalnızca ${getInstitutionMeta(myAdminDoc.institutionType).shortLabel} Birimi`
-                      : 'Tüm 112 AÇM Birimleri'}
-                  </span>
-                </div>
-              </div>
-              <div className="space-y-0.5">
-                <div className={`text-[11px] font-medium ${mutedText}`}>Kritik İşlem Koruması</div>
-                <div className="font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                  <span>Referans, grup ve kayıt silmede ikinci onay aktif</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
                 onClick={() =>
@@ -451,10 +438,10 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                     },
                   })
                 }
-                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
                   isLight
-                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
-                    : 'bg-rose-950/40 hover:bg-rose-900/60 border-rose-500/30 text-rose-300'
+                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
+                    : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
                 }`}
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -463,309 +450,19 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
             </div>
           </section>
 
-          {/* Super Admin & Test Admin Authorized Admins Management */}
-          {canManageAdmins && (
-            <div className="xl:col-span-7 space-y-4">
-              <div>
-                <h4 className="text-sm font-bold">
-                  {isSuperAdmin
-                    ? 'Yetkili Kurum Adminleri & Birim Sınırları'
-                    : 'Alt Statü Kurum Admini Ekleme (Test Admini)'}
-                </h4>
-                <p className={`text-xs mt-0.5 ${mutedText}`}>
-                  {isSuperAdmin
-                    ? 'Her admin yalnızca atandığı 112 AÇM kategorisine (ör. Güvenlik, İdari Büro, Çağrı Alıcı) veya kurum koduna erişebilir. Test Admini sistemi test edip kendi alt statüsünde Kurum Admini ekleyebilir; Ana Yönetici, Müdür ve İdari Büro yetkilerini değiştiremez.'
-                    : 'Sistem özelliklerini test etmek için kendi alt statünüzde Kurum Admini veya Grup Sorumlusu ekleyebilirsiniz. Ana Yönetici, Kurum Müdürü, İdari Büro ve Kalite Koordinasyon yetkileri korumalıdır ve değiştirilemez.'}
-                </p>
-              </div>
-
-              <div className={`p-4 sm:p-5 rounded-2xl border space-y-3.5 ${cardSurface}`}>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label className={labelClass}>Google E-Posta Adresi</label>
-                    <input
-                      type="email"
-                      value={newAdminEmail}
-                      onChange={(e) => onChangeNewAdminEmail(e.target.value)}
-                      placeholder="ornek@gmail.com"
-                      className={inputClass}
-                    />
-                  </div>
-                  <div>
-                    <label className={labelClass}>Ad Soyad / Ünvan</label>
-                    <input
-                      type="text"
-                      value={newAdminName}
-                      onChange={(e) => onChangeNewAdminName(e.target.value)}
-                      placeholder={
-                        isTestAdmin
-                          ? 'Örn: Test Kurum Admini'
-                          : 'Örn: Ahmet Yılmaz (112 AÇM İdari Büro)'
-                      }
-                      className={inputClass}
-                    />
-                  </div>
-                  <div>
-                    <label className={labelClass}>
-                      {isRoleUnitSupervisor
-                        ? 'Sorumlu Olduğu Kurum / Birim (Zorunlu)'
-                        : 'Yetkili Kurum / Birim Kapsamı'}
-                    </label>
-                    <select
-                      value={
-                        isRoleAllUnits
-                          ? 'ALL'
-                          : lockedTestInstType ||
-                            (isRoleUnitSupervisor && newAdminInstType === 'ALL'
-                              ? allCategoryMetas[0]?.id || 'GUVENLIK'
-                              : newAdminInstType)
-                      }
-                      disabled={Boolean(lockedTestInstType) || isRoleAllUnits}
-                      onChange={(e) =>
-                        onChangeNewAdminInstType(e.target.value as InstitutionType | 'ALL')
-                      }
-                      className={`${inputClass} disabled:opacity-65`}
-                    >
-                      {!lockedTestInstType && !isRoleUnitSupervisor && (
-                        <option value="ALL">Tüm Kurumlar (Tüm Birimler)</option>
-                      )}
-                      {allCategoryMetas
-                        .filter((inst) => !lockedTestInstType || inst.id === lockedTestInstType)
-                        .map((inst) => (
-                          <option key={inst.id} value={inst.id}>
-                            {inst.emoji} {inst.label}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className={labelClass}>
-                      {isSuperAdmin
-                        ? 'Yetki Rolü (Müdür / İdari Büro / Kalite / Kurum Sorumlusu / GS)'
-                        : 'Alt Statü Yetki Rolü'}
-                    </label>
-                    <select
-                      value={
-                        assignableRoleOptions.some((o) => o.id === newAdminRole)
-                          ? newAdminRole
-                          : assignableRoleOptions[0]?.id || 'ADMIN'
-                      }
-                      onChange={(e) => {
-                        const nextRole = e.target.value as AdminAuthorityRole;
-                        onChangeNewAdminRole(nextRole);
-                        if (ALL_UNITS_ADMIN_ROLES.has(nextRole)) {
-                          onChangeNewAdminInstType('ALL');
-                          onChangeNewAdminUnitCode('');
-                        } else if (nextRole === 'UNIT_SUPERVISOR' && newAdminInstType === 'ALL') {
-                          onChangeNewAdminInstType(allCategoryMetas[0]?.id || 'GUVENLIK');
-                        }
-                      }}
-                      className={inputClass}
-                    >
-                      {assignableRoleOptions.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {newAdminRole === 'GROUP_SUPERVISOR' ? (
-                    <div>
-                      <label className={labelClass}>Sorumlu Olduğu Nöbet Grubu (GS)</label>
-                      <select
-                        value={newAdminGroupIdx}
-                        onChange={(e) => onChangeNewAdminGroupIdx(parseInt(e.target.value, 10))}
-                        className={inputClass}
-                      >
-                        <option value={-1}>Tüm Gruplar</option>
-                        {Array.from({ length: Math.max(5, settings.numGroups) }, (_, gIdx) => (
-                          <option key={`gs-grp-${gIdx}`} value={gIdx}>
-                            {settings.groupNames[gIdx] || `${gIdx + 1}. Grup`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : (
-                    <div>
-                      <label className={labelClass}>Kurum Kodu (Opsiyonel)</label>
-                      <input
-                        type="text"
-                        list="admin-unit-codes-list"
-                        value={lockedTestUnitCode || newAdminUnitCode}
-                        disabled={Boolean(lockedTestUnitCode)}
-                        onChange={(e) =>
-                          onChangeNewAdminUnitCode(
-                            e.target.value ? sanitizeUnitCode(e.target.value) : ''
-                          )
-                        }
-                        placeholder="Listeden seçin veya kurum kodu yazın..."
-                        className={`${inputClass} font-mono uppercase disabled:opacity-65`}
-                      />
-                      <datalist id="admin-unit-codes-list">
-                        {allUnits.map((u) => (
-                          <option key={u.id} value={u.unitCode}>
-                            {u.city} · {u.name}
-                          </option>
-                        ))}
-                      </datalist>
-                    </div>
-                  )}
-                  {newAdminRole === 'GROUP_SUPERVISOR' && (
-                    <div className="sm:col-span-2">
-                      <label className={labelClass}>Kurum Kodu (Opsiyonel)</label>
-                      <input
-                        type="text"
-                        list="admin-unit-codes-list"
-                        value={lockedTestUnitCode || newAdminUnitCode}
-                        disabled={Boolean(lockedTestUnitCode)}
-                        onChange={(e) =>
-                          onChangeNewAdminUnitCode(
-                            e.target.value ? sanitizeUnitCode(e.target.value) : ''
-                          )
-                        }
-                        placeholder="Listeden seçin veya kurum kodu yazın..."
-                        className={`${inputClass} font-mono uppercase disabled:opacity-65`}
-                      />
-                      <datalist id="admin-unit-codes-list">
-                        {allUnits.map((u) => (
-                          <option key={u.id} value={u.unitCode}>
-                            {u.city} · {u.name}
-                          </option>
-                        ))}
-                      </datalist>
-                    </div>
-                  )}
-                </div>
-
-                <p className={`text-[11px] leading-snug ${mutedText}`}>
-                  <strong>{getAdminRoleMeta(newAdminRole).shortLabel}:</strong>{' '}
-                  {getAdminRoleMeta(newAdminRole).description}
-                </p>
-
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="button"
-                    onClick={() => void onAddAuthorizedAdmin()}
-                    disabled={savingNewAdmin || !newAdminEmail.trim()}
-                    className="w-full sm:w-auto h-10 px-5 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>{savingNewAdmin ? 'Yetkilendiriliyor...' : 'Yetkili Olarak Kaydet'}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div
-                className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
-                  isLight ? 'divide-slate-200 bg-white' : 'divide-slate-800/80 bg-[#0e1525]/90'
-                }`}
-              >
-                {isSuperAdmin && (
-                  <div className="p-3.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold flex items-center gap-2">
-                        <Crown className="w-4 h-4 text-amber-400 shrink-0" />
-                        <span>Ana Yönetici</span>
-                      </div>
-                      <div className={`text-xs mt-0.5 ${mutedText}`}>
-                        Kurucu Yetkili · Tüm Kurumlar ve Tüm Onay Aşamaları
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {allAuthorizedAdmins.length === 0 ? (
-                  <div className={`p-6 text-center text-xs ${mutedText}`}>
-                    {isSuperAdmin
-                      ? 'Henüz eklenmiş alt kurum yetkilisi bulunmuyor.'
-                      : 'Henüz eklediğiniz alt statü kurum admini bulunmuyor.'}
-                  </div>
-                ) : (
-                  allAuthorizedAdmins.map((adm) => {
-                    const roleMeta = getAdminRoleMeta(adm.adminRole);
-                    const canRemoveThis =
-                      !isUserSuperAdmin(adm.email) &&
-                      (isSuperAdmin ||
-                        (isTestAdmin &&
-                          adm.email.toLowerCase() !== callerEmailLower &&
-                          (adm.addedByEmail || '').toLowerCase() === callerEmailLower &&
-                          Boolean(adm.adminRole) &&
-                          TEST_ADMIN_ASSIGNABLE_ROLES.includes(adm.adminRole!)));
-                    return (
-                    <div
-                      key={adm.email}
-                      className="p-3.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-semibold truncate">{adm.name}</span>
-                          <span
-                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${roleMeta.badgeClass}`}
-                          >
-                            {roleMeta.shortLabel}
-                            {adm.adminRole === 'GROUP_SUPERVISOR' &&
-                            typeof adm.assignedGroupIdx === 'number' &&
-                            adm.assignedGroupIdx >= 0
-                              ? ` · ${settings.groupNames[adm.assignedGroupIdx] || `${adm.assignedGroupIdx + 1}. Grup`}`
-                              : ''}
-                          </span>
-                        </div>
-                        <div className={`text-xs flex items-center gap-1.5 flex-wrap ${mutedText}`}>
-                          <span className="font-mono">{adm.email}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {adm.adminRole && ALL_UNITS_ADMIN_ROLES.has(adm.adminRole)
-                              ? 'Tüm Kurumlar'
-                              : adm.institutionType === 'ALL'
-                              ? 'Tüm Kurumlar'
-                              : getInstitutionMeta(adm.institutionType).shortLabel}
-                          </span>
-                          {adm.unitCode && !(adm.adminRole && ALL_UNITS_ADMIN_ROLES.has(adm.adminRole)) && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono">{adm.unitCode}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      {canRemoveThis && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenConfirmDialog({
-                              title: 'Yetkiyi Kaldır',
-                              description: `${adm.name} (${adm.email}) hesabının ${roleMeta.shortLabel} yetkisi iptal edilecek.`,
-                              confirmLabel: 'Yetkiyi Kaldır',
-                              variant: 'danger',
-                              onConfirm: async () => {
-                                onSetConfirmBusy(true);
-                                try {
-                                  await onRemoveAuthorizedAdmin(adm.email);
-                                  onCloseConfirmDialog();
-                                } finally {
-                                  onSetConfirmBusy(false);
-                                }
-                              },
-                            })
-                          }
-                          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                            isLight
-                              ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
-                              : 'bg-slate-900 hover:bg-rose-950/60 border-slate-800 text-rose-400'
-                          }`}
-                          title="Yetkiyi Kaldır"
-                          aria-label="Yetkiyi Kaldır"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                  })
-                )}
-              </div>
-            </div>
-          )}
+          <AdminHierarchyAssignmentPanel
+            mode="history"
+            isSuperAdmin={isSuperAdmin}
+            userEmail={currentUser?.email}
+            userUid={currentUser?.uid}
+            myAdminDoc={myAdminDoc}
+            activeUnit={activeUnit}
+            allUnits={allUnits}
+            authorizedAdmins={allAuthorizedAdmins}
+            cloudLeaveRequests={activeUnitLeaveRequests}
+            onSwitchAssignment={onSwitchAssignment}
+            onShowToast={(msg) => onTriggerToast('Yetki Kapsamı', msg)}
+          />
         </div>
       )}
 

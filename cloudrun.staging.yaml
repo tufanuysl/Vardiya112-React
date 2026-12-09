@@ -1,0 +1,89 @@
+# Vardiya 112 — Declarative Cloud Run Service Manifest (ISOLATED STAGING ONLY)
+# Target Project: vardiya112-staging (NEVER deploy this manifest to production `vardiya112`)
+#
+# Prerequisites before `gcloud run services replace cloudrun.staging.yaml --project=vardiya112-staging --region=europe-west1`:
+# 1. Build & push container image to Artifact Registry:
+#    europe-west1-docker.pkg.dev/vardiya112-staging/vardiya112/backend:staging
+# 2. Provision Secret Manager secret `GEMINI_API_KEY` in `vardiya112-staging`.
+# 3. Create least-privilege service account `vardiya112-backend-sa@vardiya112-staging.iam.gserviceaccount.com`
+#    with roles: datastore.user, firebaseauth.viewer, secretmanager.secretAccessor,
+#    bucket-scoped storage.objectAdmin, and iam.serviceAccountTokenCreator.
+# 4. Deploy Firestore Rules, Indexes, Storage Rules, Firestore TTLs, and GCS lifecycle policy.
+
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: vardiya112-staging
+  labels:
+    app: vardiya112
+    environment: staging
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "2"
+        autoscaling.knative.dev/maxScale: "10"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      serviceAccountName: vardiya112-backend-sa@vardiya112-staging.iam.gserviceaccount.com
+      containerConcurrency: 80
+      timeoutSeconds: 120
+      containers:
+        - image: europe-west1-docker.pkg.dev/vardiya112-staging/vardiya112/backend:staging
+          ports:
+            - name: http1
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: FIREBASE_PROJECT_ID
+              value: "vardiya112-staging"
+            - name: FIREBASE_DATABASE_ID
+              value: "(default)"
+            - name: FIRESTORE_LOCATION
+              value: "europe-west1"
+            - name: FIREBASE_STORAGE_BUCKET
+              value: "vardiya112-staging.firebasestorage.app"
+            - name: ENABLE_FIREBASE_REVOCATION_CHECK
+              value: "true"
+            - name: ENFORCE_APP_CHECK
+              value: "true"
+            - name: USE_GCS_SIGNED_URL_REDIRECT
+              value: "true"
+            - name: EXPORT_STORAGE_MODE
+              value: "auto"
+            - name: GEMINI_TIMEOUT_MS
+              value: "45000"
+            - name: ALLOWED_CORS_ORIGINS
+              value: "https://staging.vardiya112.app,https://vardiya112-staging.web.app,https://vardiya112-staging.firebaseapp.com"
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: GEMINI_API_KEY
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+  traffic:
+    - percent: 100
+      latestRevision: true

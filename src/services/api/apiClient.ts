@@ -231,6 +231,19 @@ export async function apiRequest<T>(
   const retryDelayMs = options.retryDelayMs ?? 600;
   const targetUrl = apiUrl(pathOrUrl);
 
+  let authHeaders: Record<string, string> = {};
+  if (options.requiresAuth !== false) {
+    try {
+      authHeaders = await getAuthHeaders();
+    } catch (authErr: unknown) {
+      const msg =
+        authErr instanceof Error && authErr.message
+          ? authErr.message
+          : 'Kimlik veya cihaz güvenlik doğrulaması (App Check) tamamlanamadı.';
+      throw new ApiError(msg, 'UNAUTHORIZED', { status: 401, retryable: false });
+    }
+  }
+
   const baseHeaders: Record<string, string> =
     options.requiresAuth === false
       ? {
@@ -240,7 +253,7 @@ export async function apiRequest<T>(
         }
       : {
           Accept: 'application/json',
-          ...(await getAuthHeaders()),
+          ...authHeaders,
         };
 
   const mergedHeaders = {
@@ -302,13 +315,29 @@ export function apiPostJson<T>(
   return apiRequest<T>(pathOrUrl, { ...options, method: 'POST', body });
 }
 
-export async function checkApiHealth(): Promise<{
+export interface ApiHealthStatus {
   ok: boolean;
   environment?: string;
   timestamp?: string;
-}> {
+  uptimeSec?: number;
+  services?: {
+    geminiConfigured: boolean;
+    scheduleAnalyzeReady: boolean;
+    voiceTranscribeReady: boolean;
+    firestoreAdminReady: boolean;
+    firestoreAdminMode: string;
+    revocationCheckEnabled: boolean;
+    appCheckEnforced: boolean;
+    multiInstanceExportMode: string;
+    rateLimitStoreMode?: string;
+    largeExportStorageMode?: string;
+    storageBucketConfigured?: boolean;
+  };
+}
+
+export async function checkApiHealth(): Promise<ApiHealthStatus> {
   try {
-    return await apiGetJson<{ ok: boolean; environment?: string; timestamp?: string }>(
+    return await apiGetJson<ApiHealthStatus>(
       API_ENDPOINTS.HEALTH,
       { requiresAuth: false, timeoutMs: 6000, retries: 1 }
     );

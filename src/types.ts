@@ -119,6 +119,54 @@ export type AdminAuthorityRole =
   | 'GROUP_SUPERVISOR'
   | 'ADMIN';
 
+export type AdminHierarchyTier =
+  | 'SUPER_ADMIN'
+  | 'PROVINCE_ADMIN'
+  | 'INSTITUTION_ADMIN'
+  | 'GROUP_ADMIN'
+  | 'PERSONNEL';
+
+export type PermissionModule =
+  | 'personnel'
+  | 'shift'
+  | 'leave'
+  | 'report'
+  | 'group'
+  | 'institution'
+  | 'admin'
+  | 'settings';
+
+export type PermissionAction =
+  | 'view'
+  | 'create'
+  | 'edit'
+  | 'delete'
+  | 'approve'
+  | 'export';
+
+export type SpecialPermissionKey =
+  | 'admin.panel.access'
+  | 'leave.approve_gs'
+  | 'leave.approve_bureau'
+  | 'leave.approve_director';
+
+export type AdminPermissionKey =
+  | `${PermissionModule}.${PermissionAction}`
+  | SpecialPermissionKey;
+
+export interface AdminScopedAssignment {
+  id: string;
+  tier: AdminHierarchyTier;
+  adminRole: AdminAuthorityRole;
+  city: string;
+  unitId: string;
+  unitCode: string;
+  institutionType: 'ALL' | InstitutionType;
+  groupIdx: number;
+  permissions: AdminPermissionKey[];
+  assignedByEmail: string;
+}
+
 export interface AuthorizedAdminDoc {
   email: string;
   name: string;
@@ -127,8 +175,29 @@ export interface AuthorizedAdminDoc {
   adminRole?: AdminAuthorityRole;
   assignedGroupIdx?: number;
   addedByEmail: string;
+  uid?: string;
+  needsReview?: boolean;
+  hierarchyTier?: AdminHierarchyTier;
+  city?: string;
+  permissions?: AdminPermissionKey[];
+  assignments?: AdminScopedAssignment[];
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface EffectiveAdminPermissionResolution {
+  allowed: boolean;
+  isSuperAdmin: boolean;
+  needsReview: boolean;
+  effectiveTier: AdminHierarchyTier;
+  hierarchyTier: AdminHierarchyTier;
+  matchedAssignment: AdminScopedAssignment | null;
+  matchedAssignments: AdminScopedAssignment[];
+  permissions: ReadonlySet<AdminPermissionKey>;
+  grantedPermissions: AdminPermissionKey[];
+  effectivePermissions: AdminPermissionKey[];
+  canAccessAdminPanel: boolean;
+  denialReason?: string;
 }
 
 export type RosterRecordType =
@@ -154,9 +223,54 @@ export interface UnitRosterNoteDoc {
   swapShiftType: 'GUNDUZ' | 'AKSAM';
   desc: string;
   authorUid: string;
+  ownerUid?: string;
+  hasPrivateDetail?: boolean;
   attachmentName?: string;
   attachmentType?: string;
   attachmentDataUrl?: string;
+  attachmentStoragePath?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PersonnelDirectoryDoc {
+  id: string;
+  unitId: string;
+  city: string;
+  unitCode: string;
+  personKey: string;
+  personName: string;
+  groupIdx: number;
+  ownerUid: string;
+  title: string;
+  phone: string;
+  email: string;
+  employeeCode: string;
+  privateNotes: string;
+  isGroupSupervisor: boolean;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RosterNotePrivateDetailDoc {
+  id: string;
+  noteId: string;
+  unitId: string;
+  city: string;
+  unitCode: string;
+  groupIdx: number;
+  ownerUid: string;
+  personKey: string;
+  personName: string;
+  recordType: RosterRecordType;
+  date: string;
+  privateDesc: string;
+  attachmentStoragePath: string;
+  attachmentName: string;
+  attachmentType: string;
+  attachmentDataUrl: string;
+  authorUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -205,6 +319,7 @@ export interface UnitLeaveRequestDoc {
   status: LeaveRequestStatus;
   applicantTitle?: string;
   partnerGroupIdx?: number;
+  partnerUid?: string;
   requesterUid?: string;
   verificationCode?: string;
   approvals?: LeaveRequestApprovalsMap;
@@ -213,6 +328,7 @@ export interface UnitLeaveRequestDoc {
   attachmentName?: string;
   attachmentType?: string;
   attachmentDataUrl?: string;
+  attachmentStoragePath?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -251,9 +367,11 @@ export interface NoteItem {
   targetGroupIdx?: number; // İlgili personelin grup indeksi (0-based)
   cloudNoteId?: string;
   unitId?: string; // Kurum bazlı izolasyon için kurum ID'si
+  hasPrivateDetail?: boolean;
   attachmentName?: string; // Eklenen rapor fotoğrafı / belge dosya adı
   attachmentType?: string; // Eklenen belgenin MIME türü
   attachmentDataUrl?: string; // Eklenen rapor fotoğrafı / belge Data URL
+  attachmentStoragePath?: string; // Firebase Storage korumalı dosya yolu
 }
 
 export interface ShiftInstance {
@@ -299,14 +417,26 @@ export interface ProfileGroupMatchResult {
   confidence: 'exact' | 'partial';
 }
 
+export type ProfileVerificationStatus =
+  | 'VERIFIED'
+  | 'UNVERIFIED'
+  | 'CONFLICT'
+  | 'NEEDS_MANUAL_REVIEW';
+
 export interface UnitProfileLockDoc {
   id: string;
   unitId: string;
+  unitCode?: string;
   personKey: string;
+  personnelKey?: string;
   personName: string;
   groupIdx: number;
   ownerUid: string;
   ownerDisplayLabel: string;
+  verificationStatus?: ProfileVerificationStatus;
+  proofTokenHash?: string;
+  manualApprovalId?: string;
+  approvedByUid?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -335,9 +465,16 @@ export interface UserCloudProfileDoc {
   ownerUid: string;
   activeUnitId: string;
   activeUnitCity: string;
+  unitCode?: string;
   appRoleMode: AppRoleMode;
   workerName: string;
+  personKey?: string;
+  personnelKey?: string;
   myGroupIdx: number;
+  groupIdx?: number;
+  verificationStatus?: ProfileVerificationStatus;
+  proofTokenHash?: string;
+  manualApprovalId?: string;
   kvkkAccepted: boolean;
   theme: AppThemeId;
   defaultStartTab: 'home' | 'calendar';
@@ -345,6 +482,158 @@ export interface UserCloudProfileDoc {
   deletedRejectedReqIds?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface LinkPersonnelAccountInput {
+  unitId: string;
+  unitCode: string;
+  groupIdx: number;
+  personName: string;
+  personnelKey?: string;
+  invitationToken?: string;
+  activeUnitCity?: string;
+  appRoleMode?: AppRoleMode;
+  kvkkAccepted?: boolean;
+  theme?: AppThemeId;
+  defaultStartTab?: 'home' | 'calendar';
+  user?: {
+    uid: string;
+    email?: string | null;
+    emailVerified?: boolean;
+    displayName?: string | null;
+  } | null;
+}
+
+export interface LinkPersonnelAccountResult {
+  status: ProfileVerificationStatus;
+  ownerUid: string;
+  unitId: string;
+  unitCode: string;
+  personnelKey: string;
+  personName: string;
+  groupIdx: number;
+  proofTokenHash?: string;
+  manualApprovalId?: string;
+  profileLock: UnitProfileLockDoc;
+  userProfile: UserCloudProfileDoc;
+}
+
+export interface PersonnelConsistencyCheckResult {
+  consistent: boolean;
+  status: ProfileVerificationStatus;
+  reason?: string;
+  ownerUid: string;
+  unitId: string;
+  unitCode: string;
+  personnelKey: string;
+  groupIdx: number;
+}
+
+export type PersonnelInvitationStatus = 'ACTIVE' | 'CONSUMED' | 'REVOKED';
+
+export interface PersonnelInvitationDoc {
+  id: string; // tokenHash (64-char SHA-256 hex)
+  tokenHash: string; // 64-char SHA-256 hex of raw invitation token (raw token is NEVER stored!)
+  unitId: string;
+  unitCode: string;
+  personnelKey: string;
+  personName: string;
+  groupIdx: number;
+  status: PersonnelInvitationStatus;
+  expiresAtMs: number;
+  createdByUid?: string;
+  createdByEmail?: string;
+  consumedByUid: string;
+  consumedAt?: unknown;
+  revokedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CreatePersonnelInvitationInput {
+  unit?: InstitutionUnitDoc;
+  unitId?: string;
+  unitCode?: string;
+  personName: string;
+  personnelKey?: string;
+  groupIdx: number;
+  expiresInMs?: number;
+  revokeExistingActive?: boolean;
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  isSuperAdmin?: boolean;
+  user?: {
+    uid: string;
+    email?: string | null;
+    emailVerified?: boolean;
+    displayName?: string | null;
+  } | null;
+  activeAssignmentId?: string | null;
+}
+
+export interface CreatePersonnelInvitationResult {
+  rawToken: string; // Returned ONLY once at creation time; NEVER persisted in Firestore
+  tokenHash: string;
+  invitation: PersonnelInvitationDoc;
+}
+
+export interface ConsumePersonnelInvitationInput {
+  unitId: string;
+  unitCode: string;
+  personnelKey?: string;
+  personName: string;
+  groupIdx: number;
+  invitationToken: string;
+  activeUnitCity?: string;
+  appRoleMode?: AppRoleMode;
+  kvkkAccepted?: boolean;
+  theme?: AppThemeId;
+  defaultStartTab?: 'home' | 'calendar';
+  simulateFailureAfterInvitationConsume?: boolean;
+  user?: {
+    uid: string;
+    email?: string | null;
+    emailVerified?: boolean;
+    displayName?: string | null;
+  } | null;
+}
+
+export interface ManualLinkApprovalDoc {
+  id: string;
+  approvalId: string;
+  unitId: string;
+  city: string;
+  unitCode: string;
+  personnelKey: string;
+  personName: string;
+  groupIdx: number;
+  targetOwnerUid: string;
+  approvedByUid: string;
+  approvedByEmail: string;
+  reason: string;
+  status: 'APPROVED' | 'REVOKED';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ApproveManualPersonnelLinkInput {
+  unit?: InstitutionUnitDoc;
+  unitId?: string;
+  unitCode?: string;
+  personName: string;
+  personnelKey?: string;
+  groupIdx: number;
+  targetOwnerUid: string;
+  targetOwnerDisplayLabel?: string;
+  reason: string;
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  isSuperAdmin?: boolean;
+  user?: {
+    uid: string;
+    email?: string | null;
+    emailVerified?: boolean;
+    displayName?: string | null;
+  } | null;
+  activeAssignmentId?: string | null;
 }
 
 export type DeveloperFeedbackCategory = 'feature' | 'suggestion' | 'bug' | 'other';
