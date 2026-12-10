@@ -217,15 +217,12 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   };
 
   const cardSurface = isLight
-    ? 'bg-white border-slate-200/90'
-    : 'bg-[#0e1525]/90 border-slate-800/85';
-  const borderHairline = isLight ? 'border-slate-200/90' : 'border-slate-800/85';
+    ? 'bg-white border-slate-200 text-slate-900 shadow-xs'
+    : 'bg-[#0F172A] border-slate-800 text-slate-100';
+  const innerSurface = isLight
+    ? 'bg-slate-50 border-slate-200/90'
+    : 'bg-[#090D16] border-slate-800/90';
   const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
-  const inputClass = `w-full h-10 px-3 rounded-xl border text-sm font-medium outline-none transition ${
-    isLight
-      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15'
-      : 'bg-slate-900/90 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-orange-400 focus:ring-2 focus:ring-orange-500/20'
-  }`;
 
   const buildBackupPayload = () =>
     JSON.stringify(
@@ -311,16 +308,16 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
 
   return (
     <div className="space-y-5 animate-fade-in">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <h3 className="text-base font-bold">
+          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
             {subTab === 'security'
               ? 'Yönetici Atamaları ve Yetki Devri'
               : subTab === 'history'
               ? 'Yetki ve İşlem Geçmişi'
               : 'Yedekleme ve Veri Yönetimi'}
-          </h3>
-          <p className={`text-xs mt-0.5 ${mutedText}`}>
+          </h2>
+          <p className={`text-xs sm:text-sm mt-1 ${mutedText}`}>
             Hiyerarşik yönetici atamaları, çoklu görev kapsamı, efektif izin matrisi ve veri yedekleme.
           </p>
         </div>
@@ -328,17 +325,19 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
         {/* Role-filtered sub-tab switcher */}
         <div
           className={`flex flex-wrap p-1 rounded-xl border shrink-0 gap-1 ${
-            isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#080d18] border-slate-800'
+            isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#090D16] border-slate-800'
           }`}
         >
           {canManageAdmins && (
             <button
               type="button"
               onClick={() => setSubTab('security')}
-              className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 subTab === 'security'
-                  ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
-                  : mutedText
+                  ? 'bg-rose-600 text-white'
+                  : isLight
+                  ? 'text-slate-600 hover:text-slate-900'
+                  : 'text-slate-400 hover:text-slate-100'
               }`}
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
@@ -348,22 +347,26 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
           <button
             type="button"
             onClick={() => setSubTab('history')}
-            className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               subTab === 'history'
-                ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
-                : mutedText
+                ? 'bg-rose-600 text-white'
+                : isLight
+                ? 'text-slate-600 hover:text-slate-900'
+                : 'text-slate-400 hover:text-slate-100'
             }`}
           >
             <History className="w-3.5 h-3.5 shrink-0" />
-            <span>Yetki & Geçmiş</span>
+            <span>Yetki &amp; Geçmiş</span>
           </button>
           <button
             type="button"
             onClick={() => setSubTab('backup')}
-            className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               subTab === 'backup'
-                ? 'bg-gradient-to-r from-orange-600 to-amber-500 text-white shadow-[0_0_16px_-4px_rgba(249,115,22,0.5)]'
-                : mutedText
+                ? 'bg-rose-600 text-white'
+                : isLight
+                ? 'text-slate-600 hover:text-slate-900'
+                : 'text-slate-400 hover:text-slate-100'
             }`}
           >
             <Database className="w-3.5 h-3.5 shrink-0" />
@@ -386,6 +389,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
           cloudLeaveRequests={activeUnitLeaveRequests}
           onSwitchAssignment={onSwitchAssignment}
           onShowToast={(msg) => onTriggerToast('Yönetici Ataması', msg)}
+          isLight={isLight}
         />
       )}
 
@@ -398,8 +402,8 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                 <div
                   className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
                     isLight
-                      ? 'bg-orange-50 border-orange-200 text-orange-600'
-                      : 'bg-orange-500/12 border-orange-500/30 text-orange-400'
+                      ? 'bg-rose-50 border-rose-200 text-rose-600'
+                      : 'bg-rose-500/15 border-rose-500/35 text-rose-400'
                   }`}
                 >
                   <Lock className="w-5 h-5" />
@@ -438,10 +442,10 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                     },
                   })
                 }
-                className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                   isLight
                     ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
-                    : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
+                    : 'bg-rose-950/35 hover:bg-rose-900/50 border-rose-500/35 text-rose-400'
                 }`}
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -462,11 +466,12 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
             cloudLeaveRequests={activeUnitLeaveRequests}
             onSwitchAssignment={onSwitchAssignment}
             onShowToast={(msg) => onTriggerToast('Yetki Kapsamı', msg)}
+            isLight={isLight}
           />
         </div>
       )}
 
-      {/* SUB-TAB 2: BACKUP, SYNC & DATA MANAGEMENT */}
+      {/* SUB-TAB 3: BACKUP, SYNC & DATA MANAGEMENT */}
       {subTab === 'backup' && (
         <div className="space-y-4">
           {/* Cloud Server Resync */}
@@ -475,11 +480,11 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
               className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardSurface}`}
             >
               <div className="min-w-0">
-                <div className="text-sm font-bold flex items-center gap-2">
+                <div className="font-display text-sm sm:text-base font-bold flex items-center gap-2">
                   <RefreshCw className="w-4 h-4 text-emerald-500 shrink-0" />
                   <span>Sunucu Senkronizasyonu</span>
                 </div>
-                <p className={`text-xs mt-0.5 ${mutedText}`}>
+                <p className={`text-xs mt-1 ${mutedText}`}>
                   Buluttaki güncel kurum, vardiya, izin ve duyuru verilerini cihaza yeniden çekin.
                 </p>
               </div>
@@ -487,7 +492,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                 type="button"
                 disabled={resyncingServer}
                 onClick={() => void onResyncFromServer()}
-                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer shrink-0 whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${resyncingServer ? 'animate-spin' : ''}`} />
                 <span>{resyncingServer ? 'Yenileniyor...' : 'Şimdi Senkronize Et'}</span>
@@ -497,130 +502,132 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
 
           {/* Export & Restore Side-by-Side on Desktop/Tablet */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          {/* Export JSON Backup */}
-          <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
-            <div>
-              <h4 className="text-sm font-bold">Veri Dışa Aktarma (JSON Yedek)</h4>
-              <p className={`text-xs mt-0.5 ${mutedText}`}>
-                Vardiya ayarlarınızı, referans geçmişinizi ve kayıtları JSON dosyası olarak
-                indirin veya panoya kopyalayın.
-              </p>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => void handleDownloadBackup()}
-                className="h-10 px-4 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
-              >
-                <Download className="w-4 h-4 shrink-0" />
-                <span>JSON Yedek İndir</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyBackup()}
-                className={`h-10 px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                }`}
-              >
-                <Copy className="w-4 h-4 shrink-0" />
-                <span>Panoya Kopyala</span>
-              </button>
-            </div>
-          </section>
-
-          {/* Restore JSON Backup */}
-          <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
-            <div>
-              <h4 className="text-sm font-bold">Yedekten Geri Yükle</h4>
-              <p className={`text-xs mt-0.5 ${mutedText}`}>
-                Daha önce aldığınız JSON yedek dosyasını seçerek veya içeriğini yapıştırarak
-                uygulama ayarlarını geri yükleyin.
-              </p>
-            </div>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = (ev) => {
-                  const content = String(ev.target?.result || '');
-                  if (content) applyBackupPayload(content);
-                };
-                reader.readAsText(file);
-                e.target.value = '';
-              }}
-            />
-
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className={`flex-1 h-10 px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                }`}
-              >
-                <Upload className="w-4 h-4 text-orange-500 shrink-0" />
-                <span>JSON Yedek Dosyası Seç</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowJsonPaste((v) => !v)}
-                className={`h-10 px-4 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                }`}
-              >
-                {showJsonPaste ? 'Metin Alanını Gizle' : 'JSON Yapıştır'}
-              </button>
-            </div>
-
-            {showJsonPaste && (
-              <div className="space-y-2 pt-1 animate-fade-in">
-                <textarea
-                  rows={4}
-                  value={importJsonText}
-                  onChange={(e) => setImportJsonText(e.target.value)}
-                  placeholder='{"version":"2.1","settings":...}'
-                  className={`w-full p-3 rounded-xl border text-xs font-mono outline-none resize-y ${
-                    isLight
-                      ? 'bg-white border-slate-300 text-slate-900'
-                      : 'bg-slate-900 border-slate-700 text-slate-100'
-                  }`}
-                />
+            {/* Export JSON Backup */}
+            <section className={`p-4 sm:p-5 rounded-2xl border space-y-3.5 ${cardSurface}`}>
+              <div>
+                <h3 className="font-display text-sm sm:text-base font-bold">
+                  Veri Dışa Aktarma (JSON Yedek)
+                </h3>
+                <p className={`text-xs mt-1 ${mutedText}`}>
+                  Vardiya ayarlarınızı, referans geçmişinizi ve kayıtları JSON dosyası olarak
+                  indirin veya panoya kopyalayın.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  disabled={!importJsonText.trim()}
-                  onClick={() => applyBackupPayload(importJsonText)}
-                  className="h-9 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-bold transition cursor-pointer"
+                  onClick={() => void handleDownloadBackup()}
+                  className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
-                  Yapıştırılan Yedeği Yükle
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>JSON Yedek İndir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyBackup()}
+                  className={`min-h-[44px] sm:min-h-[40px] px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                      : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <Copy className="w-4 h-4 shrink-0" />
+                  <span>Panoya Kopyala</span>
                 </button>
               </div>
-            )}
-          </section>
+            </section>
+
+            {/* Restore JSON Backup */}
+            <section className={`p-4 sm:p-5 rounded-2xl border space-y-3.5 ${cardSurface}`}>
+              <div>
+                <h3 className="font-display text-sm sm:text-base font-bold">Yedekten Geri Yükle</h3>
+                <p className={`text-xs mt-1 ${mutedText}`}>
+                  Daha önce aldığınız JSON yedek dosyasını seçerek veya içeriğini yapıştırarak
+                  uygulama ayarlarını geri yükleyin.
+                </p>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = (ev) => {
+                    const content = String(ev.target?.result || '');
+                    if (content) applyBackupPayload(content);
+                  };
+                  reader.readAsText(file);
+                  e.target.value = '';
+                }}
+              />
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`flex-1 min-h-[44px] sm:min-h-[40px] px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                      : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <Upload className="w-4 h-4 text-rose-500 shrink-0" />
+                  <span>JSON Yedek Dosyası Seç</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowJsonPaste((v) => !v)}
+                  className={`min-h-[44px] sm:min-h-[40px] px-4 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                      : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  {showJsonPaste ? 'Metin Alanını Gizle' : 'JSON Yapıştır'}
+                </button>
+              </div>
+
+              {showJsonPaste && (
+                <div className="space-y-2.5 pt-1 animate-fade-in">
+                  <textarea
+                    rows={4}
+                    value={importJsonText}
+                    onChange={(e) => setImportJsonText(e.target.value)}
+                    placeholder='{"version":"2.1","settings":...}'
+                    className={`w-full p-3 rounded-xl border text-xs font-mono outline-none resize-y transition-colors ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-900 focus:border-rose-500'
+                        : 'bg-[#090D16] border-slate-700 text-slate-100 focus:border-rose-500'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    disabled={!importJsonText.trim()}
+                    onClick={() => applyBackupPayload(importJsonText)}
+                    className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Yapıştırılan Yedeği Yükle
+                  </button>
+                </div>
+              )}
+            </section>
           </div>
 
-          {/* Super Admin Full Firestore Database Backup & Cross-Project Migration (Moved here from App Settings) */}
+          {/* Super Admin Full Firestore Database Backup & Cross-Project Migration */}
           {isSuperAdmin && (
-            <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
+            <section className={`p-4 sm:p-5 rounded-2xl border space-y-3.5 ${cardSurface}`}>
               <div className="flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <Database className="w-4 h-4 text-sky-500 shrink-0" />
                   <div className="min-w-0">
-                    <h4 className="text-sm font-bold">
+                    <h3 className="font-display text-sm sm:text-base font-bold">
                       Veritabanı Yedekleme ve Yeni Projeye Veri Taşıma
-                    </h4>
-                    <div className={`text-[11px] mt-0.5 ${mutedText}`}>
+                    </h3>
+                    <div className={`text-xs mt-0.5 ${mutedText}`}>
                       Aktif Firebase Projesi:{' '}
                       <span className="font-mono font-semibold">{FIREBASE_PROJECT_ID}</span>
                     </div>
@@ -641,7 +648,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                   type="button"
                   disabled={Boolean(migrationBusyText)}
                   onClick={() => void handleExportCloudBackup()}
-                  className="h-10 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   {migrationBusyText ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -662,10 +669,10 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                   type="button"
                   disabled={Boolean(migrationBusyText)}
                   onClick={() => cloudBackupFileInputRef.current?.click()}
-                  className={`h-10 px-4 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  className={`min-h-[44px] sm:min-h-[40px] px-4 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                     isLight
                       ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                      : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-100'
                   }`}
                 >
                   <Upload className="w-3.5 h-3.5 text-emerald-500" />
@@ -675,7 +682,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
 
               {migrationBusyText && (
                 <div
-                  className={`px-3 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-2 ${
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 ${
                     isLight
                       ? 'bg-sky-50 text-sky-800 border border-sky-200'
                       : 'bg-sky-500/10 text-sky-300 border border-sky-500/25'
@@ -688,24 +695,28 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
             </section>
           )}
 
-          {/* Guarded Local Cache Reset */}
+          {/* Guarded Local Cache Reset — Tehlikeli Bölge */}
           {onResetAll && (
-            <section className="pt-1">
+            <section
+              className={`rounded-2xl border overflow-hidden ${
+                isLight
+                  ? 'bg-rose-50/45 border-rose-200'
+                  : 'bg-rose-950/15 border-rose-500/35'
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => setShowDangerZone((v) => !v)}
-                className={`w-full py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-between transition cursor-pointer ${mutedText} hover:text-rose-400`}
+                className="w-full min-h-[48px] py-3 px-4 text-xs sm:text-[13px] font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer text-rose-500 hover:text-rose-400"
               >
-                <span>Yerel Cihaz Önbelleğini Sıfırla</span>
-                <span>{showDangerZone ? 'Gizle ▲' : 'Göster ▼'}</span>
+                <span>Tehlikeli Bölge · Yerel Cihaz Önbelleğini Sıfırla</span>
+                <span className="text-[11px] font-mono">{showDangerZone ? 'Gizle ▲' : 'Göster ▼'}</span>
               </button>
 
               {showDangerZone && (
                 <div
-                  className={`mt-2 p-4 rounded-2xl border space-y-3 animate-fade-in ${
-                    isLight
-                      ? 'bg-rose-50/75 border-rose-200'
-                      : 'bg-rose-950/20 border-rose-500/30'
+                  className={`px-4 pb-4 pt-3 border-t space-y-3 animate-fade-in ${
+                    isLight ? 'border-rose-200/80' : 'border-rose-500/25'
                   }`}
                 >
                   <p className={`text-xs leading-relaxed ${mutedText}`}>
@@ -727,7 +738,11 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                         },
                       })
                     }
-                    className="w-full h-10 px-4 rounded-xl border border-rose-500/40 text-rose-500 hover:bg-rose-500/10 text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    className={`w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-4 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      isLight
+                        ? 'bg-white hover:bg-rose-50 border-rose-300 text-rose-600'
+                        : 'bg-rose-950/40 hover:bg-rose-900/55 border-rose-500/45 text-rose-300'
+                    }`}
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>Cihaz Verilerini Sıfırla</span>
@@ -742,7 +757,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
       {/* EXPLICIT CONFIRMATION DIALOG BEFORE RESTORING FIRESTORE BACKUP */}
       {isSuperAdmin && pendingRestoreBackup && (
         <div
-          className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-950/75"
+          className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-labelledby="restore-confirm-title"
@@ -751,17 +766,17 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
             className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${
               isLight
                 ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-[#0e1525] border-slate-700 text-slate-100'
+                : 'bg-[#0F172A] border-slate-800 text-slate-100'
             }`}
           >
             <div
-              className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
+              className={`px-5 py-3.5 border-b flex items-center justify-between gap-2 ${
                 isLight ? 'border-slate-200' : 'border-slate-800'
               }`}
             >
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-sky-500 shrink-0" />
-                <h4 id="restore-confirm-title" className="text-sm font-extrabold">
+                <h4 id="restore-confirm-title" className="font-display text-sm font-bold">
                   Veritabanı Geri Yükleme Onayı
                 </h4>
               </div>
@@ -769,7 +784,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                 type="button"
                 onClick={() => setPendingRestoreBackup(null)}
                 aria-label="Kapat"
-                className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ${
+                className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer ${
                   isLight ? 'hover:bg-slate-100 text-slate-500' : 'hover:bg-slate-800 text-slate-400'
                 }`}
               >
@@ -777,57 +792,62 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
               </button>
             </div>
 
-            <div className="p-4 space-y-3 text-xs leading-relaxed">
+            <div className="p-5 space-y-3 text-xs leading-relaxed">
               <p>
                 Aşağıdaki yedek içeriği aktif{' '}
                 <strong className="font-mono">{FIREBASE_PROJECT_ID}</strong> projesine
                 aktarılacaktır:
               </p>
-              <ul
-                className={`space-y-1 p-3 rounded-xl border text-[11.5px] ${
-                  isLight
-                    ? 'bg-slate-50 border-slate-200 text-slate-700'
-                    : 'bg-[#090f1d] border-slate-800 text-slate-300'
-                }`}
-              >
+              <ul className={`space-y-1.5 p-3.5 rounded-xl border text-xs ${innerSurface}`}>
                 <li>
                   • Kaynak Proje:{' '}
                   <strong className="font-mono">{pendingRestoreBackup.sourceProjectId}</strong>
                 </li>
                 <li>
-                  • Kurum Birimi: <strong>{pendingRestoreBackup.counts.units}</strong>
+                  • Kurum Birimi:{' '}
+                  <strong className="font-mono tabular-nums">
+                    {pendingRestoreBackup.counts.units}
+                  </strong>
                 </li>
                 <li>
                   • Yetkili Yönetici:{' '}
-                  <strong>{pendingRestoreBackup.counts.authorizedAdmins}</strong>
+                  <strong className="font-mono tabular-nums">
+                    {pendingRestoreBackup.counts.authorizedAdmins}
+                  </strong>
                 </li>
                 <li>
                   • Nöbet / İzin Kaydı:{' '}
-                  <strong>{pendingRestoreBackup.counts.rosterNotes}</strong>
+                  <strong className="font-mono tabular-nums">
+                    {pendingRestoreBackup.counts.rosterNotes}
+                  </strong>
                 </li>
                 <li>
                   • Onay / İzin Talebi:{' '}
-                  <strong>{pendingRestoreBackup.counts.leaveRequests}</strong>
+                  <strong className="font-mono tabular-nums">
+                    {pendingRestoreBackup.counts.leaveRequests}
+                  </strong>
                 </li>
                 <li>
                   • Duyuru ve Ekler:{' '}
-                  <strong>{pendingRestoreBackup.counts.announcements}</strong>
+                  <strong className="font-mono tabular-nums">
+                    {pendingRestoreBackup.counts.announcements}
+                  </strong>
                 </li>
               </ul>
             </div>
 
             <div
-              className={`px-4 py-3 border-t flex items-center justify-end gap-2 ${
-                isLight ? 'border-slate-200 bg-slate-50/70' : 'border-slate-800 bg-[#090f1d]/70'
+              className={`px-5 py-3.5 border-t flex items-center justify-end gap-2.5 ${
+                isLight ? 'border-slate-200 bg-slate-50' : 'border-slate-800 bg-[#090D16]/70'
               }`}
             >
               <button
                 type="button"
                 onClick={() => setPendingRestoreBackup(null)}
-                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                className={`min-h-[40px] px-4 rounded-xl border text-xs font-semibold cursor-pointer ${
                   isLight
                     ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                    : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
                 }`}
               >
                 İptal
@@ -835,7 +855,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
               <button
                 type="button"
                 onClick={() => void handleConfirmRestoreCloudBackup()}
-                className="h-9 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold cursor-pointer"
+                className="min-h-[40px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
               >
                 Onayla ve Aktar
               </button>

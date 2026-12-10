@@ -8,7 +8,7 @@ import {
   ANDROID_APPLICATION_ID,
   normalizeSha256Hex,
   normalizeSigningCertSha256,
-} from './appUpdateManifest';
+} from './appUpdateManifest.ts';
 
 export interface InspectedApkMetadata {
   valid: boolean;

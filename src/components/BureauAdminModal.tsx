@@ -2120,23 +2120,23 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     }
   };
 
-  // Modern Dark Obsidian + Controlled Neon Orange tokens (with crisp Light Mode parity)
-  const surfaceBg = isLight ? 'bg-[#f8fafc] text-slate-900' : 'bg-[#070b14] text-slate-100';
+  // Unified Vardiya 112 Control Panel tokens (Obsidian Dark + High-Contrast Light Mode)
+  const surfaceBg = isLight ? 'bg-[#F8FAFC] text-slate-900' : 'bg-[#090D16] text-slate-100';
   const sidebarBg = isLight
     ? 'bg-white border-slate-200/90'
-    : 'bg-[#0c1220]/95 backdrop-blur-md border-slate-800/85';
-  const borderHairline = isLight ? 'border-slate-200/90' : 'border-slate-800/85';
+    : 'bg-[#0D1322] border-slate-800/90';
+  const borderHairline = isLight ? 'border-slate-200/90' : 'border-slate-800/90';
   const subtleCardBg = isLight
-    ? 'bg-white border-slate-200/90 shadow-2xs'
-    : 'bg-[#0e1525]/90 border-slate-800/85';
+    ? 'bg-white border-slate-200/90 shadow-xs'
+    : 'bg-[#0F172A] border-slate-800/90';
   const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
   const labelClass = `block text-xs font-semibold mb-1.5 ${
     isLight ? 'text-slate-700' : 'text-slate-300'
   }`;
-  const inputClass = `w-full h-10 px-3 rounded-xl border text-sm font-medium outline-none transition ${
+  const inputClass = `w-full min-h-[44px] h-11 px-3.5 rounded-xl border text-sm font-medium outline-none transition-colors ${
     isLight
-      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15'
-      : 'bg-slate-950/90 border-slate-700/90 text-slate-100 placeholder:text-slate-500 focus:border-orange-400 focus:ring-2 focus:ring-orange-500/20'
+      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
+      : 'bg-[#090D16] border-slate-800 text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/25'
   }`;
 
   const isDraftMode = isCreatingNewDraft || !editingUnitDoc;
@@ -2751,18 +2751,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
       <div className={`p-3.5 border-b space-y-2.5 shrink-0 ${borderHairline}`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-[0_0_16px_-3px_rgba(249,115,22,0.55)]">
+            <div className="w-8 h-8 rounded-xl bg-rose-600 text-white font-black font-['Outfit',sans-serif] text-xs flex items-center justify-center shrink-0 shadow-xs">
               112
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-extrabold tracking-tight truncate">Vardiya 112</div>
+              <div className="text-xs font-extrabold font-['Outfit',sans-serif] tracking-tight truncate">
+                Vardiya 112
+              </div>
               <div className={`text-[10px] truncate ${mutedText}`}>Yönetim Merkezi</div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => handleRequestSwitchUnit('__NEW__')}
-            className="h-8 px-2.5 rounded-lg bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap shadow-[0_0_14px_-4px_rgba(249,115,22,0.6)]"
+            className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap shadow-xs"
             title="Yeni Kurum Oluştur"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -2774,10 +2776,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
           aria-label="Aktif Kurum Seçimi"
           value={editingUnitId || '__NEW__'}
           onChange={(e) => handleRequestSwitchUnit(e.target.value)}
-          className={`w-full h-9 px-2.5 rounded-xl border text-xs font-semibold outline-none truncate cursor-pointer transition ${
+          className={`w-full h-10 px-2.5 rounded-xl border text-xs font-semibold outline-none truncate cursor-pointer transition-colors ${
             isLight
-              ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-orange-500'
-              : 'bg-slate-950/80 border-slate-800 text-slate-100 focus:border-orange-500/60'
+              ? 'bg-slate-50 border-slate-200 text-slate-900 focus:border-rose-500'
+              : 'bg-[#090D16] border-slate-800 text-slate-100 focus:border-rose-500'
           }`}
         >
           {(!editingUnitId || isCreatingNewDraft) && (
@@ -2803,28 +2805,28 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               key={item.id}
               type="button"
               onClick={() => handleSelectSection(item.id)}
-              className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition cursor-pointer border ${
+              className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer border ${
                 isActive
                   ? isLight
-                    ? 'bg-orange-50 border-orange-300/90 text-orange-700 shadow-2xs'
-                    : 'bg-gradient-to-r from-orange-500/18 to-amber-500/8 border-orange-500/40 text-orange-300 shadow-[0_0_22px_-6px_rgba(249,115,22,0.5)]'
+                    ? 'bg-rose-50 border-rose-200 text-rose-700 shadow-2xs'
+                    : 'bg-rose-500/15 border-rose-500/35 text-rose-300'
                   : isLight
                   ? 'border-transparent text-slate-700 hover:bg-slate-100 hover:text-slate-900'
                   : 'border-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
               }`}
             >
               <span className="flex items-center gap-2.5 min-w-0">
-                <span className={isActive ? 'text-orange-400' : mutedText}>{item.icon}</span>
+                <span className={isActive ? 'text-rose-500' : mutedText}>{item.icon}</span>
                 <span className="truncate">{item.label}</span>
               </span>
               {typeof item.count === 'number' && (
                 <span
                   className={`text-[11px] font-mono tabular-nums shrink-0 ${
                     item.highlight
-                      ? 'px-1.5 py-0.5 rounded-md bg-orange-500 text-white font-bold'
+                      ? 'px-1.5 py-0.5 rounded-md bg-rose-600 text-white font-bold'
                       : isActive
-                      ? 'font-bold text-orange-400'
-                      : 'opacity-60'
+                      ? 'font-bold text-rose-500'
+                      : 'opacity-65'
                   }`}
                 >
                   {item.count}
@@ -3043,22 +3045,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               {/* COMPACT CONTEXTUAL TOP HEADER (Standalone modal mode only; AdminWorkspaceShell renders its own unified top bar) */}
               {!embeddedInWorkspace && (
               <header
-                className={`px-3.5 sm:px-5 py-2.5 border-b flex items-center justify-between gap-2.5 shrink-0 ${
+                className={`px-3.5 sm:px-5 py-3 border-b flex items-center justify-between gap-2.5 shrink-0 ${
                   isLight
                     ? 'bg-white border-slate-200/90'
-                    : 'bg-[#0c1220]/95 backdrop-blur-md border-slate-800/85'
+                    : 'bg-[#0D1322] border-slate-800/90'
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-sm sm:text-base font-extrabold tracking-tight min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm sm:text-base font-bold font-['Outfit',sans-serif] tracking-tight min-w-0">
                       <button
                         type="button"
                         onClick={() => handleSelectSection('overview')}
-                        className={`shrink-0 transition cursor-pointer ${
+                        className={`shrink-0 transition-colors cursor-pointer ${
                           adminSection === 'overview'
                             ? ''
-                            : `${mutedText} hover:text-orange-400 font-semibold`
+                            : `${mutedText} hover:text-rose-500 font-semibold`
                         }`}
                       >
                         Yönetim Merkezi
@@ -3073,9 +3075,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       )}
                     </div>
                     <div
-                      className={`text-[11px] flex items-center gap-1.5 truncate tabular-nums mt-0.5 ${mutedText}`}
+                      className={`text-[11px] flex items-center gap-1.5 truncate font-mono tabular-nums mt-0.5 ${mutedText}`}
                     >
-                      <span className="truncate font-semibold">{activeBreadcrumbLabel}</span>
+                      <span className="truncate font-sans font-semibold">{activeBreadcrumbLabel}</span>
                       <span aria-hidden="true">·</span>
                       <span>{numGroups} Grup</span>
                       <span aria-hidden="true">·</span>
@@ -3083,7 +3085,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       {hasUnsavedUnitChanges && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-orange-400 font-bold whitespace-nowrap">
+                          <span className="font-sans text-amber-500 font-bold whitespace-nowrap">
                             Kaydedilmedi
                           </span>
                         </>
@@ -3104,7 +3106,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           onOpenRosterTable();
                         }
                       }}
-                      className="hidden sm:inline-flex h-9 px-3.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-white text-xs font-bold items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 shadow-[0_0_16px_-4px_rgba(249,115,22,0.55)]"
+                      className="hidden sm:inline-flex min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
                     >
                       <FileSpreadsheet className="w-4 h-4 shrink-0" />
                       <span>Çizelge</span>
@@ -3113,10 +3115,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <button
                     type="button"
                     onClick={handleRequestClose}
-                    className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                       isLight
                         ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                        : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700 text-slate-300'
+                        : 'bg-[#090D16] hover:bg-slate-800 border-slate-800 text-slate-300'
                     }`}
                     aria-label="Kapat"
                   >
@@ -3128,20 +3130,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
               {/* MOBILE-ONLY UNIFIED TOP COMMAND & INSTITUTION BAR (< 768px) */}
               <div
-                className={`md:hidden px-2.5 py-1.5 border-b flex items-center gap-1.5 shrink-0 ${
-                  isLight ? 'bg-slate-100/90 border-slate-200/90' : 'bg-[#0a101d] border-slate-800/85'
+                className={`md:hidden px-3 py-2 border-b flex items-center gap-1.5 shrink-0 ${
+                  isLight ? 'bg-white border-slate-200/90' : 'bg-[#0D1322] border-slate-800/90'
                 }`}
               >
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                  <Building2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                  <Building2 className="w-4 h-4 text-rose-500 shrink-0" />
                   <select
                     aria-label="Aktif Kurum Seçimi"
                     value={editingUnitId || '__NEW__'}
                     onChange={(e) => handleRequestSwitchUnit(e.target.value)}
-                    className={`w-full h-8 px-2 rounded-lg border text-xs font-extrabold outline-none truncate cursor-pointer transition ${
+                    className={`w-full min-h-[38px] px-2.5 rounded-xl border text-xs font-bold outline-none truncate cursor-pointer transition-colors ${
                       isLight
-                        ? 'bg-white border-slate-300 text-slate-900 focus:border-orange-500'
-                        : 'bg-slate-900 border-slate-700 text-slate-100 focus:border-orange-500/60'
+                        ? 'bg-slate-50 border-slate-200 text-slate-900 focus:border-rose-500'
+                        : 'bg-[#090D16] border-slate-800 text-slate-100 focus:border-rose-500'
                     }`}
                   >
                     {(!editingUnitId || isCreatingNewDraft) && (
@@ -3161,7 +3163,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleRequestSwitchUnit('__NEW__')}
-                  className="h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
+                  className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                    isLight
+                      ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-white'
+                  }`}
                   title="Yeni Kurum Oluştur"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -3180,7 +3186,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       onOpenRosterTable();
                     }
                   }}
-                  className="h-8 px-2.5 rounded-lg bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
+                  className="min-h-[38px] px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
                   <span>Çizelge</span>
@@ -3190,10 +3196,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <button
                     type="button"
                     onClick={onOpenPersonnelPanelPicker}
-                    className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                       isLight
-                        ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
-                        : 'bg-indigo-950/45 hover:bg-indigo-900/55 border-indigo-500/35 text-indigo-300'
+                        ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                        : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/35 text-sky-300'
                     }`}
                     title="Kayıtlı Personel Bireysel Paneline Gir"
                     aria-label="Personel Paneline Gir"
@@ -3207,10 +3213,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <button
                     type="button"
                     onClick={onSwitchToPersonnelMode}
-                    className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                       isLight
-                        ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
-                        : 'bg-sky-950/45 hover:bg-sky-900/55 border-sky-500/35 text-sky-300'
+                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                        : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
                     }`}
                     title="Personel Ekranına Geç"
                   >
@@ -3222,7 +3228,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 <button
                   type="button"
                   onClick={() => void signOutBureau()}
-                  className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                  className={`w-[38px] h-[38px] rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                     isLight
                       ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
                       : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
@@ -3236,8 +3242,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
               {/* MOBILE-ONLY CENTERED WRAPPED CATEGORY BAR (< 768px — No horizontal scroll, no truncated labels) */}
               <div
-                className={`md:hidden px-2.5 py-2 border-b shrink-0 ${
-                  isLight ? 'bg-slate-50/95 border-slate-200/90' : 'bg-[#090e1a] border-slate-800/85'
+                className={`md:hidden px-3 py-2 border-b shrink-0 ${
+                  isLight ? 'bg-slate-50/95 border-slate-200/90' : 'bg-[#090D16] border-slate-800/90'
                 }`}
               >
                 <div className="max-w-md mx-auto flex flex-wrap items-center justify-center gap-1.5">
@@ -3248,19 +3254,19 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         key={`mob-${item.id}`}
                         type="button"
                         onClick={() => handleSelectSection(item.id)}
-                        className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition cursor-pointer leading-tight text-center ${
+                        className={`min-h-[36px] px-2.5 py-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-colors cursor-pointer leading-tight text-center ${
                           isActive
-                            ? 'bg-gradient-to-r from-orange-500 to-amber-500 border-orange-400/70 text-white shadow-xs'
+                            ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                             : isLight
                             ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                            : 'bg-slate-900/90 border-slate-800 text-slate-200 hover:bg-slate-800'
+                            : 'bg-[#0F172A] border-slate-800 text-slate-200 hover:bg-slate-800'
                         }`}
                       >
                         <span>{item.shortLabel}</span>
                         {item.highlight && typeof item.count === 'number' && (
                           <span
-                            className={`text-[9.5px] font-mono font-bold px-1 rounded shrink-0 ${
-                              isActive ? 'bg-white/20 text-white' : 'bg-orange-500 text-white'
+                            className={`text-[9.5px] font-mono tabular-nums font-bold px-1.5 rounded shrink-0 ${
+                              isActive ? 'bg-white/20 text-white' : 'bg-rose-600 text-white'
                             }`}
                           >
                             {item.count}
@@ -3275,23 +3281,30 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               {/* MAIN CONTENT PANEL (Compact low-scroll layout across all sections) */}
               <div
                 role="tabpanel"
-                className="flex-1 min-h-0 overflow-y-auto p-2.5 sm:p-5 xl:px-8 xl:py-5"
+                className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 xl:px-8 xl:py-6"
               >
-                <div className="w-full max-w-[1320px] mx-auto space-y-3 sm:space-y-4">
+                <div className="w-full max-w-[1320px] mx-auto space-y-4">
                 {/* Inline Validation / Error Banner */}
                 {authError && (
-                  <div className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-400 text-xs font-semibold flex items-center justify-between gap-2">
+                  <div
+                    role="alert"
+                    className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2.5 ${
+                      isLight
+                        ? 'bg-rose-50 border-rose-300 text-rose-800'
+                        : 'bg-rose-950/35 border-rose-500/40 text-rose-300'
+                    }`}
+                  >
                     <div className="flex items-center gap-2 min-w-0">
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
                       <span className="leading-snug">{authError}</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setAuthError('')}
                       aria-label="Hata mesajını kapat"
-                      className="p-1 hover:opacity-80 cursor-pointer shrink-0"
+                      className="w-8 h-8 rounded-lg inline-flex items-center justify-center hover:bg-rose-500/15 cursor-pointer shrink-0"
                     >
-                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      <X className="w-4 h-4" aria-hidden="true" />
                     </button>
                   </div>
                 )}
@@ -3299,14 +3312,18 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* NEW INSTITUTION GUIDED STEPPER (Only shown while creating a new draft) */}
                 {isDraftMode && isUnitConfigSection && (
                   <div
-                    className={`p-3 rounded-2xl border space-y-2 ${
+                    className={`p-3.5 rounded-2xl border space-y-2.5 ${
                       isLight
-                        ? 'bg-orange-50/75 border-orange-200'
-                        : 'bg-orange-950/20 border-orange-500/30'
+                        ? 'bg-rose-50/75 border-rose-200'
+                        : 'bg-rose-950/20 border-rose-500/30'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="text-xs font-bold text-orange-400">
+                      <div
+                        className={`text-xs font-bold ${
+                          isLight ? 'text-rose-700' : 'text-rose-300'
+                        }`}
+                      >
                         Yeni Kurum Kurulumu · Boş personel listesiyle başlar
                       </div>
                       {allUnits.length > 0 && (
@@ -3319,7 +3336,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </button>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {[
                         {
                           key: 'identity' as AdminSection,
@@ -3349,12 +3366,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           key={st.key}
                           type="button"
                           onClick={() => navigateToSection(st.key)}
-                          className={`min-h-[34px] px-2 py-1 rounded-xl text-xs font-semibold transition cursor-pointer text-center leading-tight ${
+                          className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
                             st.active
-                              ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white'
+                              ? 'bg-rose-600 text-white shadow-xs'
                               : isLight
                               ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                              : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                              : 'bg-[#0F172A] border border-slate-800 text-slate-300 hover:bg-slate-800'
                           }`}
                         >
                           {st.step}
@@ -3370,59 +3387,64 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     className={`p-1 rounded-xl border grid grid-cols-2 gap-1 max-w-xl mx-auto md:mx-0 ${
                       isLight
                         ? 'bg-slate-100 border-slate-200'
-                        : 'bg-[#0b1120] border-slate-800/90'
+                        : 'bg-[#0F172A] border-slate-800/90'
                     }`}
                   >
                     <button
                       type="button"
                       onClick={() => setStaffSubTab('personnel')}
-                      className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-center leading-tight ${
+                      className={`min-h-[42px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
                         staffSubTab === 'personnel'
                           ? isLight
-                            ? 'bg-white text-orange-700 shadow-xs'
-                            : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
-                          : `${mutedText} hover:text-slate-200`
+                            ? 'bg-white text-rose-700 shadow-xs'
+                            : 'bg-rose-600 text-white shadow-xs'
+                          : `${mutedText} hover:text-slate-900 dark:hover:text-slate-100`
                       }`}
                     >
                       <Users className="w-3.5 h-3.5 shrink-0" />
-                      <span>Personel Listesi ({totalPersonnelCount})</span>
+                      <span>
+                        Personel Listesi (
+                        <span className="font-mono tabular-nums">{totalPersonnelCount}</span>)
+                      </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setStaffSubTab('groups')}
-                      className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-center leading-tight ${
+                      className={`min-h-[42px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
                         staffSubTab === 'groups'
                           ? isLight
-                            ? 'bg-white text-orange-700 shadow-xs'
-                            : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
-                          : `${mutedText} hover:text-slate-200`
+                            ? 'bg-white text-rose-700 shadow-xs'
+                            : 'bg-rose-600 text-white shadow-xs'
+                          : `${mutedText} hover:text-slate-900 dark:hover:text-slate-100`
                       }`}
                     >
                       <Layers className="w-3.5 h-3.5 shrink-0" />
-                      <span>Grup Yapısı ({numGroups})</span>
+                      <span>
+                        Grup Yapısı (<span className="font-mono tabular-nums">{numGroups}</span>)
+                      </span>
                     </button>
                   </div>
                 )}
 
                 {/* CATEGORY C INTERNAL SEGMENTED BAR: VARDİYA SİSTEMİ */}
                 {adminSection === 'shifts' && (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <div
                       className={`p-1 rounded-xl border grid grid-cols-3 gap-1 max-w-2xl mx-auto md:mx-0 ${
                         isLight
                           ? 'bg-slate-100 border-slate-200'
-                          : 'bg-[#0b1120] border-slate-800/90'
+                          : 'bg-[#0F172A] border-slate-800/90'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => setShiftsSubTab('rules')}
-                        className={`min-h-[38px] px-2 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition cursor-pointer text-center leading-tight ${
+                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
                           shiftsSubTab === 'rules'
                             ? isLight
-                              ? 'bg-white text-orange-700 shadow-xs'
-                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
-                            : `${mutedText} hover:text-slate-200`
+                              ? 'bg-white text-rose-700 shadow-xs'
+                              : 'bg-rose-600 text-white shadow-xs'
+                            : `${mutedText} hover:text-slate-900 dark:hover:text-slate-100`
                         }`}
                       >
                         Vardiya ve Saatler
@@ -3430,12 +3452,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setShiftsSubTab('reference')}
-                        className={`min-h-[38px] px-2 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition cursor-pointer text-center leading-tight ${
+                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
                           shiftsSubTab === 'reference'
                             ? isLight
-                              ? 'bg-white text-orange-700 shadow-xs'
-                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
-                            : `${mutedText} hover:text-slate-200`
+                              ? 'bg-white text-rose-700 shadow-xs'
+                              : 'bg-rose-600 text-white shadow-xs'
+                            : `${mutedText} hover:text-slate-900 dark:hover:text-slate-100`
                         }`}
                       >
                         Referans ve Döngü
@@ -3443,12 +3465,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setShiftsSubTab('institution')}
-                        className={`min-h-[38px] px-2 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition cursor-pointer text-center leading-tight ${
+                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
                           shiftsSubTab === 'institution'
                             ? isLight
-                              ? 'bg-white text-orange-700 shadow-xs'
-                              : 'bg-gradient-to-r from-orange-500/20 to-amber-500/10 text-orange-300 border border-orange-500/35'
-                            : `${mutedText} hover:text-slate-200`
+                              ? 'bg-white text-rose-700 shadow-xs'
+                              : 'bg-rose-600 text-white shadow-xs'
+                            : `${mutedText} hover:text-slate-900 dark:hover:text-slate-100`
                         }`}
                       >
                         Kurumlar ve Kimlik
@@ -3456,18 +3478,18 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     </div>
 
                     {shiftsSubTab === 'institution' && (
-                      <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <button
                           type="button"
                           onClick={() => setInstitutionSubView('identity')}
-                          className={`h-8 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                          className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
                             institutionSubView === 'identity'
                               ? isLight
-                                ? 'bg-orange-50 border-orange-300 text-orange-700'
-                                : 'bg-orange-500/15 border-orange-500/35 text-orange-300'
+                                ? 'bg-rose-50 border-rose-300 text-rose-700'
+                                : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
                               : isLight
                               ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                              : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                              : 'bg-[#0F172A] border-slate-800 text-slate-400 hover:text-slate-200'
                           }`}
                         >
                           Aktif Kurum Kimliği
@@ -3475,17 +3497,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setInstitutionSubView('directory')}
-                          className={`h-8 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer tabular-nums ${
+                          className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer tabular-nums ${
                             institutionSubView === 'directory'
                               ? isLight
-                                ? 'bg-orange-50 border-orange-300 text-orange-700'
-                                : 'bg-orange-500/15 border-orange-500/35 text-orange-300'
+                                ? 'bg-rose-50 border-rose-300 text-rose-700'
+                                : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
                               : isLight
                               ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                              : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                              : 'bg-[#0F172A] border-slate-800 text-slate-400 hover:text-slate-200'
                           }`}
                         >
-                          Kayıtlı Kurumlar ({allUnits.length})
+                          Kayıtlı Kurumlar (<span className="font-mono">{allUnits.length}</span>)
                         </button>
                       </div>
                     )}
@@ -3549,7 +3571,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <div className="space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="min-w-0">
-                        <h3 className="text-base font-bold">Kayıtlı Kurumlar</h3>
+                        <h3 className="text-base sm:text-lg font-bold font-['Outfit',sans-serif]">
+                          Kayıtlı Kurumlar
+                        </h3>
                         <p className={`text-xs mt-0.5 truncate ${mutedText}`}>
                           Yönetmek istediğiniz kurumu seçin veya sıfırdan yeni bir kurum ekleyin.
                         </p>
@@ -3567,10 +3591,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 setResyncingServer(false);
                               }
                             }}
-                            className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                            className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                               isLight
                                 ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                                : 'bg-[#0F172A] border-slate-800 text-slate-200 hover:bg-slate-800'
                             }`}
                           >
                             <RefreshCw
@@ -3582,7 +3606,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handlePrepareNewUnit()}
-                          className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                          className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs"
                         >
                           <Plus className="w-4 h-4" />
                           <span>Yeni Kurum</span>
@@ -3593,13 +3617,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     {/* Search & Category Filters */}
                     <div className="space-y-2.5">
                       <div className="relative">
-                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           type="text"
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
                           placeholder="İl, kurum adı veya kurum kodu ile ara..."
-                          className={`${inputClass} pl-9`}
+                          className={`${inputClass} pl-10`}
                         />
                       </div>
 
@@ -3607,15 +3631,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setFilterType('ALL')}
-                          className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                             filterType === 'ALL'
-                              ? 'bg-indigo-600 border-indigo-500 text-white'
+                              ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                               : isLight
-                              ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                              ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              : 'bg-[#0F172A] border-slate-800 text-slate-300 hover:bg-slate-800'
                           }`}
                         >
-                          Tümü ({allUnits.length})
+                          Tümü (<span className="font-mono tabular-nums">{allUnits.length}</span>)
                         </button>
                         {allCategoryMetas
                           .filter((inst) =>
@@ -3635,12 +3659,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 key={inst.id}
                                 type="button"
                                 onClick={() => setFilterType(inst.id)}
-                                className={`h-8 px-3 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                                className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                                   isSelected
-                                    ? 'bg-indigo-600 border-indigo-500 text-white'
+                                    ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                     : isLight
-                                    ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                    ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                    : 'bg-[#0F172A] border-slate-800 text-slate-300 hover:bg-slate-800'
                                 }`}
                               >
                                 <span>{inst.shortLabel}</span>
@@ -3654,7 +3678,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     {/* Directory List */}
                     {filteredUnits.length === 0 ? (
                       <div
-                        className={`p-8 rounded-xl border text-center space-y-3 ${subtleCardBg}`}
+                        className={`p-8 rounded-2xl border text-center space-y-3 ${subtleCardBg}`}
                       >
                         <p className={`text-sm font-medium ${mutedText}`}>
                           Bu filtreye uygun kayıtlı kurum bulunamadı.
@@ -3664,7 +3688,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           onClick={() =>
                             handlePrepareNewUnit(filterType !== 'ALL' ? filterType : undefined)
                           }
-                          className="h-10 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                          className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                         >
                           <Plus className="w-4 h-4" />
                           <span>
@@ -3675,7 +3699,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
                         {filteredUnits.map((u) => {
                           const meta = getInstitutionMeta(u.institutionType);
                           const isConnected = activeUnit?.id === u.id && !isDraftMode;
@@ -3690,21 +3714,27 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           return (
                             <div
                               key={u.id}
-                              className={`p-4 rounded-xl border flex flex-col justify-between gap-3 transition ${
+                              className={`p-4 rounded-2xl border flex flex-col justify-between gap-3.5 transition-colors ${
                                 isConnected
                                   ? isLight
-                                    ? 'bg-orange-50/70 border-orange-300'
-                                    : 'bg-orange-500/10 border-orange-500/40'
+                                    ? 'bg-emerald-50/60 border-emerald-300 shadow-xs'
+                                    : 'bg-emerald-500/10 border-emerald-500/40'
                                   : isLight
-                                  ? 'bg-white border-slate-200 hover:border-slate-300'
-                                  : 'bg-slate-900/50 border-slate-800 hover:border-slate-700'
+                                  ? 'bg-white border-slate-200 hover:border-slate-300 shadow-xs'
+                                  : 'bg-[#0F172A] border-slate-800/90 hover:border-slate-700'
                               }`}
                             >
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex items-center gap-2 min-w-0">
+                              <div className="min-w-0 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2 min-w-0">
                                   <h4 className="text-sm font-bold truncate">{u.name}</h4>
                                   {isConnected && (
-                                    <span className="text-xs font-semibold text-emerald-500 whitespace-nowrap shrink-0">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap shrink-0 ${
+                                        isLight
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                          : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                      }`}
+                                    >
                                       Aktif
                                     </span>
                                   )}
@@ -3718,13 +3748,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   <span aria-hidden="true">·</span>
                                   <span className="font-mono">{u.unitCode}</span>
                                   <span aria-hidden="true">·</span>
-                                  <span>{u.numGroups} Grup</span>
+                                  <span className="font-mono">{u.numGroups} Grup</span>
                                   <span aria-hidden="true">·</span>
-                                  <span>{unitPersonnelCount} Personel</span>
+                                  <span className="font-mono">{unitPersonnelCount} Personel</span>
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex items-center gap-2 shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3733,10 +3763,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     onSelectActiveUnit(u, u.refGroupIdx);
                                     setInstitutionSubView('identity');
                                   }}
-                                  className={`h-8 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                                  className={`min-h-[40px] flex-1 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                                     isLight
                                       ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                      : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
                                   }`}
                                 >
                                   Düzenle
@@ -3752,10 +3782,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       'Kurum çizelgesi ve yönetim verileri yüklendi.'
                                     );
                                   }}
-                                  className={`h-8 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+                                  className={`min-h-[40px] flex-1 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                                     isConnected
                                       ? 'bg-emerald-600 text-white'
-                                      : 'bg-orange-600 hover:bg-orange-500 text-white'
+                                      : 'bg-rose-600 hover:bg-rose-500 text-white'
                                   }`}
                                 >
                                   {isConnected ? (
@@ -3785,7 +3815,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <div className="space-y-5">
                     <div className="flex items-start justify-between gap-3 flex-wrap">
                       <div>
-                        <h3 className="text-base font-bold">
+                        <h3 className="text-base sm:text-lg font-bold font-['Outfit',sans-serif]">
                           {editingUnitDoc ? 'Kurum Kimlik Bilgileri' : '1. Yeni Kurum Kimliği'}
                         </h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
@@ -3795,24 +3825,24 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={handleAutoSuggestIdentity}
-                        className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                        className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                           isLight
-                            ? 'bg-white hover:bg-indigo-50 border-slate-300 text-slate-700 hover:text-indigo-700'
-                            : 'bg-slate-900 hover:bg-indigo-950/60 border-slate-700 text-slate-300 hover:text-indigo-300'
+                            ? 'bg-white hover:bg-rose-50 border-slate-200 text-slate-700 hover:text-rose-700 hover:border-rose-200'
+                            : 'bg-[#0F172A] hover:bg-rose-500/15 border-slate-800 text-slate-200 hover:text-rose-300 hover:border-rose-500/35'
                         }`}
                         title="Seçili il ve kategoriye göre birim adı ve kodu öner"
                       >
-                        <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                        <Sparkles className="w-3.5 h-3.5 text-rose-500" />
                         <span>Ad &amp; Kod Öner</span>
                       </button>
                     </div>
 
                     {/* Step 1: Primary Fields First (City, Name, Code) */}
-                    <section className={`p-4 sm:p-5 rounded-xl border space-y-4 ${subtleCardBg}`}>
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+                    <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
                         <div className="sm:col-span-4">
                           <label className={`${labelClass} flex items-center gap-1.5`}>
-                            <MapPin className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                            <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                             <span>İl</span>
                           </label>
                           <select
@@ -3840,7 +3870,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                         <div className="sm:col-span-8">
                           <label className={`${labelClass} flex items-center gap-1.5`}>
-                            <Building2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                            <Building2 className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                             <span>Kurum / Birim Adı</span>
                           </label>
                           <input
@@ -3855,7 +3885,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                         <div className="sm:col-span-12">
                           <label className={`${labelClass} flex items-center gap-1.5`}>
-                            <Hash className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                            <Hash className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                             <span>Resmi Kurum Kodu</span>
                           </label>
                           <input
@@ -3871,19 +3901,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     </section>
 
                     {/* Step 2: Compact Categorized Institution Type Selector */}
-                    <section className={`p-4 sm:p-5 rounded-xl border space-y-4 ${subtleCardBg}`}>
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                         <div>
                           <h4 className="text-sm font-bold">Birim Kategorisi</h4>
                           <p className={`text-xs mt-0.5 ${mutedText}`}>
-                            Seçili tür: <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>{selectedCategoryMeta.label}</strong>
+                            Seçili tür:{' '}
+                            <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>
+                              {selectedCategoryMeta.label}
+                            </strong>
                           </p>
                         </div>
 
                         {/* Clean Segmented Switcher (scoped to admin's authorized categories) */}
                         <div
-                          className={`inline-flex p-1 rounded-lg border gap-1 self-start sm:self-auto ${
-                            isLight ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
+                          className={`inline-flex p-1 rounded-xl border gap-1 self-start sm:self-auto ${
+                            isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#090D16] border-slate-800'
                           }`}
                         >
                           {[
@@ -3901,11 +3934,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               key={tab.id}
                               type="button"
                               onClick={() => setIdentityCategoryTab(tab.id)}
-                              className={`h-8 px-2.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                              className={`min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                                 identityCategoryTab === tab.id
                                   ? isLight
-                                    ? 'bg-white text-slate-900 shadow-xs'
-                                    : 'bg-indigo-600 text-white'
+                                    ? 'bg-white text-rose-700 shadow-xs'
+                                    : 'bg-rose-600 text-white'
                                   : mutedText
                               }`}
                             >
@@ -3916,7 +3949,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       </div>
 
                       {identityCategoryTab === 'acil' && (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                           {acilCategoryMetas.map((inst) => {
                             const isSelected = unitType === inst.id;
                             return (
@@ -3924,14 +3957,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 key={inst.id}
                                 type="button"
                                 onClick={() => applySelectedCategory(inst.id)}
-                                className={`h-10 px-3 rounded-lg border text-left transition cursor-pointer flex items-center gap-2 ${
+                                className={`min-h-[44px] px-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-2 ${
                                   isSelected
                                     ? isLight
-                                      ? 'bg-indigo-50 border-indigo-500 text-indigo-950'
-                                      : 'bg-indigo-600/20 border-indigo-400 text-white'
+                                      ? 'bg-rose-50 border-rose-400 text-rose-900 shadow-xs'
+                                      : 'bg-rose-500/15 border-rose-500 text-white'
                                     : isLight
                                     ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                    : 'bg-slate-900/70 border-slate-800 text-slate-200 hover:bg-slate-900'
+                                    : 'bg-[#090D16] border-slate-800 text-slate-200 hover:border-slate-700'
                                 }`}
                               >
                                 <span className="text-sm leading-none shrink-0" aria-hidden="true">
@@ -3941,7 +3974,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   {inst.shortLabel}
                                 </span>
                                 {isSelected && (
-                                  <Check className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                  <Check className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                                 )}
                               </button>
                             );
@@ -3950,7 +3983,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       )}
 
                       {identityCategoryTab === 'destek' && (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                           {destekCategoryMetas.map((inst) => {
                             const isSelected = unitType === inst.id;
                             return (
@@ -3958,14 +3991,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 key={inst.id}
                                 type="button"
                                 onClick={() => applySelectedCategory(inst.id)}
-                                className={`h-10 px-3 rounded-lg border text-left transition cursor-pointer flex items-center gap-2 ${
+                                className={`min-h-[44px] px-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-2 ${
                                   isSelected
                                     ? isLight
-                                      ? 'bg-indigo-50 border-indigo-500 text-indigo-950'
-                                      : 'bg-indigo-600/20 border-indigo-400 text-white'
+                                      ? 'bg-rose-50 border-rose-400 text-rose-900 shadow-xs'
+                                      : 'bg-rose-500/15 border-rose-500 text-white'
                                     : isLight
                                     ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                    : 'bg-slate-900/70 border-slate-800 text-slate-200 hover:bg-slate-900'
+                                    : 'bg-[#090D16] border-slate-800 text-slate-200 hover:border-slate-700'
                                 }`}
                               >
                                 <span className="text-sm leading-none shrink-0" aria-hidden="true">
@@ -3975,7 +4008,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   {inst.shortLabel}
                                 </span>
                                 {isSelected && (
-                                  <Check className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                  <Check className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                                 )}
                               </button>
                             );
@@ -3994,20 +4027,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     key={customCat}
                                     type="button"
                                     onClick={() => applySelectedCategory(customCat)}
-                                    className={`h-9 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                                    className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
                                       isSelected
                                         ? isLight
-                                          ? 'bg-indigo-50 border-indigo-500 text-indigo-950'
-                                          : 'bg-indigo-600/25 border-indigo-400 text-white'
+                                          ? 'bg-rose-50 border-rose-400 text-rose-900'
+                                          : 'bg-rose-500/15 border-rose-500 text-white'
                                         : isLight
                                         ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                        : 'bg-slate-900/70 border-slate-800 text-slate-200 hover:bg-slate-900'
+                                        : 'bg-[#090D16] border-slate-800 text-slate-200 hover:border-slate-700'
                                     }`}
                                   >
-                                    <Tag className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                                    <Tag className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                                     <span>{customCat}</span>
                                     {isSelected && (
-                                      <Check className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                      <Check className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                                     )}
                                   </button>
                                 );
@@ -4018,7 +4051,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           <div className="flex flex-col sm:flex-row gap-2">
                             <div className="relative flex-1">
                               <Tag
-                                className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${mutedText}`}
+                                className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${mutedText}`}
                               />
                               <input
                                 type="text"
@@ -4032,14 +4065,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 }}
                                 maxLength={40}
                                 placeholder="Örn: Özel Güvenlik, Bilgi İşlem, Elektrik Bakım, Şoför..."
-                                className={`${inputClass} pl-9`}
+                                className={`${inputClass} pl-10`}
                               />
                             </div>
                             <button
                               type="button"
                               onClick={handleApplyCustomCategory}
                               disabled={customCategoryDraft.trim().length < 2}
-                              className="h-10 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                              className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                             >
                               <Plus className="w-4 h-4" />
                               <span>Uygula</span>
@@ -4058,7 +4091,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <div className="space-y-5 animate-fade-in">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="min-w-0">
-                        <h3 className="text-base font-bold">Duyurular ve Acil Durum Notları</h3>
+                        <h3 className="text-base sm:text-lg font-bold font-['Outfit',sans-serif]">
+                          Duyurular ve Acil Durum Notları
+                        </h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
                           {editingUnitDoc
                             ? `${editingUnitDoc.name} (${editingUnitDoc.city}) personellerine anlık duyuru, acil bildirim ve resmi yazı gönderin.`
@@ -4067,7 +4102,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       </div>
                       {editingUnitDoc && (
                         <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                          <span className={`text-xs font-mono tabular-nums ${mutedText}`}>
+                          <span
+                            className={`px-2.5 py-1 rounded-lg border text-xs font-mono tabular-nums font-semibold ${
+                              isLight
+                                ? 'bg-white border-slate-200 text-slate-700'
+                                : 'bg-[#0F172A] border-slate-800 text-slate-300'
+                            }`}
+                          >
                             {activeUnitAnnouncements.length} aktif duyuru
                           </span>
                           <button
@@ -4076,13 +4117,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               setNoteType('Not');
                               navigateToSection('operations', 'create');
                             }}
-                            className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                            className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                               isLight
-                                ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+                                : 'bg-[#0F172A] hover:bg-slate-800 border-slate-800 text-slate-200'
                             }`}
                           >
-                            <FileText className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                            <FileText className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                             <span>Tarihli Çizelge Notu Ekle</span>
                           </button>
                         </div>
@@ -4104,17 +4145,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           <button
                             type="button"
                             onClick={() => navigateToSection('units')}
-                            className="h-10 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold transition cursor-pointer"
+                            className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors cursor-pointer"
                           >
                             Kurumlardan Seç
                           </button>
                           <button
                             type="button"
                             onClick={() => navigateToSection('identity')}
-                            className={`h-10 px-4 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                            className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
                               isLight
                                 ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                                : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                                : 'bg-[#090D16] border-slate-800 text-slate-200 hover:bg-slate-800'
                             }`}
                           >
                             Kurum Taslağına Dön
@@ -4127,7 +4168,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <section className={`xl:col-span-5 p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <h4 className="text-sm font-bold flex items-center gap-2">
-                              <Megaphone className="w-4 h-4 text-orange-500 shrink-0" />
+                              <Megaphone className="w-4 h-4 text-rose-500 shrink-0" />
                               <span>Yeni Duyuru / Acil Bildirim Yayınla</span>
                             </h4>
                             <span className={`text-xs ${mutedText}`}>
@@ -4140,7 +4181,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             </span>
                           </div>
 
-                          <div className="space-y-3">
+                          <div className="space-y-3.5">
                             {/* Scope selector: All Unit vs Individual Person */}
                             <div>
                               <label className={labelClass}>Gönderim Hedefi</label>
@@ -4151,12 +4192,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     setAnnouncementScope('all');
                                     setAnnouncementTargetPerson('');
                                   }}
-                                  className={`h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                                     announcementScope === 'all'
-                                      ? 'bg-orange-600 border-orange-500 text-white shadow-xs'
+                                      ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                       : isLight
-                                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                      ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                      : 'bg-[#090D16] border-slate-800 text-slate-300 hover:bg-slate-800'
                                   }`}
                                 >
                                   <Users className="w-3.5 h-3.5 shrink-0" />
@@ -4165,12 +4206,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => setAnnouncementScope('individual')}
-                                  className={`h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                                     announcementScope === 'individual'
-                                      ? 'bg-indigo-600 border-indigo-500 text-white shadow-xs'
+                                      ? 'bg-sky-600 border-sky-500 text-white shadow-xs'
                                       : isLight
-                                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                      ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                      : 'bg-[#090D16] border-slate-800 text-slate-300 hover:bg-slate-800'
                                   }`}
                                 >
                                   <UserCheck className="w-3.5 h-3.5 shrink-0" />
@@ -4181,10 +4222,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                             {announcementScope === 'individual' && (
                               <div
-                                className={`p-3 rounded-xl border space-y-2 ${
+                                className={`p-3.5 rounded-xl border space-y-2 ${
                                   isLight
-                                    ? 'bg-indigo-50/70 border-indigo-200'
-                                    : 'bg-indigo-950/30 border-indigo-500/35'
+                                    ? 'bg-sky-50/75 border-sky-200'
+                                    : 'bg-sky-950/25 border-sky-500/35'
                                 }`}
                               >
                                 <label className={labelClass}>Alıcı Personel</label>
@@ -4212,7 +4253,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 )}
                                 <p
                                   className={`text-[11px] leading-snug ${
-                                    isLight ? 'text-indigo-800' : 'text-indigo-200/90'
+                                    isLight ? 'text-sky-800' : 'text-sky-200/90'
                                   }`}
                                 >
                                   Bu duyuru yalnızca seçilen personelin gelen kutusunda &ldquo;Size
@@ -4249,10 +4290,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     ? 'Seçili personele iletmek istediğiniz özel duyuru veya bilgilendirme notunu yazın...'
                                     : 'Personellere iletmek istediğiniz açıklamayı veya acil durum notunu yazın...'
                                 }
-                                className={`w-full p-3 rounded-xl border text-sm font-medium outline-none transition resize-y ${
+                                className={`w-full p-3.5 rounded-xl border text-sm font-medium outline-none transition-colors resize-y ${
                                   isLight
-                                    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15'
-                                    : 'bg-slate-900/90 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-orange-400 focus:ring-2 focus:ring-orange-500/20'
+                                    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
+                                    : 'bg-[#090D16] border-slate-800 text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/25'
                                 }`}
                               />
                             </div>
@@ -4260,13 +4301,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <label
-                                  className={`h-10 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                  className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                                     isLight
                                       ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                      : 'bg-[#090D16] hover:bg-slate-800 border-slate-800 text-slate-200'
                                   }`}
                                 >
-                                  <Paperclip className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                                  <Paperclip className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                                   <span>PDF / Görsel Ekle</span>
                                   <input
                                     type="file"
@@ -4332,10 +4373,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     !announcementTargetPerson.trim())
                                 }
                                 onClick={() => void handlePublishAnnouncementToCloud()}
-                                className={`h-10 px-4 rounded-xl disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                                className={`min-h-[44px] px-4 rounded-xl disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap shadow-xs ${
                                   announcementScope === 'individual'
-                                    ? 'bg-indigo-600 hover:bg-indigo-500'
-                                    : 'bg-orange-600 hover:bg-orange-500'
+                                    ? 'bg-sky-600 hover:bg-sky-500'
+                                    : 'bg-rose-600 hover:bg-rose-500'
                                 }`}
                               >
                                 {announcementScope === 'individual' ? (
@@ -4356,16 +4397,19 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </section>
 
                         {/* Published Announcements History (Right 7 cols on desktop) */}
-                        <section className="xl:col-span-7 space-y-2.5">
+                        <section className="xl:col-span-7 space-y-3">
                           <div className="flex items-center justify-between">
-                            <h4 className="text-sm font-bold">
-                              Yayınlanan Duyurular ({activeUnitAnnouncements.length})
+                            <h4 className="text-sm font-bold flex items-center gap-2">
+                              <span>Yayınlanan Duyurular</span>
+                              <span className={`font-mono tabular-nums text-xs ${mutedText}`}>
+                                ({activeUnitAnnouncements.length})
+                              </span>
                             </h4>
                           </div>
 
                           {activeUnitAnnouncements.length === 0 ? (
                             <div
-                              className={`p-6 rounded-2xl border text-center text-xs ${subtleCardBg} ${mutedText}`}
+                              className={`p-8 rounded-2xl border text-center text-xs ${subtleCardBg} ${mutedText}`}
                             >
                               Bu kurum için henüz yayınlanmış duyuru bulunmuyor. Yukarıdaki formdan ilk duyurunuzu gönderebilirsiniz.
                             </div>
@@ -4373,15 +4417,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             <div
                               className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
                                 isLight
-                                  ? 'divide-slate-200 bg-white'
-                                  : 'divide-slate-800 bg-slate-900/40'
+                                  ? 'divide-slate-200 bg-white shadow-xs'
+                                  : 'divide-slate-800/90 bg-[#0F172A]'
                               }`}
                             >
                               {activeUnitAnnouncements.map((ann) => {
                                 const annMeta = parseAnnouncementMeta(ann);
                                 return (
                                   <div key={ann.id} className="p-4 flex flex-col gap-2">
-                                    <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-start justify-between gap-2.5">
                                       <div className="min-w-0 space-y-1">
                                         <div className="flex items-center gap-1.5 flex-wrap">
                                           <div className="text-sm font-bold truncate">
@@ -4394,8 +4438,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             <span
                                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-bold ${
                                                 isLight
-                                                  ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
-                                                  : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-200'
+                                                  ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                                  : 'bg-sky-500/15 border-sky-500/35 text-sky-300'
                                               }`}
                                             >
                                               <UserCheck className="w-3 h-3 shrink-0" />
@@ -4405,8 +4449,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             <span
                                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-bold ${
                                                 isLight
-                                                  ? 'bg-sky-50 border-sky-200 text-sky-800'
-                                                  : 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                                  : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
                                               }`}
                                             >
                                               <span>
@@ -4451,10 +4495,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             },
                                           })
                                         }
-                                        className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                                        className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                                           isLight
                                             ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
-                                            : 'bg-slate-900 hover:bg-rose-950/60 border-slate-800 text-rose-400'
+                                            : 'bg-[#090D16] hover:bg-rose-950/60 border-slate-800 text-rose-400'
                                         }`}
                                         title="Duyuruyu Sil"
                                         aria-label="Duyuruyu Sil"
@@ -4480,7 +4524,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                               dataUrl: ann.attachmentDataUrl,
                                             })
                                           }
-                                          className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                          className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                                             isLight
                                               ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-900'
                                               : 'bg-amber-950/40 hover:bg-amber-900/50 border-amber-500/40 text-amber-200'
@@ -4496,10 +4540,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => void handleOpenOrDownloadAttachment(ann)}
-                                          className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                                          className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
                                             isLight
                                               ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                                              : 'bg-[#090D16] hover:bg-slate-800 border-slate-800 text-slate-300'
                                           }`}
                                           title="Cihaza İndir"
                                         >
@@ -4525,7 +4569,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {adminSection === 'shifts' && shiftsSubTab === 'rules' && (
                   <div className="space-y-5 animate-fade-in">
                     <div>
-                      <h3 className="text-base font-bold">Vardiya ve Saat Yapısı</h3>
+                      <h3 className="font-['Outfit',sans-serif] text-base sm:text-lg font-extrabold tracking-tight">
+                        Vardiya ve Saat Yapısı
+                      </h3>
                       <p className={`text-xs mt-0.5 ${mutedText}`}>
                         Çalışma düzenini (10/14 Klasik, 24 Saat veya Güvenlik Modu), vardiya saatlerini ve dinlenme kurallarını belirleyin.
                       </p>
@@ -4533,9 +4579,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                     {/* Vardiya Şablonları */}
                     <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
-                          <h4 className="text-sm font-bold">Hazır Vardiya Sistemleri</h4>
+                          <h4 className="font-['Outfit',sans-serif] text-sm font-bold tracking-tight">
+                            Hazır Vardiya Sistemleri
+                          </h4>
                           <p className={`text-xs mt-0.5 ${mutedText}`}>
                             Kurumunuza uygun standart şablonu seçin veya aşağıdan saatleri özelleştirin.
                           </p>
@@ -4546,15 +4594,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             disabled={numGroups <= 2}
                             onClick={() => handleChangeGroupCount(numGroups - 1)}
                             aria-label="Grup sayısını azalt"
-                            className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
+                            className={`w-10 h-10 rounded-xl border flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                               isLight
-                                ? 'bg-white border-slate-300 text-slate-700'
-                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                                ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                                : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
                             }`}
                           >
-                            <Minus className="w-3.5 h-3.5" />
+                            <Minus className="w-4 h-4" />
                           </button>
-                          <span className="text-xs font-bold px-2 tabular-nums">
+                          <span className="text-xs font-mono font-bold px-2.5 tabular-nums">
                             {numGroups} Grup
                           </span>
                           <button
@@ -4562,13 +4610,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             disabled={numGroups >= 10}
                             onClick={() => handleChangeGroupCount(numGroups + 1)}
                             aria-label="Grup sayısını artır"
-                            className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
+                            className={`w-10 h-10 rounded-xl border flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                               isLight
-                                ? 'bg-white border-slate-300 text-slate-700'
-                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                                ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                                : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
                             }`}
                           >
-                            <Plus className="w-3.5 h-3.5" />
+                            <Plus className="w-4 h-4" />
                           </button>
                         </div>
                       </div>
@@ -4623,20 +4671,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   setRefType('GUNDUZ');
                                 }
                               }}
-                              className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex items-start justify-between gap-2.5 ${
+                              className={`min-h-[60px] p-3.5 rounded-xl border text-left transition-colors cursor-pointer flex items-start justify-between gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                 isPresetActive
                                   ? isLight
-                                    ? 'bg-orange-50/85 border-orange-400 text-slate-900 shadow-2xs'
-                                    : 'bg-orange-950/30 border-orange-500/60 text-white shadow-2xs'
+                                    ? 'bg-rose-50/90 border-rose-400 text-slate-900 shadow-2xs'
+                                    : 'bg-rose-950/35 border-rose-500/60 text-white shadow-2xs'
                                   : isLight
-                                  ? 'bg-slate-50/70 hover:bg-slate-100/70 border-slate-200'
-                                  : 'bg-slate-900/80 hover:bg-slate-800/80 border-slate-800'
+                                  ? 'bg-slate-50/75 hover:bg-slate-100/80 border-slate-200'
+                                  : 'bg-[#090D16]/75 hover:bg-slate-900 border-slate-800'
                               }`}
                             >
                               <div className="min-w-0">
                                 <div className="text-xs font-bold flex items-center gap-1.5">
-                                  <span className="text-orange-500">{preset.shortBadge}</span>
-                                  <span>·</span>
+                                  <span className="font-mono text-rose-500">{preset.shortBadge}</span>
+                                  <span className={mutedText}>·</span>
                                   <span className="truncate">{preset.name}</span>
                                 </div>
                                 <div className={`text-[11px] mt-1 leading-snug ${mutedText}`}>
@@ -4644,12 +4692,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 </div>
                               </div>
                               <span
-                                className={`px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 ${
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 ${
                                   isPresetActive
-                                    ? 'bg-orange-600 text-white'
+                                    ? 'bg-rose-600 text-white'
                                     : isLight
                                     ? 'bg-white border border-slate-200 text-slate-600'
-                                    : 'bg-slate-800 text-slate-300'
+                                    : 'bg-slate-800/90 text-slate-300'
                                 }`}
                               >
                                 {isPresetActive ? 'Aktif' : 'Seç'}
@@ -4763,7 +4811,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${subtleCardBg}`}>
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
-                          <h4 className="text-sm font-bold">Vardiya Başlangıç ve Bitiş Saatleri</h4>
+                          <h4 className="font-['Outfit',sans-serif] text-sm font-bold tracking-tight">
+                            Vardiya Başlangıç ve Bitiş Saatleri
+                          </h4>
                           <p className={`text-xs mt-0.5 ${mutedText}`}>
                             Gündüz / gece veya 24 saatlik kesintisiz nöbet saatlerini ayarlayın.
                           </p>
@@ -4774,15 +4824,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             className={`inline-flex p-1 rounded-xl border gap-1 self-start sm:self-auto ${
                               isLight
                                 ? 'bg-slate-100 border-slate-200'
-                                : 'bg-slate-950 border-slate-800'
+                                : 'bg-[#090D16] border-slate-800'
                             }`}
                           >
                             <button
                               type="button"
                               onClick={() => setIs24Hour(false)}
-                              className={`h-8 px-3 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                 !is24Hour
-                                  ? 'bg-orange-600 text-white'
+                                  ? 'bg-rose-600 text-white shadow-xs'
                                   : mutedText
                               }`}
                             >
@@ -4791,9 +4841,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             <button
                               type="button"
                               onClick={() => setIs24Hour(true)}
-                              className={`h-8 px-3 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                 is24Hour
-                                  ? 'bg-orange-600 text-white'
+                                  ? 'bg-rose-600 text-white shadow-xs'
                                   : mutedText
                               }`}
                             >
@@ -4818,15 +4868,25 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           <div
                             className={`p-3.5 rounded-xl border space-y-2.5 ${
                               isLight
-                                ? 'bg-amber-50/45 border-amber-200/80'
-                                : 'bg-amber-950/15 border-amber-500/25'
+                                ? 'bg-amber-50/55 border-amber-200/90'
+                                : 'bg-amber-950/20 border-amber-500/25'
                             }`}
                           >
                             <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-amber-500">
+                              <span
+                                className={`text-xs font-bold ${
+                                  isLight ? 'text-amber-700' : 'text-amber-400'
+                                }`}
+                              >
                                 Sabah / Gündüz (S)
                               </span>
-                              <span className="text-[11px] font-mono font-bold text-amber-500 tabular-nums">
+                              <span
+                                className={`text-[11px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
+                                  isLight
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-amber-500/15 text-amber-300'
+                                }`}
+                              >
                                 {shiftDurationInfo.dayHours} Saat
                               </span>
                             </div>
@@ -4855,15 +4915,25 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           <div
                             className={`p-3.5 rounded-xl border space-y-2.5 ${
                               isLight
-                                ? 'bg-indigo-50/45 border-indigo-200/80'
-                                : 'bg-indigo-950/15 border-indigo-500/25'
+                                ? 'bg-sky-50/55 border-sky-200/90'
+                                : 'bg-sky-950/20 border-sky-500/25'
                             }`}
                           >
                             <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-indigo-400">
+                              <span
+                                className={`text-xs font-bold ${
+                                  isLight ? 'text-sky-700' : 'text-sky-400'
+                                }`}
+                              >
                                 Akşam / Gece (A)
                               </span>
-                              <span className="text-[11px] font-mono font-bold text-indigo-400 tabular-nums">
+                              <span
+                                className={`text-[11px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
+                                  isLight
+                                    ? 'bg-sky-100 text-sky-800'
+                                    : 'bg-sky-500/15 text-sky-300'
+                                }`}
+                              >
                                 {shiftDurationInfo.nightHours} Saat
                               </span>
                             </div>
@@ -4896,9 +4966,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowAdvancedShiftOptions((v) => !v)}
-                          className={`w-full py-1.5 flex items-center justify-between text-xs font-semibold transition cursor-pointer ${mutedText} hover:text-orange-500`}
+                          className={`w-full min-h-[40px] py-1.5 flex items-center justify-between text-xs font-semibold transition-colors cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${mutedText} hover:text-rose-500`}
                         >
-                          <span>
+                          <span className="text-left">
                             Gelişmiş Döngü ve Dinlenme Kuralları (
                             {groupCycleMode === 'SECURITY_NWH'
                               ? 'Güvenlik Modu'
@@ -4910,7 +4980,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             )
                           </span>
                           <ChevronDown
-                            className={`w-4 h-4 transition-transform ${
+                            className={`w-4 h-4 shrink-0 transition-transform ${
                               showAdvancedShiftOptions ? 'rotate-180' : ''
                             }`}
                           />
@@ -5009,12 +5079,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                           setDayRestHours(h);
                                           setNightRestHours(h);
                                         }}
-                                        className={`h-10 px-2.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${
+                                        className={`min-h-[44px] h-11 px-3 rounded-xl border text-xs font-mono font-bold tabular-nums cursor-pointer shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                           restHours === h
-                                            ? 'bg-orange-600 border-orange-500 text-white'
+                                            ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                             : isLight
-                                            ? 'bg-white border-slate-300 text-slate-700'
-                                            : 'bg-slate-900 border-slate-700 text-slate-300'
+                                            ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                                            : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                         }`}
                                       >
                                         {h}s
@@ -5043,12 +5113,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                           key={`day-rest-${h}`}
                                           type="button"
                                           onClick={() => setDayRestHours(h)}
-                                          className={`h-10 px-2.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${
+                                          className={`min-h-[44px] h-11 px-3 rounded-xl border text-xs font-mono font-bold tabular-nums cursor-pointer shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
                                             dayRestHours === h
-                                              ? 'bg-amber-500 border-amber-400 text-slate-950'
+                                              ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-xs'
                                               : isLight
-                                              ? 'bg-white border-slate-300 text-slate-700'
-                                              : 'bg-slate-900 border-slate-700 text-slate-300'
+                                              ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                                              : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                           }`}
                                         >
                                           {h}s
@@ -5081,12 +5151,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             setNightRestHours(h);
                                             setRestHours(h);
                                           }}
-                                          className={`h-10 px-2.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${
+                                          className={`min-h-[44px] h-11 px-3 rounded-xl border text-xs font-mono font-bold tabular-nums cursor-pointer shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                             nightRestHours === h
-                                              ? 'bg-orange-600 border-orange-500 text-white'
+                                              ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                               : isLight
-                                              ? 'bg-white border-slate-300 text-slate-700'
-                                              : 'bg-slate-900 border-slate-700 text-slate-300'
+                                              ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                                              : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                           }`}
                                         >
                                           {h}s
@@ -5110,7 +5180,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <div className="space-y-5 animate-fade-in">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-base font-bold">Grup Yönetimi</h3>
+                        <h3 className="font-['Outfit',sans-serif] text-base sm:text-lg font-extrabold tracking-tight">
+                          Grup Yönetimi
+                        </h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
                           {uiContext.lockedGroupIdx !== null
                             ? `Grup Yöneticisi (GROUP_ADMIN) yetkisiyle yalnızca ${
@@ -5153,24 +5225,24 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 }
                               }}
                               aria-label="Grup azalt"
-                              className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-30 cursor-pointer ${
+                              className={`w-10 h-10 rounded-xl border flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                 isLight
-                                  ? 'bg-white border-slate-300 text-slate-700'
-                                  : 'bg-slate-900 border-slate-700 text-slate-200'
+                                  ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                                  : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
                               }`}
                             >
-                              <Minus className="w-3.5 h-3.5" />
+                              <Minus className="w-4 h-4" />
                             </button>
-                            <span className="text-xs font-extrabold px-2 tabular-nums">
+                            <span className="text-xs font-mono font-extrabold px-2 tabular-nums">
                               {numGroups} Grup
                             </span>
                             <button
                               type="button"
                               disabled={numGroups >= 10}
                               onClick={() => handleChangeGroupCount(numGroups + 1)}
-                              className="h-9 px-3 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-35 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                              className="min-h-[40px] h-10 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-35 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
                             >
-                              <Plus className="w-3.5 h-3.5" />
+                              <Plus className="w-4 h-4" />
                               <span>Grup Ekle</span>
                             </button>
                           </div>
@@ -5180,7 +5252,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                     <div
                       className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
-                        isLight ? 'divide-slate-200 bg-white' : 'divide-slate-800 bg-[#111827]/85'
+                        isLight
+                          ? 'divide-slate-200 bg-white shadow-xs'
+                          : 'divide-slate-800/90 bg-[#0F172A]'
                       }`}
                     >
                       {Array.from({ length: numGroups }, (_, gIdx) => {
@@ -5189,16 +5263,27 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         }
                         const members = allPersonnelByGroup[gIdx] || [];
                         const isRef = refGroupIdx === gIdx;
+                        const isEmptyGroup = members.length === 0;
                         return (
                           <div
                             key={`grp-row-${gIdx}`}
-                            className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            className={`p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              isEmptyGroup
+                                ? isLight
+                                  ? 'bg-amber-50/35'
+                                  : 'bg-amber-950/10'
+                                : ''
+                            }`}
                           >
                             <div className="flex items-center gap-3 min-w-0 flex-1">
                               <span
-                                className={`w-8 h-8 rounded-xl text-xs font-black flex items-center justify-center shrink-0 tabular-nums ${
+                                className={`w-9 h-9 rounded-xl text-xs font-mono font-black flex items-center justify-center shrink-0 tabular-nums ${
                                   isRef
-                                    ? 'bg-orange-600 text-white'
+                                    ? 'bg-rose-600 text-white shadow-xs'
+                                    : isEmptyGroup
+                                    ? isLight
+                                      ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                      : 'bg-amber-500/15 text-amber-300 border border-amber-500/35'
                                     : isLight
                                     ? 'bg-slate-100 text-slate-700'
                                     : 'bg-slate-800 text-slate-200'
@@ -5206,7 +5291,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               >
                                 {gIdx + 1}
                               </span>
-                              <div className="min-w-0 flex-1 space-y-1">
+                              <div className="min-w-0 flex-1 space-y-1.5">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <input
                                     type="text"
@@ -5221,24 +5306,42 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     }}
                                     maxLength={40}
                                     aria-label={`${gIdx + 1}. Grup Adı`}
-                                    className={`h-9 px-3 rounded-xl border text-xs sm:text-sm font-bold outline-none w-48 max-w-full ${
+                                    className={`min-h-[40px] h-10 px-3 rounded-xl border text-xs sm:text-sm font-bold outline-none w-52 max-w-full transition-colors ${
                                       isLight
-                                        ? 'bg-slate-50 border-slate-300 text-slate-900 focus:bg-white focus:border-orange-500'
-                                        : 'bg-slate-900 border-slate-700 text-slate-100 focus:border-orange-400'
+                                        ? 'bg-slate-50 border-slate-300 text-slate-900 focus:bg-white focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
+                                        : 'bg-[#090D16] border-slate-700 text-slate-100 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
                                     }`}
                                   />
                                   {isRef && (
-                                    <span className="text-[11px] font-bold text-orange-500 whitespace-nowrap">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap ${
+                                        isLight
+                                          ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                          : 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                      }`}
+                                    >
                                       Referans Grubu
                                     </span>
                                   )}
+                                  {isEmptyGroup && (
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                                        isLight
+                                          ? 'bg-amber-50 border-amber-300 text-amber-800'
+                                          : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                      }`}
+                                    >
+                                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                                      <span>Boş grup</span>
+                                    </span>
+                                  )}
                                 </div>
-                                <div className={`text-xs flex items-center gap-1.5 flex-wrap tabular-nums ${mutedText}`}>
+                                <div className={`text-xs flex items-center gap-1.5 flex-wrap font-mono tabular-nums ${mutedText}`}>
                                   <span>{members.length} Personel</span>
                                   {members[0] && (
                                     <>
                                       <span aria-hidden="true">·</span>
-                                      <span className="truncate">Sorumlu: {members[0]}</span>
+                                      <span className="font-sans truncate">Sorumlu: {members[0]}</span>
                                     </>
                                   )}
                                 </div>
@@ -5254,10 +5357,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     onClick={() => handleMoveGroupOrder(gIdx, -1)}
                                     title="Grubu Yukarı Taşı"
                                     aria-label="Grubu Yukarı Taşı"
-                                    className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                    className={`w-10 h-10 rounded-xl border flex items-center justify-center disabled:opacity-25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                       isLight
                                         ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                        : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                     }`}
                                   >
                                     <ArrowUp className="w-4 h-4" aria-hidden="true" />
@@ -5268,10 +5371,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     onClick={() => handleMoveGroupOrder(gIdx, 1)}
                                     title="Grubu Aşağı Taşı"
                                     aria-label="Grubu Aşağı Taşı"
-                                    className={`w-9 h-9 rounded-xl border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                    className={`w-10 h-10 rounded-xl border flex items-center justify-center disabled:opacity-25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                       isLight
                                         ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                        : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                     }`}
                                   >
                                     <ArrowDown className="w-4 h-4" aria-hidden="true" />
@@ -5285,13 +5388,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   setPersonnelSearchQuery('');
                                   setStaffSubTab('personnel');
                                 }}
-                                className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                                className={`min-h-[40px] h-10 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                   isLight
-                                    ? 'bg-white hover:bg-orange-50 border-slate-300 text-slate-700 hover:text-orange-700'
-                                    : 'bg-slate-900 hover:bg-orange-950/40 border-slate-700 text-slate-200 hover:text-orange-300'
+                                    ? 'bg-white hover:bg-rose-50 border-slate-300 text-slate-700 hover:text-rose-700 hover:border-rose-200'
+                                    : 'bg-[#090D16] hover:bg-rose-950/40 border-slate-700 text-slate-200 hover:text-rose-300 hover:border-rose-500/40'
                                 }`}
                               >
-                                <Users className="w-3.5 h-3.5 text-orange-500" />
+                                <Users className="w-3.5 h-3.5 text-rose-500" />
                                 <span>Personeller</span>
                               </button>
                               {uiContext.canManageGroupsStructure && numGroups > 2 && (
@@ -5327,10 +5430,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       : 'Grubu Sil'
                                   }
                                   aria-label="Grubu Sil"
-                                  className={`w-9 h-9 rounded-xl border flex items-center justify-center transition disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer ${
+                                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                     isLight
                                       ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
-                                      : 'bg-slate-900 hover:bg-rose-950/60 border-slate-700 text-rose-400'
+                                      : 'bg-[#090D16] hover:bg-rose-950/60 border-slate-700 text-rose-400'
                                   }`}
                                 >
                                   <Trash2 className="w-4 h-4" aria-hidden="true" />
@@ -5351,7 +5454,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <div className="space-y-5 animate-fade-in">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div>
-                        <h3 className="text-base font-bold">Referans ve Döngü Ayarları</h3>
+                        <h3 className="font-['Outfit',sans-serif] text-base sm:text-lg font-extrabold tracking-tight">
+                          Referans ve Döngü Ayarları
+                        </h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
                           Bilinen bir nöbet gününü, nöbetçi grubu ve vardiyasını belirleyin. Tüm grupların döngüsü bu referansa göre hesaplanır.
                         </p>
@@ -5363,36 +5468,56 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       className={`p-1 rounded-xl border grid grid-cols-2 gap-1.5 ${
                         isLight
                           ? 'bg-slate-100 border-slate-200/90'
-                          : 'bg-slate-900/80 border-slate-800'
+                          : 'bg-[#090D16] border-slate-800'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => setRefSetupMode('manual')}
-                        className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-center leading-tight ${
+                        className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           refSetupMode === 'manual'
                             ? isLight
                               ? 'bg-white text-slate-900 shadow-xs'
-                              : 'bg-slate-800 text-white shadow-xs'
-                            : 'text-slate-400 hover:text-slate-600'
+                              : 'bg-rose-600 text-white shadow-xs'
+                            : isLight
+                            ? 'text-slate-600 hover:text-slate-900'
+                            : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                        <CheckCircle2
+                          className={`w-4 h-4 shrink-0 ${
+                            refSetupMode === 'manual'
+                              ? isLight
+                                ? 'text-rose-600'
+                                : 'text-white'
+                              : 'text-rose-500'
+                          }`}
+                        />
                         <span>Manuel Referans &amp; Doğrulama</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setRefSetupMode('ai')}
-                        className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-center leading-tight ${
+                        className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 ${
                           refSetupMode === 'ai'
                             ? isLight
                               ? 'bg-white text-emerald-700 shadow-xs'
-                              : 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/30 shadow-xs'
-                            : 'text-slate-400 hover:text-slate-600'
+                              : 'bg-emerald-600 text-white shadow-xs'
+                            : isLight
+                            ? 'text-slate-600 hover:text-slate-900'
+                            : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        <FileText className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <FileText
+                          className={`w-4 h-4 shrink-0 ${
+                            refSetupMode === 'ai'
+                              ? isLight
+                                ? 'text-emerald-600'
+                                : 'text-white'
+                              : 'text-emerald-500'
+                          }`}
+                        />
                         <span>PDF / Fotoğraftan Kur</span>
                       </button>
                     </div>
@@ -5496,7 +5621,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     onClick={() => {
                                       if (!isTechWeekday) setRefGroupIdx(i);
                                     }}
-                                    className={`min-h-[42px] py-1.5 px-2.5 rounded-xl border text-xs font-bold transition flex flex-col justify-center ${
+                                    className={`min-h-[44px] py-2 px-2.5 rounded-xl border text-xs font-bold transition-colors flex flex-col justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                       isTechWeekday
                                         ? 'opacity-50 cursor-not-allowed'
                                         : 'cursor-pointer'
@@ -5508,10 +5633,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                           ? 'bg-teal-600 border-teal-500 text-white shadow-xs'
                                           : groupCycleMode === 'TECHNICAL_5_2'
                                           ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
-                                          : 'bg-orange-600 border-orange-500 text-white shadow-xs'
+                                          : 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                         : isLight
                                         ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                        : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
                                     }`}
                                   >
                                     <span className="truncate w-full">
@@ -5552,7 +5677,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       setRefType('AKSAM');
                                     }
                                   }}
-                                  className="text-[11px] font-semibold text-orange-500 hover:underline cursor-pointer"
+                                  className="text-[11px] font-bold text-rose-500 hover:text-rose-400 hover:underline cursor-pointer"
                                 >
                                   Bugünü Seç
                                 </button>
@@ -5587,12 +5712,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       !isWeekendOrOfficialHoliday(refDate)
                                     }
                                     onClick={() => setRefType('GUNDUZ')}
-                                    className={`h-10 px-3 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                    className={`min-h-[44px] h-11 px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
                                       refType === 'GUNDUZ'
                                         ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-xs'
                                         : isLight
                                         ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                        : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                     }`}
                                   >
                                     Sabah / Gündüz (S)
@@ -5600,12 +5725,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setRefType('AKSAM')}
-                                    className={`h-10 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                                    className={`min-h-[44px] h-11 px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                       refType === 'AKSAM'
-                                        ? 'bg-orange-600 border-orange-500 text-white shadow-xs'
+                                        ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                         : isLight
                                         ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                        : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                     }`}
                                   >
                                     Akşam / Gece (A)
@@ -5729,32 +5854,34 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             </div>
 
                             {refImpactComparison.length > 0 && (
-                              <div
-                                className={`rounded-xl border overflow-hidden text-xs ${
-                                  isLight
-                                    ? 'bg-white border-amber-200 divide-y divide-amber-100'
-                                    : 'bg-slate-950/70 border-amber-500/25 divide-y divide-slate-800'
-                                }`}
-                              >
-                                <div className="grid grid-cols-3 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider opacity-70">
-                                  <span>Tarih</span>
-                                  <span>Mevcut Kayıtlı</span>
-                                  <span className="text-orange-500">Yeni Döngü</span>
-                                </div>
-                                {refImpactComparison.map((row) => (
-                                  <div
-                                    key={`cmp-${row.iso}`}
-                                    className="grid grid-cols-3 px-3 py-2 items-center gap-2"
-                                  >
-                                    <span className="font-mono tabular-nums font-semibold">
-                                      {trDateFormatter(row.iso)}
-                                    </span>
-                                    <span className={`truncate ${mutedText}`}>{row.oldSummary}</span>
-                                    <span className="font-bold text-orange-500 truncate">
-                                      {row.newSummary}
-                                    </span>
+                              <div className="overflow-x-auto">
+                                <div
+                                  className={`min-w-[400px] rounded-xl border overflow-hidden text-xs ${
+                                    isLight
+                                      ? 'bg-white border-amber-200 divide-y divide-amber-100'
+                                      : 'bg-[#090D16]/85 border-amber-500/25 divide-y divide-slate-800'
+                                  }`}
+                                >
+                                  <div className="grid grid-cols-3 px-3 py-2 text-[10px] font-bold uppercase tracking-wider opacity-75">
+                                    <span>Tarih</span>
+                                    <span>Mevcut Kayıtlı</span>
+                                    <span className="text-rose-500">Yeni Döngü</span>
                                   </div>
-                                ))}
+                                  {refImpactComparison.map((row) => (
+                                    <div
+                                      key={`cmp-${row.iso}`}
+                                      className="grid grid-cols-3 px-3 py-2 items-center gap-2"
+                                    >
+                                      <span className="font-mono tabular-nums font-semibold">
+                                        {trDateFormatter(row.iso)}
+                                      </span>
+                                      <span className={`truncate ${mutedText}`}>{row.oldSummary}</span>
+                                      <span className="font-bold text-rose-500 truncate">
+                                        {row.newSummary}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
                             )}
                           </section>
@@ -5763,7 +5890,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         {/* Canlı Döngü Doğrulama Önizlemesi */}
                         <section className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${subtleCardBg}`}>
                           <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <h4 className="text-sm font-bold">
+                            <h4 className="font-['Outfit',sans-serif] text-sm font-bold tracking-tight">
                               Canlı {sevenDayPreview.length} Günlük Döngü Doğrulaması
                             </h4>
                             <span className={`text-xs ${mutedText}`}>
@@ -5771,95 +5898,109 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             </span>
                           </div>
 
-                          <div
-                            className={`rounded-xl border overflow-hidden ${borderHairline} ${
-                              isLight ? 'bg-white' : 'bg-slate-950/60'
-                            }`}
-                          >
+                          <div className="overflow-x-auto">
                             <div
-                              className={`grid ${
-                                groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2'
-                                  ? 'grid-cols-4'
-                                  : 'grid-cols-3'
-                              } px-3.5 py-2 text-[11px] font-bold border-b ${borderHairline} ${
-                                isLight ? 'bg-slate-100 text-slate-600' : 'bg-slate-900 text-slate-400'
+                              className={`min-w-[440px] rounded-xl border overflow-hidden ${borderHairline} ${
+                                isLight ? 'bg-white' : 'bg-[#090D16]/80'
                               }`}
                             >
-                              <span>Tarih / Gün</span>
-                              <span>Sabah ({dayStart}–{dayEnd})</span>
-                              <span>Akşam ({nightStart}–{nightEnd})</span>
-                              {(groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2') && (
-                                <span className="text-amber-500">
-                                  {groupCycleMode === 'TECHNICAL_5_2' ? 'Sarı Yedek' : 'İcapçı'}
-                                </span>
-                              )}
-                            </div>
-                            <div className={`divide-y ${isLight ? 'divide-slate-200' : 'divide-slate-800'}`}>
-                              {sevenDayPreview.map((row) => (
-                                <div
-                                  key={row.iso}
-                                  className={`grid ${
-                                    groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2'
-                                      ? 'grid-cols-4'
-                                      : 'grid-cols-3'
-                                  } px-3.5 py-2 text-xs items-center gap-2 ${
-                                    row.isRefDay
-                                      ? isLight
-                                        ? 'bg-orange-50/75 font-bold'
-                                        : 'bg-orange-950/25 font-bold'
-                                      : row.holidayName
-                                      ? isLight
-                                        ? 'bg-rose-50/60'
-                                        : 'bg-rose-950/20'
-                                      : row.isWeekend
-                                      ? isLight
-                                        ? 'bg-sky-50/40'
-                                        : 'bg-sky-950/15'
-                                      : ''
-                                  }`}
-                                >
-                                  <div className="min-w-0">
-                                    <div className="font-mono tabular-nums truncate flex items-center gap-1.5">
-                                      <span>{trDateFormatter(row.iso)}</span>
-                                      <span
-                                        className={`text-[10px] font-sans font-semibold ${
-                                          row.isWeekend || row.holidayName
-                                            ? 'text-rose-400'
-                                            : mutedText
-                                        }`}
-                                      >
-                                        {row.weekdayShort}
-                                      </span>
-                                      {row.isRefDay && (
-                                        <span className="text-[10px] font-sans text-orange-500">
-                                          (Ref)
-                                        </span>
-                                      )}
-                                    </div>
-                                    {row.holidayName && (
-                                      <div className="text-[10px] font-semibold text-rose-400 truncate">
-                                        {row.holidayName}
-                                      </div>
-                                    )}
-                                  </div>
-                                  <span
-                                    className={`font-semibold truncate ${
-                                      row.dayLabel.startsWith('—') ? mutedText : 'text-amber-500'
+                              <div
+                                className={`grid ${
+                                  groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2'
+                                    ? 'grid-cols-4'
+                                    : 'grid-cols-3'
+                                } px-3.5 py-2.5 text-[11px] font-bold border-b ${borderHairline} ${
+                                  isLight ? 'bg-slate-100 text-slate-600' : 'bg-slate-900/90 text-slate-400'
+                                }`}
+                              >
+                                <span>Tarih / Gün</span>
+                                <span className="font-mono tabular-nums">Sabah ({dayStart}–{dayEnd})</span>
+                                <span className="font-mono tabular-nums">Akşam ({nightStart}–{nightEnd})</span>
+                                {(groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2') && (
+                                  <span className="text-amber-500">
+                                    {groupCycleMode === 'TECHNICAL_5_2' ? 'Sarı Yedek' : 'İcapçı'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className={`divide-y ${isLight ? 'divide-slate-200' : 'divide-slate-800/90'}`}>
+                                {sevenDayPreview.map((row) => (
+                                  <div
+                                    key={row.iso}
+                                    className={`grid ${
+                                      groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2'
+                                        ? 'grid-cols-4'
+                                        : 'grid-cols-3'
+                                    } px-3.5 py-2.5 text-xs items-center gap-2 ${
+                                      row.isRefDay
+                                        ? isLight
+                                          ? 'bg-rose-50/80 font-bold'
+                                          : 'bg-rose-950/30 font-bold'
+                                        : row.holidayName
+                                        ? isLight
+                                          ? 'bg-rose-50/45'
+                                          : 'bg-rose-950/15'
+                                        : row.isWeekend
+                                        ? isLight
+                                          ? 'bg-sky-50/45'
+                                          : 'bg-sky-950/15'
+                                        : ''
                                     }`}
                                   >
-                                    {row.dayLabel}
-                                  </span>
-                                  <span className="font-semibold text-indigo-400 truncate">
-                                    {row.nightLabel}
-                                  </span>
-                                  {(groupCycleMode === 'SECURITY_NWH' ||
-                                    groupCycleMode === 'TECHNICAL_5_2') && (
-                                    <span className="font-semibold text-amber-500 truncate">
-                                      {row.standbyLabel}
+                                    <div className="min-w-0">
+                                      <div className="font-mono tabular-nums truncate flex items-center gap-1.5">
+                                        <span>{trDateFormatter(row.iso)}</span>
+                                        <span
+                                          className={`text-[10px] font-sans font-semibold ${
+                                            row.isWeekend || row.holidayName
+                                              ? 'text-rose-400'
+                                              : mutedText
+                                          }`}
+                                        >
+                                          {row.weekdayShort}
+                                        </span>
+                                        {row.isRefDay && (
+                                          <span className="text-[10px] font-sans font-bold text-rose-500">
+                                            (Ref)
+                                          </span>
+                                        )}
+                                      </div>
+                                      {row.holidayName && (
+                                        <div className="text-[10px] font-semibold text-rose-400 truncate">
+                                          {row.holidayName}
+                                        </div>
+                                      )}
+                                    </div>
+                                    <span
+                                      className={`font-semibold truncate ${
+                                        row.dayLabel.startsWith('—')
+                                          ? mutedText
+                                          : isLight
+                                          ? 'text-amber-700'
+                                          : 'text-amber-400'
+                                      }`}
+                                    >
+                                      {row.dayLabel}
                                     </span>
-                                  )}
-                                </div>
-                              ))}
+                                    <span
+                                      className={`font-semibold truncate ${
+                                        isLight ? 'text-sky-700' : 'text-sky-400'
+                                      }`}
+                                    >
+                                      {row.nightLabel}
+                                    </span>
+                                    {(groupCycleMode === 'SECURITY_NWH' ||
+                                      groupCycleMode === 'TECHNICAL_5_2') && (
+                                      <span
+                                        className={`font-semibold truncate ${
+                                          isLight ? 'text-amber-700' : 'text-amber-400'
+                                        }`}
+                                      >
+                                        {row.standbyLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
                             </div>
                           </div>
                         </section>
@@ -5875,7 +6016,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <div className="space-y-5 animate-fade-in">
                     <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
                       <div>
-                        <h3 className="text-base font-bold">Personel Listesi</h3>
+                        <h3 className="font-['Outfit',sans-serif] text-base sm:text-lg font-extrabold tracking-tight">
+                          Personel Listesi
+                        </h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
                           1. isim <strong>Grup Sorumlusu</strong>, 2. isim <strong>Sorumlu Yardımcısı</strong> olarak çizelgeye otomatik işlenir.
                         </p>
@@ -5897,10 +6040,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               },
                             });
                           }}
-                          className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap self-start sm:self-auto shrink-0 ${
+                          className={`min-h-[40px] h-10 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                             isLight
-                              ? 'bg-white hover:bg-rose-50 border-slate-300 text-rose-600'
-                              : 'bg-slate-900 hover:bg-rose-950/40 border-slate-700 text-rose-400'
+                              ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
+                              : 'bg-rose-950/30 hover:bg-rose-950/60 border-rose-500/35 text-rose-300'
                           }`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -5910,7 +6053,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     </div>
 
                     {uiContext.lockedGroupIdx !== null && (
-                      <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-emerald-300">
+                      <div
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                          isLight
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                        }`}
+                      >
                         🔒 Grup Yöneticisi (GROUP_ADMIN) kapsamı aktif: Yalnızca{' '}
                         <strong>
                           {groupNames[uiContext.lockedGroupIdx] ||
@@ -5923,22 +6072,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     {/* Arama ve Grup Filtresi */}
                     <div className="space-y-2.5">
                       <div className="relative">
-                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           type="text"
                           value={personnelSearchQuery}
                           onChange={(e) => setPersonnelSearchQuery(e.target.value)}
                           placeholder="Personel adı ara..."
-                          className={`${inputClass} pl-9`}
+                          className={`${inputClass} pl-10`}
                         />
                         {personnelSearchQuery && (
                           <button
                             type="button"
                             onClick={() => setPersonnelSearchQuery('')}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-200 cursor-pointer"
                             aria-label="Aramayı temizle"
                           >
-                            <X className="w-3.5 h-3.5" />
+                            <X className="w-4 h-4" />
                           </button>
                         )}
                       </div>
@@ -5948,32 +6097,44 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           <button
                             type="button"
                             onClick={() => setPersonnelGroupFilter('ALL')}
-                            className={`min-h-[32px] px-3 py-1 rounded-xl text-xs font-semibold border transition cursor-pointer tabular-nums ${
+                            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer font-mono tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                               personnelGroupFilter === 'ALL'
-                                ? 'bg-orange-600 border-orange-500 text-white'
+                                ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                 : isLight
                                 ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                                : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                : 'bg-[#0F172A] border-slate-800 text-slate-300 hover:bg-slate-800'
                             }`}
                           >
-                            Tümü ({totalPersonnelCount})
+                            <span className="font-sans">Tümü</span> ({totalPersonnelCount})
                           </button>
                           {Array.from({ length: numGroups }, (_, idx) => {
                             const isSelected = personnelGroupFilter === idx;
+                            const count = allPersonnelByGroup[idx]?.length || 0;
+                            const isEmpty = count === 0;
                             return (
                               <button
                                 key={`pfilter-${idx}`}
                                 type="button"
                                 onClick={() => setPersonnelGroupFilter(idx)}
-                                className={`h-8 px-3 rounded-xl text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 font-mono tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                   isSelected
-                                    ? 'bg-orange-600 border-orange-500 text-white'
+                                    ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
+                                    : isEmpty
+                                    ? isLight
+                                      ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100/70'
+                                      : 'bg-amber-950/30 border-amber-500/40 text-amber-300 hover:bg-amber-950/50'
                                     : isLight
                                     ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                    : 'bg-[#0F172A] border-slate-800 text-slate-300 hover:bg-slate-800'
                                 }`}
                               >
-                                {groupNames[idx] || `${idx + 1}. Grup`} ({allPersonnelByGroup[idx]?.length || 0})
+                                {isEmpty && !isSelected && (
+                                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                                )}
+                                <span className="font-sans">
+                                  {groupNames[idx] || `${idx + 1}. Grup`}
+                                </span>
+                                <span>({count})</span>
                               </button>
                             );
                           })}
@@ -5997,6 +6158,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           return null;
                         }
                         const members = allPersonnelByGroup[gIdx] || [];
+                        const isEmptyGroup = members.length === 0;
                         const qNorm = personnelSearchQuery.trim().toLocaleLowerCase('tr-TR');
                         const indexedMembers = members
                           .map((person, mIdx) => ({ person, mIdx }))
@@ -6014,20 +6176,46 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         return (
                           <div
                             key={gIdx}
-                            className={`p-4 rounded-2xl border space-y-3.5 ${subtleCardBg}`}
+                            className={`p-4 rounded-2xl border space-y-3.5 ${subtleCardBg} ${
+                              isEmptyGroup
+                                ? isLight
+                                  ? 'border-amber-300/90'
+                                  : 'border-amber-500/35'
+                                : ''
+                            }`}
                           >
                             {/* Grup Başlığı & Araçlar */}
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                              <div className="flex items-center gap-2.5">
-                                <span className="w-7 h-7 rounded-lg bg-orange-600 text-white text-xs font-black flex items-center justify-center shrink-0 tabular-nums">
+                              <div className="flex items-center gap-2.5 flex-wrap">
+                                <span
+                                  className={`w-8 h-8 rounded-lg text-xs font-mono font-black flex items-center justify-center shrink-0 tabular-nums ${
+                                    isEmptyGroup
+                                      ? isLight
+                                        ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/35'
+                                      : 'bg-rose-600 text-white shadow-xs'
+                                  }`}
+                                >
                                   {gIdx + 1}
                                 </span>
-                                <span className="text-sm font-bold">
+                                <span className="font-['Outfit',sans-serif] text-sm font-bold tracking-tight">
                                   {groupNames[gIdx] || `${gIdx + 1}. Grup`}
                                 </span>
                                 <span className={`text-xs font-mono tabular-nums ${mutedText}`}>
                                   ({members.length} personel)
                                 </span>
+                                {isEmptyGroup && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 ${
+                                      isLight
+                                        ? 'bg-amber-50 border-amber-300 text-amber-800'
+                                        : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                    }`}
+                                  >
+                                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                                    <span>Boş grup</span>
+                                  </span>
+                                )}
                               </div>
 
                               <button
@@ -6038,12 +6226,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     [gIdx]: !prev[gIdx],
                                   }))
                                 }
-                                className={`h-8 px-3 rounded-xl border text-[11px] font-semibold transition cursor-pointer self-start sm:self-auto ${
+                                className={`min-h-[38px] px-3 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                   isBulkOpen
-                                    ? 'bg-orange-600 border-orange-500 text-white'
+                                    ? 'bg-rose-600 border-rose-500 text-white'
                                     : isLight
                                     ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                    : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                 }`}
                               >
                                 {isBulkOpen ? 'Toplu Alanı Kapat' : 'Toplu Liste Yapıştır'}
@@ -6074,7 +6262,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 type="button"
                                 disabled={!quickVal.trim()}
                                 onClick={() => handleQuickAddMembersToGroup(gIdx)}
-                                className="h-10 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                                className="min-h-[44px] h-11 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
                               >
                                 <Plus className="w-4 h-4" />
                                 <span>Ekle</span>
@@ -6084,7 +6272,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             {/* Sıralı Personel Listesi (Satır İçi Düzenleme, Sıra ve Grup Aktarımı) */}
                             {indexedMembers.length === 0 ? (
                               <div
-                                className={`p-4 rounded-xl border text-center text-xs ${borderHairline} ${mutedText}`}
+                                className={`p-4 rounded-xl border text-center text-xs ${
+                                  isEmptyGroup
+                                    ? isLight
+                                      ? 'bg-amber-50/60 border-amber-200 text-amber-800'
+                                      : 'bg-amber-950/20 border-amber-500/30 text-amber-200'
+                                    : `${borderHairline} ${mutedText}`
+                                }`}
                               >
                                 Bu grupta henüz kayıtlı personel bulunmuyor.
                               </div>
@@ -6093,7 +6287,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 className={`rounded-xl border divide-y overflow-hidden ${borderHairline} ${
                                   isLight
                                     ? 'divide-slate-200 bg-white'
-                                    : 'divide-slate-800 bg-slate-950/60'
+                                    : 'divide-slate-800/90 bg-[#090D16]/70'
                                 }`}
                               >
                                 {indexedMembers.map(({ person, mIdx }) => {
@@ -6107,9 +6301,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       : 'Personel';
                                   const roleColorClass =
                                     mIdx === 0
-                                      ? 'text-orange-500 font-bold'
+                                      ? isLight
+                                        ? 'text-rose-600 font-bold'
+                                        : 'text-rose-400 font-bold'
                                       : mIdx === 1
-                                      ? 'text-sky-400 font-bold'
+                                      ? isLight
+                                        ? 'text-sky-700 font-bold'
+                                        : 'text-sky-400 font-bold'
                                       : mutedText;
 
                                   return (
@@ -6121,9 +6319,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                         <span
                                           className={`w-6 h-6 rounded-md text-[11px] font-mono font-bold flex items-center justify-center shrink-0 tabular-nums ${
                                             mIdx === 0
-                                              ? 'bg-orange-500/20 text-orange-500'
+                                              ? isLight
+                                                ? 'bg-rose-100 text-rose-700'
+                                                : 'bg-rose-500/20 text-rose-400'
                                               : mIdx === 1
-                                              ? 'bg-sky-500/20 text-sky-400'
+                                              ? isLight
+                                                ? 'bg-sky-100 text-sky-700'
+                                                : 'bg-sky-500/20 text-sky-400'
                                               : isLight
                                               ? 'bg-slate-100 text-slate-600'
                                               : 'bg-slate-800 text-slate-400'
@@ -6152,10 +6354,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                   setEditingMemberDraft('');
                                                 }
                                               }}
-                                              className={`h-8 px-2.5 rounded-lg border text-xs font-bold outline-none flex-1 min-w-0 ${
+                                              className={`min-h-[38px] h-9 px-2.5 rounded-lg border text-xs font-bold outline-none flex-1 min-w-0 ${
                                                 isLight
-                                                  ? 'bg-white border-orange-400 text-slate-900'
-                                                  : 'bg-slate-900 border-orange-400 text-white'
+                                                  ? 'bg-white border-rose-500 text-slate-900 focus:ring-2 focus:ring-rose-500/20'
+                                                  : 'bg-[#0F172A] border-rose-500 text-white focus:ring-2 focus:ring-rose-500/20'
                                               }`}
                                             />
                                             <button
@@ -6167,11 +6369,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                   editingMemberDraft
                                                 )
                                               }
-                                              className="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shrink-0 cursor-pointer"
+                                              className="w-9 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shrink-0 cursor-pointer"
                                               title="Adı Kaydet"
                                               aria-label="Adı Kaydet"
                                             >
-                                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                              <Check className="w-4 h-4" aria-hidden="true" />
                                             </button>
                                             <button
                                               type="button"
@@ -6179,15 +6381,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                 setEditingMemberKey(null);
                                                 setEditingMemberDraft('');
                                               }}
-                                              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer ${
+                                              className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer ${
                                                 isLight
                                                   ? 'bg-white border-slate-300 text-slate-600'
-                                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                                                  : 'bg-[#0F172A] border-slate-700 text-slate-300'
                                               }`}
                                               title="İptal"
                                               aria-label="Düzenlemeyi İptal Et"
                                             >
-                                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                              <X className="w-4 h-4" aria-hidden="true" />
                                             </button>
                                           </div>
                                         ) : (
@@ -6200,10 +6402,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             </span>
                                             {monthlyPersonnelHoursMap[rowKey] && (
                                               <span
-                                                className={`ml-auto text-[10px] font-mono font-semibold tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
+                                                className={`ml-auto text-[10px] font-mono font-semibold tabular-nums px-2 py-0.5 rounded-md shrink-0 ${
                                                   isLight
-                                                    ? 'bg-slate-100 text-slate-600'
-                                                    : 'bg-slate-800/85 text-slate-300'
+                                                    ? 'bg-slate-100 text-slate-700'
+                                                    : 'bg-slate-800/90 text-slate-300'
                                                 }`}
                                                 title={`${monthlyPersonnelHoursMap[rowKey].monthLabel}: ${monthlyPersonnelHoursMap[rowKey].hours} saat (${monthlyPersonnelHoursMap[rowKey].shifts} vardiya)`}
                                               >
@@ -6230,10 +6432,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                 }
                                                 title="Bireysel Paneline Gir"
                                                 aria-label={`${person} bireysel paneline gir`}
-                                                className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer transition ${
+                                                className={`w-9 h-9 rounded-lg border flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70 ${
                                                   isLight
-                                                    ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
-                                                    : 'bg-indigo-950/50 hover:bg-indigo-900/60 border-indigo-500/40 text-indigo-300'
+                                                    ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                                                    : 'bg-sky-950/45 hover:bg-sky-900/60 border-sky-500/40 text-sky-300'
                                                 }`}
                                               >
                                                 <Eye className="w-3.5 h-3.5" aria-hidden="true" />
@@ -6247,10 +6449,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             }}
                                             title="Adı Düzenle"
                                             aria-label={`${person} adını düzenle`}
-                                            className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer ${
+                                            className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                               isLight
                                                 ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                                : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-300'
                                             }`}
                                           >
                                             <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
@@ -6261,10 +6463,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             onClick={() => handleMoveMemberOrder(gIdx, mIdx, -1)}
                                             title="Yukarı Taşı"
                                             aria-label={`${person} personelini yukarı taşı`}
-                                            className={`w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                            className={`w-9 h-9 rounded-lg border flex items-center justify-center disabled:opacity-25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                               isLight
                                                 ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                                : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-300'
                                             }`}
                                           >
                                             <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
@@ -6275,10 +6477,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             onClick={() => handleMoveMemberOrder(gIdx, mIdx, 1)}
                                             title="Aşağı Taşı"
                                             aria-label={`${person} personelini aşağı taşı`}
-                                            className={`w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-25 cursor-pointer ${
+                                            className={`w-9 h-9 rounded-lg border flex items-center justify-center disabled:opacity-25 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                               isLight
                                                 ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                                : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-300'
                                             }`}
                                           >
                                             <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
@@ -6294,10 +6496,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                 parseInt(e.target.value, 10)
                                               )
                                             }
-                                            className={`h-8 px-2 rounded-lg border text-[11px] font-semibold outline-none cursor-pointer ${
+                                            className={`h-9 px-2 rounded-lg border text-[11px] font-semibold outline-none cursor-pointer focus:border-rose-500 ${
                                               isLight
                                                 ? 'bg-slate-50 border-slate-200 text-slate-700'
-                                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                                                : 'bg-[#0F172A] border-slate-700 text-slate-300'
                                             }`}
                                           >
                                             {Array.from({ length: numGroups }, (_, targetG) => (
@@ -6312,10 +6514,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                             onClick={() => handleRemoveMemberFromGroup(gIdx, mIdx)}
                                             title="Personeli Gruptan Çıkar"
                                             aria-label={`${person} personelini gruptan çıkar`}
-                                            className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer ${
+                                            className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                               isLight
                                                 ? 'bg-white hover:bg-rose-50 border-slate-200 text-rose-600'
-                                                : 'bg-slate-900 hover:bg-rose-950/60 border-slate-700 text-rose-400'
+                                                : 'bg-[#0F172A] hover:bg-rose-950/60 border-slate-700 text-rose-400'
                                             }`}
                                           >
                                             <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -6348,10 +6550,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     setGroupMembers(next);
                                   }}
                                   placeholder="1. Grup Sorumlusu, 2. Grup Sorumlusu Yardımcısı, 3. Personel..."
-                                  className={`w-full p-3 rounded-xl border text-xs sm:text-sm font-medium outline-none resize-y ${
+                                  className={`w-full p-3 rounded-xl border text-xs sm:text-sm font-medium outline-none resize-y transition-colors ${
                                     isLight
-                                      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500'
-                                      : 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-orange-400'
+                                      ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
+                                      : 'bg-[#090D16] border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
                                   }`}
                                 />
                               </div>
@@ -6367,10 +6569,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     CATEGORY D: NÖBET İŞLEMLERİ (İCAP, İZİN, NÖBET DEĞİŞİMİ & BECAYİŞ)
                    ========================================================= */}
                 {adminSection === 'operations' && (
-                  <div className="space-y-3 sm:space-y-4 animate-fade-in">
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div className="space-y-4 animate-fade-in">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-sm sm:text-base font-bold">Nöbet İşlemleri</h3>
+                        <h3 className="font-['Outfit',sans-serif] text-base sm:text-lg font-extrabold tracking-tight">
+                          Nöbet İşlemleri
+                        </h3>
                         <p className={`hidden sm:block text-xs mt-0.5 ${mutedText}`}>
                           İcap, nöbet değişimi, becayiş, izin ve ek nöbet taleplerini onaylayın veya yeni kayıt ekleyin.
                         </p>
@@ -6378,33 +6582,33 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                       {/* Clean Segmented Sub-View Switcher (No truncated labels) */}
                       <div
-                        className={`grid grid-cols-3 gap-1 p-1 rounded-xl border lg:min-w-[420px] shrink-0 ${
+                        className={`grid grid-cols-3 gap-1 p-1 rounded-xl border lg:min-w-[440px] shrink-0 ${
                           isLight
                             ? 'bg-slate-100 border-slate-200'
-                            : 'bg-slate-900 border-slate-800'
+                            : 'bg-[#090D16] border-slate-800'
                         }`}
                       >
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('pending')}
-                        className={`min-h-[38px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer text-center leading-tight ${
+                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           recordsSubView === 'pending'
                             ? isLight
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'bg-slate-800 text-white shadow-xs'
+                              ? 'bg-white text-rose-700 shadow-xs'
+                              : 'bg-rose-600 text-white shadow-xs'
                             : mutedText
                         }`}
                       >
-                        Onay Bekleyen ({pendingLeaveRequests.length})
+                        Onay Bekleyen (<span className="font-mono tabular-nums">{pendingLeaveRequests.length}</span>)
                       </button>
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('create')}
-                        className={`min-h-[38px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer text-center leading-tight ${
+                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           recordsSubView === 'create'
                             ? isLight
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'bg-slate-800 text-white shadow-xs'
+                              ? 'bg-white text-rose-700 shadow-xs'
+                              : 'bg-rose-600 text-white shadow-xs'
                             : mutedText
                         }`}
                       >
@@ -6413,15 +6617,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('history')}
-                        className={`min-h-[38px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer text-center leading-tight ${
+                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           recordsSubView === 'history'
                             ? isLight
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'bg-slate-800 text-white shadow-xs'
+                              ? 'bg-white text-rose-700 shadow-xs'
+                              : 'bg-rose-600 text-white shadow-xs'
                             : mutedText
                         }`}
                       >
-                        Kayıtlar ({groupedCloudNotes.length})
+                        Kayıtlar (<span className="font-mono tabular-nums">{groupedCloudNotes.length}</span>)
                       </button>
                     </div>
                     </div>
@@ -6462,14 +6666,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 key={tab.id}
                                 type="button"
                                 onClick={() => setPendingStageFilter(tab.id)}
-                                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold shrink-0 transition cursor-pointer ${
+                                className={`min-h-[38px] px-3 rounded-xl border text-[11px] font-bold shrink-0 transition-colors cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                   active
                                     ? tab.id === 'APPROVED'
-                                      ? 'bg-emerald-600 border-emerald-500 text-white'
-                                      : 'bg-orange-600 border-orange-500 text-white'
+                                      ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
+                                      : 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                     : isLight
-                                    ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                                    ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                    : 'bg-[#0F172A] border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800'
                                 }`}
                               >
                                 {tab.label}
@@ -6480,10 +6684,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                         {filteredWorkflowRequests.length === 0 ? (
                           <div
-                            className={`p-8 rounded-xl border text-center space-y-2 ${subtleCardBg}`}
+                            className={`p-8 rounded-2xl border text-center space-y-2 ${subtleCardBg}`}
                           >
                             <Clock className={`w-6 h-6 mx-auto ${mutedText}`} />
-                            <p className="text-sm font-semibold">
+                            <p className="text-sm font-bold">
                               {pendingStageFilter === 'APPROVED'
                                 ? 'Henüz onaylanmış resmi form yok'
                                 : 'Bu aşamada bekleyen talep yok'}
@@ -6495,10 +6699,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           </div>
                         ) : (
                           <div
-                            className={`rounded-xl border divide-y overflow-hidden ${borderHairline} ${
+                            className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
                               isLight
-                                ? 'divide-slate-200 bg-white'
-                                : 'divide-slate-800 bg-slate-900/40'
+                                ? 'divide-slate-200 bg-white shadow-xs'
+                                : 'divide-slate-800/90 bg-[#0F172A]'
                             }`}
                           >
                             {filteredWorkflowRequests.map((req) => {
@@ -6663,34 +6867,92 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                   )}
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                  {isFormReq && (
+                                <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200/60 dark:border-slate-800/80 shrink-0 w-full lg:w-auto">
+                                  {/* Reddet (solda / ayrılmış — yanlış basmayı önler) */}
+                                  {!isAlreadyApproved && (
                                     <button
                                       type="button"
-                                      onClick={() => setReviewingLeaveRequest(req)}
-                                      className={`h-9 px-3.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                                        isAlreadyApproved
-                                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                                          : 'bg-sky-600 hover:bg-sky-500 text-white'
+                                      onClick={() =>
+                                        setConfirmDialog({
+                                          title: 'Personel Talebini Reddet',
+                                          description: `${req.personName} personelinin ${req.type} talebi reddedilecek ve personele bildirim gönderilecektir.`,
+                                          confirmLabel: 'Talebi Reddet',
+                                          variant: 'danger',
+                                          inputLabel: 'Reddetme Gerekçesi (İsteğe Bağlı)',
+                                          inputPlaceholder: 'Örn: Nöbetçi personel sayısı yetersiz...',
+                                          inputMaxLength: 140,
+                                          details: [
+                                            `Tarih: ${trDateFormatter(req.startDate)}${
+                                              req.endDate && req.endDate !== req.startDate
+                                                ? ` – ${trDateFormatter(req.endDate)}`
+                                                : ''
+                                            } (${reqDayCount} Gün)`,
+                                          ],
+                                          onConfirm: async (reason?: string) => {
+                                            setConfirmBusy(true);
+                                            try {
+                                              await rejectOrDeleteUnitLeaveRequestInCloud(
+                                                req.unitId,
+                                                req.id,
+                                                reason,
+                                                req.desc,
+                                                myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici'
+                                              );
+                                              onTriggerToast(
+                                                'Talep Reddedildi',
+                                                `${req.personName} personeline ret bildirimi gönderildi.`
+                                              );
+                                              setConfirmDialog(null);
+                                            } catch (err) {
+                                              setAuthError(
+                                                formatFriendlyError(err, 'Talep reddedilemedi.')
+                                              );
+                                              setConfirmDialog(null);
+                                            } finally {
+                                              setConfirmBusy(false);
+                                            }
+                                          },
+                                        })
+                                      }
+                                      className={`min-h-[40px] h-10 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
+                                        isLight
+                                          ? 'bg-white hover:bg-rose-50 border-rose-300 text-rose-600'
+                                          : 'bg-rose-950/35 hover:bg-rose-900/55 border-rose-500/40 text-rose-300'
                                       }`}
                                     >
-                                      {isAlreadyApproved ? (
-                                        <>
-                                          <Printer className="w-3.5 h-3.5" />
-                                          <span>Formu Yazdır / İndir</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <FileText className="w-3.5 h-3.5" />
-                                          <span>Formu İncele & İmzala</span>
-                                        </>
-                                      )}
+                                      <X className="w-3.5 h-3.5" />
+                                      <span>Reddet</span>
                                     </button>
                                   )}
 
-                                  {!isAlreadyApproved && (
-                                    <>
-                                      {stagePerm.canSign ? (
+                                  {/* Form & Onay grubu (sağda / ayrılmış) */}
+                                  <div className="flex flex-wrap items-center gap-2 ml-auto lg:ml-0">
+                                    {isFormReq && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setReviewingLeaveRequest(req)}
+                                        className={`min-h-[40px] h-10 px-3.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70 ${
+                                          isAlreadyApproved
+                                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                            : 'bg-sky-600 hover:bg-sky-500 text-white'
+                                        }`}
+                                      >
+                                        {isAlreadyApproved ? (
+                                          <>
+                                            <Printer className="w-3.5 h-3.5" />
+                                            <span>Formu Yazdır / İndir</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <FileText className="w-3.5 h-3.5" />
+                                            <span>Formu İncele & İmzala</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    )}
+
+                                    {!isAlreadyApproved &&
+                                      (stagePerm.canSign ? (
                                         <button
                                           type="button"
                                           onClick={async () => {
@@ -6774,7 +7036,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                               );
                                             }
                                           }}
-                                          className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                                          className="min-h-[40px] h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
                                           title={stagePerm.reasonLabel || 'Mevcut aşamayı onayla'}
                                         >
                                           <Check className="w-3.5 h-3.5" />
@@ -6785,7 +7047,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                         </button>
                                       ) : (
                                         <span
-                                          className={`h-9 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                                          className={`min-h-[40px] h-10 px-3 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
                                             stagePerm.isSelfBlocked
                                               ? isLight
                                                 ? 'bg-rose-50 border-rose-200 text-rose-700'
@@ -6798,61 +7060,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                         >
                                           {stagePerm.waitingForLabel || stageMeta.shortLabel}
                                         </span>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setConfirmDialog({
-                                            title: 'Personel Talebini Reddet',
-                                            description: `${req.personName} personelinin ${req.type} talebi reddedilecek ve personele bildirim gönderilecektir.`,
-                                            confirmLabel: 'Talebi Reddet',
-                                            variant: 'danger',
-                                            inputLabel: 'Reddetme Gerekçesi (İsteğe Bağlı)',
-                                            inputPlaceholder: 'Örn: Nöbetçi personel sayısı yetersiz...',
-                                            inputMaxLength: 140,
-                                            details: [
-                                              `Tarih: ${trDateFormatter(req.startDate)}${
-                                                req.endDate && req.endDate !== req.startDate
-                                                  ? ` – ${trDateFormatter(req.endDate)}`
-                                                  : ''
-                                              } (${reqDayCount} Gün)`,
-                                            ],
-                                            onConfirm: async (reason?: string) => {
-                                              setConfirmBusy(true);
-                                              try {
-                                                await rejectOrDeleteUnitLeaveRequestInCloud(
-                                                  req.unitId,
-                                                  req.id,
-                                                  reason,
-                                                  req.desc,
-                                                  myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici'
-                                                );
-                                                onTriggerToast(
-                                                  'Talep Reddedildi',
-                                                  `${req.personName} personeline ret bildirimi gönderildi.`
-                                                );
-                                                setConfirmDialog(null);
-                                              } catch (err) {
-                                                setAuthError(
-                                                  formatFriendlyError(err, 'Talep reddedilemedi.')
-                                                );
-                                                setConfirmDialog(null);
-                                              } finally {
-                                                setConfirmBusy(false);
-                                              }
-                                            },
-                                          })
-                                        }
-                                        className={`h-9 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                                          isLight
-                                            ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
-                                            : 'bg-rose-950/40 hover:bg-rose-900/60 border-rose-500/30 text-rose-300'
-                                        }`}
-                                      >
-                                        Reddet
-                                      </button>
-                                    </>
-                                  )}
+                                      ))}
+                                  </div>
                                 </div>
                               </div>
                             );
@@ -7002,12 +7211,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setNoteSwapShiftType('GUNDUZ')}
-                                className={`h-10 px-3 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                                className={`min-h-[44px] h-11 px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
                                   noteSwapShiftType === 'GUNDUZ'
-                                    ? 'bg-orange-600 border-orange-500 text-white'
+                                    ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-xs'
                                     : isLight
-                                    ? 'bg-white border-slate-300 text-slate-700'
-                                    : 'bg-slate-900 border-slate-700 text-slate-300'
+                                    ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                                    : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                 }`}
                               >
                                 Sabah / Gündüz (S)
@@ -7015,12 +7224,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setNoteSwapShiftType('AKSAM')}
-                                className={`h-10 px-3 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                                className={`min-h-[44px] h-11 px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                   noteSwapShiftType === 'AKSAM'
-                                    ? 'bg-orange-600 border-orange-500 text-white'
+                                    ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                     : isLight
-                                    ? 'bg-white border-slate-300 text-slate-700'
-                                    : 'bg-slate-900 border-slate-700 text-slate-300'
+                                    ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                                    : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-300'
                                 }`}
                               >
                                 Akşam / Gece (A)
@@ -7266,7 +7475,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             type="button"
                             onClick={() => void handleAddOfficialRosterRecord()}
                             disabled={savingNote || !canEditSelectedUnit}
-                            className="w-full sm:w-auto h-10 px-5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                            className="w-full sm:w-auto min-h-[44px] h-11 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
                           >
                             <Plus className="w-4 h-4" />
                             <span>{savingNote ? 'Kaydediliyor...' : 'Çizelgeye Kaydet'}</span>
@@ -7281,13 +7490,13 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         {activeUnitCloudNotes.length > 0 && (
                           <div className="space-y-2.5">
                             <div className="relative">
-                              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                               <input
                                 type="text"
                                 value={recordSearchQuery}
                                 onChange={(e) => setRecordSearchQuery(e.target.value)}
                                 placeholder="Personel, tarih veya kayıt türü ara..."
-                                className={`${inputClass} pl-9`}
+                                className={`${inputClass} pl-10`}
                               />
                             </div>
 
@@ -7308,12 +7517,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     key={chip.id}
                                     type="button"
                                     onClick={() => setRecordTypeFilter(chip.id)}
-                                    className={`h-8 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                                    className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                                       active
-                                        ? 'bg-orange-600 border-orange-500 text-white'
+                                        ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
                                         : isLight
                                         ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                        : 'bg-[#0F172A] border-slate-800 text-slate-300 hover:bg-slate-800'
                                     }`}
                                   >
                                     {chip.label}
@@ -7336,8 +7545,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           <div
                             className={`rounded-2xl border divide-y overflow-hidden ${borderHairline} ${
                               isLight
-                                ? 'divide-slate-200 bg-white'
-                                : 'divide-slate-800 bg-slate-900/40'
+                                ? 'divide-slate-200 bg-white shadow-xs'
+                                : 'divide-slate-800/90 bg-[#0F172A]'
                             }`}
                           >
                             {filteredCloudNotes.map((grp) => {
@@ -7634,16 +7843,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               {/* CONTEXTUAL STICKY SAVE / DISCARD FOOTER */}
               {showSaveFooter && (
                 <footer
-                  className={`px-3 sm:px-6 xl:px-8 py-2 sm:py-3 border-t shrink-0 ${
-                    isLight
-                      ? 'bg-white border-slate-200'
-                      : 'bg-[#0c1220]/95 backdrop-blur-md border-slate-800/85'
+                  className={`px-3 sm:px-6 xl:px-8 py-2.5 sm:py-3 border-t shrink-0 ${
+                    hasUnsavedUnitChanges
+                      ? isLight
+                        ? 'bg-amber-50/95 border-amber-300'
+                        : 'bg-[#171412]/95 backdrop-blur-md border-amber-500/35'
+                      : isLight
+                      ? 'bg-white/95 backdrop-blur-md border-slate-200'
+                      : 'bg-[#0D1322]/95 backdrop-blur-md border-slate-800/90'
                   }`}
                 >
                   <div className="w-full max-w-[1320px] mx-auto flex items-center justify-between gap-2">
-                  <div className={`text-[11px] sm:text-xs truncate min-w-0 flex items-center gap-1.5 ${mutedText}`}>
+                  <div className={`text-[11px] sm:text-xs truncate min-w-0 flex items-center gap-2 ${mutedText}`}>
                     {hasUnsavedUnitChanges && (
-                      <span className="w-2 h-2 rounded-full bg-orange-500 shrink-0" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0 animate-pulse" />
                     )}
                     <span className="truncate">
                       {editingUnitDoc ? (
@@ -7654,7 +7867,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           </strong>
                         </>
                       ) : (
-                        <>Yeni taslak · {totalPersonnelCount} kişi</>
+                        <>
+                          Yeni taslak ·{' '}
+                          <span className="font-mono tabular-nums">{totalPersonnelCount}</span> kişi
+                        </>
                       )}
                     </span>
                   </div>
@@ -7665,10 +7881,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         type="button"
                         onClick={handleDiscardChanges}
                         disabled={savingUnit}
-                        className={`h-8 sm:h-10 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
+                        className={`min-h-[40px] h-10 px-3 sm:px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                            : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
@@ -7684,10 +7900,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <button
                           type="button"
                           onClick={() => navigateToSection('shift_system')}
-                          className={`h-8 sm:h-10 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl border text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                          className={`min-h-[40px] h-10 px-3 sm:px-3.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                             isLight
                               ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                              : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
                           }`}
                         >
                           Vardiya →
@@ -7697,10 +7913,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => navigateToSection('reference')}
-                        className={`h-8 sm:h-10 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl border text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        className={`min-h-[40px] h-10 px-3 sm:px-3.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                            : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
                         Referans →
@@ -7710,10 +7926,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => navigateToSection('personnel')}
-                        className={`h-8 sm:h-10 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl border text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        className={`min-h-[40px] h-10 px-3 sm:px-3.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                            : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
                         Personel →
@@ -7724,9 +7940,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       type="button"
                       onClick={handleRequestPublishUnit}
                       disabled={savingUnit || !canEditSelectedUnit}
-                      className={`h-8 sm:h-10 px-3 sm:px-5 rounded-lg sm:rounded-xl disabled:opacity-40 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      className={`min-h-[40px] h-10 px-4 sm:px-5 rounded-xl disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                         hasUnsavedUnitChanges || isDraftMode
-                          ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 shadow-[0_0_20px_-4px_rgba(249,115,22,0.6)]'
+                          ? 'bg-rose-600 hover:bg-rose-500 shadow-sm'
                           : 'bg-emerald-600 hover:bg-emerald-500'
                       }`}
                     >

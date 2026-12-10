@@ -407,9 +407,16 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const sunTimes = calculateSunTimes(new Date(), settings.autoThemeLat, settings.autoThemeLng);
 
   const cardSurface = isLight
-    ? 'bg-white border-slate-200/90'
-    : 'bg-[#0e1525]/90 border-slate-800/85';
+    ? 'bg-white border-slate-200 text-slate-900 shadow-xs'
+    : 'bg-[#0F172A] border-slate-800 text-slate-100';
+  const innerSurface = isLight
+    ? 'bg-slate-50 border-slate-200/90'
+    : 'bg-[#090D16] border-slate-800/90';
+  const borderHairline = isLight ? 'border-slate-200/85' : 'border-slate-800/85';
   const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
+  const inputSurface = isLight
+    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-rose-500'
+    : 'bg-[#0F172A] border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-rose-500';
 
   const applySettings = (
     patch: Partial<AppSettings>,
@@ -432,14 +439,14 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       key={tp.id}
       type="button"
       onClick={onSelect}
-      className={`group relative h-12 px-2.5 rounded-xl border flex items-center gap-2.5 text-left transition-all cursor-pointer ${
+      className={`group relative min-h-[48px] px-3 rounded-xl border flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
         selected
           ? isLight
-            ? 'bg-orange-50/90 border-orange-500 text-slate-950 ring-1 ring-orange-500/20'
-            : 'bg-orange-500/15 border-orange-400 text-white ring-1 ring-orange-400/25'
+            ? 'bg-rose-50 border-rose-400 text-slate-950'
+            : 'bg-rose-500/15 border-rose-500/60 text-white'
           : isLight
-          ? 'bg-slate-50/70 hover:bg-slate-100 border-slate-200/90 text-slate-800'
-          : 'bg-[#090f1d] hover:bg-slate-900 border-slate-800 text-slate-200'
+          ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+          : 'bg-[#090D16] hover:bg-slate-900 border-slate-800 text-slate-200'
       }`}
     >
       <span
@@ -451,10 +458,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
           style={{ backgroundColor: tp.accentHex }}
         />
       </span>
-      <span className="text-xs font-bold truncate flex-1">{tp.name}</span>
+      <span className="text-xs font-semibold truncate flex-1">{tp.name}</span>
       {selected && (
-        <span className="w-4 h-4 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0">
-          <Check className="w-2.5 h-2.5 stroke-[3]" />
+        <span className="w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0">
+          <Check className="w-3 h-3 stroke-[2.75]" />
         </span>
       )}
     </button>
@@ -464,264 +471,290 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const serverManifest = appUpdate?.serverManifest;
 
   return (
-    <div className="max-w-4xl space-y-4 animate-fade-in">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
+    <div className="max-w-5xl space-y-5 animate-fade-in">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
         <div>
-          <h3 className="text-base font-bold">Uygulama Ayarları</h3>
-          <p className={`text-xs mt-0.5 ${mutedText}`}>
+          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
+            Uygulama Ayarları
+          </h2>
+          <p className={`text-xs sm:text-sm mt-1 ${mutedText}`}>
             Görünüm teması, konum ili, merkezi güncellemeler ve geliştirici geri bildirimi.
           </p>
         </div>
-        <span className={`text-xs font-mono tabular-nums ${mutedText}`}>
+        <span
+          className={`self-start sm:self-auto px-2.5 py-1 rounded-lg border text-xs font-mono tabular-nums ${
+            isLight
+              ? 'bg-white border-slate-200 text-slate-600'
+              : 'bg-[#0F172A] border-slate-800 text-slate-300'
+          }`}
+        >
           Vardiya 112 · {APP_VERSION_LABEL}
         </span>
       </div>
 
-      {/* 1. COMPACT THEME & APPEARANCE */}
-      <section className={`p-4 rounded-2xl border space-y-3.5 ${cardSurface}`}>
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2">
-            <Palette className="w-4 h-4 text-orange-500 shrink-0" />
-            <h4 className="text-sm font-bold">Tema</h4>
-          </div>
+      {/* 1 & 2. THEME + LOCATION (Balanced 2-column desktop row) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* 1. COMPACT THEME & APPEARANCE */}
+        <section className={`lg:col-span-7 p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Palette className="w-4 h-4 text-rose-500 shrink-0" />
+              <h3 className="font-display text-sm sm:text-base font-bold">Tema</h3>
+            </div>
 
-          <div
-            className={`inline-grid grid-cols-2 p-0.5 rounded-lg border shrink-0 ${
-              isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#080d18] border-slate-800'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() =>
-                applySettings({ autoThemeEnabled: false }, 'Tema Modu', 'Manuel tema seçimi aktif.')
-              }
-              className={`h-7 px-3 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                !settings.autoThemeEnabled ? 'bg-orange-600 text-white' : mutedText
-              }`}
-            >
-              Manuel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const currentIsLight = isLightTheme(settings.theme);
-                applySettings(
-                  {
-                    autoThemeEnabled: true,
-                    autoThemeDay:
-                      settings.autoThemeDay || (currentIsLight ? settings.theme : 'light'),
-                    autoThemeNight:
-                      settings.autoThemeNight || (!currentIsLight ? settings.theme : 'dark'),
-                  },
-                  'Otomatik Tema',
-                  'Gün ışığına göre otomatik geçiş açıldı.'
-                );
-              }}
-              className={`h-7 px-3 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                settings.autoThemeEnabled ? 'bg-orange-600 text-white' : mutedText
-              }`}
-            >
-              Gün Işığı
-            </button>
-          </div>
-        </div>
-
-        {!settings.autoThemeEnabled ? (
-          <div className="grid grid-cols-2 gap-2.5">
-            {THEME_PRESETS.map((tp) =>
-              renderCompactThemeTile(tp, (settings.theme || 'dark') === tp.id, () =>
-                applySettings(
-                  { theme: tp.id, autoThemeEnabled: false },
-                  'Tema Güncellendi',
-                  `${tp.name} uygulandı.`
-                )
-              )
-            )}
-          </div>
-        ) : (
-          <div className="space-y-2.5">
             <div
-              className={`px-3 py-2.5 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${
-                isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#090f1d] border-slate-800'
+              className={`inline-grid grid-cols-2 p-1 rounded-xl border shrink-0 gap-1 ${
+                isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#090D16] border-slate-800'
               }`}
             >
-              <div className="text-xs flex items-center gap-2 flex-wrap">
-                <span className="font-bold">
-                  {sunTimes.isDaytime ? 'Gündüz Açık aktif' : 'Gece Uzay aktif'}
-                </span>
-                <span aria-hidden="true" className={mutedText}>
-                  ·
-                </span>
-                <span className={`font-mono tabular-nums ${mutedText}`}>
-                  Doğuş {sunTimes.sunriseText} / Batış {sunTimes.sunsetText}
-                </span>
-              </div>
               <button
                 type="button"
-                disabled={locatingSun}
-                onClick={async () => {
-                  setLocatingSun(true);
-                  try {
-                    const coords = await requestCurrentLocation(15000, false);
-                    const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
-                    applySettings(
-                      {
-                        autoThemeLat: coords.lat,
-                        autoThemeLng: coords.lng,
-                        weatherCity: nearest.name,
-                      },
-                      'Konum Güncellendi',
-                      `${nearest.name} (GPS) güneş saatleri kullanılıyor.`
-                    );
-                  } catch (err) {
-                    onTriggerToast(
-                      'GPS Konum Alınamadı',
-                      err instanceof Error ? err.message : 'Cihaz konum iznini kontrol edin.'
-                    );
-                  } finally {
-                    setLocatingSun(false);
-                  }
-                }}
-                className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
-                  isLight
-                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                onClick={() =>
+                  applySettings({ autoThemeEnabled: false }, 'Tema Modu', 'Manuel tema seçimi aktif.')
+                }
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  !settings.autoThemeEnabled
+                    ? 'bg-rose-600 text-white'
+                    : isLight
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
-                <MapPin className="w-3 h-3 text-orange-500" />
-                <span>{locatingSun ? 'Alınıyor...' : 'GPS'}</span>
+                Manuel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const currentIsLight = isLightTheme(settings.theme);
+                  applySettings(
+                    {
+                      autoThemeEnabled: true,
+                      autoThemeDay:
+                        settings.autoThemeDay || (currentIsLight ? settings.theme : 'light'),
+                      autoThemeNight:
+                        settings.autoThemeNight || (!currentIsLight ? settings.theme : 'dark'),
+                    },
+                    'Otomatik Tema',
+                    'Gün ışığına göre otomatik geçiş açıldı.'
+                  );
+                }}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  settings.autoThemeEnabled
+                    ? 'bg-rose-600 text-white'
+                    : isLight
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                Gün Işığı
               </button>
             </div>
-            <div className={`text-[11px] px-0.5 ${mutedText}`}>
-              Gündüz saatlerinde Gündüz Açık, gece saatlerinde Gece Uzay otomatik uygulanır.
-            </div>
           </div>
-        )}
 
-        <div
-          className={`pt-3 border-t flex items-center justify-between gap-3 ${
-            isLight ? 'border-slate-200/80' : 'border-slate-800/80'
-          }`}
-        >
-          <div className="min-w-0">
-            <div className="text-xs font-bold">3D Animasyonu Kapat</div>
-            <div className={`text-[11px] ${mutedText}`}>
-              Pil tasarrufu için 3D dünya yerine statik görsel göster
+          {!settings.autoThemeEnabled ? (
+            <div className="grid grid-cols-2 gap-2.5">
+              {THEME_PRESETS.map((tp) =>
+                renderCompactThemeTile(tp, (settings.theme || 'dark') === tp.id, () =>
+                  applySettings(
+                    { theme: tp.id, autoThemeEnabled: false },
+                    'Tema Güncellendi',
+                    `${tp.name} uygulandı.`
+                  )
+                )
+              )}
             </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={Boolean(settings.disable3DAnimation)}
-            aria-label="3D animasyonu kapat"
-            onClick={() => {
-              const nextVal = !settings.disable3DAnimation;
-              applySettings(
-                { disable3DAnimation: nextVal },
-                '3D Animasyon Tercihi',
-                nextVal ? '3D animasyon kapatıldı, statik görsel aktif.' : '3D animasyon açıldı.'
-              );
-            }}
-            className={`min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer shrink-0 flex items-center justify-center ${
-              settings.disable3DAnimation
-                ? 'bg-orange-600 border-orange-600 text-white'
-                : isLight
-                ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-            }`}
-          >
-            {settings.disable3DAnimation ? 'Kapalı (Statik)' : 'Açık (3D)'}
-          </button>
-        </div>
-      </section>
+          ) : (
+            <div className="space-y-2.5">
+              <div
+                className={`px-3.5 py-3 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${innerSurface}`}
+              >
+                <div className="text-xs flex items-center gap-2 flex-wrap">
+                  <span className="font-semibold">
+                    {sunTimes.isDaytime ? 'Gündüz Açık aktif' : 'Gece Uzay aktif'}
+                  </span>
+                  <span aria-hidden="true" className={mutedText}>
+                    ·
+                  </span>
+                  <span className={`font-mono tabular-nums ${mutedText}`}>
+                    Doğuş {sunTimes.sunriseText} / Batış {sunTimes.sunsetText}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={locatingSun}
+                  onClick={async () => {
+                    setLocatingSun(true);
+                    try {
+                      const coords = await requestCurrentLocation(15000, false);
+                      const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
+                      applySettings(
+                        {
+                          autoThemeLat: coords.lat,
+                          autoThemeLng: coords.lng,
+                          weatherCity: nearest.name,
+                        },
+                        'Konum Güncellendi',
+                        `${nearest.name} (GPS) güneş saatleri kullanılıyor.`
+                      );
+                    } catch (err) {
+                      onTriggerToast(
+                        'GPS Konum Alınamadı',
+                        err instanceof Error ? err.message : 'Cihaz konum iznini kontrol edin.'
+                      );
+                    } finally {
+                      setLocatingSun(false);
+                    }
+                  }}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isLight
+                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                      : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <MapPin className="w-3.5 h-3.5 text-rose-500" />
+                  <span>{locatingSun ? 'Alınıyor...' : 'GPS'}</span>
+                </button>
+              </div>
+              <div className={`text-[11px] px-0.5 ${mutedText}`}>
+                Gündüz saatlerinde Gündüz Açık, gece saatlerinde Gece Uzay otomatik uygulanır.
+              </div>
+            </div>
+          )}
 
-      {/* 2. COMPACT LOCATION ROW */}
-      <section
-        className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardSurface}`}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <MapPin className="w-4 h-4 text-orange-500 shrink-0" />
-          <div className="min-w-0">
-            <div className="text-xs font-bold">Bulunulan İl</div>
-            <div className={`text-[11px] ${mutedText}`}>Kurum konumu ve gün ışığı hesabı</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 sm:w-64 shrink-0">
-          <select
-            value={settings.weatherCity || DEFAULT_WEATHER_CITY}
-            onChange={(e) =>
-              applySettings(
-                { weatherCity: e.target.value },
-                'İl Güncellendi',
-                `${e.target.value} seçildi.`
-              )
-            }
-            aria-label="Bulunulan İl"
-            className={`flex-1 h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
-              isLight
-                ? 'bg-white border-slate-300 text-slate-900'
-                : 'bg-slate-900 border-slate-700 text-white'
-            }`}
-          >
-            {TURKISH_PROVINCES.map((prov) => (
-              <option key={prov.plate} value={prov.name}>
-                {prov.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            disabled={locatingSun}
-            onClick={async () => {
-              setLocatingSun(true);
-              try {
-                const coords = await requestCurrentLocation(15000, false);
-                const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
+          <div className={`pt-3.5 border-t flex items-center justify-between gap-3 ${borderHairline}`}>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-[13px] font-semibold">3D Animasyonu Kapat</div>
+              <div className={`text-[11px] mt-0.5 ${mutedText}`}>
+                Pil tasarrufu için 3D dünya yerine statik görsel göster
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(settings.disable3DAnimation)}
+              aria-label="3D animasyonu kapat"
+              onClick={() => {
+                const nextVal = !settings.disable3DAnimation;
                 applySettings(
-                  {
-                    weatherCity: nearest.name,
-                    autoThemeLat: coords.lat,
-                    autoThemeLng: coords.lng,
-                  },
-                  'GPS Konum Bulundu',
-                  `${nearest.name} seçildi.`
+                  { disable3DAnimation: nextVal },
+                  '3D Animasyon Tercihi',
+                  nextVal ? '3D animasyon kapatıldı, statik görsel aktif.' : '3D animasyon açıldı.'
                 );
-              } catch (err) {
-                onTriggerToast(
-                  'GPS Konum İzni Gerekli',
-                  err instanceof Error ? err.message : 'GPS konumu alınamadı.'
-                );
-              } finally {
-                setLocatingSun(false);
+              }}
+              className={`min-h-[44px] min-w-[44px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 flex items-center justify-center ${
+                settings.disable3DAnimation
+                  ? 'bg-rose-600 border-rose-600 text-white'
+                  : isLight
+                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                  : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+            >
+              {settings.disable3DAnimation ? 'Kapalı (Statik)' : 'Açık (3D)'}
+            </button>
+          </div>
+        </section>
+
+        {/* 2. LOCATION CARD */}
+        <section className={`lg:col-span-5 p-4 sm:p-5 rounded-2xl border space-y-3.5 ${cardSurface}`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <MapPin className="w-4 h-4 text-rose-500 shrink-0" />
+            <div className="min-w-0">
+              <h3 className="font-display text-sm sm:text-base font-bold">Bulunulan İl</h3>
+              <p className={`text-xs mt-0.5 ${mutedText}`}>
+                Kurum konumu ve gün ışığı hesabı
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              value={settings.weatherCity || DEFAULT_WEATHER_CITY}
+              onChange={(e) =>
+                applySettings(
+                  { weatherCity: e.target.value },
+                  'İl Güncellendi',
+                  `${e.target.value} seçildi.`
+                )
               }
-            }}
-            className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
-              isLight
-                ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-            }`}
-          >
-            <MapPin className="w-3.5 h-3.5 text-orange-500" />
-            <span>{locatingSun ? '...' : 'GPS'}</span>
-          </button>
-        </div>
-      </section>
+              aria-label="Bulunulan İl"
+              className={`flex-1 min-h-[44px] sm:min-h-[40px] px-3 rounded-xl border text-xs sm:text-sm font-medium outline-none transition-colors ${inputSurface}`}
+            >
+              {TURKISH_PROVINCES.map((prov) => (
+                <option key={prov.plate} value={prov.name}>
+                  {prov.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={locatingSun}
+              onClick={async () => {
+                setLocatingSun(true);
+                try {
+                  const coords = await requestCurrentLocation(15000, false);
+                  const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
+                  applySettings(
+                    {
+                      weatherCity: nearest.name,
+                      autoThemeLat: coords.lat,
+                      autoThemeLng: coords.lng,
+                    },
+                    'GPS Konum Bulundu',
+                    `${nearest.name} seçildi.`
+                  );
+                } catch (err) {
+                  onTriggerToast(
+                    'GPS Konum İzni Gerekli',
+                    err instanceof Error ? err.message : 'GPS konumu alınamadı.'
+                  );
+                } finally {
+                  setLocatingSun(false);
+                }
+              }}
+              className={`min-h-[44px] sm:min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                isLight
+                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
+                  : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+            >
+              <MapPin className="w-3.5 h-3.5 text-rose-500" />
+              <span>{locatingSun ? '...' : 'GPS'}</span>
+            </button>
+          </div>
+
+          <div className={`px-3 py-2.5 rounded-xl border text-xs font-mono tabular-nums ${innerSurface} ${mutedText}`}>
+            Doğuş {sunTimes.sunriseText} · Batış {sunTimes.sunsetText}
+          </div>
+        </section>
+      </div>
 
       {/* 3. MERKEZİ UYGULAMA GÜNCELLEMELERİ — BASİT APK OLUŞTUR VE YAYINLA (Ana Yönetici only) */}
       {isSuperAdmin && appUpdate && (
         <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="min-w-0">
-              <div className="text-sm font-bold flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
                 <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span>Uygulama Güncellemeleri</span>
-                <span className="font-mono tabular-nums text-[11px] text-emerald-500">
+                <h3 className="font-display text-sm sm:text-base font-bold">
+                  Uygulama Güncellemeleri
+                </h3>
+                <span
+                  className={`px-2 py-0.5 rounded-md border font-mono tabular-nums text-[11px] font-semibold ${
+                    appUpdate.updateAvailable
+                      ? isLight
+                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                        : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      : isLight
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  }`}
+                >
                   {appUpdate.updateAvailable
                     ? `${appUpdate.localVersion} → ${appUpdate.latestVersion}`
                     : `${appUpdate.localVersion} · Güncel`}
                 </span>
               </div>
-              <p className={`text-xs mt-0.5 ${mutedText}`}>
+              <p className={`text-xs mt-1 ${mutedText}`}>
                 En güncel sürümü imzalı Android APK olarak oluşturun, indirin ve tek tıkla cihazlara
                 yayınlayın.
               </p>
@@ -733,7 +766,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                   type="button"
                   disabled={appUpdate.isApplying}
                   onClick={() => void appUpdate.applyUpdate()}
-                  className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   {appUpdate.isNativeApk ? (
                     <Download className="w-3.5 h-3.5" />
@@ -749,10 +782,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 type="button"
                 disabled={appUpdate.isChecking}
                 onClick={() => void handleRefreshReleaseStatus()}
-                className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                   isLight
                     ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                    : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
                 }`}
               >
                 <RefreshCw
@@ -765,14 +798,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
 
           {/* BASİT APK OLUŞTUR VE YAYINLA ALANI */}
           {canPublishReleases && (
-            <div
-              className={`p-3.5 sm:p-4 rounded-xl border space-y-3.5 ${
-                isLight ? 'bg-slate-50/80 border-slate-200' : 'bg-[#090f1d] border-slate-800'
-              }`}
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className={`p-4 rounded-xl border space-y-3.5 ${innerSurface}`}>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
                     <label
                       htmlFor="apk-release-version-input"
                       className={`text-[11px] font-semibold ${mutedText}`}
@@ -791,18 +820,14 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                     disabled={isBusyReleaseAction}
                     maxLength={12}
                     placeholder="v3.9.6"
-                    className={`w-full h-10 px-3 rounded-xl border text-xs font-mono font-bold outline-none ${
-                      isLight
-                        ? 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
-                        : 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
-                    }`}
+                    className={`w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-xl border text-xs font-mono font-bold outline-none transition-colors ${inputSurface}`}
                   />
                 </div>
 
                 <div className="sm:col-span-2">
                   <label
                     htmlFor="apk-release-title-input"
-                    className={`block text-[11px] font-semibold mb-1 ${mutedText}`}
+                    className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}
                   >
                     Yayın Başlığı
                   </label>
@@ -814,11 +839,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                     disabled={isBusyReleaseAction}
                     maxLength={140}
                     placeholder="Örn: v3.9.6 Güncellemesi"
-                    className={`w-full h-10 px-3 rounded-xl border text-xs font-semibold outline-none ${
-                      isLight
-                        ? 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
-                        : 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
-                    }`}
+                    className={`w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-xl border text-xs sm:text-sm font-medium outline-none transition-colors ${inputSurface}`}
                   />
                 </div>
               </div>
@@ -826,7 +847,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               <div>
                 <label
                   htmlFor="apk-release-notes-input"
-                  className={`block text-[11px] font-semibold mb-1 ${mutedText}`}
+                  className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}
                 >
                   Sürüm Notu (isteğe bağlı)
                 </label>
@@ -838,11 +859,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                   rows={2}
                   maxLength={800}
                   placeholder="Cihazlardaki güncelleme bildiriminde görünecek kısa açıklama..."
-                  className={`w-full px-3 py-2 rounded-xl border text-xs outline-none resize-none ${
-                    isLight
-                      ? 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
-                      : 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
-                  }`}
+                  className={`w-full px-3 py-2.5 rounded-xl border text-xs sm:text-sm outline-none resize-none transition-colors ${inputSurface}`}
                 />
               </div>
 
@@ -853,7 +870,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                     checked={publishForce}
                     onChange={(e) => setPublishForce(e.target.checked)}
                     disabled={isBusyReleaseAction}
-                    className="w-4 h-4 rounded border-slate-400 accent-emerald-600"
+                    className="w-4 h-4 rounded border-slate-400 accent-rose-600"
                   />
                   <span>Zorunlu güncelleme olarak yayınla</span>
                 </label>
@@ -871,7 +888,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       type="button"
                       disabled={isBusyReleaseAction}
                       onClick={() => void handleBuildApkFlow(true)}
-                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
+                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                     >
                       {buildingApkMode === 'build_and_publish' ? (
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -889,10 +906,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       type="button"
                       disabled={isBusyReleaseAction}
                       onClick={() => void handleBuildApkFlow(false)}
-                      className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60 ${
+                      className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
                         isLight
                           ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                          : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                          : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-100'
                       }`}
                     >
                       {buildingApkMode === 'build' ? (
@@ -910,10 +927,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 <a
                   href={directApkDownloadHref}
                   download="Vardiya112.apk"
-                  className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer ${
+                  className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                     isLight
                       ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                      : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-100'
                   }`}
                 >
                   <Download className="w-4 h-4 text-emerald-500 shrink-0" />
@@ -930,7 +947,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 <div
                   role="status"
                   aria-live="polite"
-                  className={`px-3 py-2.5 rounded-xl border text-xs flex items-center gap-2 ${
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center gap-2 ${
                     isLight
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                       : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
@@ -943,7 +960,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
 
               {lastBuildNotice && !buildStepMessage && (
                 <div
-                  className={`px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 flex-wrap ${
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 flex-wrap ${
                     isLight
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                       : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
@@ -968,17 +985,13 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
           )}
 
           {/* Mevcut Yayınlanan Sürüm & APK Doğrulama Sonuçları */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            <div
-              className={`p-3 rounded-xl border space-y-1.5 ${
-                isLight ? 'bg-slate-50/70 border-slate-200' : 'bg-[#090f1d] border-slate-800'
-              }`}
-            >
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-orange-500">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className={`p-3.5 rounded-xl border space-y-2 ${innerSurface}`}>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-rose-500">
                 Mevcut Yayınlanan Sürüm
               </div>
               {publishedRelease || serverManifest ? (
-                <div className="space-y-1 text-[11.5px]">
+                <div className="space-y-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className={mutedText}>Sürüm / Kod:</span>
                     <span className="font-mono tabular-nums font-bold">
@@ -1003,9 +1016,9 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                   <div className="flex items-center justify-between gap-2">
                     <span className={mutedText}>Zorunlu Güncelleme:</span>
                     <span
-                      className={`font-bold ${
+                      className={`font-semibold ${
                         publishedRelease?.forceUpdate || serverManifest?.forceUpdate
-                          ? 'text-orange-500'
+                          ? 'text-amber-500'
                           : 'text-emerald-500'
                       }`}
                     >
@@ -1016,24 +1029,20 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                   </div>
                 </div>
               ) : (
-                <div className={`text-[11px] ${mutedText}`}>
+                <div className={`text-xs ${mutedText}`}>
                   Henüz aktif bulut sürüm kaydı alınmadı. &quot;Yayın Durumunu Yenile&quot; ile
                   kontrol edin.
                 </div>
               )}
             </div>
 
-            <div
-              className={`p-3 rounded-xl border space-y-1.5 ${
-                isLight ? 'bg-slate-50/70 border-slate-200' : 'bg-[#090f1d] border-slate-800'
-              }`}
-            >
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-500 flex items-center gap-1.5">
+            <div className={`p-3.5 rounded-xl border space-y-2 ${innerSurface}`}>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-500 flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>APK Doğrulama Sonuçları</span>
               </div>
               {activeApkSummary ? (
-                <div className="space-y-1 text-[11px] font-mono tabular-nums">
+                <div className="space-y-1.5 text-[11.5px] font-mono tabular-nums">
                   <div className="flex items-center justify-between gap-2">
                     <span className={mutedText}>Paket Kimliği:</span>
                     <span className="font-bold truncate">{activeApkSummary.appId}</span>
@@ -1061,13 +1070,13 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className={mutedText}>Dağıtım Kaynağı:</span>
-                    <span className="text-emerald-500 font-semibold">
+                    <span className="text-emerald-500 font-semibold font-sans">
                       {activeApkSummary.sourceLabel}
                     </span>
                   </div>
                 </div>
               ) : (
-                <div className={`text-[11px] ${mutedText}`}>
+                <div className={`text-xs ${mutedText}`}>
                   Henüz doğrulanmış Android APK paketi bulunmuyor. Yukarıdan &quot;APK Oluştur ve
                   Yayınla&quot; ile oluşturabilirsiniz.
                 </div>
@@ -1077,17 +1086,13 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
 
           {/* GELİŞMİŞ SEÇENEKLER (Harici İmzalı .apk Yükleme, Min. Sürüm, iOS Mağaza, Yalnızca Not Yayını) */}
           {canPublishReleases && (
-            <div
-              className={`pt-3 border-t space-y-3 ${
-                isLight ? 'border-slate-200/80' : 'border-slate-800/80'
-              }`}
-            >
+            <div className={`pt-3.5 border-t space-y-3 ${borderHairline}`}>
               <button
                 type="button"
                 onClick={() => setShowAdvancedReleaseOptions((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer min-h-[32px]"
+                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer min-h-[36px]"
               >
-                <span className={`text-xs font-bold ${mutedText}`}>
+                <span className={`text-xs font-semibold ${mutedText}`}>
                   Gelişmiş Seçenekler (Harici .apk Yükle, Minimum Sürüm, iOS)
                 </span>
                 <ChevronDown
@@ -1098,10 +1103,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               </button>
 
               {showAdvancedReleaseOptions && (
-                <div className="space-y-3 pt-1">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="space-y-3.5 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
-                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                      <label className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}>
                         Sürüm Kodu (versionCode)
                       </label>
                       <input
@@ -1113,15 +1118,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         }}
                         min={1}
                         placeholder="30906"
-                        className={`w-full h-9 px-3 rounded-xl border text-xs font-mono font-bold outline-none ${
-                          isLight
-                            ? 'bg-white border-slate-300 text-slate-900'
-                            : 'bg-slate-900 border-slate-700 text-white'
-                        }`}
+                        className={`w-full min-h-[40px] px-3 rounded-xl border text-xs font-mono font-bold outline-none transition-colors ${inputSurface}`}
                       />
                     </div>
                     <div>
-                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                      <label className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}>
                         Min. Desteklenen Kod (0 = yok)
                       </label>
                       <input
@@ -1130,15 +1131,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         onChange={(e) => setPublishMinVersionCode(e.target.value)}
                         min={0}
                         placeholder="0"
-                        className={`w-full h-9 px-3 rounded-xl border text-xs font-mono outline-none ${
-                          isLight
-                            ? 'bg-white border-slate-300 text-slate-900'
-                            : 'bg-slate-900 border-slate-700 text-white'
-                        }`}
+                        className={`w-full min-h-[40px] px-3 rounded-xl border text-xs font-mono outline-none transition-colors ${inputSurface}`}
                       />
                     </div>
                     <div>
-                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                      <label className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}>
                         iOS App Store / TestFlight URL
                       </label>
                       <input
@@ -1147,22 +1144,18 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         onChange={(e) => setPublishIosStoreUrl(e.target.value)}
                         maxLength={300}
                         placeholder="https://apps.apple.com/..."
-                        className={`w-full h-9 px-3 rounded-xl border text-xs font-mono outline-none ${
-                          isLight
-                            ? 'bg-white border-slate-300 text-slate-900'
-                            : 'bg-slate-900 border-slate-700 text-white'
-                        }`}
+                        className={`w-full min-h-[40px] px-3 rounded-xl border text-xs font-mono outline-none transition-colors ${inputSurface}`}
                       />
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                  <div className="flex items-center justify-between gap-2.5 flex-wrap pt-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <label
-                        className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                        className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                            : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
                         {uploadingCloudStorageApk ? (
@@ -1197,10 +1190,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                           onClick={() =>
                             void handleUploadAndPublishApk({ useServerLocalApk: true })
                           }
-                          className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
+                          className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
                             isLight
                               ? 'bg-white hover:bg-slate-100 border-emerald-300 text-emerald-800'
-                              : 'bg-slate-900 hover:bg-slate-800 border-emerald-500/40 text-emerald-300'
+                              : 'bg-[#090D16] hover:bg-slate-800 border-emerald-500/40 text-emerald-300'
                           }`}
                         >
                           <CloudUpload className="w-3.5 h-3.5" />
@@ -1213,7 +1206,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       type="button"
                       disabled={isBusyReleaseAction}
                       onClick={() => void handlePublishMetadataRelease()}
-                      className="h-9 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                      className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       {publishingRelease ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />

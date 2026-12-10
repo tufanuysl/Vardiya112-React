@@ -1,5 +1,29 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  BarChart3,
+  Building2,
+  Calendar,
+  Check,
+  CheckCircle2,
+  CheckSquare,
+  Crown,
+  FileSignature,
+  FileText,
+  KeyRound,
+  Layers,
+  Lock,
+  MapPin,
+  Pencil,
+  RefreshCw,
+  Settings,
+  Shield,
+  Square,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import {
   AdminAuthorityRole,
   AdminHierarchyTier,
   AdminPermissionKey,
@@ -613,11 +637,37 @@ export function filterVisibleSubordinateAdmins(params: {
   return results;
 }
 
+function getTierBadgeClasses(tier: AdminHierarchyTier, isLight: boolean): string {
+  switch (tier) {
+    case 'SUPER_ADMIN':
+      return isLight
+        ? 'bg-amber-50 text-amber-700 border-amber-300'
+        : 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+    case 'PROVINCE_ADMIN':
+      return isLight
+        ? 'bg-sky-50 text-sky-700 border-sky-300'
+        : 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+    case 'INSTITUTION_ADMIN':
+      return isLight
+        ? 'bg-rose-50 text-rose-700 border-rose-300'
+        : 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+    case 'GROUP_ADMIN':
+      return isLight
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+    default:
+      return isLight
+        ? 'bg-slate-100 text-slate-600 border-slate-300'
+        : 'bg-slate-800 text-slate-300 border-slate-700';
+  }
+}
+
 export interface AdminHierarchyScopeBannerProps {
   uiContext: ResolvedAdminUiContext;
   allUnits: InstitutionUnitDoc[];
   onSwitchAssignment?: (assignmentId: string) => void;
   compact?: boolean;
+  isLight?: boolean;
 }
 
 export const AdminHierarchyScopeBanner: React.FC<AdminHierarchyScopeBannerProps> = ({
@@ -625,6 +675,7 @@ export const AdminHierarchyScopeBanner: React.FC<AdminHierarchyScopeBannerProps>
   allUnits,
   onSwitchAssignment,
   compact = false,
+  isLight = false,
 }) => {
   const handleSelectAssignment = (assignmentId: string) => {
     setActiveAdminAssignmentId(assignmentId);
@@ -633,46 +684,83 @@ export const AdminHierarchyScopeBanner: React.FC<AdminHierarchyScopeBannerProps>
     }
   };
 
+  const tierBadgeCls = getTierBadgeClasses(uiContext.hierarchyTier, isLight);
+
   return (
     <div
-      className={`rounded-xl border border-slate-800/90 bg-slate-900/80 ${
-        compact ? 'p-3' : 'p-3.5 sm:p-4'
-      } space-y-2.5`}
+      className={`rounded-2xl border ${
+        isLight
+          ? 'bg-white border-slate-200/90 text-slate-900 shadow-xs'
+          : 'bg-[#0F172A] border-slate-800/90 text-slate-100'
+      } ${compact ? 'p-3.5' : 'p-4 sm:p-5'} space-y-3`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-black uppercase tracking-wider border ${uiContext.tierMeta.badgeClass}`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold tracking-wide border ${tierBadgeCls}`}
           >
-            <span>🛡️</span>
+            <Shield className="w-3.5 h-3.5 shrink-0" />
             <span>{uiContext.tierMeta.label}</span>
           </span>
-          <span className="px-2 py-0.5 rounded bg-slate-950/90 border border-slate-800 text-[10px] font-mono font-bold text-slate-400">
+          <span
+            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold ${
+              isLight
+                ? 'bg-slate-50 border-slate-200 text-slate-500'
+                : 'bg-[#090D16] border-slate-800 text-slate-400'
+            }`}
+          >
             {uiContext.tierMeta.shortLabel}
           </span>
-          <span className="text-xs font-bold text-slate-200 truncate">
+          <span
+            className={`text-xs font-semibold truncate ${
+              isLight ? 'text-slate-700' : 'text-slate-200'
+            }`}
+          >
             {uiContext.activeScopeSummary}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] font-bold text-slate-400">
-          <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-indigo-300">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+          <span
+            className={`px-2.5 py-1 rounded-lg border font-mono tabular-nums ${
+              isLight
+                ? 'bg-sky-50 border-sky-200 text-sky-700'
+                : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+            }`}
+          >
             {uiContext.effectivePermissions.length} Aktif Yetki
           </span>
           {uiContext.canApproveFinalDirector && (
-            <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-              🏛️ Müdür Son Onay Yetkili
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                isLight
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Müdür Son Onay Yetkili</span>
             </span>
           )}
         </div>
       </div>
 
       {uiContext.needsReview && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200 flex items-start gap-2">
-          <span className="text-sm shrink-0">⚠️</span>
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2.5 ${
+            isLight
+              ? 'border-amber-300 bg-amber-50 text-amber-900'
+              : 'border-amber-500/35 bg-amber-950/30 text-amber-200'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500 mt-0.5" />
           <div>
-            <p className="font-black">Eski Yönetici Kaydı İnceleme Gerektiriyor (needsReview)</p>
-            <p className="text-[11px] text-amber-300/90 mt-0.5">
+            <p className="font-bold">Eski Yönetici Kaydı İnceleme Gerektiriyor (needsReview)</p>
+            <p
+              className={`text-[11px] mt-0.5 leading-relaxed ${
+                isLight ? 'text-amber-800/90' : 'text-amber-300/90'
+              }`}
+            >
               {uiContext.reviewReason ||
                 'Bu yönetici kaydında il veya kurum kodu belirsiz olduğu için güvenlik nedeniyle geniş yetki verilmedi. Lütfen Süper Yönetici üzerinden il ve kurum kapsamını güncelleyin.'}
             </p>
@@ -681,12 +769,23 @@ export const AdminHierarchyScopeBanner: React.FC<AdminHierarchyScopeBannerProps>
       )}
 
       {!uiContext.isSuperAdmin && uiContext.assignments.length > 1 && (
-        <div className="pt-2 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="text-[11px] font-black text-cyan-300 flex items-center gap-1.5">
-            <span>🔄</span>
+        <div
+          className={`pt-3 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+            isLight ? 'border-slate-200' : 'border-slate-800/90'
+          }`}
+        >
+          <div
+            className={`text-[11px] font-bold flex items-center gap-1.5 ${
+              isLight ? 'text-sky-700' : 'text-sky-300'
+            }`}
+          >
+            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
             <span>
-              Çoklu Görev Ataması ({uiContext.assignments.length}/{MAX_ADMIN_ASSIGNMENTS}) — Aktif
-              Kapsam Seçin:
+              Çoklu Görev Ataması (
+              <span className="font-mono tabular-nums">
+                {uiContext.assignments.length}/{MAX_ADMIN_ASSIGNMENTS}
+              </span>
+              ) — Aktif Kapsam Seçin:
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -712,13 +811,15 @@ export const AdminHierarchyScopeBanner: React.FC<AdminHierarchyScopeBannerProps>
                   key={assign.id}
                   type="button"
                   onClick={() => handleSelectAssignment(assign.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all border ${
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl text-[11px] font-bold transition-colors border cursor-pointer focus:outline-none focus:ring-2 focus:ring-rose-500/40 ${
                     isSelected
-                      ? 'bg-cyan-600 text-white border-cyan-400 shadow-sm'
-                      : 'bg-slate-950/80 text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white'
+                      ? 'bg-rose-600 text-white border-rose-500 shadow-xs'
+                      : isLight
+                      ? 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      : 'bg-[#090D16] text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white'
                   }`}
                 >
-                  #{idx + 1} {scopeLabel}
+                  <span className="font-mono tabular-nums">#{idx + 1}</span> {scopeLabel}
                 </button>
               );
             })}
@@ -741,6 +842,7 @@ export interface AdminHierarchyAssignmentPanelProps {
   cloudLeaveRequests?: UnitLeaveRequestDoc[];
   onSwitchAssignment?: (assignmentId: string) => void;
   onShowToast?: (msg: string) => void;
+  isLight?: boolean;
 }
 
 const TURKISH_CITIES_SUGGESTIONS = [
@@ -782,6 +884,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
   cloudLeaveRequests = [],
   onSwitchAssignment,
   onShowToast,
+  isLight = false,
 }) => {
   const [activeAssignmentIdState, setActiveAssignmentIdState] = useState<string | null>(() =>
     getActiveAdminAssignmentId()
@@ -1280,6 +1383,30 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
   const showAssignmentsSection = mode === 'assignments' || mode === 'both';
   const showHistorySection = mode === 'history' || mode === 'both';
 
+  const cardSurface = isLight
+    ? 'bg-white border-slate-200/90 text-slate-900 shadow-xs'
+    : 'bg-[#0F172A] border-slate-800/90 text-slate-100';
+  const subtleSurface = isLight
+    ? 'bg-slate-50 border-slate-200/90'
+    : 'bg-[#090D16] border-slate-800/90';
+  const dividerBorder = isLight ? 'border-slate-200' : 'border-slate-800/90';
+  const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
+  const labelText = isLight ? 'text-slate-600' : 'text-slate-400';
+  const inputCls = isLight
+    ? 'w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 focus:outline-none transition-colors'
+    : 'w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090D16] border border-slate-800 text-xs font-semibold text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/25 focus:outline-none transition-colors';
+
+  const modMetaMap: Record<string, { label: string; icon: React.ReactNode }> = {
+    personnel: { label: 'Personel', icon: <Users className="w-3.5 h-3.5 text-sky-500" /> },
+    shift: { label: 'Vardiya', icon: <Calendar className="w-3.5 h-3.5 text-rose-500" /> },
+    leave: { label: 'İzin & Becayiş', icon: <FileText className="w-3.5 h-3.5 text-amber-500" /> },
+    group: { label: 'Nöbet Grubu', icon: <Layers className="w-3.5 h-3.5 text-emerald-500" /> },
+    institution: { label: 'Kurum', icon: <Building2 className="w-3.5 h-3.5 text-sky-500" /> },
+    admin: { label: 'Yönetici', icon: <Crown className="w-3.5 h-3.5 text-amber-500" /> },
+    report: { label: 'Rapor', icon: <BarChart3 className="w-3.5 h-3.5 text-emerald-500" /> },
+    settings: { label: 'Ayarlar', icon: <Settings className="w-3.5 h-3.5 text-slate-400" /> },
+  };
+
   return (
     <div className="space-y-5">
       {/* Active Hierarchy Tier & Multi-Assignment Scope Banner */}
@@ -1287,43 +1414,79 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
         uiContext={uiContext}
         allUnits={allUnits}
         onSwitchAssignment={handleAssignmentSwitch}
+        isLight={isLight}
       />
 
       {errorMsg && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-xs font-bold text-rose-200 flex items-center justify-between gap-3">
-          <span>⚠️ {errorMsg}</span>
+        <div
+          role="alert"
+          className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3 ${
+            isLight
+              ? 'border-rose-300 bg-rose-50 text-rose-800'
+              : 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+            <span>{errorMsg}</span>
+          </span>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="text-rose-300 hover:text-white font-black"
+            aria-label="Hata mesajını kapat"
+            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+              isLight ? 'text-rose-600 hover:bg-rose-100' : 'text-rose-300 hover:bg-rose-900/50'
+            }`}
           >
-            ✕
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
       {successMsg && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-4 py-3 text-xs font-bold text-emerald-200 flex items-center justify-between gap-3">
-          <span>✅ {successMsg}</span>
+        <div
+          role="status"
+          className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3 ${
+            isLight
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+              : 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span>{successMsg}</span>
+          </span>
           <button
             type="button"
             onClick={() => setSuccessMsg(null)}
-            className="text-emerald-300 hover:text-white font-black"
+            aria-label="Başarı mesajını kapat"
+            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+              isLight
+                ? 'text-emerald-700 hover:bg-emerald-100'
+                : 'text-emerald-300 hover:bg-emerald-900/50'
+            }`}
           >
-            ✕
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
       {/* SECTION 1: YÖNETİCİ ATAMALARI (Hiyerarşik Çoklu Atama & Yetki Devri) */}
       {showAssignmentsSection && (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {!uiContext.canManageAdmins ? (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-center">
-              <p className="text-sm font-black text-slate-300">
-                🔒 Yönetici Atama Yetkiniz Bulunmuyor
-              </p>
-              <p className="text-xs text-slate-400 mt-1">
+            <div className={`rounded-2xl border p-6 text-center space-y-2 ${cardSurface}`}>
+              <div
+                className={`w-11 h-11 rounded-xl border mx-auto flex items-center justify-center ${
+                  isLight
+                    ? 'bg-slate-100 border-slate-200 text-slate-500'
+                    : 'bg-[#090D16] border-slate-800 text-slate-400'
+                }`}
+              >
+                <Lock className="w-5 h-5" />
+              </div>
+              <p className="text-sm font-bold">Yönetici Atama Yetkiniz Bulunmuyor</p>
+              <p className={`text-xs max-w-md mx-auto leading-relaxed ${mutedText}`}>
                 Alt yönetici tanımlama ve yetki devri işlemleri yalnızca yetkili Süper Yönetici, İl
                 Yöneticisi veya Kurum Yöneticisi hesapları tarafından yapılabilir.
               </p>
@@ -1332,29 +1495,46 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
             <>
               <form
                 onSubmit={handleSaveAssignment}
-                className="rounded-xl border border-slate-800/90 bg-slate-900/75 p-4 sm:p-5 space-y-4"
+                className={`rounded-2xl border p-4 sm:p-5 space-y-5 ${cardSurface}`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-                  <div>
-                    <h3 className="text-sm font-black text-white flex items-center gap-2">
-                      <span>👑</span>
-                      <span>
+                <div
+                  className={`flex flex-wrap items-start justify-between gap-3 border-b pb-4 ${dividerBorder}`}
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                        isLight
+                          ? 'bg-rose-50 border-rose-200 text-rose-600'
+                          : 'bg-rose-500/15 border-rose-500/35 text-rose-400'
+                      }`}
+                    >
+                      <Crown className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm sm:text-base font-bold font-['Outfit',sans-serif]">
                         {editingAssignmentId
                           ? `Yönetici Atamasını Düzenle (${editingAssignmentId})`
                           : 'Yeni Hiyerarşik Yönetici / Çoklu Görev Ataması'}
-                      </span>
-                    </h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      Yalnızca kendi kapsamınız içerisindeki birimlere ve kendinizde bulunan
-                      yetkilerin alt kümesini devredebilirsiniz. (Maksimum {MAX_ADMIN_ASSIGNMENTS}{' '}
-                      bağımsız atama)
-                    </p>
+                      </h3>
+                      <p className={`text-xs mt-0.5 leading-relaxed ${mutedText}`}>
+                        Yalnızca kendi kapsamınız içerisindeki birimlere ve kendinizde bulunan
+                        yetkilerin alt kümesini devredebilirsiniz. (Maksimum{' '}
+                        <span className="font-mono tabular-nums font-semibold">
+                          {MAX_ADMIN_ASSIGNMENTS}
+                        </span>{' '}
+                        bağımsız atama)
+                      </p>
+                    </div>
                   </div>
                   {editingAssignmentId && (
                     <button
                       type="button"
                       onClick={resetForm}
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-black"
+                      className={`min-h-[40px] px-3.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                        isLight
+                          ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                      }`}
                     >
                       Yeni Atama Moduna Dön
                     </button>
@@ -1362,9 +1542,11 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                 </div>
 
                 {/* Row 1: Email & Name */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    <label
+                      className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                    >
                       Google E-Posta Adresi
                     </label>
                     <input
@@ -1373,11 +1555,13 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                       value={targetEmail}
                       onChange={(e) => setTargetEmail(e.target.value)}
                       placeholder="ornek.personel@gmail.com"
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs font-bold text-white focus:border-indigo-500 focus:outline-none"
+                      className={inputCls}
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    <label
+                      className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                    >
                       Ad Soyad / Unvan
                     </label>
                     <input
@@ -1386,18 +1570,20 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                       value={targetName}
                       onChange={(e) => setTargetName(e.target.value)}
                       placeholder="Örn: Ahmet Yılmaz (112 AÇM Müdürü)"
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs font-bold text-white focus:border-indigo-500 focus:outline-none"
+                      className={inputCls}
                     />
                   </div>
                 </div>
 
                 {/* Row 2: Hierarchy Tier & Role */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    <label
+                      className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                    >
                       Hiyerarşi Seviyesi (Kapsam Katmanı)
                     </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       {uiContext.delegableTiers.map((tierKey) => {
                         const meta = HIERARCHY_TIER_META[tierKey];
                         const active = selectedTier === tierKey;
@@ -1406,14 +1592,28 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                             key={tierKey}
                             type="button"
                             onClick={() => handleTierChange(tierKey)}
-                            className={`px-2.5 py-2 rounded-lg text-left border transition-all ${
+                            className={`min-h-[48px] px-3 py-2 rounded-xl text-left border transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-rose-500/40 ${
                               active
-                                ? 'bg-indigo-600/25 border-indigo-400 text-white'
-                                : 'bg-slate-950/80 border-slate-800 text-slate-400 hover:text-slate-200'
+                                ? isLight
+                                  ? 'bg-rose-50 border-rose-400 text-rose-900 shadow-xs'
+                                  : 'bg-rose-500/15 border-rose-500 text-white'
+                                : isLight
+                                ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                : 'bg-[#090D16] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
                             }`}
                           >
-                            <div className="text-[11px] font-black">{meta.label}</div>
-                            <div className="text-[9px] font-mono opacity-75">{meta.shortLabel}</div>
+                            <div className="text-[11px] font-bold leading-snug">{meta.label}</div>
+                            <div
+                              className={`text-[9px] font-mono mt-0.5 ${
+                                active
+                                  ? isLight
+                                    ? 'text-rose-600'
+                                    : 'text-rose-300'
+                                  : mutedText
+                              }`}
+                            >
+                              {meta.shortLabel}
+                            </div>
                           </button>
                         );
                       })}
@@ -1421,13 +1621,15 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    <label
+                      className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                    >
                       İdari Rol / Onay Makamı
                     </label>
                     <select
                       value={selectedRole}
                       onChange={(e) => handleRoleChange(e.target.value as AdminAuthorityRole)}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs font-bold text-white focus:border-indigo-500 focus:outline-none"
+                      className={inputCls}
                     >
                       {availableRolesForTier.map((rKey) => {
                         const rMeta = getAdminRoleMeta(rKey);
@@ -1438,17 +1640,19 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                         );
                       })}
                     </select>
-                    <p className="text-[10px] text-slate-400 mt-1">
+                    <p className={`text-[11px] mt-1.5 leading-relaxed ${mutedText}`}>
                       {getAdminRoleMeta(selectedRole).description}
                     </p>
                   </div>
                 </div>
 
                 {/* Row 3: Scope Selectors (City, Institution, Shift Group) */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
                   {/* City Selector */}
                   <div>
-                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    <label
+                      className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                    >
                       İl Kapsamı (City)
                     </label>
                     {uiContext.hierarchyTier === 'SUPER_ADMIN' ? (
@@ -1459,7 +1663,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                           value={selectedCity}
                           onChange={(e) => setSelectedCity(e.target.value)}
                           placeholder="Örn: Kütahya"
-                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs font-bold text-white focus:border-indigo-500 focus:outline-none"
+                          className={inputCls}
                         />
                         <datalist id="tr-cities-list">
                           {TURKISH_CITIES_SUGGESTIONS.map((c) => (
@@ -1468,8 +1672,17 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                         </datalist>
                       </>
                     ) : (
-                      <div className="px-3 py-2 rounded-lg bg-slate-950/90 border border-slate-800 text-xs font-black text-cyan-300">
-                        📍 {uiContext.activeCity || selectedCity} (Kendi İlinizle Sınırlı)
+                      <div
+                        className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                          isLight
+                            ? 'bg-sky-50 border-sky-200 text-sky-800'
+                            : 'bg-[#090D16] border-slate-800 text-sky-300'
+                        }`}
+                      >
+                        <MapPin className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          {uiContext.activeCity || selectedCity} (Kendi İlinizle Sınırlı)
+                        </span>
                       </div>
                     )}
                   </div>
@@ -1477,7 +1690,9 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   {/* Institution or Institution Type Selector */}
                   {selectedTier === 'PROVINCE_ADMIN' ? (
                     <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                      <label
+                        className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                      >
                         İl Geneli Kurum Türü Kapsamı
                       </label>
                       <select
@@ -1485,7 +1700,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                         onChange={(e) =>
                           setSelectedInstitutionType(e.target.value as 'ALL' | InstitutionType)
                         }
-                        className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs font-bold text-white focus:border-indigo-500 focus:outline-none"
+                        className={inputCls}
                       >
                         <option value="ALL">Tüm 112 AÇM Birimleri (ALL)</option>
                         {INSTITUTION_TYPES.map((it) => (
@@ -1496,8 +1711,10 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                       </select>
                     </div>
                   ) : (
-                    <div>
-                      <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                    <div className={selectedTier === 'GROUP_ADMIN' ? '' : 'sm:col-span-2'}>
+                      <label
+                        className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                      >
                         Atanacak Kurum (Unit)
                       </label>
                       <select
@@ -1510,7 +1727,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                             setSelectedInstitutionType(found.institutionType);
                           }
                         }}
-                        className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs font-bold text-white focus:border-indigo-500 focus:outline-none"
+                        className={inputCls}
                       >
                         {unitsInSelectedCity.length === 0 ? (
                           <option value="">Kapsamınızda kurum bulunamadı</option>
@@ -1528,13 +1745,17 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   {/* Group Selector when GROUP_ADMIN */}
                   {selectedTier === 'GROUP_ADMIN' && (
                     <div>
-                      <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-1">
+                      <label
+                        className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                      >
                         Atanacak Nöbet Grubu
                       </label>
                       <select
                         value={selectedGroupIdx}
                         onChange={(e) => setSelectedGroupIdx(Number(e.target.value))}
-                        className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs font-bold text-emerald-300 focus:border-emerald-500 focus:outline-none"
+                        className={`${inputCls} ${
+                          isLight ? 'text-emerald-700' : 'text-emerald-300'
+                        }`}
                       >
                         {Array.from(
                           { length: resolvedSelectedUnit?.numGroups || 5 },
@@ -1551,14 +1772,23 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                 </div>
 
                 {/* Row 4: Delegable Granular Permissions Checklist */}
-                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={`rounded-xl border p-4 space-y-4 ${subtleSurface}`}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <h4 className="text-xs font-black text-slate-200">
-                        Devredilebilir İzin Anahtarları ({selectedPermissions.length} /{' '}
-                        {uiContext.delegablePermissions.length} seçili)
+                      <h4 className="text-xs font-bold flex items-center gap-2">
+                        <span>Devredilebilir İzin Anahtarları</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-mono tabular-nums font-bold border ${
+                            isLight
+                              ? 'bg-white border-slate-200 text-slate-700'
+                              : 'bg-[#0F172A] border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {selectedPermissions.length} / {uiContext.delegablePermissions.length}{' '}
+                          seçili
+                        </span>
                       </h4>
-                      <p className="text-[10px] text-slate-400">
+                      <p className={`text-[11px] mt-0.5 ${mutedText}`}>
                         Yalnızca sizin aktif görevinizde sahip olduğunuz izinler listelenir. Her
                         izin birbirinden bağımsızdır.
                       </p>
@@ -1567,7 +1797,11 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                       <button
                         type="button"
                         onClick={() => applyRolePresetPermissions(selectedRole, selectedTier)}
-                        className="px-2.5 py-1 rounded-md bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-[10px] font-black text-indigo-200"
+                        className={`min-h-[34px] px-3 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                          isLight
+                            ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                            : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300'
+                        }`}
                       >
                         Varsayılan Rol İzinleri
                       </button>
@@ -1580,14 +1814,22 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                             )
                           )
                         }
-                        className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[10px] font-black text-slate-300"
+                        className={`min-h-[34px] px-3 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          isLight
+                            ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+                            : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+                        }`}
                       >
                         Salt Görüntüleme
                       </button>
                       <button
                         type="button"
                         onClick={() => setSelectedPermissions([...uiContext.delegablePermissions])}
-                        className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[10px] font-black text-slate-300"
+                        className={`min-h-[34px] px-3 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          isLight
+                            ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+                            : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+                        }`}
                       >
                         Tüm Devredilebilir İzinler
                       </button>
@@ -1595,11 +1837,15 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   </div>
 
                   {/* Special / Portal / Approval Stage Permissions */}
-                  <div className="space-y-1.5">
-                    <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                  <div className="space-y-2">
+                    <div
+                      className={`text-[10px] font-bold uppercase tracking-wider ${
+                        isLight ? 'text-amber-700' : 'text-amber-300'
+                      }`}
+                    >
                       Özel Panel ve İzin Onay Aşaması Yetkileri
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {(
                         [
                           'admin.panel.access',
@@ -1616,13 +1862,21 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                               key={permKey}
                               type="button"
                               onClick={() => togglePermission(permKey)}
-                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all flex items-center gap-1.5 ${
+                              className={`min-h-[38px] px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors flex items-center gap-2 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-500/40 ${
                                 checked
-                                  ? 'bg-amber-500/20 border-amber-400 text-amber-100'
-                                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                                  ? isLight
+                                    ? 'bg-amber-50 border-amber-400 text-amber-900'
+                                    : 'bg-amber-500/15 border-amber-400/70 text-amber-200'
+                                  : isLight
+                                  ? 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                                  : 'bg-[#0F172A] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
                               }`}
                             >
-                              <span>{checked ? '☑' : '☐'}</span>
+                              {checked ? (
+                                <CheckSquare className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                              ) : (
+                                <Square className="w-3.5 h-3.5 opacity-50 shrink-0" />
+                              )}
                               <span>{getPermissionLabelTR(permKey)}</span>
                             </button>
                           );
@@ -1633,50 +1887,58 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   {/* Module Permissions Grid */}
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
                     {PERMISSION_MODULES.map((mod) => {
-                      const modulePerms = uiContext.delegablePermissions.filter((p) =>
-                        p.startsWith(`${mod}.`) &&
-                        p !== 'admin.panel.access' &&
-                        p !== 'leave.approve_gs' &&
-                        p !== 'leave.approve_bureau' &&
-                        p !== 'leave.approve_director'
+                      const modulePerms = uiContext.delegablePermissions.filter(
+                        (p) =>
+                          p.startsWith(`${mod}.`) &&
+                          p !== 'admin.panel.access' &&
+                          p !== 'leave.approve_gs' &&
+                          p !== 'leave.approve_bureau' &&
+                          p !== 'leave.approve_director'
                       );
                       if (modulePerms.length === 0) return null;
 
-                      const modTitleMap: Record<string, string> = {
-                        personnel: '👥 Personel',
-                        shift: '📅 Vardiya',
-                        leave: '📝 İzin & Becayiş',
-                        group: '🔢 Nöbet Grubu',
-                        institution: '🏛️ Kurum',
-                        admin: '👑 Yönetici',
-                        report: '📊 Rapor',
-                        settings: '⚙️ Ayarlar',
-                      };
+                      const modMeta = modMetaMap[mod] || { label: mod, icon: null };
 
                       return (
                         <div
                           key={mod}
-                          className="rounded-lg border border-slate-800/90 bg-slate-900/60 p-2.5 space-y-1.5"
+                          className={`rounded-xl border p-3 space-y-2 ${
+                            isLight
+                              ? 'bg-white border-slate-200/90'
+                              : 'bg-[#0F172A] border-slate-800/90'
+                          }`}
                         >
-                          <div className="text-[11px] font-black text-slate-200 border-b border-slate-800 pb-1">
-                            {modTitleMap[mod] || mod}
+                          <div
+                            className={`text-[11px] font-bold border-b pb-1.5 flex items-center gap-1.5 ${dividerBorder}`}
+                          >
+                            {modMeta.icon}
+                            <span>{modMeta.label}</span>
                           </div>
                           <div className="flex flex-col gap-1">
                             {modulePerms.map((permKey) => {
                               const checked = selectedPermissions.includes(permKey);
                               return (
-                                <label
+                                <button
                                   key={permKey}
+                                  type="button"
                                   onClick={() => togglePermission(permKey)}
-                                  className={`cursor-pointer px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
+                                  className={`min-h-[32px] w-full text-left cursor-pointer px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
                                     checked
-                                      ? 'bg-indigo-500/20 text-indigo-200'
-                                      : 'text-slate-400 hover:text-slate-200'
+                                      ? isLight
+                                        ? 'bg-rose-50 text-rose-800 font-semibold'
+                                        : 'bg-rose-500/15 text-rose-200 font-semibold'
+                                      : isLight
+                                      ? 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                                      : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
                                   }`}
                                 >
-                                  <span>{checked ? '☑' : '☐'}</span>
+                                  {checked ? (
+                                    <CheckSquare className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                  ) : (
+                                    <Square className="w-3.5 h-3.5 opacity-45 shrink-0" />
+                                  )}
                                   <span className="truncate">{getPermissionLabelTR(permKey)}</span>
-                                </label>
+                                </button>
                               );
                             })}
                           </div>
@@ -1687,22 +1949,36 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                 </div>
 
                 {/* Validation & Submit Row */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+                <div
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t ${dividerBorder}`}
+                >
                   <div className="text-xs">
                     {liveDelegationPreview.allowed ? (
-                      <span className="text-emerald-300 font-bold">
-                        ✓ Yetki motoru doğrulaması uygun: Bu atama kapsamınız içinde devredilebilir.
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-semibold ${
+                          isLight ? 'text-emerald-700' : 'text-emerald-400'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>
+                          Yetki motoru doğrulaması uygun: Bu atama kapsamınız içinde devredilebilir.
+                        </span>
                       </span>
                     ) : (
-                      <span className="text-amber-300 font-bold">
-                        ⚠️ {liveDelegationPreview.reason}
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-semibold ${
+                          isLight ? 'text-amber-700' : 'text-amber-300'
+                        }`}
+                      >
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>{liveDelegationPreview.reason}</span>
                       </span>
                     )}
                   </div>
                   <button
                     type="submit"
                     disabled={isSubmitting || !liveDelegationPreview.allowed}
-                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-black shadow-md transition-all"
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
                   >
                     {isSubmitting
                       ? 'Kaydediliyor...'
@@ -1714,22 +1990,30 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
               </form>
 
               {/* Assigned Administrators & Multi-Assignments List */}
-              <div className="rounded-xl border border-slate-800/90 bg-slate-900/75 p-4 sm:p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-black text-white">
-                      Kapsamınızdaki Yetkili Yöneticiler ve Görev Atamaları (
-                      {visibleSubordinateAdmins.length})
-                    </h3>
-                    <p className="text-[11px] text-slate-400">
-                      Çoklu ataması bulunan yöneticilerin her görevi ayrı kart olarak gösterilir.
-                      Tek bir görevi kaldırdığınızda yöneticinin diğer görevleri korunur.
-                    </p>
-                  </div>
+              <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardSurface}`}>
+                <div className={`border-b pb-3 ${dividerBorder}`}>
+                  <h3 className="text-sm sm:text-base font-bold font-['Outfit',sans-serif] flex items-center gap-2">
+                    <span>Kapsamınızdaki Yetkili Yöneticiler ve Görev Atamaları</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-xs font-mono tabular-nums border ${
+                        isLight
+                          ? 'bg-slate-100 border-slate-200 text-slate-700'
+                          : 'bg-[#090D16] border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {visibleSubordinateAdmins.length}
+                    </span>
+                  </h3>
+                  <p className={`text-xs mt-0.5 ${mutedText}`}>
+                    Çoklu ataması bulunan yöneticilerin her görevi ayrı kart olarak gösterilir. Tek
+                    bir görevi kaldırdığınızda yöneticinin diğer görevleri korunur.
+                  </p>
                 </div>
 
                 {visibleSubordinateAdmins.length === 0 ? (
-                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
+                  <div
+                    className={`rounded-xl border p-6 text-center text-xs ${subtleSurface} ${mutedText}`}
+                  >
                     Kapsamınızda kayıtlı yönetici ataması bulunamadı.
                   </div>
                 ) : (
@@ -1739,36 +2023,51 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                       return (
                         <div
                           key={adminDoc.email}
-                          className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-2.5"
+                          className={`rounded-xl border p-4 space-y-3 ${subtleSurface}`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-black text-white">
-                                  {adminDoc.name}
-                                </span>
-                                <span className="text-[11px] font-mono text-slate-400">
+                                <span className="text-sm font-bold">{adminDoc.name}</span>
+                                <span className={`text-xs font-mono ${mutedText}`}>
                                   {adminDoc.email}
                                 </span>
-                                <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] font-bold text-cyan-300">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-mono tabular-nums font-bold ${
+                                    isLight
+                                      ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                      : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                                  }`}
+                                >
                                   {visibleAssignments.length} / {MAX_ADMIN_ASSIGNMENTS} Atama
                                 </span>
                                 {normalized.needsReview && (
-                                  <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-black text-amber-300">
-                                    ⚠️ İnceleme Gerekli (needsReview)
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                                      isLight
+                                        ? 'bg-amber-50 border-amber-300 text-amber-700'
+                                        : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                    }`}
+                                  >
+                                    <AlertTriangle className="w-3 h-3" />
+                                    <span>İnceleme Gerekli (needsReview)</span>
                                   </span>
                                 )}
                               </div>
                             </div>
-                            <div className="text-[10px] text-slate-500">
-                              İlk Ekleyen: {adminDoc.addedByEmail || ROOT_SUPER_ADMIN_EMAIL}
+                            <div className={`text-[11px] ${mutedText}`}>
+                              İlk Ekleyen:{' '}
+                              <span className="font-mono">
+                                {adminDoc.addedByEmail || ROOT_SUPER_ADMIN_EMAIL}
+                              </span>
                             </div>
                           </div>
 
                           {/* Individual Scoped Assignments */}
-                          <div className="grid grid-cols-1 gap-2">
+                          <div className="grid grid-cols-1 gap-2.5">
                             {visibleAssignments.map((assign, aIdx) => {
                               const tierInfo = HIERARCHY_TIER_META[assign.tier];
+                              const tierBadgeCls = getTierBadgeClasses(assign.tier, isLight);
                               const roleInfo = getAdminRoleMeta(assign.adminRole);
                               const unitObj = allUnits.find(
                                 (u) =>
@@ -1786,62 +2085,116 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                               return (
                                 <div
                                   key={assign.id}
-                                  className="rounded-lg border border-slate-800/90 bg-slate-900/75 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                                  className={`rounded-xl border p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                                    isLight
+                                      ? 'bg-white border-slate-200/90'
+                                      : 'bg-[#0F172A] border-slate-800/90'
+                                  }`}
                                 >
-                                  <div className="space-y-1 min-w-0">
+                                  <div className="space-y-2 min-w-0">
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="text-[10px] font-mono font-black text-slate-400">
+                                      <span
+                                        className={`text-[10px] font-mono tabular-nums font-bold ${mutedText}`}
+                                      >
                                         #{aIdx + 1}
                                       </span>
                                       <span
-                                        className={`px-2 py-0.5 rounded text-[10px] font-black border ${tierInfo.badgeClass}`}
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${tierBadgeCls}`}
                                       >
                                         {tierInfo.label}
                                       </span>
                                       <span
-                                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${roleInfo.badgeClass}`}
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                          isLight
+                                            ? 'bg-slate-100 border-slate-200 text-slate-700'
+                                            : roleInfo.badgeClass
+                                        }`}
                                       >
                                         {roleInfo.shortLabel}
                                       </span>
-                                      <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] font-bold text-slate-200">
-                                        📍 {assign.city || 'Belirsiz İl'}
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                                          isLight
+                                            ? 'bg-slate-50 border-slate-200 text-slate-700'
+                                            : 'bg-[#090D16] border-slate-800 text-slate-200'
+                                        }`}
+                                      >
+                                        <MapPin className="w-3 h-3 text-rose-500" />
+                                        <span>{assign.city || 'Belirsiz İl'}</span>
                                       </span>
                                       {assign.tier !== 'PROVINCE_ADMIN' && (
-                                        <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] font-bold text-indigo-300">
-                                          🏛️ {unitObj?.name || assign.unitCode || 'Kurum'} (
-                                          {assign.unitCode || unitObj?.unitCode})
+                                        <span
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                                            isLight
+                                              ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                              : 'bg-[#090D16] border-slate-800 text-sky-300'
+                                          }`}
+                                        >
+                                          <Building2 className="w-3 h-3 shrink-0" />
+                                          <span>
+                                            {unitObj?.name || assign.unitCode || 'Kurum'} (
+                                            {assign.unitCode || unitObj?.unitCode})
+                                          </span>
                                         </span>
                                       )}
                                       {assign.tier === 'PROVINCE_ADMIN' && (
-                                        <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] font-bold text-cyan-300">
+                                        <span
+                                          className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                                            isLight
+                                              ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                              : 'bg-[#090D16] border-slate-800 text-sky-300'
+                                          }`}
+                                        >
                                           {assign.institutionType === 'ALL'
                                             ? 'Tüm Kurum Türleri'
                                             : `${instMeta.emoji} ${instMeta.shortLabel}`}
                                         </span>
                                       )}
                                       {assign.tier === 'GROUP_ADMIN' && assign.groupIdx >= 0 && (
-                                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-black text-emerald-300">
-                                          🔢{' '}
-                                          {unitObj?.groupNames[assign.groupIdx] ||
-                                            `${assign.groupIdx + 1}. Grup`}
+                                        <span
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                                            isLight
+                                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                              : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                          }`}
+                                        >
+                                          <Layers className="w-3 h-3 shrink-0" />
+                                          <span>
+                                            {unitObj?.groupNames[assign.groupIdx] ||
+                                              `${assign.groupIdx + 1}. Grup`}
+                                          </span>
                                         </span>
                                       )}
                                     </div>
 
-                                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                      <span className="text-[10px] font-bold text-slate-400 mr-1">
-                                        Yetkiler ({assign.permissions.length}):
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      <span className={`text-[10px] font-semibold mr-1 ${mutedText}`}>
+                                        Yetkiler (
+                                        <span className="font-mono tabular-nums">
+                                          {assign.permissions.length}
+                                        </span>
+                                        ):
                                       </span>
                                       {assign.permissions.slice(0, 8).map((pKey) => (
                                         <span
                                           key={pKey}
-                                          className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[9px] font-mono text-slate-300"
+                                          className={`px-1.5 py-0.5 rounded border text-[9px] font-mono ${
+                                            isLight
+                                              ? 'bg-slate-50 border-slate-200 text-slate-600'
+                                              : 'bg-[#090D16] border-slate-800 text-slate-300'
+                                          }`}
                                         >
                                           {pKey}
                                         </span>
                                       ))}
                                       {assign.permissions.length > 8 && (
-                                        <span className="px-1.5 py-0.5 rounded bg-slate-950 text-[9px] font-bold text-slate-400">
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold ${
+                                            isLight
+                                              ? 'bg-slate-100 text-slate-600'
+                                              : 'bg-[#090D16] text-slate-400'
+                                          }`}
+                                        >
                                           +{assign.permissions.length - 8} diğer
                                         </span>
                                       )}
@@ -1852,9 +2205,14 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                                     <button
                                       type="button"
                                       onClick={() => loadAssignmentIntoForm(adminDoc, assign)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 text-[11px] font-black"
+                                      className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                        isLight
+                                          ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                                      }`}
                                     >
-                                      Düzenle
+                                      <Pencil className="w-3.5 h-3.5" />
+                                      <span>Düzenle</span>
                                     </button>
                                     <button
                                       type="button"
@@ -1866,11 +2224,18 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                                           normalized.effectiveAssignments.length
                                         )
                                       }
-                                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-[11px] font-black"
+                                      className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                                        isLight
+                                          ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                                          : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300'
+                                      }`}
                                     >
-                                      {normalized.effectiveAssignments.length > 1
-                                        ? 'Bu Atamayı Kaldır'
-                                        : 'Yöneticiyi Kaldır'}
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>
+                                        {normalized.effectiveAssignments.length > 1
+                                          ? 'Bu Atamayı Kaldır'
+                                          : 'Yöneticiyi Kaldır'}
+                                      </span>
                                     </button>
                                   </div>
                                 </div>
@@ -1890,49 +2255,95 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
 
       {/* SECTION 2: YETKİ VE İŞLEM GEÇMİŞİ (Resolved Permission Matrix & Audit History) */}
       {showHistorySection && (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {/* Active Effective Permission Matrix */}
-          <div className="rounded-xl border border-slate-800/90 bg-slate-900/75 p-4 sm:p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
-              <div>
-                <h3 className="text-sm font-black text-white">
-                  🔐 Aktif Görev Yetki Matrisi ({uiContext.effectivePermissions.length} İzin)
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  Merkezi yetki motoru (resolveEffectivePermissions) tarafından aktif kapsamınız
-                  için doğrulanmış efektif izinleriniz.
-                </p>
+          <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardSurface}`}>
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2.5 border-b pb-3 ${dividerBorder}`}
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                    isLight
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
+                      : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                  }`}
+                >
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold font-['Outfit',sans-serif] flex items-center gap-2 flex-wrap">
+                    <span>Aktif Görev Yetki Matrisi</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-xs font-mono tabular-nums border ${
+                        isLight
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      }`}
+                    >
+                      {uiContext.effectivePermissions.length} İzin
+                    </span>
+                  </h3>
+                  <p className={`text-xs mt-0.5 ${mutedText}`}>
+                    Merkezi yetki motoru (resolveEffectivePermissions) tarafından aktif kapsamınız
+                    için doğrulanmış efektif izinleriniz.
+                  </p>
+                </div>
               </div>
               <span
-                className={`px-2.5 py-1 rounded-md text-[11px] font-black border ${uiContext.tierMeta.badgeClass}`}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border ${getTierBadgeClasses(
+                  uiContext.hierarchyTier,
+                  isLight
+                )}`}
               >
                 {uiContext.tierMeta.shortLabel}
               </span>
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {uiContext.effectivePermissions.map((perm) => (
                 <span
                   key={perm}
-                  className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-bold text-slate-200 flex items-center gap-1.5"
+                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200 text-slate-800'
+                      : 'bg-[#090D16] border-slate-800 text-slate-200'
+                  }`}
                 >
-                  <span className="text-emerald-400">✓</span>
+                  <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   <span>{getPermissionLabelTR(perm)}</span>
-                  <span className="text-[9px] font-mono text-slate-500">({perm})</span>
+                  <span className={`text-[9px] font-mono ${mutedText}`}>({perm})</span>
                 </span>
               ))}
             </div>
           </div>
 
           {/* Digital Signature & Leave/Swap Approval History */}
-          <div className="rounded-xl border border-slate-800/90 bg-slate-900/75 p-4 sm:p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
-              <div>
-                <h3 className="text-sm font-black text-white">
-                  ✍️ İzin ve Becayiş Dijital Onay & İşlem Geçmişi ({signedLeaveApprovalHistory.length}
-                  )
+          <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardSurface}`}>
+            <div className={`border-b pb-3 flex items-start gap-3 ${dividerBorder}`}>
+              <div
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                  isLight
+                    ? 'bg-sky-50 border-sky-200 text-sky-600'
+                    : 'bg-sky-500/15 border-sky-500/35 text-sky-400'
+                }`}
+              >
+                <FileSignature className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold font-['Outfit',sans-serif] flex items-center gap-2 flex-wrap">
+                  <span>İzin ve Becayiş Dijital Onay & İşlem Geçmişi</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-xs font-mono tabular-nums border ${
+                      isLight
+                        ? 'bg-slate-100 border-slate-200 text-slate-700'
+                        : 'bg-[#090D16] border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {signedLeaveApprovalHistory.length}
+                  </span>
                 </h3>
-                <p className="text-[11px] text-slate-400">
+                <p className={`text-xs mt-0.5 ${mutedText}`}>
                   Çok aşamalı onay sürecinde (Partner → GS → Büro → Müdür) atılan imzalar ve
                   doğrulama kodları.
                 </p>
@@ -1940,38 +2351,55 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
             </div>
 
             {signedLeaveApprovalHistory.length === 0 ? (
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
+              <div
+                className={`rounded-xl border p-6 text-center text-xs ${subtleSurface} ${mutedText}`}
+              >
                 Bu kapsamda henüz imzalanmış izin veya becayiş onay kaydı bulunmuyor.
               </div>
             ) : (
-              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
                 {signedLeaveApprovalHistory.slice(0, 40).map((item, idx) => (
                   <div
                     key={`${item.requestId}_${item.stageKey}_${idx}`}
-                    className="rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    className={`rounded-xl border px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${subtleSurface}`}
                   >
-                    <div className="space-y-0.5">
+                    <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-black text-white">{item.personName}</span>
-                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-bold text-indigo-300">
+                        <span className="font-bold">{item.personName}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                            isLight
+                              ? 'bg-sky-50 border-sky-200 text-sky-700'
+                              : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                          }`}
+                        >
                           {item.roleLabel}
                         </span>
-                        <span className="text-[11px] text-slate-400">
-                          İmzalayan: <strong className="text-slate-200">{item.signedBy}</strong>
+                        <span className={`text-[11px] ${mutedText}`}>
+                          İmzalayan:{' '}
+                          <strong className={isLight ? 'text-slate-900' : 'text-slate-100'}>
+                            {item.signedBy}
+                          </strong>
                           {item.signedByEmail ? ` (${item.signedByEmail})` : ''}
                         </span>
                       </div>
-                      <div className="text-[10px] text-slate-500">
+                      <div className={`text-[11px] font-mono tabular-nums ${mutedText}`}>
                         Talep Tarihi: {item.startDate} • Durum: {item.status}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {item.verificationCode && (
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 font-mono text-[10px] font-bold text-emerald-300">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md border font-mono text-[10px] font-bold ${
+                            isLight
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                              : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                          }`}
+                        >
                           Kod: {item.verificationCode}
                         </span>
                       )}
-                      <span className="text-[10px] font-mono text-slate-400">
+                      <span className={`text-[11px] font-mono tabular-nums ${mutedText}`}>
                         {item.signedAtIso.slice(0, 16).replace('T', ' ')}
                       </span>
                     </div>

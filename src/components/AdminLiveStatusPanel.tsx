@@ -664,12 +664,12 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
   const pctNum = Math.round(Math.min(100, Math.max(0, progressFrac * 100)));
 
   const cardSurfaceClass = isLight
-    ? 'bg-white border-slate-200/95 shadow-[0_1px_3px_rgba(15,23,42,0.06)]'
-    : 'bg-[var(--surface)] border-[var(--border)] shadow-[0_2px_8px_rgba(0,0,0,0.28)]';
+    ? 'bg-white border-slate-200 shadow-xs text-slate-900'
+    : 'bg-[#0F172A] border-slate-800 text-slate-100';
 
-  const dividerClass = isLight ? 'border-slate-200/80' : 'border-white/10';
+  const dividerClass = isLight ? 'border-slate-200/85' : 'border-slate-800/90';
 
-  const mutedTextClass = isLight ? 'text-slate-600' : 'text-slate-300';
+  const mutedTextClass = isLight ? 'text-slate-500' : 'text-slate-400';
 
   const headerTitle = useMemo(() => {
     if (!isConfigured) return '112';
@@ -707,12 +707,12 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       <div className="flex items-stretch">
         {/* Left: Authentic 112 Acil Çağrı Merkezi & Province Emblem Zone */}
         <div
-          className={`w-[84px] sm:w-[96px] px-2 py-2 shrink-0 flex flex-col items-center justify-center border-r ${dividerClass} ${
-            isLight ? 'bg-slate-50/80' : 'bg-white/[0.025]'
+          className={`w-[84px] sm:w-[96px] px-2 py-2.5 shrink-0 flex flex-col items-center justify-center border-r ${dividerClass} ${
+            isLight ? 'bg-slate-50/90' : 'bg-[#090D16]/75'
           }`}
         >
-          <div className="relative z-10 mb-1 px-2 py-0.5 rounded-full bg-gradient-to-b from-[#ef4444] to-[#dc2626] border border-rose-300/80 shadow-[0_1px_4px_rgba(220,38,38,0.35)] max-w-[76px] flex items-center justify-center">
-            <span className="font-display text-[7.5px] sm:text-[8px] font-black tracking-wider text-white uppercase leading-none truncate">
+          <div className="relative z-10 mb-1.5 px-2 py-0.5 rounded-md bg-rose-600 max-w-[76px] flex items-center justify-center">
+            <span className="font-display text-[7.5px] sm:text-[8px] font-bold tracking-wider text-white uppercase leading-none truncate">
               {selectedCityName.toLocaleUpperCase('tr-TR')}
             </span>
           </div>
@@ -721,18 +721,26 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
             src="/assets/official-112-badge.png"
             alt={`${selectedCityName} 112 Acil Çağrı Merkezi`}
             draggable={false}
-            className="w-[62px] h-[62px] sm:w-[68px] sm:h-[68px] object-contain rounded-[11px] shadow-[0_2px_8px_rgba(220,38,38,0.22)] select-none"
+            className="w-[58px] h-[58px] sm:w-[64px] sm:h-[64px] object-contain rounded-xl select-none"
           />
         </div>
 
         {/* Right: Live Group, Shift Phase, Remaining Time & On-Duty Personnel (Consistent Across All Institutions) */}
-        <div className="flex-1 min-w-0 px-3 sm:px-4 py-2 flex flex-col justify-between gap-1.5">
+        <div className="flex-1 min-w-0 px-3.5 sm:px-4 py-2.5 flex flex-col justify-between gap-2">
           {/* Top Row: Group Identity + Shift Type Button + Tabular Progress */}
-          <div className={`flex items-center justify-between gap-2 min-w-0 pb-1.5 border-b ${dividerClass}`}>
+          <div
+            className={`flex items-center justify-between gap-2 min-w-0 pb-2 border-b ${dividerClass}`}
+          >
             <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
               <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  currentSh ? 'bg-emerald-500' : 'bg-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span
                 className={`font-display text-[13px] sm:text-[15px] font-bold tracking-tight leading-none truncate min-w-0 ${
-                  isLight ? 'text-slate-900' : 'text-white'
+                  isLight ? 'text-slate-900' : 'text-slate-100'
                 }`}
                 title={headerTitle}
               >
@@ -743,7 +751,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
                 type="button"
                 onClick={() => onOpenShiftRefSettings?.()}
                 title="Vardiya Saatleri ve Referans Ayarlarını Aç"
-                className={`min-h-[26px] px-2 rounded-lg text-[11px] font-semibold leading-none shrink-0 inline-flex items-center gap-1 border transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-1 ${
+                className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-semibold leading-none shrink-0 inline-flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap ${
                   curIsNight
                     ? isLight
                       ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-800'
@@ -768,16 +776,14 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
 
             {remainText ? (
               <div
-                className={`text-[11px] sm:text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                className={`text-[11px] sm:text-xs font-mono tabular-nums whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                   isLight ? 'text-slate-700' : 'text-slate-200'
                 }`}
               >
                 {currentSh && (
                   <>
-                    <span className="font-mono font-bold text-[var(--highlight-text,var(--accent))]">
-                      %{pctNum}
-                    </span>
-                    <span className="opacity-50" aria-hidden="true">
+                    <span className="font-bold text-rose-500">%{pctNum}</span>
+                    <span className="opacity-40" aria-hidden="true">
                       ·
                     </span>
                   </>
@@ -790,7 +796,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
           {/* Bottom Row: Clean Scannable On-Duty Personnel List + Support Units (Teknik & Güvenlik) */}
           <div
             className={`flex flex-col ${
-              widescreen ? 'lg:flex-row lg:items-center lg:justify-between gap-2.5' : 'gap-1'
+              widescreen ? 'lg:flex-row lg:items-center lg:justify-between gap-2.5' : 'gap-1.5'
             } min-w-0`}
           >
             <div
@@ -811,16 +817,16 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
                       className={`text-[11px] sm:text-xs leading-snug inline-flex items-center gap-1 ${
                         item.isSwappedIn
                           ? isLight
-                            ? 'px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-900 font-semibold border border-sky-200/80'
-                            : 'px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-200 font-semibold border border-sky-400/30'
+                            ? 'px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-900 font-semibold border border-sky-200'
+                            : 'px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-200 font-semibold border border-sky-400/35'
                           : item.isExtraShift
                           ? isLight
-                            ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-900 font-semibold border border-emerald-200/80'
-                            : 'px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-200 font-semibold border border-emerald-400/30'
+                            ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-900 font-semibold border border-emerald-200'
+                            : 'px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-200 font-semibold border border-emerald-400/35'
                           : item.isIcap
                           ? isLight
-                            ? 'px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-900 font-semibold border border-amber-200/80'
-                            : 'px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-200 font-semibold border border-amber-400/30'
+                            ? 'px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-900 font-semibold border border-amber-200'
+                            : 'px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-200 font-semibold border border-amber-400/35'
                           : isLight
                           ? 'text-slate-800 font-medium'
                           : 'text-slate-100 font-medium'
@@ -849,29 +855,33 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
 
             {(teknikOnDutyText || guvenlikOnDutyText) && (
               <div
-                className={`text-[10.5px] sm:text-[11px] font-medium leading-tight flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
+                className={`text-[11px] font-medium leading-tight flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ${
                   widescreen
                     ? `pt-1 lg:pt-0 lg:pl-3 border-t lg:border-t-0 lg:border-l shrink-0 ${dividerClass}`
-                    : `pt-0.5 border-t ${dividerClass}`
+                    : `pt-1 border-t ${dividerClass}`
                 } ${mutedTextClass}`}
               >
                 {teknikOnDutyText && (
                   <span className="truncate max-w-full">
                     <span className="font-semibold opacity-80">Teknik:</span>{' '}
-                    <span className={isLight ? 'text-slate-800 font-semibold' : 'text-slate-200 font-semibold'}>
+                    <span
+                      className={isLight ? 'text-slate-800 font-semibold' : 'text-slate-200 font-semibold'}
+                    >
                       {teknikOnDutyText}
                     </span>
                   </span>
                 )}
                 {teknikOnDutyText && guvenlikOnDutyText && (
-                  <span className="opacity-40" aria-hidden="true">
-                    •
+                  <span className="opacity-35" aria-hidden="true">
+                    ·
                   </span>
                 )}
                 {guvenlikOnDutyText && (
                   <span className="truncate max-w-full">
                     <span className="font-semibold opacity-80">Güvenlik:</span>{' '}
-                    <span className={isLight ? 'text-slate-800 font-semibold' : 'text-slate-200 font-semibold'}>
+                    <span
+                      className={isLight ? 'text-slate-800 font-semibold' : 'text-slate-200 font-semibold'}
+                    >
                       {guvenlikOnDutyText}
                     </span>
                   </span>
@@ -885,14 +895,13 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       {/* Bottom Progress Line Bar */}
       <div
         className={`absolute inset-x-0 bottom-0 h-[3px] pointer-events-none ${
-          isLight ? 'bg-slate-200/85' : 'bg-white/10'
+          isLight ? 'bg-slate-200' : 'bg-slate-800'
         }`}
       >
         <div
-          className="h-full transition-all duration-500 ease-out"
+          className="h-full bg-rose-500 transition-all duration-500 ease-out"
           style={{
             width: `${pctNum}%`,
-            backgroundColor: themePreset.accentHex,
           }}
         />
       </div>
