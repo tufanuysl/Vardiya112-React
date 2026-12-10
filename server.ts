@@ -1,14 +1,20 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { promisify } from 'util';
 import { GoogleGenAI, Type } from '@google/genai';
 import nodemailer from 'nodemailer';
 import type {
   AdminPermissionKey,
+  AppUpdatePlatform,
   AuthorizedAdminDoc,
+  CloudAppReleaseDoc,
   InstitutionUnitDoc,
+  ServerApkInfo,
+  ServerAppVersionManifest,
 } from './src/types.ts';
 import {
   type AdminTargetScope,
@@ -17,6 +23,22 @@ import {
   isVerifiedSuperAdminUser,
   resolveEffectivePermissions,
 } from './src/utils/adminPermissions.ts';
+import {
+  ANDROID_APK_MIME_TYPE,
+  ANDROID_APPLICATION_ID,
+  APP_UPDATE_SCHEMA_VERSION,
+  EXPECTED_APK_SIGNING_CERT_SHA256,
+  formatVersionLabel,
+  isTrustedApkDownloadUrl,
+  isTrustedIosStoreUrl,
+  isValidApkPatchableVersionName,
+  normalizeSha256Hex,
+  normalizeSigningCertSha256,
+  normalizeVersionName,
+  parseVersionCodeFromVersion,
+  suggestNextApkVersion,
+} from './src/utils/appUpdateManifest.ts';
+import { inspectApkBuffer, type InspectedApkMetadata } from './src/utils/apkInspector.ts';
 import { getApps, initializeApp, type App as FirebaseAdminApp } from 'firebase-admin/app';
 import { getAppCheck as getAdminAppCheck } from 'firebase-admin/app-check';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
@@ -189,7 +211,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, X-Firebase-AppCheck'
+        'Content-Type, Authorization, X-Requested-With, X-Firebase-AppCheck, X-Release-Title, X-Release-Notes, X-Release-Meta-Encoding, X-Force-Update, X-Min-Supported-Version-Code, X-Build-Id, X-Ios-Store-Url'
       );
       res.setHeader('Access-Control-Max-Age', '600');
     } else if (req.path.startsWith('/api/')) {
@@ -228,8 +250,15 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Tightened payload limit (16 MB max JSON body for high-res A4 roster PNG/PDF exports)
-app.use(express.json({ limit: '16mb' }));
+// Tightened payload limit (16 MB max JSON body for general routes; dedicated 48 MB parser on APK upload route)
+const globalJsonParser = express.json({ limit: '16mb' });
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/api/app-releases/android/upload') {
+    next();
+    return;
+  }
+  globalJsonParser(req, res, next);
+});
 
 // ============================================================================
 // 4. SLIDING-WINDOW PER-IP RATE LIMITER (Multi-Instance Firestore + Local Fallback)
@@ -406,9 +435,9 @@ const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
-async function getGooglePublicCerts(): Promise<Record<string, string>> {
+async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
-  if (cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
+  if (!forceRefresh && cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
     return cachedGoogleCerts.certs;
   }
 
@@ -461,6 +490,8 @@ export interface LargeExportStorageAdapter {
     mimeType: string;
     inline: boolean;
   }): Promise<string | null>;
+  exists?(objectPath: string): Promise<boolean>;
+  getMetadata?(objectPath: string): Promise<{ sizeBytes: number; contentType?: string; updatedAt?: string } | null>;
 }
 
 interface ServerAdminTestOverrides {
@@ -478,6 +509,15 @@ interface ServerAdminTestOverrides {
   checkTokenRevoked?: ((uid: string, rawToken: string) => Promise<boolean>) | null;
   verifyAppCheckToken?: ((token: string) => Promise<{ appId?: string } | null>) | null;
   storageExportAdapter?: LargeExportStorageAdapter | null;
+  appReleaseStorageAdapter?: LargeExportStorageAdapter | null;
+  runLocalApkBuilder?:
+    | ((params: {
+        version: string;
+        versionName: string;
+        versionCode: number;
+        releaseTitle: string;
+      }) => Promise<{ apkBuf: Buffer; buildId: string; builtAt: string }>)
+    | null;
 }
 
 let serverAdminTestOverrides: ServerAdminTestOverrides | null = null;
@@ -531,18 +571,31 @@ function getActiveStorageBucketName(): string {
   return `${projectId}.firebasestorage.app`;
 }
 
+function isAiStudioPreviewRuntime(): boolean {
+  if (IS_PRODUCTION) return false;
+  const kService = (process.env.K_SERVICE || '').trim();
+  return /^ais-(dev|pre|mob)-/i.test(kService);
+}
+
+function isRealCloudRunDeployment(): boolean {
+  if (process.env.STAGE3_TEST_IMPORT === '1') return false;
+  if (IS_PRODUCTION) return true;
+  const kService = (process.env.K_SERVICE || '').trim();
+  return Boolean(kService) && !isAiStudioPreviewRuntime();
+}
+
 function isGcsSignedUrlRedirectEnabled(): boolean {
   const flag = (process.env.USE_GCS_SIGNED_URL_REDIRECT || '').trim().toLowerCase();
   if (flag === 'true' || flag === '1') return true;
   if (flag === 'false' || flag === '0') return false;
-  return Boolean((process.env.K_SERVICE || '').trim());
+  return isRealCloudRunDeployment();
 }
 
 function isRevocationCheckEnabled(): boolean {
   const flag = (process.env.ENABLE_FIREBASE_REVOCATION_CHECK || '').trim().toLowerCase();
   if (flag === 'true' || flag === '1') return true;
   if (flag === 'false' || flag === '0') return false;
-  return Boolean((process.env.K_SERVICE || '').trim());
+  return isRealCloudRunDeployment();
 }
 
 function isAppCheckEnforced(): boolean {
@@ -645,8 +698,11 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
   const isFirestoreOnlyEmulator =
     Boolean((process.env.FIRESTORE_EMULATOR_HOST || '').trim()) &&
     !Boolean((process.env.FIREBASE_AUTH_EMULATOR_HOST || '').trim());
+  const hasAuthEmulator = Boolean((process.env.FIREBASE_AUTH_EMULATOR_HOST || '').trim());
   const adminAppForAuth =
-    isRevocationCheckEnabled() && !isFirestoreOnlyEmulator ? resolveAuthoritativeAdminApp() : null;
+    (isRevocationCheckEnabled() && !isFirestoreOnlyEmulator) || hasAuthEmulator
+      ? resolveAuthoritativeAdminApp()
+      : null;
   if (adminAppForAuth) {
     try {
       const decoded = await getAdminAuth(adminAppForAuth).verifyIdToken(idToken, true);
@@ -691,8 +747,12 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseT
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) return null;
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
 
-  const certs = await getGooglePublicCerts();
-  const certPem = certs[header.kid];
+  let certs = await getGooglePublicCerts();
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await getGooglePublicCerts(true);
+    certPem = certs[header.kid];
+  }
   if (!certPem) return null;
 
   const verifier = crypto.createVerify('RSA-SHA256');
@@ -848,7 +908,10 @@ export async function fetchAdminDocViaFirestoreRest(
           : undefined,
       };
     } catch {
-      return null;
+      if (explicitAdminDb || serverAdminTestOverrides?.adminDb || !idToken) {
+        return null;
+      }
+      // Fall through to user-authenticated Firestore REST lookup when unprivileged ADC fails in preview
     }
   }
 
@@ -944,7 +1007,10 @@ export async function fetchUnitDocViaFirestoreRest(
         announcement: String(parsed.announcement || ''),
       };
     } catch {
-      return null;
+      if (explicitAdminDb || serverAdminTestOverrides?.adminDb || !idToken) {
+        return null;
+      }
+      // Fall through to user-authenticated Firestore REST lookup when unprivileged ADC fails in preview
     }
   }
 
@@ -1854,9 +1920,7 @@ function resolveLargeExportStorageAdapter(): {
   }
 
   const storageEmulatorHost = (process.env.STORAGE_EMULATOR_HOST || '').trim();
-  const isCloudRunRuntime =
-    process.env.STAGE3_TEST_IMPORT !== '1' &&
-    (Boolean((process.env.K_SERVICE || '').trim()) || IS_PRODUCTION);
+  const isCloudRunRuntime = isRealCloudRunDeployment();
   if (!storageEmulatorHost && !isCloudRunRuntime) {
     return null;
   }
@@ -1906,10 +1970,46 @@ function resolveLargeExportStorageAdapter(): {
         return null;
       }
     },
+    async exists(objectPath) {
+      try {
+        const [ok] = await bucket.file(objectPath).exists();
+        return Boolean(ok);
+      } catch {
+        return false;
+      }
+    },
+    async getMetadata(objectPath) {
+      try {
+        const [meta] = await bucket.file(objectPath).getMetadata();
+        return {
+          sizeBytes: Number(meta?.size || 0) || 0,
+          contentType: typeof meta?.contentType === 'string' ? meta.contentType : undefined,
+          updatedAt: typeof meta?.updated === 'string' ? meta.updated : undefined,
+        };
+      } catch {
+        return null;
+      }
+    },
   };
 
   const mode = !storageEmulatorHost && isGcsSignedUrlRedirectEnabled() ? 'gcs-signed-url' : 'gcs-stream';
   return { adapter, mode, bucketName };
+}
+
+function resolveAppReleaseStorageAdapter(): {
+  adapter: LargeExportStorageAdapter;
+  mode: 'gcs-signed-url' | 'gcs-stream';
+  bucketName: string;
+} | null {
+  const bucketName = getActiveStorageBucketName();
+  if (!IS_PRODUCTION && serverAdminTestOverrides?.appReleaseStorageAdapter) {
+    return {
+      adapter: serverAdminTestOverrides.appReleaseStorageAdapter,
+      mode: isGcsSignedUrlRedirectEnabled() ? 'gcs-signed-url' : 'gcs-stream',
+      bucketName,
+    };
+  }
+  return resolveLargeExportStorageAdapter();
 }
 
 async function persistSharedEphemeralExport(
@@ -3173,154 +3273,1354 @@ app.post(
 );
 
 // ============================================================================
-// SERVER-CONNECTED IN-APP UPDATE MANIFEST (/api/app-version)
+// SERVER-CONNECTED IN-APP UPDATE MANIFEST & VERSIONED APK STORAGE PIPELINE
 // ============================================================================
 const SERVER_BOOT_ISO = new Date().toISOString();
-let cachedApkMeta: {
+const APK_SIGNED_URL_TTL_MS = 15 * 60 * 1000;
+
+let cachedLocalApkMeta: {
+  apkPath: string;
   mtimeMs: number;
   sizeBytes: number;
-  sha256Short: string;
   updatedAt: string;
+  inspected: InspectedApkMetadata;
 } | null = null;
 
-function resolveCurrentApkInfo(): {
-  available: boolean;
-  downloadUrl: string;
-  sizeBytes: number;
-  sha256Short: string;
+function getExtraAllowedApkHostsFromEnvAndRequest(req?: Request): string[] {
+  const hosts = new Set<string>();
+  const rawExtra = (process.env.ALLOWED_APK_DOWNLOAD_HOSTS || '').trim();
+  for (const h of rawExtra.split(',')) {
+    const clean = h.trim().toLowerCase();
+    if (clean) hosts.add(clean);
+  }
+  if (req) {
+    const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .split(':')[0]
+      .toLowerCase();
+    if (forwardedHost && !forwardedHost.includes('localhost') && !/^\d{1,3}(\.\d{1,3}){3}$/.test(forwardedHost)) {
+      hosts.add(forwardedHost);
+    }
+  }
+  return Array.from(hosts);
+}
+
+function buildPublicHttpsUrlForRequest(req: Request | undefined, relativePath: string): string {
+  if (!req) return relativePath;
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  if (forwardedProto === 'https' && host && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
+    return `https://${host}${relativePath}`;
+  }
+  return relativePath;
+}
+
+function inspectLocalApkIfPresent(): {
+  apkPath: string;
   updatedAt: string;
-} {
+  inspected: InspectedApkMetadata;
+} | null {
   const candidates = [
     path.resolve(__dirname, 'apk-release', 'Vardiya112.apk'),
     path.resolve(__dirname, 'public', 'Vardiya112.apk'),
   ];
   const apkPath = candidates.find((p) => fs.existsSync(p));
-  if (!apkPath) {
-    return {
-      available: false,
-      downloadUrl: '/api/apk/download/Vardiya112.apk',
-      sizeBytes: 0,
-      sha256Short: '',
-      updatedAt: '',
-    };
-  }
+  if (!apkPath) return null;
+
   try {
     const stat = fs.statSync(apkPath);
     if (
-      !cachedApkMeta ||
-      cachedApkMeta.mtimeMs !== stat.mtimeMs ||
-      cachedApkMeta.sizeBytes !== stat.size
+      cachedLocalApkMeta &&
+      cachedLocalApkMeta.apkPath === apkPath &&
+      cachedLocalApkMeta.mtimeMs === stat.mtimeMs &&
+      cachedLocalApkMeta.sizeBytes === stat.size
     ) {
-      const hash = crypto.createHash('sha256').update(fs.readFileSync(apkPath)).digest('hex').slice(0, 12);
-      cachedApkMeta = {
-        mtimeMs: stat.mtimeMs,
-        sizeBytes: stat.size,
-        sha256Short: hash,
-        updatedAt: stat.mtime.toISOString(),
-      };
+      return cachedLocalApkMeta;
     }
-    return {
-      available: true,
-      downloadUrl: '/api/apk/download/Vardiya112.apk',
-      sizeBytes: cachedApkMeta.sizeBytes,
-      sha256Short: cachedApkMeta.sha256Short,
-      updatedAt: cachedApkMeta.updatedAt,
+
+    const buf = fs.readFileSync(apkPath);
+    const inspected = inspectApkBuffer(buf, {
+      expectedAppId: ANDROID_APPLICATION_ID,
+    });
+    cachedLocalApkMeta = {
+      apkPath,
+      mtimeMs: stat.mtimeMs,
+      sizeBytes: stat.size,
+      updatedAt: stat.mtime.toISOString(),
+      inspected,
     };
+    return cachedLocalApkMeta;
   } catch {
-    return {
-      available: false,
-      downloadUrl: '/api/apk/download/Vardiya112.apk',
-      sizeBytes: 0,
-      sha256Short: '',
-      updatedAt: '',
-    };
+    return null;
   }
+}
+
+function readLocalReleaseMetadataCompanion(): Partial<CloudAppReleaseDoc> | null {
+  const candidates = [
+    path.resolve(__dirname, 'apk-release', 'Vardiya112.release.json'),
+    path.resolve(__dirname, 'dist', 'app-version.json'),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Partial<CloudAppReleaseDoc>;
+      }
+    } catch {
+      // ignore corrupted companion metadata
+    }
+  }
+  return null;
 }
 
 function readServerAppVersionManifest(): {
+  appId: string;
   version: string;
+  versionName: string;
+  versionCode: number;
   buildId: string;
   builtAt: string;
   releaseTitle: string;
+  releaseNotes: string;
 } {
-  if (IS_PRODUCTION) {
-    const manifestPath = path.resolve(__dirname, 'dist', 'app-version.json');
-    try {
-      if (fs.existsSync(manifestPath)) {
-        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Partial<{
-          version: string;
-          buildId: string;
-          builtAt: string;
-          releaseTitle: string;
-        }>;
-        if (parsed.buildId && parsed.version) {
-          return {
-            version: sanitizePlainText(parsed.version, 24) || 'v3.9.5',
-            buildId: sanitizePlainText(parsed.buildId, 48),
-            builtAt: sanitizePlainText(parsed.builtAt, 40) || SERVER_BOOT_ISO,
-            releaseTitle:
-              sanitizePlainText(parsed.releaseTitle, 140) ||
-              'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi',
-          };
-        }
+  const manifestPath = path.resolve(__dirname, 'dist', 'app-version.json');
+  try {
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Partial<{
+        appId: string;
+        version: string;
+        versionName: string;
+        versionCode: number;
+        buildId: string;
+        builtAt: string;
+        releaseTitle: string;
+        releaseNotes: string;
+      }>;
+      if (parsed.buildId && parsed.version) {
+        const version = sanitizePlainText(parsed.version, 24) || 'v3.9.5';
+        const versionName = sanitizePlainText(parsed.versionName, 24) || normalizeVersionName(version);
+        const versionCode =
+          typeof parsed.versionCode === 'number' && parsed.versionCode > 0
+            ? Math.trunc(parsed.versionCode)
+            : parseVersionCodeFromVersion(versionName);
+        return {
+          appId: sanitizePlainText(parsed.appId, 128) || ANDROID_APPLICATION_ID,
+          version,
+          versionName,
+          versionCode,
+          buildId: sanitizePlainText(parsed.buildId, 64),
+          builtAt: sanitizePlainText(parsed.builtAt, 40) || SERVER_BOOT_ISO,
+          releaseTitle:
+            sanitizePlainText(parsed.releaseTitle, 140) ||
+            'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi',
+          releaseNotes: sanitizePlainText(parsed.releaseNotes || '', 800),
+        };
       }
-    } catch {
-      // Fallback to boot metadata
     }
+  } catch {
+    // Fallback to boot metadata
   }
   return {
+    appId: ANDROID_APPLICATION_ID,
     version: 'v3.9.5',
+    versionName: '3.9.5',
+    versionCode: 30905,
     buildId: IS_PRODUCTION ? `prod-${SERVER_BOOT_ISO.slice(0, 19).replace(/[^0-9]/g, '')}` : 'dev-live',
     builtAt: SERVER_BOOT_ISO,
     releaseTitle: 'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi',
+    releaseNotes: '',
   };
 }
 
-app.get('/api/app-version', exportRateLimiter, (_req: Request, res: Response) => {
+async function fetchActiveAppMetaReleaseDoc(): Promise<CloudAppReleaseDoc | null> {
+  const adminDb = resolveAuthoritativeAdminFirestore();
+  if (adminDb) {
+    try {
+      const snap = await adminDb.collection('appMeta').doc('release').get();
+      if (snap.exists) {
+        return (snap.data() || null) as CloudAppReleaseDoc | null;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
+  // Fallback read via public Firestore REST when running without initialized Admin SDK
+  if (serverAdminTestOverrides?.forceFirestoreUnavailable) {
+    return null;
+  }
+  const projectId = getActiveFirebaseProjectId();
+  if (!projectId) return null;
+
+  const url = `${getFirestoreRestBaseUrl()}/appMeta/release`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  try {
+    const resp = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, FirestoreRestValue> };
+    if (!json?.fields) return null;
+    const parsed = parseFirestoreRestFields(json.fields);
+    if (typeof parsed.version !== 'string' || typeof parsed.releaseId !== 'string') return null;
+    return parsed as unknown as CloudAppReleaseDoc;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function verifyCallerIsVerifiedSuperAdmin(user: VerifiedFirebaseTokenUser): Promise<boolean> {
+  if (
+    isVerifiedSuperAdminUser({
+      uid: user.uid,
+      email: user.email,
+      emailVerified: user.emailVerified,
+    })
+  ) {
+    return true;
+  }
+  if (!user.emailVerified || !user.uid) return false;
+  const adminDb = resolveAuthoritativeAdminFirestore();
+  if (!adminDb) return false;
+  try {
+    const snap = await adminDb.collection('admins').doc(user.uid).get();
+    return snap.exists;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveStorageApkDownloadDetails(params: {
+  objectPath: string;
+  releaseId: string;
+  expectedSha256: string;
+  expectedSizeBytes: number;
+  expectedCertSha256: string;
+  updatedAt?: string;
+  req?: Request;
+}): Promise<ServerApkInfo> {
+  const storageCtx = resolveAppReleaseStorageAdapter();
+  const fallbackRelativePath = params.releaseId
+    ? `/api/apk/download/release/${encodeURIComponent(params.releaseId)}/Vardiya112.apk`
+    : '/api/apk/download/Vardiya112.apk';
+  const fallbackUrl = buildPublicHttpsUrlForRequest(params.req, fallbackRelativePath);
+
+  if (!storageCtx || !params.objectPath) {
+    return {
+      available: false,
+      objectPath: params.objectPath || '',
+      downloadUrl: '',
+      sizeBytes: 0,
+      sha256: '',
+      sha256Short: '',
+      signingCertSha256: '',
+      contentType: ANDROID_APK_MIME_TYPE,
+      updatedAt: '',
+    };
+  }
+
+  let objectExists = false;
+  let actualSizeBytes = params.expectedSizeBytes;
+  let resolvedUpdatedAt = params.updatedAt || new Date().toISOString();
+
+  if (typeof storageCtx.adapter.exists === 'function') {
+    objectExists = await storageCtx.adapter.exists(params.objectPath).catch(() => false);
+    if (objectExists && typeof storageCtx.adapter.getMetadata === 'function') {
+      const meta = await storageCtx.adapter.getMetadata(params.objectPath).catch(() => null);
+      if (meta) {
+        if (meta.sizeBytes > 0) actualSizeBytes = meta.sizeBytes;
+        if (meta.updatedAt) resolvedUpdatedAt = meta.updatedAt;
+      }
+    }
+  } else {
+    const buf = await storageCtx.adapter.download(params.objectPath).catch(() => null);
+    objectExists = Boolean(buf && buf.length > 0);
+    if (buf && buf.length > 0) {
+      actualSizeBytes = buf.length;
+    }
+  }
+
+  // Never report an update APK as available when the GCS object is missing or metadata size/hash mismatches!
+  const sha = normalizeSha256Hex(params.expectedSha256);
+  const cert = normalizeSigningCertSha256(params.expectedCertSha256);
+  if (
+    !objectExists ||
+    !sha ||
+    actualSizeBytes <= 0 ||
+    (params.expectedSizeBytes > 0 && actualSizeBytes !== params.expectedSizeBytes)
+  ) {
+    return {
+      available: false,
+      objectPath: params.objectPath,
+      downloadUrl: '',
+      sizeBytes: 0,
+      sha256: '',
+      sha256Short: '',
+      signingCertSha256: cert,
+      contentType: ANDROID_APK_MIME_TYPE,
+      updatedAt: resolvedUpdatedAt,
+    };
+  }
+
+  let downloadUrl = fallbackUrl;
+  let urlExpiresAt: string | undefined;
+  if (storageCtx.mode === 'gcs-signed-url' && typeof storageCtx.adapter.getSignedReadUrl === 'function') {
+    const expiresAtMs = Date.now() + APK_SIGNED_URL_TTL_MS;
+    const signedUrl = await storageCtx.adapter
+      .getSignedReadUrl({
+        objectPath: params.objectPath,
+        expiresAtMs,
+        filename: 'Vardiya112.apk',
+        mimeType: ANDROID_APK_MIME_TYPE,
+        inline: false,
+      })
+      .catch(() => null);
+    if (signedUrl && isTrustedApkDownloadUrl(signedUrl, { allowRelativeApiPath: false })) {
+      downloadUrl = signedUrl;
+      urlExpiresAt = new Date(expiresAtMs).toISOString();
+    }
+  }
+
+  return {
+    available: true,
+    objectPath: params.objectPath,
+    downloadUrl,
+    sizeBytes: actualSizeBytes,
+    sha256: sha,
+    sha256Short: sha.slice(0, 12),
+    signingCertSha256: cert || EXPECTED_APK_SIGNING_CERT_SHA256,
+    contentType: ANDROID_APK_MIME_TYPE,
+    updatedAt: resolvedUpdatedAt,
+    urlExpiresAt,
+  };
+}
+
+async function resolveEffectiveServerVersionManifest(
+  req?: Request,
+  requestedPlatform?: AppUpdatePlatform
+): Promise<ServerAppVersionManifest> {
+  const baseManifest = readServerAppVersionManifest();
+  const cloudDoc = await fetchActiveAppMetaReleaseDoc();
+  const companion = readLocalReleaseMetadataCompanion();
+  const localApk = inspectLocalApkIfPresent();
+  const extraHosts = getExtraAllowedApkHostsFromEnvAndRequest(req);
+
+  const cloudCode =
+    cloudDoc && typeof cloudDoc.versionCode === 'number' && cloudDoc.versionCode > 0
+      ? Math.trunc(cloudDoc.versionCode)
+      : cloudDoc?.version
+      ? parseVersionCodeFromVersion(cloudDoc.version)
+      : 0;
+
+  const baseCode = baseManifest.versionCode;
+  const localApkCode = localApk?.inspected.valid ? localApk.inspected.versionCode : 0;
+
+  // Prefer authoritative Firestore `appMeta/release` when present and valid (>= base build)
+  const useCloudDoc = Boolean(cloudDoc && cloudCode >= baseCode);
+
+  const version = useCloudDoc
+    ? formatVersionLabel(cloudDoc!.versionName || cloudDoc!.version)
+    : baseManifest.version;
+  const versionName = normalizeVersionName(version);
+  const versionCode = useCloudDoc ? cloudCode : Math.max(baseCode, localApkCode);
+  const buildId =
+    (useCloudDoc ? sanitizePlainText(cloudDoc!.buildId, 64) : '') || baseManifest.buildId;
+  const releaseId =
+    (useCloudDoc ? sanitizePlainText(cloudDoc!.releaseId, 64) : '') ||
+    sanitizePlainText(String(companion?.releaseId || ''), 64) ||
+    `srv_${versionCode}_${buildId}`;
+  const releaseTitle =
+    (useCloudDoc ? sanitizePlainText(cloudDoc!.releaseTitle, 140) : '') || baseManifest.releaseTitle;
+  const releaseNotes =
+    (useCloudDoc ? sanitizePlainText(cloudDoc!.releaseNotes || '', 800) : '') ||
+    baseManifest.releaseNotes;
+  const minSupportedVersionCode =
+    useCloudDoc && typeof cloudDoc!.minSupportedVersionCode === 'number'
+      ? Math.max(0, Math.trunc(cloudDoc!.minSupportedVersionCode))
+      : 0;
+  const forceUpdate = useCloudDoc ? Boolean(cloudDoc!.forceUpdate) : false;
+  const iosStoreUrlRaw =
+    (useCloudDoc ? cloudDoc!.iosStoreUrl : undefined) ||
+    (typeof process.env.IOS_APP_STORE_URL === 'string' ? process.env.IOS_APP_STORE_URL : '');
+  const iosStoreUrl = isTrustedIosStoreUrl(iosStoreUrlRaw) ? iosStoreUrlRaw.trim() : '';
+
+  let apk: ServerApkInfo = {
+    available: false,
+    objectPath: '',
+    downloadUrl: '',
+    sizeBytes: 0,
+    sha256: '',
+    sha256Short: '',
+    signingCertSha256: '',
+    contentType: ANDROID_APK_MIME_TYPE,
+    updatedAt: '',
+  };
+
+  if (useCloudDoc && cloudDoc!.apkObjectPath) {
+    apk = await resolveStorageApkDownloadDetails({
+      objectPath: cloudDoc!.apkObjectPath,
+      releaseId,
+      expectedSha256: cloudDoc!.apkSha256 || '',
+      expectedSizeBytes: Number(cloudDoc!.apkSizeBytes || 0),
+      expectedCertSha256: cloudDoc!.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256,
+      updatedAt:
+        typeof cloudDoc!.updatedAt === 'string'
+          ? cloudDoc!.updatedAt
+          : baseManifest.builtAt,
+      req,
+    });
+  } else if (
+    useCloudDoc &&
+    cloudDoc!.apkDownloadUrl &&
+    isTrustedApkDownloadUrl(cloudDoc!.apkDownloadUrl, {
+      allowRelativeApiPath: true,
+      extraAllowedHosts: extraHosts,
+    })
+  ) {
+    const sha = normalizeSha256Hex(cloudDoc!.apkSha256);
+    const cert = normalizeSigningCertSha256(cloudDoc!.signingCertSha256);
+    const size = Number(cloudDoc!.apkSizeBytes || 0);
+    if (sha && size > 0) {
+      const resolvedCloudDownloadUrl = cloudDoc!.apkDownloadUrl.startsWith('/api/apk/')
+        ? buildPublicHttpsUrlForRequest(req, cloudDoc!.apkDownloadUrl)
+        : cloudDoc!.apkDownloadUrl;
+      apk = {
+        available: true,
+        objectPath: '',
+        downloadUrl: resolvedCloudDownloadUrl,
+        sizeBytes: size,
+        sha256: sha,
+        sha256Short: sha.slice(0, 12),
+        signingCertSha256: cert || EXPECTED_APK_SIGNING_CERT_SHA256,
+        contentType: ANDROID_APK_MIME_TYPE,
+        updatedAt: typeof cloudDoc!.updatedAt === 'string' ? cloudDoc!.updatedAt : baseManifest.builtAt,
+      };
+    }
+  } else if (
+    localApk &&
+    localApk.inspected.valid &&
+    localApk.inspected.versionCode >= baseCode &&
+    !useCloudDoc
+  ) {
+    apk = {
+      available: true,
+      objectPath: '',
+      downloadUrl: buildPublicHttpsUrlForRequest(
+        req,
+        `/api/apk/download/Vardiya112.apk?v=${encodeURIComponent(localApk.inspected.sha256Short)}`
+      ),
+      sizeBytes: localApk.inspected.sizeBytes,
+      sha256: localApk.inspected.sha256,
+      sha256Short: localApk.inspected.sha256Short,
+      signingCertSha256: localApk.inspected.signingCertSha256,
+      contentType: ANDROID_APK_MIME_TYPE,
+      updatedAt: localApk.updatedAt,
+    };
+  }
+
+  return {
+    ok: true,
+    schemaVersion: APP_UPDATE_SCHEMA_VERSION,
+    platform: requestedPlatform || 'all',
+    appId: ANDROID_APPLICATION_ID,
+    version,
+    versionName,
+    versionCode,
+    buildId,
+    releaseId,
+    releaseTitle,
+    releaseNotes,
+    builtAt: baseManifest.builtAt,
+    minSupportedVersionCode,
+    forceUpdate,
+    iosStoreUrl: iosStoreUrl || undefined,
+    environment: IS_PRODUCTION ? 'production' : 'development',
+    apk,
+    capabilities: {
+      canBuildLocalApk: canRunLocalApkBuild(),
+      canUploadToGcs: Boolean(resolveAppReleaseStorageAdapter() && resolveAuthoritativeAdminFirestore()),
+    },
+    serverTime: new Date().toISOString(),
+  };
+}
+
+app.get('/api/app-version', exportRateLimiter, async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
 
-  const manifest = readServerAppVersionManifest();
-  const apk = resolveCurrentApkInfo();
+  const rawPlat = String(req.query.platform || '').trim().toLowerCase();
+  const platform: AppUpdatePlatform =
+    rawPlat === 'android' || rawPlat === 'ios' || rawPlat === 'web' ? rawPlat : 'all';
+
+  const manifest = await resolveEffectiveServerVersionManifest(req, platform);
+  res.json(manifest);
+});
+
+// ============================================================================
+// SUPER ADMIN ONE-CLICK APK BUILDER, VERSIONED UPLOAD & SIGNED URL REFRESH
+// ============================================================================
+const execFileAsync = promisify(execFile);
+let apkBuildInFlight = false;
+
+function hasLocalApkSigningCredentials(): boolean {
+  const keyFile = path.resolve(__dirname, 'apk-release', '.signing', 'vardiya112-release.key');
+  const certFile = path.resolve(__dirname, 'apk-release', '.signing', 'vardiya112-release.crt');
+  if (fs.existsSync(keyFile) && fs.existsSync(certFile)) {
+    return true;
+  }
+  if (process.env.APK_SIGNING_KEY_PEM && process.env.APK_SIGNING_CERT_PEM) {
+    return true;
+  }
+  try {
+    const pidFile = '/app/.dev.pid';
+    if (!fs.existsSync(pidFile)) return false;
+    const pid = fs.readFileSync(pidFile, 'utf8').trim();
+    if (!/^\d+$/.test(pid)) return false;
+    const envRaw = fs.readFileSync(`/proc/${pid}/environ`, 'utf8');
+    const entries = envRaw.split('\0');
+    const hasKey = entries.some((e) => e.startsWith('APK_SIGNING_KEY_PEM=') && e.length > 22);
+    const hasCert = entries.some((e) => e.startsWith('APK_SIGNING_CERT_PEM=') && e.length > 23);
+    return hasKey && hasCert;
+  } catch {
+    return false;
+  }
+}
+
+function canRunLocalApkBuild(): boolean {
+  if (serverAdminTestOverrides?.runLocalApkBuilder) {
+    return true;
+  }
+  const buildScript = path.resolve(__dirname, 'scripts', 'build-apk.mjs');
+  const templateApk = path.resolve(__dirname, 'apk-release', 'Vardiya112.apk');
+  const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
+  return (
+    fs.existsSync(buildScript) &&
+    fs.existsSync(templateApk) &&
+    fs.existsSync(viteBin) &&
+    hasLocalApkSigningCredentials()
+  );
+}
+
+app.post(
+  '/api/app-releases/android/build',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      logSecurityEvent(
+        'BLOCK',
+        'UNAUTHORIZED_APK_BUILD',
+        req,
+        `uid=${verifiedUser?.uid || 'none'} is not Super Admin`
+      );
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici yeni APK oluşturabilir.' });
+      return;
+    }
+
+    if (!canRunLocalApkBuild()) {
+      res.status(503).json({
+        error:
+          'Bu sunucu ortamında doğrudan APK derleme araçları bulunmuyor. İmzalı .apk dosyasını geliştirme ortamında oluşturup yükleyebilirsiniz.',
+      });
+      return;
+    }
+
+    if (apkBuildInFlight) {
+      res.status(409).json({
+        error: 'APK oluşturma işlemi şu anda devam ediyor. Lütfen tamamlanmasını bekleyin.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const publishRequested = Boolean(body.publish);
+    const forceUpdate = Boolean(body.forceUpdate);
+    const releaseNotes = sanitizePlainText(String(body.releaseNotes || ''), 800);
+    const rawIosUrl = sanitizePlainText(String(body.iosStoreUrl || ''), 300);
+    const iosStoreUrl = isTrustedIosStoreUrl(rawIosUrl) ? rawIosUrl : '';
+
+    const existingCloudDoc = await fetchActiveAppMetaReleaseDoc();
+    const existingCloudCode =
+      existingCloudDoc && typeof existingCloudDoc.versionCode === 'number' && existingCloudDoc.versionCode > 0
+        ? Math.trunc(existingCloudDoc.versionCode)
+        : existingCloudDoc?.version
+        ? parseVersionCodeFromVersion(existingCloudDoc.version)
+        : 0;
+    const localApkBefore = inspectLocalApkIfPresent();
+    const existingLocalCode = localApkBefore?.inspected.valid ? localApkBefore.inspected.versionCode : 30905;
+
+    const rawVersionInput = sanitizePlainText(String(body.version || ''), 24);
+    let targetVersionName: string;
+    let targetVersionCode: number;
+
+    if (rawVersionInput) {
+      if (!isValidApkPatchableVersionName(rawVersionInput)) {
+        res.status(400).json({
+          error:
+            'Geçersiz sürüm biçimi. Sürüm numarası 3 haneli biçimde olmalıdır (örnek: v3.9.6 veya v4.0.0).',
+        });
+        return;
+      }
+      targetVersionName = normalizeVersionName(rawVersionInput);
+      const rawCodeInput = Number.parseInt(String(body.versionCode || ''), 10);
+      targetVersionCode =
+        Number.isInteger(rawCodeInput) && rawCodeInput > 0
+          ? rawCodeInput
+          : parseVersionCodeFromVersion(targetVersionName);
+    } else if (publishRequested && existingCloudCode >= existingLocalCode && existingCloudCode > 0) {
+      const nextVer = suggestNextApkVersion(existingCloudDoc?.version || 'v3.9.5', existingCloudCode);
+      targetVersionName = nextVer.versionName;
+      targetVersionCode = nextVer.versionCode;
+    } else {
+      targetVersionName = localApkBefore?.inspected.versionName || '3.9.5';
+      targetVersionCode = existingLocalCode;
+    }
+
+    const targetVersion = formatVersionLabel(targetVersionName);
+    const releaseTitle =
+      sanitizePlainText(String(body.releaseTitle || ''), 140) || `${targetVersion} Güncellemesi`;
+    const rawMinSupported = Number(body.minSupportedVersionCode || 0) || 0;
+    const minSupportedVersionCode = Math.min(
+      targetVersionCode,
+      Math.max(0, Math.trunc(rawMinSupported))
+    );
+
+    if (targetVersionCode < existingLocalCode) {
+      res.status(409).json({
+        error: `Sürüm kodu mevcut paketten (${existingLocalCode}) düşük olamaz (istenen: ${targetVersionCode}).`,
+      });
+      return;
+    }
+
+    if (publishRequested && existingCloudCode > 0 && targetVersionCode <= existingCloudCode) {
+      const suggested = suggestNextApkVersion(existingCloudDoc?.version || targetVersion, existingCloudCode);
+      res.status(409).json({
+        error: `Cihazlara yeni APK yayınlamak için sürüm kodu yayındaki koddan (${existingCloudCode}) büyük olmalıdır. Önerilen sürüm: ${suggested.version} (${suggested.versionCode}).`,
+      });
+      return;
+    }
+
+    apkBuildInFlight = true;
+    try {
+      let apkBuf: Buffer;
+      let builtBuildId: string;
+      let builtAt: string;
+
+      if (serverAdminTestOverrides?.runLocalApkBuilder) {
+        const mocked = await serverAdminTestOverrides.runLocalApkBuilder({
+          version: targetVersion,
+          versionName: targetVersionName,
+          versionCode: targetVersionCode,
+          releaseTitle,
+        });
+        apkBuf = mocked.apkBuf;
+        builtBuildId = sanitizePlainText(mocked.buildId, 64) || `apk-${targetVersionCode}`;
+        builtAt = sanitizePlainText(mocked.builtAt, 40) || new Date().toISOString();
+      } else {
+        const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
+        const buildApkScript = path.resolve(__dirname, 'scripts', 'build-apk.mjs');
+        const apkPath = path.resolve(__dirname, 'apk-release', 'Vardiya112.apk');
+
+        // Defense-in-depth: strip APK signing secrets from Vite frontend build subprocess
+        const viteEnv: NodeJS.ProcessEnv = { ...process.env };
+        delete viteEnv.APK_SIGNING_KEY_PEM;
+        delete viteEnv.APK_SIGNING_CERT_PEM;
+        viteEnv.VARDIYA_BUILD_VERSION = targetVersion;
+        viteEnv.VARDIYA_BUILD_VERSION_CODE = String(targetVersionCode);
+        viteEnv.VARDIYA_BUILD_RELEASE_TITLE = releaseTitle;
+
+        await execFileAsync(process.execPath, [viteBin, 'build'], {
+          cwd: __dirname,
+          env: viteEnv,
+          timeout: 180_000,
+          maxBuffer: 10 * 1024 * 1024,
+        });
+
+        // Sign & verify APK using existing scripts/build-apk.mjs (NEVER passes --allow-new-key or --allow-downgrade)
+        await execFileAsync(process.execPath, [buildApkScript], {
+          cwd: __dirname,
+          env: { ...process.env },
+          timeout: 120_000,
+          maxBuffer: 10 * 1024 * 1024,
+        });
+
+        cachedLocalApkMeta = null;
+        apkBuf = fs.readFileSync(apkPath);
+        const distMeta = readServerAppVersionManifest();
+        builtBuildId = distMeta.buildId;
+        builtAt = distMeta.builtAt;
+      }
+
+      const inspected = inspectApkBuffer(apkBuf, {
+        expectedAppId: ANDROID_APPLICATION_ID,
+        expectedSigningCertSha256: EXPECTED_APK_SIGNING_CERT_SHA256,
+      });
+      if (!inspected.valid) {
+        logSecurityEvent('BLOCK', 'BUILT_APK_VERIFICATION_FAILED', req, inspected.error || 'invalid apk');
+        res.status(500).json({ error: inspected.error || 'Oluşturulan APK güvenlik doğrulamasından geçemedi.' });
+        return;
+      }
+
+      const releaseId = `rel_${inspected.versionCode}_${Date.now().toString(36)}`;
+      const relativeDownloadPath = `/api/apk/download/Vardiya112.apk?v=${encodeURIComponent(
+        inspected.sha256Short
+      )}`;
+      const directDownloadUrl = buildPublicHttpsUrlForRequest(req, relativeDownloadPath);
+
+      // If publish requested and Cloud Storage + Firestore Admin SDK are active, upload & publish in one step
+      const storageCtx = publishRequested ? resolveAppReleaseStorageAdapter() : null;
+      const adminDb = publishRequested ? resolveAuthoritativeAdminFirestore() : null;
+
+      if (publishRequested && storageCtx && adminDb) {
+        const safeReleaseSegment = releaseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+        const objectPath = `appReleases/android/vc${inspected.versionCode}-${safeReleaseSegment}/Vardiya112.apk`;
+
+        await storageCtx.adapter.upload({
+          objectPath,
+          buffer: apkBuf,
+          mimeType: ANDROID_APK_MIME_TYPE,
+          filename: 'Vardiya112.apk',
+        });
+
+        const resolvedApk = await resolveStorageApkDownloadDetails({
+          objectPath,
+          releaseId,
+          expectedSha256: inspected.sha256,
+          expectedSizeBytes: inspected.sizeBytes,
+          expectedCertSha256: inspected.signingCertSha256,
+          updatedAt: builtAt,
+          req,
+        });
+
+        if (!resolvedApk.available || !resolvedApk.downloadUrl) {
+          res.status(500).json({ error: 'APK oluşturuldu ancak bulut depolama doğrulaması tamamlanamadı.' });
+          return;
+        }
+
+        const releaseRef = adminDb.collection('appMeta').doc('release');
+        const existingSnap = await releaseRef.get();
+        const createdAtVal = existingSnap.exists
+          ? existingSnap.data()?.createdAt || FieldValue.serverTimestamp()
+          : FieldValue.serverTimestamp();
+
+        await releaseRef.set({
+          schemaVersion: APP_UPDATE_SCHEMA_VERSION,
+          platform: 'android',
+          appId: ANDROID_APPLICATION_ID,
+          version: targetVersion,
+          versionName: targetVersionName,
+          versionCode: inspected.versionCode,
+          buildId: builtBuildId,
+          releaseId,
+          releaseTitle,
+          releaseNotes,
+          minSupportedVersionCode,
+          forceUpdate,
+          apkDownloadUrl: resolvedApk.downloadUrl,
+          apkObjectPath: objectPath,
+          apkSizeBytes: inspected.sizeBytes,
+          apkSha256: inspected.sha256,
+          apkSha256Short: inspected.sha256Short,
+          signingCertSha256: inspected.signingCertSha256,
+          apkContentType: ANDROID_APK_MIME_TYPE,
+          iosStoreUrl,
+          publishedByUid: verifiedUser.uid,
+          createdAt: createdAtVal,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        res.json({
+          ok: true,
+          publishedToCloud: true,
+          distributionMode: 'gcs',
+          releaseId,
+          objectPath,
+          appId: ANDROID_APPLICATION_ID,
+          version: targetVersion,
+          versionName: targetVersionName,
+          versionCode: inspected.versionCode,
+          buildId: builtBuildId,
+          builtAt,
+          apk: resolvedApk,
+          directDownloadUrl,
+        });
+        return;
+      }
+
+      // Server-direct mode (build-only OR preview environment where client Firestore SDK publishes /appMeta/release)
+      res.json({
+        ok: true,
+        publishedToCloud: false,
+        distributionMode: 'server-direct',
+        releaseId,
+        objectPath: '',
+        appId: ANDROID_APPLICATION_ID,
+        version: targetVersion,
+        versionName: targetVersionName,
+        versionCode: inspected.versionCode,
+        buildId: builtBuildId,
+        builtAt,
+        apk: {
+          available: true,
+          objectPath: '',
+          downloadUrl: relativeDownloadPath,
+          sizeBytes: inspected.sizeBytes,
+          sha256: inspected.sha256,
+          sha256Short: inspected.sha256Short,
+          signingCertSha256: inspected.signingCertSha256,
+          contentType: ANDROID_APK_MIME_TYPE,
+          updatedAt: builtAt,
+        },
+        directDownloadUrl,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'APK derleme hatası';
+      logSecurityEvent('WARN', 'APK_BUILD_FAILED', req, msg.slice(0, 220));
+      res.status(500).json({
+        error: 'APK oluşturulurken sunucu hatası oluştu. Lütfen sürüm bilgilerini kontrol edip tekrar deneyin.',
+      });
+    } finally {
+      apkBuildInFlight = false;
+    }
+  }
+);
+
+const apkUploadJsonParser = express.json({ limit: '48mb' });
+const apkUploadRawParser = express.raw({
+  limit: '48mb',
+  type: ['application/vnd.android.package-archive', 'application/octet-stream'],
+});
+
+app.post(
+  '/api/app-releases/android/upload',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  (req: Request, res: Response, next: NextFunction) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      apkUploadJsonParser(req, res, next);
+    } else {
+      apkUploadRawParser(req, res, next);
+    }
+  },
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      logSecurityEvent(
+        'BLOCK',
+        'UNAUTHORIZED_APK_UPLOAD',
+        req,
+        `uid=${verifiedUser?.uid || 'none'} is not Super Admin`
+      );
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici APK sürümü yükleyebilir.' });
+      return;
+    }
+
+    const storageCtx = resolveAppReleaseStorageAdapter();
+    if (!storageCtx) {
+      res.status(503).json({
+        error: isAiStudioPreviewRuntime()
+          ? 'Bulut dosya depolama (Cloud Storage Admin SDK) bu önizleme ortamında yetkili değil; APK GCS yüklemesi yalnızca Cloud Run (staging/production) veya emulator ortamında çalışır.'
+          : 'Bulut dosya depolama (Cloud Storage / Firebase Storage) bu ortamda yapılandırılmamış.',
+      });
+      return;
+    }
+
+    const adminDb = resolveAuthoritativeAdminFirestore();
+    if (!adminDb) {
+      res.status(503).json({
+        error: 'Firestore Admin SDK bağlantısı kullanılamıyor.',
+      });
+      return;
+    }
+
+    let apkBuf: Buffer | null = null;
+    let bodyMeta: Record<string, unknown> = {};
+
+    if (Buffer.isBuffer(req.body)) {
+      apkBuf = req.body;
+      const decodeMetaHeader = (raw: unknown): string => {
+        const str = typeof raw === 'string' ? raw : '';
+        if (!str) return '';
+        if (req.headers['x-release-meta-encoding'] === 'uri' || /%[0-9A-Fa-f]{2}/.test(str)) {
+          try {
+            return decodeURIComponent(str);
+          } catch {
+            return str;
+          }
+        }
+        return str;
+      };
+      bodyMeta = {
+        releaseTitle: decodeMetaHeader(req.headers['x-release-title']),
+        releaseNotes: decodeMetaHeader(req.headers['x-release-notes']),
+        forceUpdate: req.headers['x-force-update'] === 'true',
+        minSupportedVersionCode: Number(req.headers['x-min-supported-version-code'] || 0) || 0,
+        buildId: req.headers['x-build-id'],
+        iosStoreUrl: req.headers['x-ios-store-url'],
+      };
+    } else if (req.body && typeof req.body === 'object') {
+      bodyMeta = req.body as Record<string, unknown>;
+      if (typeof bodyMeta.apkBase64 === 'string' && bodyMeta.apkBase64.trim()) {
+        const cleanB64 = bodyMeta.apkBase64.trim().replace(/^data:[^;]+;base64,/, '');
+        apkBuf = Buffer.from(cleanB64, 'base64');
+      } else if (bodyMeta.useServerLocalApk === true) {
+        const candidates = [
+          path.resolve(__dirname, 'apk-release', 'Vardiya112.apk'),
+          path.resolve(__dirname, 'public', 'Vardiya112.apk'),
+        ];
+        const localPath = candidates.find((p) => fs.existsSync(p));
+        if (!localPath) {
+          res.status(404).json({ error: 'Yerel Vardiya112.apk paketi bulunamadı.' });
+          return;
+        }
+        apkBuf = fs.readFileSync(localPath);
+      }
+    }
+
+    if (!apkBuf || apkBuf.length < 1024) {
+      res.status(400).json({ error: 'Geçerli bir Android APK ikili içeriği gönderilmelidir.' });
+      return;
+    }
+
+    const inspected = inspectApkBuffer(apkBuf, { expectedAppId: ANDROID_APPLICATION_ID });
+    if (!inspected.valid) {
+      logSecurityEvent('BLOCK', 'INVALID_APK_UPLOAD_REJECTED', req, inspected.error || 'APK parse failed');
+      res.status(400).json({ error: inspected.error || 'APK doğrulaması başarısız.' });
+      return;
+    }
+
+    const existingDoc = await fetchActiveAppMetaReleaseDoc();
+    const existingVersionCode =
+      existingDoc && typeof existingDoc.versionCode === 'number' && existingDoc.versionCode > 0
+        ? Math.trunc(existingDoc.versionCode)
+        : existingDoc?.version
+        ? parseVersionCodeFromVersion(existingDoc.version)
+        : 0;
+
+    if (existingVersionCode > 0 && inspected.versionCode <= existingVersionCode) {
+      res.status(409).json({
+        error: `Yeni APK versionCode (${inspected.versionCode}) aktif yayındaki versionCode (${existingVersionCode}) değerinden kesinlikle büyük olmalıdır.`,
+      });
+      return;
+    }
+
+    const existingCert = normalizeSigningCertSha256(
+      existingDoc?.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256
+    );
+    if (existingCert && inspected.signingCertSha256 !== existingCert) {
+      logSecurityEvent(
+        'BLOCK',
+        'APK_CERT_MISMATCH_UPLOAD',
+        req,
+        `expected=${existingCert} got=${inspected.signingCertSha256}`
+      );
+      res.status(409).json({
+        error:
+          'Yüklenen APK dosyasının imza sertifikası mevcut uygulamanın imza sertifikası ile uyuşmuyor.',
+      });
+      return;
+    }
+
+    const releaseId =
+      sanitizePlainText(String(bodyMeta.releaseId || ''), 64) ||
+      `rel_${inspected.versionCode}_${Date.now().toString(36)}`;
+    const safeVersionName =
+      sanitizePlainText(String(bodyMeta.versionName || ''), 24) ||
+      inspected.versionName ||
+      normalizeVersionName(inspected.embeddedVersion || '3.9.5');
+    const version = formatVersionLabel(safeVersionName);
+    const buildId =
+      sanitizePlainText(String(bodyMeta.buildId || ''), 64) ||
+      inspected.embeddedBuildId ||
+      `apk-${inspected.versionCode}-${releaseId.slice(-6)}`;
+    const releaseTitle =
+      sanitizePlainText(String(bodyMeta.releaseTitle || ''), 140) || `${version} Güncellemesi Hazır`;
+    const releaseNotes = sanitizePlainText(String(bodyMeta.releaseNotes || ''), 800);
+    const forceUpdate = Boolean(bodyMeta.forceUpdate);
+    const rawMinSupported = Number(bodyMeta.minSupportedVersionCode || 0) || 0;
+    const minSupportedVersionCode = Math.min(
+      inspected.versionCode,
+      Math.max(0, Math.trunc(rawMinSupported))
+    );
+    const rawIosUrl = sanitizePlainText(String(bodyMeta.iosStoreUrl || ''), 300);
+    const iosStoreUrl = isTrustedIosStoreUrl(rawIosUrl) ? rawIosUrl : '';
+
+    // Store APK at immutable versioned object path (NEVER overwrite previous releases!)
+    const safeReleaseSegment = releaseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const objectPath = `appReleases/android/vc${inspected.versionCode}-${safeReleaseSegment}/Vardiya112.apk`;
+
+    try {
+      await storageCtx.adapter.upload({
+        objectPath,
+        buffer: apkBuf,
+        mimeType: ANDROID_APK_MIME_TYPE,
+        filename: 'Vardiya112.apk',
+      });
+
+      const resolvedApk = await resolveStorageApkDownloadDetails({
+        objectPath,
+        releaseId,
+        expectedSha256: inspected.sha256,
+        expectedSizeBytes: inspected.sizeBytes,
+        expectedCertSha256: inspected.signingCertSha256,
+        updatedAt: new Date().toISOString(),
+        req,
+      });
+
+      if (!resolvedApk.available || !resolvedApk.downloadUrl) {
+        res.status(500).json({ error: 'APK yüklendi ancak depolama doğrulaması tamamlanamadı.' });
+        return;
+      }
+
+      const releaseRef = adminDb.collection('appMeta').doc('release');
+      const existingSnap = await releaseRef.get();
+      const createdAtVal = existingSnap.exists
+        ? existingSnap.data()?.createdAt || FieldValue.serverTimestamp()
+        : FieldValue.serverTimestamp();
+
+      const releaseDocData: Record<string, unknown> = {
+        schemaVersion: APP_UPDATE_SCHEMA_VERSION,
+        platform: 'android',
+        appId: ANDROID_APPLICATION_ID,
+        version,
+        versionName: safeVersionName,
+        versionCode: inspected.versionCode,
+        buildId,
+        releaseId,
+        releaseTitle,
+        releaseNotes,
+        minSupportedVersionCode,
+        forceUpdate,
+        apkDownloadUrl: resolvedApk.downloadUrl,
+        apkObjectPath: objectPath,
+        apkSizeBytes: inspected.sizeBytes,
+        apkSha256: inspected.sha256,
+        apkSha256Short: inspected.sha256Short,
+        signingCertSha256: inspected.signingCertSha256,
+        apkContentType: ANDROID_APK_MIME_TYPE,
+        iosStoreUrl,
+        publishedByUid: verifiedUser.uid,
+        createdAt: createdAtVal,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      await releaseRef.set(releaseDocData);
+
+      res.json({
+        ok: true,
+        releaseId,
+        objectPath,
+        appId: ANDROID_APPLICATION_ID,
+        version,
+        versionName: safeVersionName,
+        versionCode: inspected.versionCode,
+        buildId,
+        apk: resolvedApk,
+      });
+    } catch (err: unknown) {
+      logSecurityEvent(
+        'WARN',
+        'APK_RELEASE_UPLOAD_FAILED',
+        req,
+        err instanceof Error ? err.message : 'Storage/Firestore upload failed'
+      );
+      res.status(500).json({ error: 'APK sürüm yayını sırasında sunucu hatası oluştu.' });
+    }
+  }
+);
+
+app.post(
+  '/api/app-releases/publish',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici sürüm yayınlayabilir.' });
+      return;
+    }
+
+    const adminDb = resolveAuthoritativeAdminFirestore();
+    if (!adminDb) {
+      res.status(503).json({ error: 'Firestore Admin SDK bağlantısı kullanılamıyor.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const version = formatVersionLabel(sanitizePlainText(String(body.version || ''), 24) || '3.9.5');
+    const versionName = sanitizePlainText(String(body.versionName || ''), 24) || normalizeVersionName(version);
+    const versionCode =
+      typeof body.versionCode === 'number' && body.versionCode > 0
+        ? Math.trunc(body.versionCode)
+        : parseVersionCodeFromVersion(versionName);
+    const buildId = sanitizePlainText(String(body.buildId || ''), 64);
+    const releaseTitle =
+      sanitizePlainText(String(body.releaseTitle || ''), 140) || `${version} Güncellemesi`;
+    const releaseNotes = sanitizePlainText(String(body.releaseNotes || ''), 800);
+    const forceUpdate = Boolean(body.forceUpdate);
+    const minSupportedVersionCode = Math.min(
+      versionCode,
+      Math.max(0, Math.trunc(Number(body.minSupportedVersionCode || 0) || 0))
+    );
+    const platformRaw = String(body.platform || 'all').trim().toLowerCase();
+    const platform: AppUpdatePlatform =
+      platformRaw === 'android' || platformRaw === 'ios' || platformRaw === 'web'
+        ? platformRaw
+        : 'all';
+
+    if (!buildId || buildId.length < 3 || versionCode <= 0) {
+      res.status(400).json({ error: 'Geçerli buildId ve versionCode zorunludur.' });
+      return;
+    }
+
+    const existingDoc = await fetchActiveAppMetaReleaseDoc();
+    const existingVersionCode =
+      existingDoc && typeof existingDoc.versionCode === 'number' && existingDoc.versionCode > 0
+        ? Math.trunc(existingDoc.versionCode)
+        : existingDoc?.version
+        ? parseVersionCodeFromVersion(existingDoc.version)
+        : 0;
+
+    const apkDownloadUrl = sanitizePlainText(String(body.apkDownloadUrl || ''), 1800);
+    const apkObjectPath = sanitizePlainText(String(body.apkObjectPath || ''), 300);
+    const apkSha256 = normalizeSha256Hex(String(body.apkSha256 || ''));
+    const apkSizeBytes = Math.max(0, Math.trunc(Number(body.apkSizeBytes || 0) || 0));
+    const signingCertSha256 = normalizeSigningCertSha256(
+      String(body.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256)
+    );
+    const rawIosUrl = sanitizePlainText(String(body.iosStoreUrl || ''), 300);
+    const iosStoreUrl = isTrustedIosStoreUrl(rawIosUrl) ? rawIosUrl : '';
+
+    if (apkDownloadUrl) {
+      const extraHosts = getExtraAllowedApkHostsFromEnvAndRequest(req);
+      if (!isTrustedApkDownloadUrl(apkDownloadUrl, { allowRelativeApiPath: true, extraAllowedHosts: extraHosts })) {
+        res.status(400).json({
+          error: 'APK indirme adresi yalnızca HTTPS ve izinli sunucular üzerinden olabilir.',
+        });
+        return;
+      }
+      if (!apkSha256 || apkSizeBytes <= 0) {
+        res.status(400).json({
+          error: 'APK içeren yayınlarda tam 64 karakter SHA-256 ve dosya boyutu (sizeBytes) zorunludur.',
+        });
+        return;
+      }
+      if (existingVersionCode > 0 && versionCode <= existingVersionCode) {
+        res.status(409).json({
+          error: `Yeni APK sürüm kodu (${versionCode}) önceki yayından (${existingVersionCode}) büyük olmalıdır.`,
+        });
+        return;
+      }
+    } else if (existingVersionCode > 0 && versionCode < existingVersionCode) {
+      res.status(409).json({
+        error: `Sürüm düşürmeye izin verilmez (${versionCode} < ${existingVersionCode}).`,
+      });
+      return;
+    }
+
+    if (apkObjectPath) {
+      const storageCtx = resolveAppReleaseStorageAdapter();
+      const exists =
+        storageCtx && typeof storageCtx.adapter.exists === 'function'
+          ? await storageCtx.adapter.exists(apkObjectPath).catch(() => false)
+          : Boolean(storageCtx && (await storageCtx.adapter.download(apkObjectPath).catch(() => null)));
+      if (!exists) {
+        res.status(404).json({ error: 'Belirtilen APK depolama nesnesi Cloud Storage içinde bulunamadı.' });
+        return;
+      }
+    }
+
+    const releaseId =
+      sanitizePlainText(String(body.releaseId || ''), 64) ||
+      `rel_${versionCode}_${Date.now().toString(36)}`;
+    const releaseRef = adminDb.collection('appMeta').doc('release');
+    const existingSnap = await releaseRef.get();
+
+    await releaseRef.set({
+      schemaVersion: APP_UPDATE_SCHEMA_VERSION,
+      platform,
+      appId: ANDROID_APPLICATION_ID,
+      version,
+      versionName,
+      versionCode,
+      buildId,
+      releaseId,
+      releaseTitle,
+      releaseNotes,
+      minSupportedVersionCode,
+      forceUpdate,
+      apkDownloadUrl,
+      apkObjectPath,
+      apkSizeBytes,
+      apkSha256,
+      apkSha256Short: apkSha256 ? apkSha256.slice(0, 12) : '',
+      signingCertSha256: apkDownloadUrl ? signingCertSha256 : '',
+      apkContentType: apkDownloadUrl ? ANDROID_APK_MIME_TYPE : '',
+      iosStoreUrl,
+      publishedByUid: verifiedUser.uid,
+      createdAt: existingSnap.exists
+        ? existingSnap.data()?.createdAt || FieldValue.serverTimestamp()
+        : FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    res.json({
+      ok: true,
+      releaseId,
+      version,
+      versionName,
+      versionCode,
+      buildId,
+    });
+  }
+);
+
+app.get('/api/app-releases/refresh-url', exportRateLimiter, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  const manifest = await resolveEffectiveServerVersionManifest(req, 'android');
+  if (!manifest.apk?.available || !manifest.apk.downloadUrl) {
+    res.status(404).json({ error: 'Aktif sürüm için doğrulanmış APK paketi bulunamadı.' });
+    return;
+  }
   res.json({
     ok: true,
-    version: manifest.version,
-    buildId: manifest.buildId,
-    builtAt: manifest.builtAt,
-    releaseTitle: manifest.releaseTitle,
-    environment: IS_PRODUCTION ? 'production' : 'development',
-    apk,
-    serverTime: new Date().toISOString(),
+    releaseId: manifest.releaseId,
+    versionCode: manifest.versionCode,
+    versionName: manifest.versionName,
+    downloadUrl: manifest.apk.downloadUrl,
+    sizeBytes: manifest.apk.sizeBytes,
+    sha256: manifest.apk.sha256,
+    signingCertSha256: manifest.apk.signingCertSha256,
+    contentType: manifest.apk.contentType,
+    urlExpiresAt: manifest.apk.urlExpiresAt,
   });
 });
 
 // ============================================================================
-// ANDROID APK DOWNLOAD ENDPOINT (/api/apk/download/Vardiya112.apk & /Vardiya112.apk)
+// ANDROID APK DOWNLOAD ENDPOINT (GCS Signed URL / Verified Streaming + Local Dev)
 // ============================================================================
-function handleApkDownload(_req: Request, res: Response): void {
-  const candidates = [
-    path.resolve(__dirname, 'apk-release', 'Vardiya112.apk'),
-    path.resolve(__dirname, 'public', 'Vardiya112.apk'),
-  ];
-  const apkPath = candidates.find((p) => fs.existsSync(p));
-  if (!apkPath) {
+async function handleApkDownload(req: Request, res: Response): Promise<void> {
+  const isHead = req.method === 'HEAD';
+  const requestedReleaseId = sanitizePlainText(String(req.params.releaseId || ''), 64);
+
+  const cloudDoc = await fetchActiveAppMetaReleaseDoc();
+  const storageCtx = resolveAppReleaseStorageAdapter();
+
+  let targetObjectPath = '';
+  let expectedSha256 = '';
+
+  if (cloudDoc?.apkObjectPath) {
+    if (!requestedReleaseId || requestedReleaseId === cloudDoc.releaseId) {
+      targetObjectPath = cloudDoc.apkObjectPath;
+      expectedSha256 = normalizeSha256Hex(cloudDoc.apkSha256);
+    }
+  } else if (requestedReleaseId && cloudDoc?.releaseId === requestedReleaseId && cloudDoc?.apkObjectPath) {
+    targetObjectPath = cloudDoc.apkObjectPath;
+    expectedSha256 = normalizeSha256Hex(cloudDoc.apkSha256);
+  }
+
+  // 1. Versioned Cloud Storage object path (multi-instance Cloud Run authoritative source)
+  if (targetObjectPath && storageCtx) {
+    const wantsStream = String(req.query.stream || '') === '1';
+    if (
+      !wantsStream &&
+      !isHead &&
+      storageCtx.mode === 'gcs-signed-url' &&
+      typeof storageCtx.adapter.getSignedReadUrl === 'function'
+    ) {
+      const signedUrl = await storageCtx.adapter
+        .getSignedReadUrl({
+          objectPath: targetObjectPath,
+          expiresAtMs: Date.now() + APK_SIGNED_URL_TTL_MS,
+          filename: 'Vardiya112.apk',
+          mimeType: ANDROID_APK_MIME_TYPE,
+          inline: false,
+        })
+        .catch(() => null);
+      if (signedUrl && isTrustedApkDownloadUrl(signedUrl, { allowRelativeApiPath: false })) {
+        res.redirect(302, signedUrl);
+        return;
+      }
+    }
+
+    const buf = await storageCtx.adapter.download(targetObjectPath).catch(() => null);
+    if (!buf || buf.length === 0) {
+      res.status(404).json({ error: 'APK paketi depolama alanında bulunamadı.' });
+      return;
+    }
+
+    const actualSha256 = normalizeSha256Hex(crypto.createHash('sha256').update(buf).digest('hex'));
+    if (expectedSha256 && actualSha256 !== expectedSha256) {
+      logSecurityEvent(
+        'BLOCK',
+        'APK_STORAGE_CHECKSUM_MISMATCH',
+        req,
+        `object=${targetObjectPath} expected=${expectedSha256} actual=${actualSha256}`
+      );
+      res.status(500).json({ error: 'APK bütünlük doğrulaması başarısız.' });
+      return;
+    }
+
+    res.writeHead(200, {
+      'Content-Type': ANDROID_APK_MIME_TYPE,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': 'attachment; filename="Vardiya112.apk"',
+      'Content-Length': String(buf.length),
+      ETag: `"${actualSha256}"`,
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+    });
+    if (isHead) {
+      res.end();
+      return;
+    }
+    res.end(buf);
+    return;
+  }
+
+  // 2. Local verified APK fallback (development server / local build machine)
+  const localApk = inspectLocalApkIfPresent();
+  if (!localApk || !localApk.inspected.valid) {
     res.status(404).json({ error: 'APK paketi bulunamadı.' });
     return;
   }
-  const stat = fs.statSync(apkPath);
+
+  const stat = fs.statSync(localApk.apkPath);
   res.writeHead(200, {
-    'Content-Type': 'application/vnd.android.package-archive',
+    'Content-Type': ANDROID_APK_MIME_TYPE,
     'X-Content-Type-Options': 'nosniff',
     'Content-Disposition': 'attachment; filename="Vardiya112.apk"',
     'Content-Length': String(stat.size),
+    ETag: `"${localApk.inspected.sha256}"`,
     'Cache-Control': 'no-cache, no-store, must-revalidate',
   });
-  fs.createReadStream(apkPath).pipe(res);
+  if (isHead) {
+    res.end();
+    return;
+  }
+  fs.createReadStream(localApk.apkPath).pipe(res);
 }
 
+app.head('/api/apk/download', exportRateLimiter, handleApkDownload);
 app.get('/api/apk/download', exportRateLimiter, handleApkDownload);
+app.head('/api/apk/download/:filename', exportRateLimiter, handleApkDownload);
 app.get('/api/apk/download/:filename', exportRateLimiter, handleApkDownload);
+app.head('/api/apk/download/release/:releaseId/:filename', exportRateLimiter, handleApkDownload);
+app.get('/api/apk/download/release/:releaseId/:filename', exportRateLimiter, handleApkDownload);
+app.head('/Vardiya112.apk', exportRateLimiter, handleApkDownload);
 app.get('/Vardiya112.apk', exportRateLimiter, handleApkDownload);
 
 // ============================================================================
@@ -3456,10 +4756,8 @@ function resolveAuthoritativeAdminApp(): FirebaseAdminApp | null {
     }
   }
 
-  // Cloud Run / Production ADC path (never activated in local dev/test without explicit Cloud Run runtime)
-  const isCloudRunRuntime =
-    process.env.STAGE3_TEST_IMPORT !== '1' &&
-    (Boolean((process.env.K_SERVICE || '').trim()) || IS_PRODUCTION);
+  // Cloud Run / Production ADC path (never activated in local dev/test or unprivileged AI Studio preview)
+  const isCloudRunRuntime = isRealCloudRunDeployment();
   if (isCloudRunRuntime) {
     const projectId = getActiveFirebaseProjectId();
     if (!projectId) {
@@ -3508,11 +4806,9 @@ export function resolveAuthoritativeAdminFirestore(
     return serverAdminTestOverrides.adminDb;
   }
 
-  // Guard: If only STORAGE_EMULATOR_HOST is set without FIRESTORE_EMULATOR_HOST in local dev, do NOT connect Firestore to live project!
+  // Guard: If only STORAGE_EMULATOR_HOST is set without FIRESTORE_EMULATOR_HOST in local dev/preview, do NOT connect Firestore to live project!
   const emulatorHost = (process.env.FIRESTORE_EMULATOR_HOST || '').trim();
-  const isCloudRunRuntime =
-    process.env.STAGE3_TEST_IMPORT !== '1' &&
-    (Boolean((process.env.K_SERVICE || '').trim()) || IS_PRODUCTION);
+  const isCloudRunRuntime = isRealCloudRunDeployment();
   if (!emulatorHost && !isCloudRunRuntime) {
     return null;
   }

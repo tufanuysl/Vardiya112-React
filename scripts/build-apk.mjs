@@ -26,6 +26,10 @@ const SIGNING_DIR = path.join(APK_DIR, '.signing');
 const KEY_PATH = path.join(SIGNING_DIR, 'vardiya112-release.key');
 const CERT_PATH = path.join(SIGNING_DIR, 'vardiya112-release.crt');
 
+const RELEASE_META_PATH = path.join(APK_DIR, 'Vardiya112.release.json');
+const ANDROID_APPLICATION_ID = 'com.tufanuysal.vardiya112';
+const ANDROID_APK_MIME_TYPE = 'application/vnd.android.package-archive';
+
 const UNCOMPRESSED_ALIGNED_NAMES = new Set([
   'resources.arsc',
   'res/mipmap-hdpi-v4/ic_launcher.png',
@@ -98,23 +102,34 @@ function readZipEntries(buf) {
 // ============================================================================
 // 3. BINARY AndroidManifest.xml PATCHER (Updates versionCode & versionName)
 // ============================================================================
-function parseVersionInfoFromDist() {
-  const manifestPath = path.join(DIST_DIR, 'app-version.json');
-  if (!fs.existsSync(manifestPath)) {
-    throw new Error('dist/app-version.json not found — run `npm run build` first.');
-  }
-  const meta = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const rawLabel = String(meta.version || 'v3.9.1').replace(/^v/i, '').trim();
+export function parseVersionInfoFromManifest(meta) {
+  const rawLabel = String(meta?.versionName || meta?.version || 'v3.9.5')
+    .replace(/^v/i, '')
+    .trim();
   const parts = rawLabel.split('.').map((p) => {
     const n = Number.parseInt(p, 10);
     return Number.isFinite(n) && n >= 0 ? n : 0;
   });
   const major = parts[0] || 3;
   const minor = parts[1] ?? 9;
-  const patch = parts[2] ?? 1;
-  const versionCode = major * 10000 + minor * 100 + patch;
-  const versionName5 = `${major}.${minor}.${patch}`.slice(0, 5).padEnd(5, '0');
-  return { meta, versionCode, versionName5 };
+  const patch = parts[2] ?? 5;
+  const parsedCode = Number(meta?.versionCode);
+  const versionCode =
+    Number.isInteger(parsedCode) && parsedCode > 0
+      ? parsedCode
+      : major * 10000 + minor * 100 + patch;
+  const versionName = `${major}.${minor}.${patch}`;
+  const versionName5 = versionName.slice(0, 5).padEnd(5, '0');
+  return { meta, versionCode, versionName, versionName5 };
+}
+
+function parseVersionInfoFromDist() {
+  const manifestPath = path.join(DIST_DIR, 'app-version.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error('dist/app-version.json not found — run `npm run build` first.');
+  }
+  const meta = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  return parseVersionInfoFromManifest(meta);
 }
 
 function patchBinaryAndroidManifest(axmlBuf, targetVersionCode, targetVersionName5) {
@@ -808,6 +823,63 @@ function walkDirFiles(baseDir, currentDir = baseDir) {
   return results;
 }
 
+export function assertVersionCodeNotDowngraded(
+  nextVersionCode,
+  previousReleaseMeta,
+  allowDowngrade = false
+) {
+  const prevCode = Number(previousReleaseMeta?.versionCode || 0);
+  if (!Number.isInteger(nextVersionCode) || nextVersionCode <= 0) {
+    throw new Error(`Invalid APK versionCode: ${nextVersionCode}`);
+  }
+  if (prevCode > 0 && nextVersionCode < prevCode && !allowDowngrade) {
+    throw new Error(
+      `APK versionCode downgrade blocked (${nextVersionCode} < ${prevCode}). Increment version before building or pass --allow-downgrade explicitly.`
+    );
+  }
+  if (prevCode > 0 && nextVersionCode === prevCode) {
+    console.warn(
+      `[Vardiya112 APK] Notice: rebuilding APK with the same versionCode=${nextVersionCode}. Public release requires incrementing versionCode.`
+    );
+  }
+}
+
+export function createApkReleaseMetadata({
+  apkBuffer,
+  meta,
+  versionCode,
+  versionName,
+  certSha256Fingerprint,
+  fileName = 'Vardiya112.apk',
+  appId = ANDROID_APPLICATION_ID,
+}) {
+  const sha256 = crypto.createHash('sha256').update(apkBuffer).digest('hex');
+  const signingCertSha256 = String(certSha256Fingerprint || '')
+    .replace(/:/g, '')
+    .trim()
+    .toUpperCase();
+  return {
+    schemaVersion: 2,
+    appId,
+    version: String(meta?.version || `v${versionName}`),
+    versionName,
+    versionCode,
+    buildId: String(meta?.buildId || ''),
+    builtAt: String(meta?.builtAt || new Date().toISOString()),
+    fileName,
+    contentType: ANDROID_APK_MIME_TYPE,
+    sizeBytes: apkBuffer.length,
+    sha256,
+    sha256Short: sha256.slice(0, 12),
+    signingCertSha256,
+    signingCertFingerprint: certSha256Fingerprint,
+    v1SignatureValid: true,
+    v2SignatureValid: true,
+    nativeRebuildNote:
+      'Native Java/AndroidManifest değişiklikleri için Gradle build gerekir; build-apk.mjs mevcut native shell ile dist/assets/www paketini günceller.',
+  };
+}
+
 function main() {
   if (!fs.existsSync(APK_PATH)) {
     throw new Error(`Template APK not found at ${APK_PATH}`);
@@ -816,7 +888,24 @@ function main() {
     throw new Error(`dist/ not found — run \`npm run build\` first.`);
   }
 
-  const { meta, versionCode, versionName5 } = parseVersionInfoFromDist();
+  const { meta, versionCode, versionName, versionName5 } = parseVersionInfoFromDist();
+  if (fs.existsSync(RELEASE_META_PATH)) {
+    try {
+      const previousMeta = JSON.parse(fs.readFileSync(RELEASE_META_PATH, 'utf8'));
+      assertVersionCodeNotDowngraded(
+        versionCode,
+        previousMeta,
+        process.argv.includes('--allow-downgrade')
+      );
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        console.warn('[Vardiya112 APK] Ignoring malformed existing Vardiya112.release.json');
+      } else {
+        throw err;
+      }
+    }
+  }
+
   const templateBuf = fs.readFileSync(APK_PATH);
   const templateEntries = readZipEntries(templateBuf);
 
@@ -866,11 +955,26 @@ function main() {
   fs.writeFileSync(tmpOut, signedApkBuf);
   fs.renameSync(tmpOut, APK_PATH);
 
-  const sha256Short = crypto.createHash('sha256').update(signedApkBuf).digest('hex').slice(0, 12);
+  const releaseMeta = createApkReleaseMetadata({
+    apkBuffer: signedApkBuf,
+    meta,
+    versionCode,
+    versionName,
+    certSha256Fingerprint: creds.certSha256,
+  });
+  const tmpMetaOut = `${RELEASE_META_PATH}.tmp`;
+  fs.writeFileSync(tmpMetaOut, JSON.stringify(releaseMeta, null, 2) + '\n');
+  fs.renameSync(tmpMetaOut, RELEASE_META_PATH);
+
   const sizeMB = (signedApkBuf.length / (1024 * 1024)).toFixed(2);
   console.log(
-    `[Vardiya112 APK] Built & verified ${APK_PATH} | version=${meta.version} (${versionName5}, code=${versionCode}) | buildId=${meta.buildId} | files=${distFiles.length} | size=${sizeMB} MB | sha256=${sha256Short} | cert=${creds.certSha256.slice(0, 23)}...`
+    `[Vardiya112 APK] Built & verified ${APK_PATH} | version=${meta.version} (${versionName5}, code=${versionCode}) | buildId=${meta.buildId} | files=${distFiles.length} | size=${sizeMB} MB (${signedApkBuf.length} B) | sha256=${releaseMeta.sha256Short} (${releaseMeta.sha256}) | cert=${creds.certSha256.slice(0, 23)}... | meta=${RELEASE_META_PATH}`
   );
 }
 
-main();
+const isDirectExecution =
+  typeof process.argv[1] === 'string' && path.resolve(process.argv[1]) === __filename;
+if (isDirectExecution) {
+  main();
+}
+

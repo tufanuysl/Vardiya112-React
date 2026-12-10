@@ -1,0 +1,2 @@
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/web-CPffCQQB.js","assets/vendor-firebase-CaK2lzMC.js"])))=>i.map(i=>d[i]);
+import{W as _,_ as n}from"./vendor-firebase-CaK2lzMC.js";var i;(function(e){e.FileNotFound="FILE_NOT_FOUND",e.OpenFailed="OPEN_FAILED",e.FileAlreadyOpen="FILE_ALREADY_OPEN"})(i||(i={}));const r=_("FileOpener",{web:()=>n(()=>import("./web-CPffCQQB.js"),__vite__mapDeps([0,1])).then(e=>new e.FileOpenerWeb)});export{i as ErrorCode,r as FileOpener};

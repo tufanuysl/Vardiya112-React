@@ -4,8 +4,45 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-const APP_VERSION_LABEL = 'v3.9.5'
-const APP_RELEASE_TITLE = 'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi'
+const DEFAULT_APP_VERSION_LABEL = 'v3.9.5'
+const DEFAULT_APP_RELEASE_TITLE = 'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi'
+
+function resolveBuildVersionConfig(): {
+  versionLabel: string
+  versionName: string
+  versionCode: number
+  releaseTitle: string
+} {
+  const rawVer = String(process.env.VARDIYA_BUILD_VERSION || '').trim()
+  const verMatch = rawVer.match(/^v?([1-9]\.\d\.\d)$/)
+  const versionName = verMatch ? verMatch[1] : DEFAULT_APP_VERSION_LABEL.replace(/^v/i, '')
+  const versionLabel = `v${versionName}`
+
+  const [maj, min, pat] = versionName.split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const derivedCode = maj * 10000 + min * 100 + pat
+  const rawCode = Number.parseInt(String(process.env.VARDIYA_BUILD_VERSION_CODE || ''), 10)
+  const versionCode =
+    Number.isInteger(rawCode) && rawCode >= 30905 && rawCode <= 9999999 ? rawCode : derivedCode
+
+  const rawTitle = String(process.env.VARDIYA_BUILD_RELEASE_TITLE || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 140)
+
+  return {
+    versionLabel,
+    versionName,
+    versionCode,
+    releaseTitle: rawTitle || DEFAULT_APP_RELEASE_TITLE,
+  }
+}
+
+const BUILD_VER = resolveBuildVersionConfig()
+const APP_VERSION_LABEL = BUILD_VER.versionLabel
+const APP_VERSION_NAME = BUILD_VER.versionName
+const APP_VERSION_CODE = BUILD_VER.versionCode
+const ANDROID_APP_ID = 'com.tufanuysal.vardiya112'
+const APP_RELEASE_TITLE = BUILD_VER.releaseTitle
 
 function createBuildStamp(): { buildId: string; builtAt: string } {
   const now = new Date()
@@ -17,7 +54,11 @@ function createBuildStamp(): { buildId: string; builtAt: string } {
 }
 
 function appVersionManifestPlugin(meta: {
+  schemaVersion: number
+  appId: string
   version: string
+  versionName: string
+  versionCode: number
   buildId: string
   builtAt: string
   releaseTitle: string
@@ -45,6 +86,7 @@ export default defineConfig(({ command }) => {
     base: '/',
     define: {
       __APP_VERSION__: JSON.stringify(APP_VERSION_LABEL),
+      __APP_VERSION_CODE__: JSON.stringify(APP_VERSION_CODE),
       __APP_BUILD_ID__: JSON.stringify(stamp.buildId),
       __APP_BUILT_AT__: JSON.stringify(stamp.builtAt),
     },
@@ -52,7 +94,11 @@ export default defineConfig(({ command }) => {
       react(),
       tailwindcss(),
       appVersionManifestPlugin({
+        schemaVersion: 2,
+        appId: ANDROID_APP_ID,
         version: APP_VERSION_LABEL,
+        versionName: APP_VERSION_NAME,
+        versionCode: APP_VERSION_CODE,
         buildId: stamp.buildId,
         builtAt: stamp.builtAt,
         releaseTitle: APP_RELEASE_TITLE,

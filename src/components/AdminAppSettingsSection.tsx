@@ -1,18 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   ChevronDown,
   CloudUpload,
   Download,
-  FolderOpen,
-  HardDrive,
+  Hammer,
   Loader2,
   MapPin,
   Palette,
   RefreshCw,
+  Rocket,
   Send,
   ShieldCheck,
-  X,
 } from 'lucide-react';
 import { AppSettings } from '../types';
 import { THEME_PRESETS, calculateSunTimes, isLightTheme } from '../themes';
@@ -28,28 +28,23 @@ import type { AppUpdateState } from '../hooks/useAppUpdate';
 import {
   LOCAL_APP_BUILD_ID,
   LOCAL_APP_VERSION,
+  LOCAL_APP_VERSION_CODE,
+  buildAndOptionallyPublishAndroidApk,
   formatApkSizeMB,
   publishCloudAppRelease,
+  uploadAndPublishAndroidApkRelease,
 } from '../services/appUpdateService';
 import {
-  DEFAULT_DRIVE_PUBLISHER_EMAIL,
-  clearDriveAccessToken,
-  connectGoogleDriveWithOAuth,
-  ensureDriveAccessToken,
-  getDriveAccessToken,
-  getDriveAccountEmail,
-  getTurkishAuthErrorMessage,
-  hasSavedDriveAuthorization,
-} from '../firebase';
+  ANDROID_APPLICATION_ID,
+  EXPECTED_APK_SIGNING_CERT_SHA256,
+  isValidApkPatchableVersionName,
+  normalizeSha256Hex,
+  normalizeSigningCertSha256,
+  parseVersionCodeFromVersion,
+  suggestNextApkVersion,
+} from '../utils/appUpdateManifest';
 import { isCapacitorNative } from '../services/platform/platformService';
-import {
-  DRIVE_APK_FILE_NAME,
-  DRIVE_APK_FOLDER_NAME,
-  DriveApkFileItem,
-  ensureDriveFilePublicReadable,
-  listDriveApkFiles,
-  uploadCurrentServerApkToDrive,
-} from '../services/driveApkService';
+import { API_ENDPOINTS } from '../config/appConfig';
 
 interface AdminAppSettingsSectionProps {
   settings: AppSettings;
@@ -60,6 +55,18 @@ interface AdminAppSettingsSectionProps {
   appUpdate?: AppUpdateState;
   onUpdateSettings?: (s: AppSettings) => void;
   onTriggerToast: (title: string, message: string) => void;
+}
+
+interface VerifiedApkSummary {
+  appId: string;
+  version: string;
+  versionCode: number;
+  sizeBytes: number;
+  sha256: string;
+  signingCertSha256: string;
+  objectPath: string;
+  downloadUrl: string;
+  sourceLabel: string;
 }
 
 export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = ({
@@ -73,59 +80,77 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   onTriggerToast,
 }) => {
   const [locatingSun, setLocatingSun] = useState(false);
-  const [showPublishForm, setShowPublishForm] = useState(false);
-  const [publishVersion, setPublishVersion] = useState(
-    () => LOCAL_APP_VERSION || appUpdate?.serverManifest?.version || 'v3.9.5'
+  const [showAdvancedReleaseOptions, setShowAdvancedReleaseOptions] = useState(false);
+
+  const initialPublishedCode = Number(
+    appUpdate?.cloudRelease?.versionCode || 0
   );
+  const initialSuggested =
+    initialPublishedCode >= LOCAL_APP_VERSION_CODE && initialPublishedCode > 0
+      ? suggestNextApkVersion(appUpdate?.cloudRelease?.version, initialPublishedCode)
+      : {
+          version: LOCAL_APP_VERSION || 'v3.9.5',
+          versionName: (LOCAL_APP_VERSION || '3.9.5').replace(/^v/i, ''),
+          versionCode: LOCAL_APP_VERSION_CODE || 30905,
+        };
+
+  const [publishVersion, setPublishVersion] = useState(initialSuggested.version);
+  const [publishVersionCode, setPublishVersionCode] = useState<string>(
+    String(initialSuggested.versionCode)
+  );
+  const [versionTouchedByUser, setVersionTouchedByUser] = useState(false);
   const [publishTitle, setPublishTitle] = useState(
     () =>
+      appUpdate?.cloudRelease?.releaseTitle ||
       appUpdate?.serverManifest?.releaseTitle ||
-      'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi'
+      `${initialSuggested.version} Güncellemesi`
   );
   const [publishNotes, setPublishNotes] = useState(
-    'Personel bazlı çalışan birimlerin ana sayfa kutucuklarında personel isimleri düzenli biçimde gösterildi, dünya üzerinde diğer kurumlardaki günlük çalışanlar eklendi ve anlık nöbetçi olmadığında "Nöbetçi Yok" kutucuğu kaldırıldı.'
+    () => appUpdate?.cloudRelease?.releaseNotes || appUpdate?.serverManifest?.releaseNotes || ''
   );
-  const [publishApkUrl, setPublishApkUrl] = useState(() => {
-    // Only reuse an existing cloud Drive/HTTPS APK URL if it belongs to the CURRENT version!
-    // Never carry over an old v3.8 Google Drive link when publishing v3.9.
-    const existing =
-      appUpdate?.cloudRelease?.version === LOCAL_APP_VERSION
-        ? appUpdate?.cloudRelease?.apkDownloadUrl || ''
-        : '';
-    if (existing.startsWith('https://')) return existing;
-    if (
-      typeof window !== 'undefined' &&
-      window.location?.protocol === 'https:' &&
-      !window.location.hostname.startsWith('ais-dev-') &&
-      window.location.hostname !== 'localhost'
-    ) {
-      return `${window.location.origin}/api/apk/download/Vardiya112.apk`;
-    }
-    return '';
-  });
-  const [publishForce, setPublishForce] = useState(false);
+  const [publishMinVersionCode, setPublishMinVersionCode] = useState<string>(() =>
+    String(
+      appUpdate?.cloudRelease?.minSupportedVersionCode ??
+        appUpdate?.serverManifest?.minSupportedVersionCode ??
+        0
+    )
+  );
+  const [publishForce, setPublishForce] = useState(
+    () => Boolean(appUpdate?.cloudRelease?.forceUpdate)
+  );
+  const [publishIosStoreUrl, setPublishIosStoreUrl] = useState<string>(
+    () => appUpdate?.cloudRelease?.iosStoreUrl || appUpdate?.serverManifest?.iosStoreUrl || ''
+  );
+  const [lastUploadedApk, setLastUploadedApk] = useState<VerifiedApkSummary | null>(null);
+  const [uploadingCloudStorageApk, setUploadingCloudStorageApk] = useState(false);
   const [publishingRelease, setPublishingRelease] = useState(false);
+  const [buildingApkMode, setBuildingApkMode] = useState<'build' | 'build_and_publish' | null>(null);
+  const [buildStepMessage, setBuildStepMessage] = useState('');
+  const [lastBuildNotice, setLastBuildNotice] = useState<{
+    version: string;
+    versionCode: number;
+    sizeBytes: number;
+    sha256Short: string;
+    downloadUrl: string;
+    published: boolean;
+  } | null>(null);
 
   const isNativeApkRuntime = Boolean(appUpdate?.isNativeApk) || isCapacitorNative();
   const canPublishReleases = Boolean(isSuperAdmin) && !isNativeApkRuntime;
+  const canBuildLocalApk = appUpdate?.serverManifest?.capabilities?.canBuildLocalApk !== false;
+  const canUploadToGcs = Boolean(appUpdate?.serverManifest?.capabilities?.canUploadToGcs);
+  const isBusyReleaseAction =
+    Boolean(buildingApkMode) || uploadingCloudStorageApk || publishingRelease;
 
-  // Google Drive APK Hosting state (Web / AI Studio only — persisted for hatucompany@gmail.com)
-  const [driveConnected, setDriveConnected] = useState<boolean>(
-    () => !isNativeApkRuntime && hasSavedDriveAuthorization()
-  );
-  const [driveEmail, setDriveEmail] = useState<string>(
-    () => getDriveAccountEmail() || DEFAULT_DRIVE_PUBLISHER_EMAIL
-  );
-  const [driveConnecting, setDriveConnecting] = useState(false);
-  const [driveBusyText, setDriveBusyText] = useState<string>('');
-  const [driveFiles, setDriveFiles] = useState<DriveApkFileItem[]>([]);
-  const [showDriveFiles, setShowDriveFiles] = useState(false);
-  const [loadingDriveFiles, setLoadingDriveFiles] = useState(false);
-  const [driveConfirmAction, setDriveConfirmAction] = useState<
-    | null
-    | { type: 'upload_and_publish' }
-    | { type: 'share_existing'; file: DriveApkFileItem }
-  >(null);
+  useEffect(() => {
+    if (versionTouchedByUser) return;
+    const cloudCode = Number(appUpdate?.cloudRelease?.versionCode || 0);
+    if (cloudCode > 0) {
+      const next = suggestNextApkVersion(appUpdate?.cloudRelease?.version, cloudCode);
+      setPublishVersion(next.version);
+      setPublishVersionCode(String(next.versionCode));
+    }
+  }, [appUpdate?.cloudRelease?.version, appUpdate?.cloudRelease?.versionCode, versionTouchedByUser]);
 
   const resolveReleaseBuildId = () =>
     appUpdate?.serverManifest?.buildId && appUpdate.serverManifest.buildId !== 'dev-live'
@@ -134,154 +159,252 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       ? LOCAL_APP_BUILD_ID
       : `live-${Date.now().toString(36)}`;
 
-  const runWithDriveToken = async <T,>(action: (token: string) => Promise<T>): Promise<T> => {
-    const first = await ensureDriveAccessToken({
-      loginHint: driveEmail || DEFAULT_DRIVE_PUBLISHER_EMAIL,
-    });
-    setDriveConnected(true);
-    setDriveEmail(first.email || DEFAULT_DRIVE_PUBLISHER_EMAIL);
-    try {
-      return await action(first.accessToken);
-    } catch (err) {
-      if (!getDriveAccessToken()) {
-        const refreshed = await ensureDriveAccessToken({
-          forceRefresh: true,
-          loginHint: first.email || driveEmail || DEFAULT_DRIVE_PUBLISHER_EMAIL,
-        });
-        setDriveConnected(true);
-        setDriveEmail(refreshed.email || DEFAULT_DRIVE_PUBLISHER_EMAIL);
-        return await action(refreshed.accessToken);
-      }
-      throw err;
+  const activeApkSummary: VerifiedApkSummary | null = (() => {
+    if (lastUploadedApk) return lastUploadedApk;
+
+    const cloud = appUpdate?.cloudRelease;
+    const srvApk = appUpdate?.serverManifest?.apk;
+    const cloudSha = normalizeSha256Hex(cloud?.apkSha256);
+    const srvSha = normalizeSha256Hex(srvApk?.sha256);
+
+    if (cloud && cloudSha && Number(cloud.apkSizeBytes || 0) > 0) {
+      return {
+        appId: cloud.appId || ANDROID_APPLICATION_ID,
+        version: cloud.version,
+        versionCode: Number(cloud.versionCode || parseVersionCodeFromVersion(cloud.version) || 0),
+        sizeBytes: Number(cloud.apkSizeBytes || 0),
+        sha256: cloudSha,
+        signingCertSha256:
+          normalizeSigningCertSha256(cloud.signingCertSha256) || EXPECTED_APK_SIGNING_CERT_SHA256,
+        objectPath: cloud.apkObjectPath || '',
+        downloadUrl: cloud.apkDownloadUrl || '',
+        sourceLabel: cloud.apkObjectPath
+          ? 'Cloud Storage (Signed URL)'
+          : 'Sunucu Doğrulamalı APK',
+      };
+    }
+
+    if (srvApk?.available && srvSha && srvApk.sizeBytes > 0) {
+      return {
+        appId: appUpdate?.serverManifest?.appId || ANDROID_APPLICATION_ID,
+        version: appUpdate?.serverManifest?.version || LOCAL_APP_VERSION,
+        versionCode: Number(appUpdate?.serverManifest?.versionCode || LOCAL_APP_VERSION_CODE),
+        sizeBytes: srvApk.sizeBytes,
+        sha256: srvSha,
+        signingCertSha256:
+          normalizeSigningCertSha256(srvApk.signingCertSha256) || EXPECTED_APK_SIGNING_CERT_SHA256,
+        objectPath: srvApk.objectPath || '',
+        downloadUrl: srvApk.downloadUrl || '',
+        sourceLabel: srvApk.objectPath ? 'Cloud Storage (Signed URL)' : 'Sunucu Derleme Paketi',
+      };
+    }
+
+    return null;
+  })();
+
+  const directApkDownloadHref = (() => {
+    if (lastBuildNotice?.downloadUrl) return lastBuildNotice.downloadUrl;
+    const candidate = activeApkSummary?.downloadUrl || appUpdate?.serverManifest?.apk?.downloadUrl || '';
+    if (candidate) return candidate;
+    return API_ENDPOINTS.APK_DOWNLOAD;
+  })();
+
+  const handleVersionInputChange = (rawVal: string) => {
+    setVersionTouchedByUser(true);
+    setPublishVersion(rawVal);
+    const derived = parseVersionCodeFromVersion(rawVal);
+    if (derived > 0) {
+      setPublishVersionCode(String(derived));
     }
   };
 
-  const handleConnectGoogleDrive = async () => {
-    setDriveConnecting(true);
-    try {
-      const { user } = await connectGoogleDriveWithOAuth({
-        loginHint: driveEmail || DEFAULT_DRIVE_PUBLISHER_EMAIL,
-        forceConsent: false,
-      });
-      setDriveConnected(true);
-      setDriveEmail(user.email || DEFAULT_DRIVE_PUBLISHER_EMAIL);
+  const handleRefreshReleaseStatus = async () => {
+    if (!appUpdate) return;
+    const res = await appUpdate.checkForUpdates({ manual: true });
+    if (res.error) {
+      onTriggerToast('Yayın Durumu Alınamadı', res.error);
+      return;
+    }
+    if (res.hasUpdate) {
+      onTriggerToast('Yeni Güncelleme Bulundu', `${res.latestVersion} sürümü yayında.`);
+    } else {
       onTriggerToast(
-        'Google Drive Bağlandı',
-        `${user.email || DEFAULT_DRIVE_PUBLISHER_EMAIL} hesabı kaydedildi. Güncellemeleri tekrar giriş yapmadan yayınlayabilirsiniz.`
+        'Yayın Durumu Güncel',
+        `Aktif sürüm: ${res.latestVersion || appUpdate.localVersion}.`
       );
-    } catch (err) {
-      setDriveConnected(hasSavedDriveAuthorization());
-      onTriggerToast('Drive Bağlantısı Başarısız', getTurkishAuthErrorMessage(err));
-    } finally {
-      setDriveConnecting(false);
     }
   };
 
-  const handleDisconnectGoogleDrive = () => {
-    clearDriveAccessToken({ forgetAccount: true });
-    setDriveConnected(false);
-    setDriveEmail(DEFAULT_DRIVE_PUBLISHER_EMAIL);
-    setDriveFiles([]);
-    setShowDriveFiles(false);
-    onTriggerToast('Drive Bağlantısı Kesildi', 'Google Drive oturum kaydı temizlendi.');
-  };
-
-  const handleLoadDriveApkList = async () => {
-    setLoadingDriveFiles(true);
-    setShowDriveFiles(true);
-    try {
-      const files = await runWithDriveToken((token) => listDriveApkFiles(token));
-      setDriveFiles(files);
-      if (files.length === 0) {
-        onTriggerToast(
-          'APK Bulunamadı',
-          'Google Drive hesabınızda henüz .apk uzantılı dosya yok. "Drive\'a Yükle ve Yayınla" ile oluşturabilirsiniz.'
-        );
-      }
-    } catch (err) {
-      setDriveConnected(hasSavedDriveAuthorization());
+  const handleBuildApkFlow = async (publishToDevices: boolean) => {
+    const cleanVer = publishVersion.trim() || LOCAL_APP_VERSION;
+    if (!isValidApkPatchableVersionName(cleanVer)) {
       onTriggerToast(
-        'Liste Alınamadı',
-        err instanceof Error ? err.message : 'Google Drive dosyaları okunamadı.'
+        'Geçersiz Sürüm Numarası',
+        'Sürüm numarası 3 haneli olmalıdır (örnek: v3.9.6 veya v4.0.0).'
       );
-    } finally {
-      setLoadingDriveFiles(false);
-    }
-  };
-
-  const executeConfirmedDriveAction = async () => {
-    const action = driveConfirmAction;
-    if (!action) return;
-    setDriveConfirmAction(null);
-
-    if (action.type === 'upload_and_publish') {
-      setPublishingRelease(true);
-      setDriveBusyText('Başlatılıyor...');
-      try {
-        const uploaded = await runWithDriveToken((token) =>
-          uploadCurrentServerApkToDrive(token, {
-            versionLabel: publishVersion || LOCAL_APP_VERSION,
-            onProgress: (stage) => setDriveBusyText(stage),
-          })
-        );
-        setPublishApkUrl(uploaded.directDownloadUrl);
-        setDriveBusyText('Tüm cihazlara güncelleme bildirimi yayınlanıyor...');
-        await publishCloudAppRelease({
-          version: publishVersion || LOCAL_APP_VERSION,
-          buildId: resolveReleaseBuildId(),
-          releaseTitle: publishTitle || 'Yeni Sürüm Hazır',
-          releaseNotes: publishNotes,
-          forceUpdate: publishForce,
-          apkDownloadUrl: uploaded.directDownloadUrl,
-        });
-        onTriggerToast(
-          'Drive\'a Yüklendi ve Yayınlandı',
-          `${uploaded.fileName} (${formatApkSizeMB(
-            uploaded.sizeBytes
-          )}) Google Drive üzerinden tüm telefonlara yayınlandı.`
-        );
-        setShowPublishForm(false);
-      } catch (err) {
-        setDriveConnected(hasSavedDriveAuthorization());
-        onTriggerToast(
-          'Drive Yayını Başarısız',
-          err instanceof Error ? err.message : 'APK Google Drive\'a yüklenemedi.'
-        );
-      } finally {
-        setDriveBusyText('');
-        setPublishingRelease(false);
-      }
       return;
     }
 
-    if (action.type === 'share_existing') {
-      setPublishingRelease(true);
-      setDriveBusyText(`${action.file.name} için indirme izni açılıyor...`);
-      try {
-        await runWithDriveToken((token) =>
-          ensureDriveFilePublicReadable(token, action.file.id)
-        );
-        setPublishApkUrl(action.file.directDownloadUrl);
-        setShowDriveFiles(false);
-        onTriggerToast(
-          'Drive APK Seçildi',
-          `${action.file.name} doğrudan indirme bağlantısı eklendi. "Cihazlara Yayınla" ile gönderebilirsiniz.`
-        );
-      } catch (err) {
-        setDriveConnected(hasSavedDriveAuthorization());
-        onTriggerToast(
-          'Paylaşım İzni Açılamadı',
-          err instanceof Error ? err.message : 'Drive dosyası paylaşıma açılamadı.'
-        );
-      } finally {
-        setDriveBusyText('');
-        setPublishingRelease(false);
+    const parsedCode =
+      Number.parseInt(publishVersionCode, 10) || parseVersionCodeFromVersion(cleanVer);
+
+    setBuildingApkMode(publishToDevices ? 'build_and_publish' : 'build');
+    setBuildStepMessage('Güncel uygulama derleniyor ve imzalı APK paketleniyor...');
+    try {
+      const res = await buildAndOptionallyPublishAndroidApk({
+        version: cleanVer,
+        versionCode: parsedCode,
+        releaseTitle: publishTitle.trim() || `${cleanVer} Güncellemesi`,
+        releaseNotes: publishNotes.trim(),
+        minSupportedVersionCode: Number.parseInt(publishMinVersionCode, 10) || 0,
+        forceUpdate: publishForce,
+        iosStoreUrl: publishIosStoreUrl.trim() || undefined,
+        publishToDevices,
+        onStep: (step) => {
+          if (step === 'building') {
+            setBuildStepMessage('Web paketi derleniyor ve imzalı APK oluşturuluyor...');
+          } else {
+            setBuildStepMessage('Doğrulanmış APK sürümü cihazlara yayınlanıyor...');
+          }
+        },
+      });
+
+      setLastUploadedApk({
+        appId: ANDROID_APPLICATION_ID,
+        version: res.version,
+        versionCode: res.versionCode,
+        sizeBytes: res.sizeBytes,
+        sha256: res.sha256,
+        signingCertSha256: res.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256,
+        objectPath: res.objectPath,
+        downloadUrl: res.directDownloadUrl || res.downloadUrl,
+        sourceLabel:
+          res.distributionMode === 'gcs'
+            ? 'Cloud Storage (Signed URL)'
+            : 'Sunucu Doğrulamalı APK',
+      });
+      setLastBuildNotice({
+        version: res.version,
+        versionCode: res.versionCode,
+        sizeBytes: res.sizeBytes,
+        sha256Short: res.sha256Short,
+        downloadUrl: res.directDownloadUrl || res.downloadUrl,
+        published: res.publishedToDevices,
+      });
+
+      if (res.publishedToDevices) {
+        const nextSuggested = suggestNextApkVersion(res.version, res.versionCode);
+        setVersionTouchedByUser(false);
+        setPublishVersion(nextSuggested.version);
+        setPublishVersionCode(String(nextSuggested.versionCode));
       }
+
+      await appUpdate?.checkForUpdates({ manual: true });
+      onTriggerToast(
+        res.publishedToDevices ? 'APK Oluşturuldu ve Yayınlandı' : 'İmzalı APK Oluşturuldu',
+        res.publishedToDevices
+          ? `${res.version} (${formatApkSizeMB(res.sizeBytes)}) oluşturuldu ve tüm cihazlara yayınlandı.`
+          : `${res.version} (${formatApkSizeMB(res.sizeBytes)}) başarıyla paketlenip imzalandı. İndirebilirsiniz.`
+      );
+    } catch (err) {
+      onTriggerToast(
+        publishToDevices ? 'APK Yayınlanamadı' : 'APK Oluşturulamadı',
+        err instanceof Error ? err.message : 'APK oluşturma işlemi başarısız oldu.'
+      );
+    } finally {
+      setBuildingApkMode(null);
+      setBuildStepMessage('');
+    }
+  };
+
+  const handleUploadAndPublishApk = async (params: {
+    apkFile?: File;
+    useServerLocalApk?: boolean;
+  }) => {
+    setUploadingCloudStorageApk(true);
+    try {
+      const res = await uploadAndPublishAndroidApkRelease({
+        apkFile: params.apkFile,
+        useServerLocalApk: params.useServerLocalApk,
+        releaseTitle: publishTitle.trim() || `${publishVersion || LOCAL_APP_VERSION} Güncellemesi`,
+        releaseNotes: publishNotes.trim(),
+        minSupportedVersionCode: Number.parseInt(publishMinVersionCode, 10) || 0,
+        forceUpdate: publishForce,
+        iosStoreUrl: publishIosStoreUrl.trim() || undefined,
+      });
+
+      setPublishVersion(res.version);
+      setPublishVersionCode(String(res.versionCode));
+      setLastUploadedApk({
+        appId: ANDROID_APPLICATION_ID,
+        version: res.version,
+        versionCode: res.versionCode,
+        sizeBytes: res.sizeBytes,
+        sha256: res.sha256,
+        signingCertSha256: res.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256,
+        objectPath: res.objectPath,
+        downloadUrl: res.downloadUrl,
+        sourceLabel: 'Cloud Storage (Signed URL)',
+      });
+
+      await appUpdate?.checkForUpdates({ manual: true });
+      onTriggerToast(
+        'APK Doğrulandı ve Yayınlandı',
+        `${res.version} (${res.versionCode}) Cloud Storage üzerine yüklenip tüm cihazlara yayınlandı.`
+      );
+      setShowAdvancedReleaseOptions(false);
+    } catch (err) {
+      onTriggerToast(
+        'APK Yüklenemedi',
+        err instanceof Error ? err.message : 'APK doğrulaması veya yüklemesi başarısız.'
+      );
+    } finally {
+      setUploadingCloudStorageApk(false);
+    }
+  };
+
+  const handlePublishMetadataRelease = async () => {
+    if (!appUpdate) return;
+    setPublishingRelease(true);
+    try {
+      const resolvedVer = publishVersion.trim() || LOCAL_APP_VERSION;
+      const resolvedCode =
+        Number.parseInt(publishVersionCode, 10) || parseVersionCodeFromVersion(resolvedVer);
+      const reusableApk = activeApkSummary;
+
+      await publishCloudAppRelease({
+        version: resolvedVer,
+        versionCode: resolvedCode,
+        buildId: resolveReleaseBuildId(),
+        releaseTitle: publishTitle.trim() || `${resolvedVer} Güncellemesi`,
+        releaseNotes: publishNotes.trim(),
+        minSupportedVersionCode: Number.parseInt(publishMinVersionCode, 10) || 0,
+        forceUpdate: publishForce,
+        apkDownloadUrl: reusableApk?.downloadUrl || undefined,
+        apkObjectPath: reusableApk?.objectPath || undefined,
+        apkSizeBytes: reusableApk?.sizeBytes || undefined,
+        apkSha256: reusableApk?.sha256 || undefined,
+        signingCertSha256: reusableApk?.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256,
+        iosStoreUrl: publishIosStoreUrl.trim() || undefined,
+      });
+
+      await appUpdate.checkForUpdates({ manual: true });
+      onTriggerToast(
+        'Güncelleme Yayınlandı',
+        `${resolvedVer} (${resolvedCode}) sürüm bilgileri tüm cihazlara iletildi.`
+      );
+      setShowAdvancedReleaseOptions(false);
+    } catch (err) {
+      onTriggerToast(
+        'Yayınlanamadı',
+        err instanceof Error ? err.message : 'Güncelleme yayını başarısız.'
+      );
+    } finally {
+      setPublishingRelease(false);
     }
   };
 
   const sunTimes = calculateSunTimes(new Date(), settings.autoThemeLat, settings.autoThemeLng);
-
 
   const cardSurface = isLight
     ? 'bg-white border-slate-200/90'
@@ -337,13 +460,16 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     </button>
   );
 
+  const publishedRelease = appUpdate?.cloudRelease;
+  const serverManifest = appUpdate?.serverManifest;
+
   return (
     <div className="max-w-4xl space-y-4 animate-fade-in">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h3 className="text-base font-bold">Uygulama Ayarları</h3>
           <p className={`text-xs mt-0.5 ${mutedText}`}>
-            Görünüm teması, konum ili ve e-posta geri bildirimi.
+            Görünüm teması, konum ili, merkezi güncellemeler ve geliştirici geri bildirimi.
           </p>
         </div>
         <span className={`text-xs font-mono tabular-nums ${mutedText}`}>
@@ -510,7 +636,9 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       </section>
 
       {/* 2. COMPACT LOCATION ROW */}
-      <section className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardSurface}`}>
+      <section
+        className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardSurface}`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <MapPin className="w-4 h-4 text-orange-500 shrink-0" />
           <div className="min-w-0">
@@ -579,42 +707,33 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </div>
       </section>
 
-      {/* 3. SERVER-CONNECTED LIVE APP UPDATE & SUPER ADMIN OTA BROADCAST (Ana Yönetici only — Kurum Müdürü cannot touch software updates) */}
+      {/* 3. MERKEZİ UYGULAMA GÜNCELLEMELERİ — BASİT APK OLUŞTUR VE YAYINLA (Ana Yönetici only) */}
       {isSuperAdmin && appUpdate && (
-        <section className={`p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
+        <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="min-w-0">
-              <div className="text-xs font-bold flex items-center gap-2 flex-wrap">
-                <RefreshCw
-                  className={`w-3.5 h-3.5 text-emerald-500 shrink-0 ${
-                    appUpdate.isChecking ? 'animate-spin' : ''
-                  }`}
-                />
-                <span>Sunucu Güncelleme Sistemi</span>
-                <span className="font-mono text-[11px] text-emerald-500">
+              <div className="text-sm font-bold flex items-center gap-2 flex-wrap">
+                <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>Uygulama Güncellemeleri</span>
+                <span className="font-mono tabular-nums text-[11px] text-emerald-500">
                   {appUpdate.updateAvailable
                     ? `${appUpdate.localVersion} → ${appUpdate.latestVersion}`
                     : `${appUpdate.localVersion} · Güncel`}
                 </span>
               </div>
-              <div className={`text-[11px] mt-0.5 ${mutedText}`}>
-                Sunucuda yeni sürüm yayınlandığında kurulu cihazlar otomatik algılar.
-                {appUpdate.serverManifest?.apk?.available &&
-                  ` · APK hazır (${formatApkSizeMB(appUpdate.serverManifest.apk.sizeBytes)}${
-                    appUpdate.serverManifest.apk.sha256Short
-                      ? ` · #${appUpdate.serverManifest.apk.sha256Short.slice(0, 8)}`
-                      : ''
-                  })`}
-              </div>
+              <p className={`text-xs mt-0.5 ${mutedText}`}>
+                En güncel sürümü imzalı Android APK olarak oluşturun, indirin ve tek tıkla cihazlara
+                yayınlayın.
+              </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               {appUpdate.updateAvailable && (
                 <button
                   type="button"
                   disabled={appUpdate.isApplying}
                   onClick={() => void appUpdate.applyUpdate()}
-                  className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
                 >
                   {appUpdate.isNativeApk ? (
                     <Download className="w-3.5 h-3.5" />
@@ -623,401 +742,487 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       className={`w-3.5 h-3.5 ${appUpdate.isApplying ? 'animate-spin' : ''}`}
                     />
                   )}
-                  <span>{appUpdate.isNativeApk ? 'APK İndir' : 'Şimdi Güncelle'}</span>
+                  <span>{appUpdate.isNativeApk ? 'APK İndir ve Kur' : 'Şimdi Güncelle'}</span>
                 </button>
               )}
               <button
                 type="button"
                 disabled={appUpdate.isChecking}
-                onClick={async () => {
-                  const res = await appUpdate.checkForUpdates({ manual: true });
-                  if (res.error) {
-                    onTriggerToast('Bağlantı Hatası', res.error);
-                  } else if (res.hasUpdate) {
-                    onTriggerToast(
-                      'Yeni Güncelleme Bulundu',
-                      `${res.latestVersion} sürümü sunucuda hazır.`
-                    );
-                  } else {
-                    onTriggerToast(
-                      'Uygulama Güncel',
-                      `En güncel sürümü (${appUpdate.localVersion}) kullanıyorsunuz.`
-                    );
-                  }
-                }}
-                className={`h-8 px-3 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                onClick={() => void handleRefreshReleaseStatus()}
+                className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
                   isLight
                     ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
                     : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                 }`}
               >
                 <RefreshCw
-                  className={`w-3 h-3 ${appUpdate.isChecking ? 'animate-spin' : ''}`}
+                  className={`w-3.5 h-3.5 ${appUpdate.isChecking ? 'animate-spin' : ''}`}
                 />
-                <span>{appUpdate.isChecking ? 'Denetleniyor...' : 'Denetle'}</span>
+                <span>{appUpdate.isChecking ? 'Yenileniyor...' : 'Yayın Durumunu Yenile'}</span>
               </button>
             </div>
           </div>
 
+          {/* BASİT APK OLUŞTUR VE YAYINLA ALANI */}
           {canPublishReleases && (
             <div
-              className={`pt-2.5 border-t space-y-2.5 ${
-                isLight ? 'border-slate-200/80' : 'border-slate-800/80'
+              className={`p-3.5 sm:p-4 rounded-xl border space-y-3.5 ${
+                isLight ? 'bg-slate-50/80 border-slate-200' : 'bg-[#090f1d] border-slate-800'
               }`}
             >
-              {appUpdate.cloudRelease?.version !== LOCAL_APP_VERSION && (
-                <div
-                  className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 flex-wrap ${
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="apk-release-version-input"
+                      className={`text-[11px] font-semibold ${mutedText}`}
+                    >
+                      Sürüm
+                    </label>
+                    <span className={`text-[10.5px] font-mono tabular-nums ${mutedText}`}>
+                      vc{publishVersionCode || '—'}
+                    </span>
+                  </div>
+                  <input
+                    id="apk-release-version-input"
+                    type="text"
+                    value={publishVersion}
+                    onChange={(e) => handleVersionInputChange(e.target.value)}
+                    disabled={isBusyReleaseAction}
+                    maxLength={12}
+                    placeholder="v3.9.6"
+                    className={`w-full h-10 px-3 rounded-xl border text-xs font-mono font-bold outline-none ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
+                        : 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                    }`}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="apk-release-title-input"
+                    className={`block text-[11px] font-semibold mb-1 ${mutedText}`}
+                  >
+                    Yayın Başlığı
+                  </label>
+                  <input
+                    id="apk-release-title-input"
+                    type="text"
+                    value={publishTitle}
+                    onChange={(e) => setPublishTitle(e.target.value)}
+                    disabled={isBusyReleaseAction}
+                    maxLength={140}
+                    placeholder="Örn: v3.9.6 Güncellemesi"
+                    className={`w-full h-10 px-3 rounded-xl border text-xs font-semibold outline-none ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
+                        : 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="apk-release-notes-input"
+                  className={`block text-[11px] font-semibold mb-1 ${mutedText}`}
+                >
+                  Sürüm Notu (isteğe bağlı)
+                </label>
+                <textarea
+                  id="apk-release-notes-input"
+                  value={publishNotes}
+                  onChange={(e) => setPublishNotes(e.target.value)}
+                  disabled={isBusyReleaseAction}
+                  rows={2}
+                  maxLength={800}
+                  placeholder="Cihazlardaki güncelleme bildiriminde görünecek kısa açıklama..."
+                  className={`w-full px-3 py-2 rounded-xl border text-xs outline-none resize-none ${
                     isLight
-                      ? 'bg-orange-50/90 border-orange-200 text-orange-950'
-                      : 'bg-orange-950/25 border-orange-500/35 text-orange-100'
+                      ? 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
+                      : 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                  }`}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 flex-wrap pt-0.5">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer select-none min-h-[36px]">
+                  <input
+                    type="checkbox"
+                    checked={publishForce}
+                    onChange={(e) => setPublishForce(e.target.checked)}
+                    disabled={isBusyReleaseAction}
+                    className="w-4 h-4 rounded border-slate-400 accent-emerald-600"
+                  />
+                  <span>Zorunlu güncelleme olarak yayınla</span>
+                </label>
+
+                <span className={`text-[11px] font-mono tabular-nums ${mutedText}`}>
+                  İmza korumalı · com.tufanuysal.vardiya112
+                </span>
+              </div>
+
+              {/* PRIMARY ONE-CLICK ACTIONS */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                {canBuildLocalApk && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBusyReleaseAction}
+                      onClick={() => void handleBuildApkFlow(true)}
+                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
+                    >
+                      {buildingApkMode === 'build_and_publish' ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      ) : (
+                        <Rocket className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>
+                        {buildingApkMode === 'build_and_publish'
+                          ? 'APK Oluşturuluyor ve Yayınlanıyor...'
+                          : 'APK Oluştur ve Yayınla'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusyReleaseAction}
+                      onClick={() => void handleBuildApkFlow(false)}
+                      className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60 ${
+                        isLight
+                          ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                          : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                      }`}
+                    >
+                      {buildingApkMode === 'build' ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      ) : (
+                        <Hammer className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>
+                        {buildingApkMode === 'build' ? 'Oluşturuluyor...' : 'Sadece APK Oluştur'}
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                <a
+                  href={directApkDownloadHref}
+                  download="Vardiya112.apk"
+                  className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer ${
+                    isLight
+                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="text-xs font-extrabold">
-                      {LOCAL_APP_VERSION} Sürümü Cihazlara Gönderilmeye Hazır
-                    </div>
-                    <div className={`text-[11px] mt-0.5 ${mutedText}`}>
-                      {appUpdate.cloudRelease?.version
-                        ? `Aktif bulut yayını: ${appUpdate.cloudRelease.version} · Yeni sürümü tüm cihazlara anında iletin.`
-                        : 'Tek tıkla tüm bağlı Web, PWA ve Android APK cihazlara canlı güncelleme bildirimi gönderin.'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={publishingRelease}
-                    onClick={async () => {
-                      setPublishingRelease(true);
-                      try {
-                        await publishCloudAppRelease({
-                          version: LOCAL_APP_VERSION,
-                          buildId: resolveReleaseBuildId(),
-                          releaseTitle:
-                            publishTitle.trim() ||
-                            appUpdate.serverManifest?.releaseTitle ||
-                            `${LOCAL_APP_VERSION} Güncellemesi`,
-                          releaseNotes: publishNotes.trim(),
-                          forceUpdate: publishForce,
-                          apkDownloadUrl:
-                            publishApkUrl.trim() ||
-                            appUpdate.serverManifest?.apk?.downloadUrl ||
-                            '/api/apk/download/Vardiya112.apk',
-                        });
-                        onTriggerToast(
-                          `${LOCAL_APP_VERSION} Cihazlara Gönderildi`,
-                          'Kurulu tüm cihazlara canlı güncelleme bildirimi ve APK bağlantısı iletildi.'
-                        );
-                      } catch (err) {
-                        onTriggerToast(
-                          'Yayınlanamadı',
-                          err instanceof Error ? err.message : 'Güncelleme yayını başarısız.'
-                        );
-                      } finally {
-                        setPublishingRelease(false);
-                      }
-                    }}
-                    className="h-9 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
-                  >
-                    {publishingRelease ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Send className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {publishingRelease
-                        ? 'Gönderiliyor...'
-                        : `${LOCAL_APP_VERSION} Sürümünü Cihazlara Gönder`}
-                    </span>
-                  </button>
+                  <Download className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>
+                    APK İndir
+                    {activeApkSummary?.sizeBytes
+                      ? ` (${formatApkSizeMB(activeApkSummary.sizeBytes)})`
+                      : ''}
+                  </span>
+                </a>
+              </div>
+
+              {buildStepMessage && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`px-3 py-2.5 rounded-xl border text-xs flex items-center gap-2 ${
+                    isLight
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
+                  }`}
+                >
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0 text-emerald-500" />
+                  <span>{buildStepMessage}</span>
                 </div>
               )}
 
+              {lastBuildNotice && !buildStepMessage && (
+                <div
+                  className={`px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 flex-wrap ${
+                    isLight
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+                    <span className="font-semibold">
+                      {lastBuildNotice.version} (vc{lastBuildNotice.versionCode} ·{' '}
+                      {formatApkSizeMB(lastBuildNotice.sizeBytes)}) —{' '}
+                      {lastBuildNotice.published
+                        ? 'Cihazlara yayınlandı.'
+                        : 'İndirmeye hazır.'}
+                    </span>
+                  </div>
+                  <span className="font-mono tabular-nums text-[11px] opacity-80">
+                    SHA-256: {lastBuildNotice.sha256Short}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Mevcut Yayınlanan Sürüm & APK Doğrulama Sonuçları */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div
+              className={`p-3 rounded-xl border space-y-1.5 ${
+                isLight ? 'bg-slate-50/70 border-slate-200' : 'bg-[#090f1d] border-slate-800'
+              }`}
+            >
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-orange-500">
+                Mevcut Yayınlanan Sürüm
+              </div>
+              {publishedRelease || serverManifest ? (
+                <div className="space-y-1 text-[11.5px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>Sürüm / Kod:</span>
+                    <span className="font-mono tabular-nums font-bold">
+                      {publishedRelease?.version || serverManifest?.version} (
+                      {publishedRelease?.versionCode || serverManifest?.versionCode})
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>Yayın Başlığı:</span>
+                    <span className="font-semibold truncate max-w-[210px]">
+                      {publishedRelease?.releaseTitle || serverManifest?.releaseTitle}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>Minimum Desteklenen Kod:</span>
+                    <span className="font-mono tabular-nums">
+                      {publishedRelease?.minSupportedVersionCode ??
+                        serverManifest?.minSupportedVersionCode ??
+                        0}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>Zorunlu Güncelleme:</span>
+                    <span
+                      className={`font-bold ${
+                        publishedRelease?.forceUpdate || serverManifest?.forceUpdate
+                          ? 'text-orange-500'
+                          : 'text-emerald-500'
+                      }`}
+                    >
+                      {publishedRelease?.forceUpdate || serverManifest?.forceUpdate
+                        ? 'Evet (Zorunlu)'
+                        : 'Hayır (İsteğe Bağlı)'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className={`text-[11px] ${mutedText}`}>
+                  Henüz aktif bulut sürüm kaydı alınmadı. &quot;Yayın Durumunu Yenile&quot; ile
+                  kontrol edin.
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`p-3 rounded-xl border space-y-1.5 ${
+                isLight ? 'bg-slate-50/70 border-slate-200' : 'bg-[#090f1d] border-slate-800'
+              }`}
+            >
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-500 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>APK Doğrulama Sonuçları</span>
+              </div>
+              {activeApkSummary ? (
+                <div className="space-y-1 text-[11px] font-mono tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>Paket Kimliği:</span>
+                    <span className="font-bold truncate">{activeApkSummary.appId}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>Boyut / Sürüm Kodu:</span>
+                    <span>
+                      {formatApkSizeMB(activeApkSummary.sizeBytes)} · vc
+                      {activeApkSummary.versionCode}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>SHA-256:</span>
+                    <span title={activeApkSummary.sha256}>
+                      {activeApkSummary.sha256.slice(0, 12)}...
+                      {activeApkSummary.sha256.slice(-8)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>İmza Sertifikası:</span>
+                    <span title={activeApkSummary.signingCertSha256}>
+                      {activeApkSummary.signingCertSha256.slice(0, 10)}...
+                      {activeApkSummary.signingCertSha256.slice(-6)} ✓
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={mutedText}>Dağıtım Kaynağı:</span>
+                    <span className="text-emerald-500 font-semibold">
+                      {activeApkSummary.sourceLabel}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className={`text-[11px] ${mutedText}`}>
+                  Henüz doğrulanmış Android APK paketi bulunmuyor. Yukarıdan &quot;APK Oluştur ve
+                  Yayınla&quot; ile oluşturabilirsiniz.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* GELİŞMİŞ SEÇENEKLER (Harici İmzalı .apk Yükleme, Min. Sürüm, iOS Mağaza, Yalnızca Not Yayını) */}
+          {canPublishReleases && (
+            <div
+              className={`pt-3 border-t space-y-3 ${
+                isLight ? 'border-slate-200/80' : 'border-slate-800/80'
+              }`}
+            >
               <button
                 type="button"
-                onClick={() => setShowPublishForm((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                onClick={() => setShowAdvancedReleaseOptions((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer min-h-[32px]"
               >
-                <span className="text-[11px] font-bold text-orange-500">
-                  {appUpdate.cloudRelease?.version === LOCAL_APP_VERSION
-                    ? `Yayındaki Sürüm: ${appUpdate.cloudRelease.version} · Detaylı Yayın & Google Drive APK Ayarları`
-                    : 'Detaylı Yayın, Google Drive APK ve Sürüm Notu Ayarları'}
+                <span className={`text-xs font-bold ${mutedText}`}>
+                  Gelişmiş Seçenekler (Harici .apk Yükle, Minimum Sürüm, iOS)
                 </span>
                 <ChevronDown
                   className={`w-4 h-4 ${mutedText} transition-transform ${
-                    showPublishForm ? 'rotate-180' : ''
+                    showAdvancedReleaseOptions ? 'rotate-180' : ''
                   }`}
                 />
               </button>
 
-              {showPublishForm && (
-                <div className="mt-3 space-y-2.5">
+              {showAdvancedReleaseOptions && (
+                <div className="space-y-3 pt-1">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      value={publishVersion}
-                      onChange={(e) => setPublishVersion(e.target.value)}
-                      maxLength={24}
-                      placeholder="Sürüm (örn. v3.3)"
-                      className={`h-9 px-3 rounded-xl border text-xs font-mono font-bold outline-none ${
-                        isLight
-                          ? 'bg-white border-slate-300 text-slate-900'
-                          : 'bg-slate-900 border-slate-700 text-white'
-                      }`}
-                    />
-                    <input
-                      type="text"
-                      value={publishTitle}
-                      onChange={(e) => setPublishTitle(e.target.value)}
-                      maxLength={140}
-                      placeholder="Güncelleme başlığı"
-                      className={`sm:col-span-2 h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
-                        isLight
-                          ? 'bg-white border-slate-300 text-slate-900'
-                          : 'bg-slate-900 border-slate-700 text-white'
-                      }`}
-                    />
+                    <div>
+                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                        Sürüm Kodu (versionCode)
+                      </label>
+                      <input
+                        type="number"
+                        value={publishVersionCode}
+                        onChange={(e) => {
+                          setVersionTouchedByUser(true);
+                          setPublishVersionCode(e.target.value);
+                        }}
+                        min={1}
+                        placeholder="30906"
+                        className={`w-full h-9 px-3 rounded-xl border text-xs font-mono font-bold outline-none ${
+                          isLight
+                            ? 'bg-white border-slate-300 text-slate-900'
+                            : 'bg-slate-900 border-slate-700 text-white'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                        Min. Desteklenen Kod (0 = yok)
+                      </label>
+                      <input
+                        type="number"
+                        value={publishMinVersionCode}
+                        onChange={(e) => setPublishMinVersionCode(e.target.value)}
+                        min={0}
+                        placeholder="0"
+                        className={`w-full h-9 px-3 rounded-xl border text-xs font-mono outline-none ${
+                          isLight
+                            ? 'bg-white border-slate-300 text-slate-900'
+                            : 'bg-slate-900 border-slate-700 text-white'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                        iOS App Store / TestFlight URL
+                      </label>
+                      <input
+                        type="url"
+                        value={publishIosStoreUrl}
+                        onChange={(e) => setPublishIosStoreUrl(e.target.value)}
+                        maxLength={300}
+                        placeholder="https://apps.apple.com/..."
+                        className={`w-full h-9 px-3 rounded-xl border text-xs font-mono outline-none ${
+                          isLight
+                            ? 'bg-white border-slate-300 text-slate-900'
+                            : 'bg-slate-900 border-slate-700 text-white'
+                        }`}
+                      />
+                    </div>
                   </div>
-                  <textarea
-                    value={publishNotes}
-                    onChange={(e) => setPublishNotes(e.target.value)}
-                    rows={2}
-                    maxLength={800}
-                    placeholder="Kısa yenilik notu (isteğe bağlı)..."
-                    className={`w-full px-3 py-2 rounded-xl border text-xs outline-none resize-none ${
-                      isLight
-                        ? 'bg-white border-slate-300 text-slate-900'
-                        : 'bg-slate-900 border-slate-700 text-white'
-                    }`}
-                  />
-                  {/* GOOGLE DRIVE APK HOSTING & ONE-CLICK DISTRIBUTION */}
-                  <div
-                    className={`p-3 rounded-xl border space-y-2.5 ${
-                      isLight
-                        ? 'bg-slate-50/90 border-slate-200'
-                        : 'bg-[#090f1d] border-slate-800/90'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <HardDrive className="w-4 h-4 text-emerald-500 shrink-0" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold">
-                            Google Drive ile Kalıcı APK Dağıtımı
-                          </div>
-                          <div className={`text-[10.5px] ${mutedText}`}>
-                            {driveConnected
-                              ? `Kayıtlı hesap: ${driveEmail || DEFAULT_DRIVE_PUBLISHER_EMAIL} · Tek seferlik bağlantı aktif`
-                              : `${DEFAULT_DRIVE_PUBLISHER_EMAIL} hesabını bir kez bağlayın; sonraki güncellemelerde otomatik kullanılır.`}
-                          </div>
-                        </div>
-                      </div>
-                      {driveConnected && (
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <label
+                        className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                          isLight
+                            ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        {uploadingCloudStorageApk ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CloudUpload className="w-3.5 h-3.5 text-emerald-500" />
+                        )}
+                        <span>
+                          {uploadingCloudStorageApk
+                            ? 'Yükleniyor...'
+                            : 'Harici İmzalı .apk Yükle (GCS)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept=".apk,application/vnd.android.package-archive"
+                          disabled={isBusyReleaseAction}
+                          className="hidden"
+                          onChange={(e) => {
+                            const selected = e.target.files?.[0];
+                            e.target.value = '';
+                            if (selected) {
+                              void handleUploadAndPublishApk({ apkFile: selected });
+                            }
+                          }}
+                        />
+                      </label>
+
+                      {canUploadToGcs && serverManifest?.apk?.available && (
                         <button
                           type="button"
-                          disabled={publishingRelease}
-                          onClick={handleDisconnectGoogleDrive}
-                          className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                          disabled={isBusyReleaseAction}
+                          onClick={() =>
+                            void handleUploadAndPublishApk({ useServerLocalApk: true })
+                          }
+                          className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
                             isLight
-                              ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-600'
-                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                              ? 'bg-white hover:bg-slate-100 border-emerald-300 text-emerald-800'
+                              : 'bg-slate-900 hover:bg-slate-800 border-emerald-500/40 text-emerald-300'
                           }`}
                         >
-                          Bağlantıyı Kes
+                          <CloudUpload className="w-3.5 h-3.5" />
+                          <span>Sunucu APK Paketini GCS&apos;ye Aktar</span>
                         </button>
                       )}
                     </div>
 
-                    {!driveConnected ? (
-                      <button
-                        type="button"
-                        disabled={driveConnecting}
-                        onClick={() => void handleConnectGoogleDrive()}
-                        className="h-10 px-4 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 text-[#1f1f1f] border border-[#747775]/45 shadow-xs text-xs font-semibold inline-flex items-center gap-2.5 transition cursor-pointer"
-                      >
-                        <svg
-                          className="w-4 h-4 shrink-0"
-                          viewBox="0 0 24 24"
-                          aria-hidden="true"
-                        >
-                          <path
-                            fill="#4285F4"
-                            d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-                          />
-                          <path
-                            fill="#34A853"
-                            d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
-                          />
-                          <path
-                            fill="#FBBC05"
-                            d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
-                          />
-                          <path
-                            fill="#EA4335"
-                            d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-                          />
-                        </svg>
-                        <span>
-                          {driveConnecting
-                            ? 'Google Drive Bağlanıyor...'
-                            : `${DEFAULT_DRIVE_PUBLISHER_EMAIL} ile Drive'a Bağlan`}
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="space-y-2.5">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <button
-                            type="button"
-                            disabled={publishingRelease}
-                            onClick={() =>
-                              setDriveConfirmAction({ type: 'upload_and_publish' })
-                            }
-                            className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-                          >
-                            {publishingRelease && driveBusyText ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <CloudUpload className="w-3.5 h-3.5" />
-                            )}
-                            <span>Güncel APK'yı Drive'a Yükle ve Yayınla</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={publishingRelease || loadingDriveFiles}
-                            onClick={() => void handleLoadDriveApkList()}
-                            className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
-                              isLight
-                                ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                            }`}
-                          >
-                            {loadingDriveFiles ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <FolderOpen className="w-3.5 h-3.5 text-orange-500" />
-                            )}
-                            <span>Drive'daki APK'ları Seç</span>
-                          </button>
-                        </div>
-
-                        {driveBusyText && (
-                          <div
-                            className={`px-3 py-2 rounded-lg text-[11px] font-semibold flex items-center gap-2 ${
-                              isLight
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
-                            }`}
-                          >
-                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                            <span>{driveBusyText}</span>
-                          </div>
-                        )}
-
-                        {showDriveFiles && driveFiles.length > 0 && (
-                          <div
-                            className={`rounded-xl border divide-y max-h-48 overflow-y-auto ${
-                              isLight
-                                ? 'bg-white border-slate-200 divide-slate-100'
-                                : 'bg-slate-950/70 border-slate-800 divide-slate-800/80'
-                            }`}
-                          >
-                            {driveFiles.map((file) => (
-                              <div
-                                key={file.id}
-                                className="px-3 py-2 flex items-center justify-between gap-2"
-                              >
-                                <div className="min-w-0">
-                                  <div className="text-xs font-bold truncate">{file.name}</div>
-                                  <div className={`text-[10.5px] font-mono ${mutedText}`}>
-                                    {formatApkSizeMB(file.sizeBytes) || 'APK'}
-                                    {file.modifiedTime
-                                      ? ` · ${new Date(file.modifiedTime).toLocaleDateString('tr-TR')}`
-                                      : ''}
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={publishingRelease}
-                                  onClick={() =>
-                                    setDriveConfirmAction({ type: 'share_existing', file })
-                                  }
-                                  className="h-7 px-2.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold shrink-0 cursor-pointer"
-                                >
-                                  Seç
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="space-y-1">
-                    <input
-                      type="url"
-                      value={publishApkUrl}
-                      onChange={(e) => setPublishApkUrl(e.target.value)}
-                      maxLength={300}
-                      placeholder="APK indirme linki (Google Drive yüklendiğinde otomatik dolar)"
-                      className={`w-full h-9 px-3 rounded-xl border text-xs font-mono outline-none ${
-                        isLight
-                          ? 'bg-white border-slate-300 text-slate-900'
-                          : 'bg-slate-900 border-slate-700 text-white'
-                      }`}
-                    />
-                    <p className={`text-[10.5px] leading-snug ${mutedText}`}>
-                      Yukarıdaki "Güncel APK'yı Drive'a Yükle ve Yayınla" düğmesi Vardiya112.apk
-                      dosyasını otomatik olarak Google Drive'a yükleyip doğrudan indirme linkini
-                      tüm telefonlara gönderir.
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={publishForce}
-                        onChange={(e) => setPublishForce(e.target.checked)}
-                        className="rounded border-slate-400 accent-orange-600"
-                      />
-                      <span>Zorunlu güncelleme olarak gönder</span>
-                    </label>
-
                     <button
                       type="button"
-                      disabled={publishingRelease}
-                      onClick={async () => {
-                        setPublishingRelease(true);
-                        try {
-                          await publishCloudAppRelease({
-                            version: publishVersion || LOCAL_APP_VERSION,
-                            buildId: resolveReleaseBuildId(),
-                            releaseTitle: publishTitle || 'Yeni Sürüm Hazır',
-                            releaseNotes: publishNotes,
-                            forceUpdate: publishForce,
-                            apkDownloadUrl:
-                              publishApkUrl.trim() ||
-                              appUpdate.serverManifest?.apk?.downloadUrl ||
-                              '/api/apk/download/Vardiya112.apk',
-                          });
-                          onTriggerToast(
-                            'Güncelleme Yayınlandı',
-                            'Kurulu tüm cihazlara canlı güncelleme bildirimi iletildi.'
-                          );
-                          setShowPublishForm(false);
-                        } catch (err) {
-                          onTriggerToast(
-                            'Yayınlanamadı',
-                            err instanceof Error ? err.message : 'Güncelleme yayını başarısız.'
-                          );
-                        } finally {
-                          setPublishingRelease(false);
-                        }
-                      }}
+                      disabled={isBusyReleaseAction}
+                      onClick={() => void handlePublishMetadataRelease()}
                       className="h-9 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
                     >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{publishingRelease ? 'Yayınlanıyor...' : 'Cihazlara Yayınla'}</span>
+                      {publishingRelease ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {publishingRelease ? 'Yayınlanıyor...' : 'Sadece Sürüm Notunu Yayınla'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -1036,125 +1241,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         compact
         onTriggerToast={onTriggerToast}
       />
-
-      {/* EXPLICIT CONFIRMATION DIALOG BEFORE MODIFYING GOOGLE DRIVE */}
-      {canPublishReleases && driveConfirmAction && (
-        <div
-          className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-950/75"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="drive-confirm-title"
-        >
-          <div
-            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${
-              isLight
-                ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-[#0e1525] border-slate-700 text-slate-100'
-            }`}
-          >
-            <div
-              className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
-                isLight ? 'border-slate-200' : 'border-slate-800'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                <h4 id="drive-confirm-title" className="text-sm font-extrabold">
-                  Google Drive İşlem Onayı
-                </h4>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDriveConfirmAction(null)}
-                aria-label="Kapat"
-                className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ${
-                  isLight ? 'hover:bg-slate-100 text-slate-500' : 'hover:bg-slate-800 text-slate-400'
-                }`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-3 text-xs leading-relaxed">
-              {driveConfirmAction.type === 'upload_and_publish' ? (
-                <>
-                  <p>
-                    Onayladığınızda <strong>{driveEmail || 'bağlı Google Drive'}</strong> hesabınızda
-                    aşağıdaki işlemler gerçekleştirilecektir:
-                  </p>
-                  <ul
-                    className={`space-y-1.5 p-3 rounded-xl border text-[11.5px] ${
-                      isLight
-                        ? 'bg-slate-50 border-slate-200 text-slate-700'
-                        : 'bg-[#090f1d] border-slate-800 text-slate-300'
-                    }`}
-                  >
-                    <li>
-                      • Klasör: <strong>{DRIVE_APK_FOLDER_NAME}</strong> (yoksa oluşturulur)
-                    </li>
-                    <li>
-                      • Dosya: <strong>{DRIVE_APK_FILE_NAME}</strong> (varsa güncel paketle
-                      değiştirilir)
-                    </li>
-                    <li>
-                      • Paylaşım İzni: <strong>Bağlantıya sahip herkes görüntüleyebilir</strong>{' '}
-                      (Android cihazların indirilebilmesi için)
-                    </li>
-                    <li>
-                      • Canlı Yayın: <strong>{publishVersion || LOCAL_APP_VERSION}</strong> sürümü
-                      tüm cihazlara güncelleme olarak gönderilir
-                    </li>
-                  </ul>
-                </>
-              ) : (
-                <>
-                  <p>
-                    Seçtiğiniz <strong>{driveConfirmAction.file.name}</strong> dosyasının tüm
-                    personel telefonlarından indirilebilmesi için Google Drive paylaşım izni
-                    güncellenecektir:
-                  </p>
-                  <div
-                    className={`p-3 rounded-xl border text-[11.5px] ${
-                      isLight
-                        ? 'bg-slate-50 border-slate-200 text-slate-700'
-                        : 'bg-[#090f1d] border-slate-800 text-slate-300'
-                    }`}
-                  >
-                    • Paylaşım İzni: <strong>Bağlantıya sahip herkes görüntüleyebilir</strong>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div
-              className={`px-4 py-3 border-t flex items-center justify-end gap-2 ${
-                isLight ? 'border-slate-200 bg-slate-50/70' : 'border-slate-800 bg-[#090f1d]/70'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setDriveConfirmAction(null)}
-                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold cursor-pointer ${
-                  isLight
-                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                }`}
-              >
-                İptal
-              </button>
-              <button
-                type="button"
-                onClick={() => void executeConfirmedDriveAction()}
-                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer"
-              >
-                {driveConfirmAction.type === 'upload_and_publish'
-                  ? "Onayla ve Drive'a Yükle"
-                  : 'Onayla ve Bağlantıyı Kullan'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

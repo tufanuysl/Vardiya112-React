@@ -1129,14 +1129,37 @@
     },
     "AppReleaseInfo": {
       "title": "Uygulama Sürüm ve Canlı Güncelleme Kaydı",
-      "description": "Sunucuda yayınlanan güncel uygulama sürümü, build kodu, sürüm notları ve zorunlu güncelleme bayrağı (PII içermez; yalnızca Ana Yönetici yazar)",
+      "description": "Sunucuda yayınlanan güncel uygulama sürümü, versionCode, kriptografik SHA-256, imza sertifikası, sürüm notları ve zorunlu güncelleme bayrağı (PII içermez; yalnızca Ana Yönetici / Admin SDK yazar)",
       "type": "object",
       "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Manifest şema sürümü"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android", "ios", "web", "all"],
+          "description": "Hedef platform"
+        },
+        "appId": {
+          "type": "string",
+          "description": "Android paket kimliği (com.tufanuysal.vardiya112)"
+        },
         "version": {
           "type": "string",
-          "description": "Yayınlanan sürüm etiketi (örn. v3.3)",
+          "description": "Yayınlanan sürüm etiketi (örn. v3.9.5)",
           "minLength": 2,
           "maxLength": 24
+        },
+        "versionName": {
+          "type": "string",
+          "description": "Semantik sürüm adı (örn. 3.9.5)",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "versionCode": {
+          "type": "integer",
+          "description": "Sürekli artan Android/uygulama tam sayı sürüm kodu"
         },
         "buildId": {
           "type": "string",
@@ -1162,6 +1185,10 @@
           "minLength": 0,
           "maxLength": 800
         },
+        "minSupportedVersionCode": {
+          "type": "integer",
+          "description": "Zorunlu güncelleme alt sınırı"
+        },
         "forceUpdate": {
           "type": "boolean",
           "description": "Zorunlu güncelleme durumu"
@@ -1170,7 +1197,37 @@
           "type": "string",
           "description": "Güncel Android APK indirme yolu veya HTTPS adresi",
           "minLength": 0,
+          "maxLength": 1800
+        },
+        "apkObjectPath": {
+          "type": "string",
+          "description": "Cloud Storage sürüm bazlı nesne yolu",
+          "minLength": 0,
           "maxLength": 300
+        },
+        "apkSizeBytes": {
+          "type": "integer",
+          "description": "APK dosya boyutu (bayt)"
+        },
+        "apkSha256": {
+          "type": "string",
+          "description": "Tam 64 karakterlik SHA-256 özeti"
+        },
+        "apkSha256Short": {
+          "type": "string",
+          "description": "12 karakterlik kısa SHA-256 özeti"
+        },
+        "signingCertSha256": {
+          "type": "string",
+          "description": "64 karakterlik APK imza sertifikası SHA-256 özeti"
+        },
+        "apkContentType": {
+          "type": "string",
+          "description": "APK MIME türü"
+        },
+        "iosStoreUrl": {
+          "type": "string",
+          "description": "iOS App Store veya TestFlight bağlantısı"
         },
         "publishedByUid": {
           "type": "string",
@@ -1190,13 +1247,26 @@
         }
       },
       "required": [
+        "schemaVersion",
+        "platform",
+        "appId",
         "version",
+        "versionName",
+        "versionCode",
         "buildId",
         "releaseId",
         "releaseTitle",
         "releaseNotes",
+        "minSupportedVersionCode",
         "forceUpdate",
         "apkDownloadUrl",
+        "apkObjectPath",
+        "apkSizeBytes",
+        "apkSha256",
+        "apkSha256Short",
+        "signingCertSha256",
+        "apkContentType",
+        "iosStoreUrl",
         "publishedByUid",
         "createdAt",
         "updatedAt"

@@ -12,6 +12,12 @@ service firebase.storage {
       allow read, write: if false;
     }
 
+    // Server-Only Versioned Android APK Releases (Immutable GCS Paths)
+    // Uploaded via Admin API only and delivered via Signed URLs or verified download proxy.
+    match /appReleases/{allPaths=**} {
+      allow read, write: if false;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }

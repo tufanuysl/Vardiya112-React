@@ -21,6 +21,11 @@ dist/
 !.env.example
 DRAFT_firestore.rules
 apk-release/.signing/
+android/app/google-services.json
+*.jks
+*.keystore
+*.p12
+*.pfx
 public/assets/aistudio/
 .aistudio/
 

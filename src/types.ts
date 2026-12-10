@@ -655,5 +655,80 @@ export interface DeveloperFeedbackDoc {
   updatedAt?: unknown;
 }
 
+export type AppUpdatePlatform = 'android' | 'ios' | 'web' | 'all';
+
+export interface ServerApkInfo {
+  available: boolean;
+  objectPath?: string;
+  downloadUrl: string;
+  sizeBytes: number;
+  sha256: string;
+  sha256Short: string;
+  signingCertSha256: string;
+  contentType: string;
+  updatedAt: string;
+  urlExpiresAt?: string;
+}
+
+export interface ServerAppVersionManifest {
+  ok: boolean;
+  schemaVersion: number;
+  platform: AppUpdatePlatform;
+  appId: string;
+  version: string;
+  versionName: string;
+  versionCode: number;
+  buildId: string;
+  releaseId: string;
+  releaseTitle: string;
+  releaseNotes: string;
+  builtAt: string;
+  minSupportedVersionCode: number;
+  forceUpdate: boolean;
+  iosStoreUrl?: string;
+  environment?: string;
+  apk?: ServerApkInfo;
+  capabilities?: {
+    canBuildLocalApk: boolean;
+    canUploadToGcs: boolean;
+  };
+  serverTime?: string;
+}
+
+export interface CloudAppReleaseDoc {
+  schemaVersion?: number;
+  platform?: AppUpdatePlatform;
+  appId?: string;
+  version: string;
+  versionName?: string;
+  versionCode?: number;
+  buildId: string;
+  releaseId: string;
+  releaseTitle: string;
+  releaseNotes: string;
+  minSupportedVersionCode?: number;
+  forceUpdate: boolean;
+  apkDownloadUrl: string;
+  apkObjectPath?: string;
+  apkSizeBytes?: number;
+  apkSha256?: string;
+  apkSha256Short?: string;
+  signingCertSha256?: string;
+  apkContentType?: string;
+  iosStoreUrl?: string;
+  publishedByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface NativeInstalledAppInfo {
+  appId: string;
+  versionName: string;
+  versionCode: number;
+  signingCertSha256: string;
+  canRequestPackageInstalls: boolean;
+}
+
+
 
 

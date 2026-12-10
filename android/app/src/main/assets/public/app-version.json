@@ -1,6 +1,10 @@
 {
+  "schemaVersion": 2,
+  "appId": "com.tufanuysal.vardiya112",
   "version": "v3.9.5",
-  "buildId": "20261209-230028-27f0",
-  "builtAt": "2026-12-09T23:00:28.589Z",
+  "versionName": "3.9.5",
+  "versionCode": 30905,
+  "buildId": "20261210-002747-f393",
+  "builtAt": "2026-12-10T00:27:47.809Z",
   "releaseTitle": "Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi"
 }

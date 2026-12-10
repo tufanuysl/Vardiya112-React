@@ -1366,37 +1366,82 @@ service cloud.firestore {
     // 5g. Entity Validation Blueprint: AppReleaseInfo (Public Release Metadata, Zero PII, Super Admin Write-Only)
     function isValidAppReleaseInfo(data) {
       return data.keys().hasAll([
+        'schemaVersion',
+        'platform',
+        'appId',
         'version',
+        'versionName',
+        'versionCode',
         'buildId',
         'releaseId',
         'releaseTitle',
         'releaseNotes',
+        'minSupportedVersionCode',
         'forceUpdate',
         'apkDownloadUrl',
+        'apkObjectPath',
+        'apkSizeBytes',
+        'apkSha256',
+        'apkSha256Short',
+        'signingCertSha256',
+        'apkContentType',
+        'iosStoreUrl',
         'publishedByUid',
         'createdAt',
         'updatedAt'
       ]) &&
       data.keys().hasOnly([
+        'schemaVersion',
+        'platform',
+        'appId',
         'version',
+        'versionName',
+        'versionCode',
         'buildId',
         'releaseId',
         'releaseTitle',
         'releaseNotes',
+        'minSupportedVersionCode',
         'forceUpdate',
         'apkDownloadUrl',
+        'apkObjectPath',
+        'apkSizeBytes',
+        'apkSha256',
+        'apkSha256Short',
+        'signingCertSha256',
+        'apkContentType',
+        'iosStoreUrl',
         'publishedByUid',
         'createdAt',
         'updatedAt'
       ]) &&
+      data.schemaVersion is int && data.schemaVersion == 2 &&
+      data.platform is string && data.platform in ['android', 'ios', 'web', 'all'] &&
+      data.appId is string && data.appId == 'com.tufanuysal.vardiya112' &&
       data.version is string && data.version.size() >= 2 && data.version.size() <= 24 &&
+      data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 24 &&
+      data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 2147483647 &&
       data.buildId is string && data.buildId.size() >= 3 && data.buildId.size() <= 64 &&
       data.releaseId is string && data.releaseId.size() >= 4 && data.releaseId.size() <= 64 &&
       data.releaseTitle is string && data.releaseTitle.size() >= 2 && data.releaseTitle.size() <= 140 &&
       data.releaseNotes is string && data.releaseNotes.size() <= 800 &&
+      data.minSupportedVersionCode is int && data.minSupportedVersionCode >= 0 && data.minSupportedVersionCode <= data.versionCode &&
       data.forceUpdate is bool &&
-      data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 300 &&
-      (data.apkDownloadUrl.size() == 0 || data.apkDownloadUrl.matches('^(/api/apk/|https://).*$')) &&
+      data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 1800 &&
+      (data.apkDownloadUrl.size() == 0 || (data.apkDownloadUrl.matches('^(/api/apk/|https://).*$') && !data.apkDownloadUrl.matches('^https://drive\\..*$'))) &&
+      data.apkObjectPath is string && data.apkObjectPath.size() <= 300 &&
+      (data.apkObjectPath.size() == 0 || data.apkObjectPath.matches('^appReleases/.*$')) &&
+      data.apkSizeBytes is int && data.apkSizeBytes >= 0 && data.apkSizeBytes <= 268435456 &&
+      data.apkSha256 is string && (data.apkSha256.size() == 0 || data.apkSha256.matches('^[a-f0-9]{64}$')) &&
+      data.apkSha256Short is string && (data.apkSha256Short.size() == 0 || data.apkSha256Short.matches('^[a-f0-9]{12}$')) &&
+      data.signingCertSha256 is string && (data.signingCertSha256.size() == 0 || data.signingCertSha256.matches('^[A-F0-9]{64}$')) &&
+      data.apkContentType is string && (data.apkContentType == '' || data.apkContentType == 'application/vnd.android.package-archive') &&
+      (
+        data.apkDownloadUrl.size() == 0 ||
+        (data.apkSha256.size() == 64 && data.apkSizeBytes > 0 && data.signingCertSha256.size() == 64)
+      ) &&
+      data.iosStoreUrl is string && data.iosStoreUrl.size() <= 300 &&
+      (data.iosStoreUrl.size() == 0 || data.iosStoreUrl.matches('^https://(apps|testflight)\\.apple\\.com/.*$')) &&
       data.publishedByUid is string && data.publishedByUid.size() >= 1 && data.publishedByUid.size() <= 128 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -2649,14 +2694,33 @@ service cloud.firestore {
         incoming().publishedByUid == request.auth.uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
+        incoming().versionCode >= existing().get('versionCode', 0) &&
+        (
+          incoming().apkSha256 == '' ||
+          incoming().apkSha256 == existing().get('apkSha256', '') ||
+          incoming().versionCode > existing().get('versionCode', 0)
+        ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
+          'schemaVersion',
+          'platform',
+          'appId',
           'version',
+          'versionName',
+          'versionCode',
           'buildId',
           'releaseId',
           'releaseTitle',
           'releaseNotes',
+          'minSupportedVersionCode',
           'forceUpdate',
           'apkDownloadUrl',
+          'apkObjectPath',
+          'apkSizeBytes',
+          'apkSha256',
+          'apkSha256Short',
+          'signingCertSha256',
+          'apkContentType',
+          'iosStoreUrl',
           'publishedByUid',
           'updatedAt'
         ]);

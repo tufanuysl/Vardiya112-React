@@ -11,6 +11,7 @@ const PREF_KEY_API_BASE = 'VARDIYA_112_API_BASE_URL';
 export const API_TIMEOUTS = {
   DEFAULT_MS: 15_000,
   UPLOAD_MS: 25_000,
+  APK_BUILD_MS: 240_000,
   AI_ANALYSIS_MS: 50_000,
   VOICE_TRANSCRIBE_MS: 30_000,
   WEATHER_MS: 8_000,
@@ -19,6 +20,11 @@ export const API_TIMEOUTS = {
 export const API_ENDPOINTS = {
   HEALTH: '/api/health',
   APP_VERSION: '/api/app-version',
+  APK_DOWNLOAD: '/api/apk/download/Vardiya112.apk',
+  APP_RELEASE_BUILD: '/api/app-releases/android/build',
+  APP_RELEASE_UPLOAD: '/api/app-releases/android/upload',
+  APP_RELEASE_PUBLISH: '/api/app-releases/publish',
+  APP_RELEASE_REFRESH_URL: '/api/app-releases/refresh-url',
   SHIFT_SCHEDULE_ANALYZE: '/api/shift-schedule/analyze',
   CALENDAR_ICS: '/api/calendar/ics',
   CALENDAR_IMAGE: '/api/calendar/image',

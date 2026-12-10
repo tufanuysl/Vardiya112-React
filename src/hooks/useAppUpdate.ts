@@ -1,47 +1,86 @@
-// React Hook for Server-Connected In-App Live Updates across Web, Installed PWA & Android APK
+// React Hook for Server-Connected In-App Live Updates across Web, Installed PWA, Android APK & iOS
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CloudAppReleaseDoc,
   LOCAL_APP_BUILD_ID,
   LOCAL_APP_BUILT_AT,
   LOCAL_APP_VERSION,
+  LOCAL_APP_VERSION_CODE,
+  NativeInstalledAppInfo,
   ServerAppVersionManifest,
   applyWebOrPwaLiveUpdate,
-  compareSemverLabels,
+  cancelNativeApkDownload,
+  cleanupNativeOldApks,
   fetchServerAppVersion,
   getAppliedReleaseId,
+  getClientExtraAllowedHosts,
+  getNativeInstalledAppInfo,
+  getPendingAndroidInstallState,
   initServiceWorkerUpdater,
+  installVerifiedNativeApkFile,
   onServiceWorkerNeedRefresh,
   openLiveCloudWebVersion,
+  openNativeUnknownAppSourcesSettings,
+  setAppliedReleaseId,
+  setPendingAndroidInstallState,
+  subscribeNativeApkDownloadProgress,
   subscribeToCloudAppRelease,
   triggerNativeApkUpdateDownload,
+  triggerNativeIosStoreUpdate,
   triggerServiceWorkerCheck,
+  verifyExistingNativeApkFile,
 } from '../services/appUpdateService';
 import {
   getPlatformInfo,
   subscribeAppLifecycle,
   subscribeOnlineStatus,
 } from '../services/platform/platformService';
+import { evaluateReleaseUpdate, type UpdateEvaluationSource } from '../utils/appUpdateManifest';
 
-export type UpdateSourceReason = 'sw' | 'server_build' | 'cloud_release' | null;
+export type UpdateSourceReason = UpdateEvaluationSource;
+
+export type AppUpdatePhase =
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready_to_install'
+  | 'installing'
+  | 'completed'
+  | 'error';
 
 export interface AppUpdateState {
   localVersion: string;
+  localVersionCode: number;
   localBuildId: string;
   isNativeApk: boolean;
+  isNativeAndroid: boolean;
+  isNativeIos: boolean;
   isStandalonePwa: boolean;
   serverManifest: ServerAppVersionManifest | null;
   cloudRelease: CloudAppReleaseDoc | null;
   updateAvailable: boolean;
+  updateBlockedReason?: string;
   updateReason: UpdateSourceReason;
+  updatePhase: AppUpdatePhase;
   forceUpdate: boolean;
   latestVersion: string;
+  latestVersionCode: number;
   latestBuildId: string;
   releaseTitle: string;
   releaseNotes: string;
   apkDownloadUrl: string;
   apkSizeBytes: number;
+  apkSha256: string;
   apkSha256Short: string;
+  signingCertSha256: string;
+  iosStoreUrl: string;
+  progressPercent: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  errorMessage: string;
+  permissionRequired: boolean;
   isChecking: boolean;
   isApplying: boolean;
   lastCheckedAt: number | null;
@@ -52,11 +91,14 @@ export interface AppUpdateState {
     error?: string;
   }>;
   applyUpdate: () => Promise<void>;
+  cancelDownload: () => Promise<void>;
+  retryUpdate: () => Promise<void>;
+  openInstallPermissionSettings: () => Promise<void>;
   openLiveWebApp: () => Promise<void>;
   dismissBanner: () => void;
 }
 
-const POLL_INTERVAL_MS = 5 * 60 * 1000; // Check every 5 minutes while open
+const POLL_INTERVAL_MS = 5 * 60 * 1000;
 const DISMISSED_UPDATE_KEY_STORAGE = 'vardiya112_dismissed_update_key_v1';
 
 function readDismissedUpdateKey(): string {
@@ -79,29 +121,31 @@ function writeDismissedUpdateKey(key: string): void {
   }
 }
 
-function isRemoteTimestampStrictlyNewer(remoteIso?: string, localIso?: string): boolean {
-  if (!remoteIso || !localIso) return true;
-  const r = Date.parse(remoteIso);
-  const l = Date.parse(localIso);
-  if (!Number.isFinite(r) || !Number.isFinite(l)) return true;
-  return r > l + 5000;
-}
-
 export function useAppUpdate(): AppUpdateState {
   const platform = getPlatformInfo();
   const isNativeApk = platform.isNative;
+  const isNativeAndroid = platform.isNative && platform.isAndroid;
+  const isNativeIos = platform.isNative && platform.isIOS;
   const isStandalonePwa = platform.isStandalonePWA;
 
+  const [installedNativeInfo, setInstalledNativeInfo] = useState<NativeInstalledAppInfo | null>(null);
   const [serverManifest, setServerManifest] = useState<ServerAppVersionManifest | null>(null);
   const [cloudRelease, setCloudRelease] = useState<CloudAppReleaseDoc | null>(null);
   const [swNeedRefresh, setSwNeedRefresh] = useState(false);
+
   const [isChecking, setIsChecking] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
+  const [phaseOverride, setPhaseOverride] = useState<AppUpdatePhase | null>(null);
+  const [progressPercent, setProgressPercent] = useState(0);
+  const [bytesDownloaded, setBytesDownloaded] = useState(0);
+  const [totalBytes, setTotalBytes] = useState(0);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [permissionRequired, setPermissionRequired] = useState(false);
+  const [verifiedApkPath, setVerifiedApkPath] = useState('');
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [dismissedKey, setDismissedKey] = useState<string>(() => readDismissedUpdateKey());
   const checkingRef = useRef(false);
 
-  // Clean up temporary cache-bust query param (`?_upd=...`) after a successful live update reload
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
@@ -115,7 +159,69 @@ export function useAppUpdate(): AppUpdateState {
     }
   }, []);
 
-  // Initialize VitePWA Service Worker listener in production Web/PWA
+  const syncInstalledAppAndPendingCompletion = useCallback(async () => {
+    if (!isNativeAndroid) return null;
+    const info = await getNativeInstalledAppInfo();
+    setInstalledNativeInfo(info);
+
+    const pending = getPendingAndroidInstallState();
+    if (pending && info.versionCode >= pending.targetVersionCode) {
+      if (pending.releaseId) {
+        setAppliedReleaseId(pending.releaseId);
+      }
+      setPendingAndroidInstallState(null);
+      setVerifiedApkPath('');
+      setPermissionRequired(false);
+      setErrorMessage('');
+      setPhaseOverride('completed');
+      void cleanupNativeOldApks();
+    } else if (pending && pending.filePath && !verifiedApkPath) {
+      // Cold launch / crash / device reboot before system install completed:
+      // re-verify the downloaded APK on disk so user can resume install without re-downloading.
+      const check = await verifyExistingNativeApkFile({
+        filePath: pending.filePath,
+        expectedVersionCode: pending.targetVersionCode,
+        expectedSizeBytes: pending.expectedSizeBytes,
+        expectedSha256: pending.expectedSha256,
+        expectedSigningCertSha256: pending.expectedSigningCertSha256,
+      });
+      if (check.valid && check.filePath) {
+        setVerifiedApkPath(check.filePath);
+        setPermissionRequired(!info.canRequestPackageInstalls);
+        setPhaseOverride('ready_to_install');
+      } else {
+        setPendingAndroidInstallState(null);
+        setVerifiedApkPath('');
+      }
+    }
+    return info;
+  }, [isNativeAndroid, verifiedApkPath]);
+
+  useEffect(() => {
+    void syncInstalledAppAndPendingCompletion();
+  }, [syncInstalledAppAndPendingCompletion]);
+
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    let unsub: (() => void) | null = null;
+    void subscribeNativeApkDownloadProgress((ev) => {
+      if (ev.state === 'verifying') {
+        setPhaseOverride('verifying');
+        setProgressPercent(100);
+      } else {
+        setPhaseOverride('downloading');
+        setProgressPercent(Math.max(0, Math.min(100, Math.round(ev.percent || 0))));
+      }
+      setBytesDownloaded(Number(ev.bytesDownloaded || 0));
+      setTotalBytes(Number(ev.totalBytes || 0));
+    }).then((fn) => {
+      unsub = fn;
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [isNativeAndroid]);
+
   useEffect(() => {
     void initServiceWorkerUpdater();
     return onServiceWorkerNeedRefresh(() => {
@@ -123,129 +229,51 @@ export function useAppUpdate(): AppUpdateState {
     });
   }, []);
 
-  // Subscribe to real-time Super Admin release broadcasts (/appMeta/release)
   useEffect(() => {
     return subscribeToCloudAppRelease((rel) => {
       setCloudRelease(rel);
     });
   }, []);
 
-  // Evaluate whether the running build is genuinely behind server manifest, cloud broadcast, or SW.
-  // Forward-only: never prompts to downgrade when running a newer version or newer build timestamp.
-  const evaluateUpdate = useCallback(
-    (
-      manifest: ServerAppVersionManifest | null,
-      release: CloudAppReleaseDoc | null,
-      hasSwRefresh: boolean
-    ): {
-      hasUpdate: boolean;
-      reason: UpdateSourceReason;
-      force: boolean;
-      latestVersion: string;
-      latestBuildId: string;
-      releaseTitle: string;
-      releaseNotes: string;
-      apkDownloadUrl: string;
-      apkSizeBytes: number;
-      apkSha256Short: string;
-      key: string;
-    } => {
-      const appliedReleaseId = getAppliedReleaseId();
-      const isDevClient = import.meta.env.DEV || LOCAL_APP_BUILD_ID === 'dev-live';
+  const runtimePlatform: 'android' | 'ios' | 'web' = isNativeAndroid
+    ? 'android'
+    : isNativeIos
+    ? 'ios'
+    : 'web';
 
-      // 1. Check live server /api/app-version (forward-only: newer semver OR same semver with strictly newer builtAt)
-      const serverVersionCmp = manifest?.version
-        ? compareSemverLabels(manifest.version, LOCAL_APP_VERSION)
-        : -1;
-      const serverVersionNewer = serverVersionCmp > 0;
-      const serverBuildNewer =
-        serverVersionCmp === 0 &&
-        !isDevClient &&
-        Boolean(manifest?.buildId) &&
-        manifest!.buildId !== 'dev-live' &&
-        manifest!.buildId !== LOCAL_APP_BUILD_ID &&
-        isRemoteTimestampStrictlyNewer(manifest?.builtAt, LOCAL_APP_BUILT_AT);
+  const effectiveLocalVersion = installedNativeInfo?.versionName
+    ? `v${installedNativeInfo.versionName.replace(/^v/i, '')}`
+    : LOCAL_APP_VERSION;
+  const effectiveLocalVersionCode =
+    installedNativeInfo?.versionCode && installedNativeInfo.versionCode > 0
+      ? installedNativeInfo.versionCode
+      : LOCAL_APP_VERSION_CODE;
 
-      // 2. Check real-time Firestore /appMeta/release broadcast (forward-only: ignore older/stale releases!)
-      const releaseVersionCmp = release?.version
-        ? compareSemverLabels(release.version, LOCAL_APP_VERSION)
-        : -1;
-      const releaseVersionNewer = releaseVersionCmp > 0;
-      const releaseSameVersionNewerBuild =
-        releaseVersionCmp === 0 &&
-        !isDevClient &&
-        Boolean(release?.buildId) &&
-        release!.buildId !== 'dev-live' &&
-        release!.buildId !== LOCAL_APP_BUILD_ID;
-      const releaseBroadcastUnapplied =
-        Boolean(release?.releaseId) &&
-        release!.releaseId !== appliedReleaseId &&
-        (releaseVersionNewer || releaseSameVersionNewerBuild);
-
-      let reason: UpdateSourceReason = null;
-      if (hasSwRefresh) {
-        reason = 'sw';
-      } else if (serverVersionNewer || serverBuildNewer) {
-        reason = 'server_build';
-      } else if (releaseBroadcastUnapplied) {
-        reason = 'cloud_release';
-      }
-
-      const candidateReleaseVersion = releaseVersionCmp >= 0 ? release?.version : undefined;
-      const candidateServerVersion = serverVersionCmp >= 0 ? manifest?.version : undefined;
-      const latestVersion =
-        (candidateReleaseVersion &&
-        compareSemverLabels(candidateReleaseVersion, candidateServerVersion || LOCAL_APP_VERSION) >= 0
-          ? candidateReleaseVersion
-          : candidateServerVersion) || LOCAL_APP_VERSION;
-
-      const latestBuildId =
-        (serverVersionNewer || serverBuildNewer ? manifest?.buildId : undefined) ||
-        (releaseBroadcastUnapplied ? release?.buildId : undefined) ||
-        LOCAL_APP_BUILD_ID;
-
-      const releaseTitle =
-        (releaseBroadcastUnapplied ? release?.releaseTitle : undefined) ||
-        manifest?.releaseTitle ||
-        `${latestVersion} Güncellemesi Hazır`;
-      const releaseNotes = releaseBroadcastUnapplied ? release?.releaseNotes || '' : '';
-      const apkDownloadUrl =
-        (releaseBroadcastUnapplied ? release?.apkDownloadUrl : undefined) ||
-        manifest?.apk?.downloadUrl ||
-        '/api/apk/download/Vardiya112.apk';
-      const apkSizeBytes = manifest?.apk?.sizeBytes || 0;
-      const apkSha256Short = manifest?.apk?.sha256Short || '';
-      // Only enforce mandatory modal when an active, unapplied, forward-version cloud release requests it
-      const force = Boolean(releaseBroadcastUnapplied && release?.forceUpdate);
-      const key = `${latestVersion}:${latestBuildId}:${releaseBroadcastUnapplied ? release?.releaseId || '' : ''}:${hasSwRefresh ? 'sw' : ''}`;
-
-      return {
-        hasUpdate: reason !== null,
-        reason,
-        force,
-        latestVersion,
-        latestBuildId,
-        releaseTitle,
-        releaseNotes,
-        apkDownloadUrl,
-        apkSizeBytes,
-        apkSha256Short,
-        key,
-      };
-    },
-    []
-  );
+  const evalResult = evaluateReleaseUpdate({
+    runtimePlatform,
+    installedAppId: installedNativeInfo?.appId || 'com.tufanuysal.vardiya112',
+    installedVersionName: effectiveLocalVersion,
+    installedVersionCode: effectiveLocalVersionCode,
+    installedBuildId: LOCAL_APP_BUILD_ID,
+    installedBuiltAt: LOCAL_APP_BUILT_AT,
+    installedSigningCertSha256: installedNativeInfo?.signingCertSha256,
+    isDevClient: import.meta.env.DEV || LOCAL_APP_BUILD_ID === 'dev-live',
+    appliedReleaseId: getAppliedReleaseId(),
+    hasSwRefresh: swNeedRefresh,
+    serverManifest,
+    cloudRelease,
+    extraAllowedHosts: getClientExtraAllowedHosts(),
+  });
 
   const checkForUpdates = useCallback(
     async (options?: { manual?: boolean }) => {
       if (checkingRef.current) {
-        const cur = evaluateUpdate(serverManifest, cloudRelease, swNeedRefresh);
-        return { hasUpdate: cur.hasUpdate, latestVersion: cur.latestVersion };
+        return { hasUpdate: evalResult.hasUpdate, latestVersion: evalResult.latestVersionLabel };
       }
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return {
           hasUpdate: false,
-          latestVersion: LOCAL_APP_VERSION,
+          latestVersion: effectiveLocalVersion,
           error: 'İnternet bağlantısı yok. Çevrimiçi olduğunuzda tekrar deneyin.',
         };
       }
@@ -253,37 +281,73 @@ export function useAppUpdate(): AppUpdateState {
       checkingRef.current = true;
       setIsChecking(true);
       try {
-        const [manifest] = await Promise.all([
-          fetchServerAppVersion(),
+        const [manifest, nativeInfo] = await Promise.all([
+          fetchServerAppVersion(runtimePlatform),
+          syncInstalledAppAndPendingCompletion(),
           triggerServiceWorkerCheck(),
         ]);
         setLastCheckedAt(Date.now());
         if (manifest) {
           setServerManifest(manifest);
         }
-        const evaluated = evaluateUpdate(manifest || serverManifest, cloudRelease, swNeedRefresh);
-        if (options?.manual && evaluated.hasUpdate) {
+        const reEvaluated = evaluateReleaseUpdate({
+          runtimePlatform,
+          installedAppId: nativeInfo?.appId || installedNativeInfo?.appId || 'com.tufanuysal.vardiya112',
+          installedVersionName: nativeInfo?.versionName
+            ? `v${nativeInfo.versionName.replace(/^v/i, '')}`
+            : effectiveLocalVersion,
+          installedVersionCode: nativeInfo?.versionCode || effectiveLocalVersionCode,
+          installedBuildId: LOCAL_APP_BUILD_ID,
+          installedBuiltAt: LOCAL_APP_BUILT_AT,
+          installedSigningCertSha256:
+            nativeInfo?.signingCertSha256 || installedNativeInfo?.signingCertSha256,
+          isDevClient: import.meta.env.DEV || LOCAL_APP_BUILD_ID === 'dev-live',
+          appliedReleaseId: getAppliedReleaseId(),
+          hasSwRefresh: swNeedRefresh,
+          serverManifest: manifest || serverManifest,
+          cloudRelease,
+          extraAllowedHosts: getClientExtraAllowedHosts(),
+        });
+
+        if (options?.manual && reEvaluated.hasUpdate) {
           setDismissedKey('');
           writeDismissedUpdateKey('');
         }
+        if (options?.manual && reEvaluated.blockedReason) {
+          setErrorMessage(reEvaluated.blockedReason);
+          setPhaseOverride('error');
+        }
         return {
-          hasUpdate: evaluated.hasUpdate,
-          latestVersion: evaluated.latestVersion,
-          error: !manifest && options?.manual ? 'Sunucu sürüm bilgisine şu an ulaşılamadı.' : undefined,
+          hasUpdate: reEvaluated.hasUpdate,
+          latestVersion: reEvaluated.latestVersionLabel,
+          error:
+            reEvaluated.blockedReason ||
+            (!manifest && options?.manual ? 'Sunucu sürüm bilgisine şu an ulaşılamadı.' : undefined),
         };
       } finally {
         checkingRef.current = false;
         setIsChecking(false);
       }
     },
-    [cloudRelease, evaluateUpdate, serverManifest, swNeedRefresh]
+    [
+      cloudRelease,
+      effectiveLocalVersion,
+      effectiveLocalVersionCode,
+      evalResult.hasUpdate,
+      evalResult.latestVersionLabel,
+      installedNativeInfo?.appId,
+      installedNativeInfo?.signingCertSha256,
+      runtimePlatform,
+      serverManifest,
+      swNeedRefresh,
+      syncInstalledAppAndPendingCompletion,
+    ]
   );
 
-  // Automatic initial check, foreground resume check, reconnect check, and 5-min polling
   useEffect(() => {
     const initialTimer = window.setTimeout(() => {
       void checkForUpdates();
-    }, 2500);
+    }, 2200);
 
     const intervalId = window.setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
@@ -291,10 +355,26 @@ export function useAppUpdate(): AppUpdateState {
       }
     }, POLL_INTERVAL_MS);
 
-    const unsubLifecycle = subscribeAppLifecycle((isActive) => {
-      if (isActive) {
-        void checkForUpdates();
+    const unsubLifecycle = subscribeAppLifecycle(async (isActive) => {
+      if (!isActive) return;
+      const latestNative = await syncInstalledAppAndPendingCompletion();
+      // If returning from Android Unknown Sources permission screen with a verified APK waiting:
+      if (
+        isNativeAndroid &&
+        permissionRequired &&
+        verifiedApkPath &&
+        latestNative?.canRequestPackageInstalls
+      ) {
+        setPermissionRequired(false);
+        setErrorMessage('');
+        setPhaseOverride('installing');
+        const res = await installVerifiedNativeApkFile(verifiedApkPath);
+        if (res.outcome === 'error' || res.outcome === 'installer_cancelled') {
+          setErrorMessage(res.error || 'Yükleme tamamlanamadı.');
+          setPhaseOverride('error');
+        }
       }
+      void checkForUpdates();
     });
 
     const unsubOnline = subscribeOnlineStatus((online) => {
@@ -309,63 +389,223 @@ export function useAppUpdate(): AppUpdateState {
       unsubLifecycle();
       unsubOnline();
     };
-  }, [checkForUpdates]);
-
-  const evalResult = evaluateUpdate(serverManifest, cloudRelease, swNeedRefresh);
+  }, [
+    checkForUpdates,
+    isNativeAndroid,
+    permissionRequired,
+    syncInstalledAppAndPendingCompletion,
+    verifiedApkPath,
+  ]);
 
   const applyUpdate = useCallback(async () => {
     if (isApplying) return;
+    setErrorMessage('');
     setIsApplying(true);
+
     try {
-      if (isNativeApk) {
-        await triggerNativeApkUpdateDownload({
-          apkDownloadUrl: evalResult.apkDownloadUrl,
-          versionTag: evalResult.latestBuildId || evalResult.latestVersion,
-          apkHash: evalResult.apkSha256Short,
-          releaseId: cloudRelease?.releaseId,
-        });
-      } else {
-        await applyWebOrPwaLiveUpdate({
-          releaseId: cloudRelease?.releaseId,
-        });
+      if (isNativeIos) {
+        setPhaseOverride('installing');
+        const opened = await triggerNativeIosStoreUpdate(evalResult.iosStoreUrl);
+        if (!opened) {
+          setErrorMessage('App Store / TestFlight bağlantısı açılamadı.');
+          setPhaseOverride('error');
+        }
+        return;
       }
+
+      if (isNativeAndroid) {
+        // If already downloaded & verified on device, just verify permission & launch installer
+        if (verifiedApkPath) {
+          setPhaseOverride('installing');
+          const res = await installVerifiedNativeApkFile(verifiedApkPath);
+          if (res.outcome === 'permission_required') {
+            setPermissionRequired(true);
+            setErrorMessage(res.error || 'Yükleme izni gerekiyor.');
+            setPhaseOverride('ready_to_install');
+            return;
+          }
+          if (res.outcome === 'installer_cancelled' || res.outcome === 'error') {
+            if (res.outcome === 'error' && /bulunamadı|geçersiz konum|INVALID_FILE/i.test(res.error || '')) {
+              setVerifiedApkPath('');
+              setPendingAndroidInstallState(null);
+            }
+            setErrorMessage(res.error || 'Yükleyici iptal edildi veya hata oluştu.');
+            setPhaseOverride('error');
+            return;
+          }
+          await syncInstalledAppAndPendingCompletion();
+          return;
+        }
+
+        setProgressPercent(0);
+        setBytesDownloaded(0);
+        setTotalBytes(evalResult.apkSizeBytes);
+        setPhaseOverride('downloading');
+
+        const result = await triggerNativeApkUpdateDownload({
+          apkDownloadUrl: evalResult.apkDownloadUrl,
+          versionTag: evalResult.latestBuildId || evalResult.latestVersionLabel,
+          versionCode: evalResult.latestVersionCode,
+          apkSizeBytes: evalResult.apkSizeBytes,
+          apkSha256: evalResult.apkSha256,
+          signingCertSha256: evalResult.signingCertSha256,
+          apkHash: evalResult.apkSha256Short,
+          releaseId: evalResult.releaseId,
+          onStageChange: (stage) => {
+            setPhaseOverride(stage);
+          },
+        });
+
+        if (result.verifiedFilePath) {
+          setVerifiedApkPath(result.verifiedFilePath);
+        }
+
+        if (result.outcome === 'permission_required') {
+          setPermissionRequired(true);
+          setErrorMessage(
+            result.error ||
+              'Android Ayarlarından "Bilinmeyen kaynaklardan uygulama yükleme" iznini açmalısınız.'
+          );
+          setPhaseOverride('ready_to_install');
+          return;
+        }
+        if (result.outcome === 'cancelled') {
+          setErrorMessage('İndirme iptal edildi. İstediğiniz zaman tekrar deneyebilirsiniz.');
+          setPhaseOverride('error');
+          return;
+        }
+        if (result.outcome === 'error') {
+          setErrorMessage(result.error || 'APK indirilemedi veya doğrulanamadı.');
+          setPhaseOverride('error');
+          return;
+        }
+        if (result.outcome === 'installing') {
+          setPhaseOverride('installing');
+          await syncInstalledAppAndPendingCompletion();
+          return;
+        }
+        // External browser handoff fallback (legacy shell APK without VardiyaAppUpdate plugin)
+        setPhaseOverride('installing');
+        return;
+      }
+
+      // Web / Installed PWA
+      setPhaseOverride('downloading');
+      await applyWebOrPwaLiveUpdate({
+        releaseId: evalResult.releaseId || cloudRelease?.releaseId,
+      });
     } finally {
-      window.setTimeout(() => setIsApplying(false), 1200);
+      setIsApplying(false);
     }
-  }, [cloudRelease?.releaseId, evalResult, isApplying, isNativeApk]);
+  }, [
+    cloudRelease?.releaseId,
+    evalResult,
+    isApplying,
+    isNativeAndroid,
+    isNativeIos,
+    syncInstalledAppAndPendingCompletion,
+    verifiedApkPath,
+  ]);
+
+  const cancelDownload = useCallback(async () => {
+    await cancelNativeApkDownload();
+    setIsApplying(false);
+    setProgressPercent(0);
+    setErrorMessage('İndirme iptal edildi.');
+    setPhaseOverride('error');
+  }, []);
+
+  const retryUpdate = useCallback(async () => {
+    setErrorMessage('');
+    setPermissionRequired(false);
+    await applyUpdate();
+  }, [applyUpdate]);
+
+  const openInstallPermissionSettings = useCallback(async () => {
+    const granted = await openNativeUnknownAppSourcesSettings();
+    if (granted) {
+      setPermissionRequired(false);
+      setErrorMessage('');
+      if (verifiedApkPath) {
+        setPhaseOverride('installing');
+        const res = await installVerifiedNativeApkFile(verifiedApkPath);
+        if (res.outcome === 'installer_cancelled' || res.outcome === 'error') {
+          setErrorMessage(res.error || 'Yükleyici iptal edildi.');
+          setPhaseOverride('error');
+        }
+      } else {
+        await applyUpdate();
+      }
+    } else {
+      setPermissionRequired(true);
+      setErrorMessage(
+        'Yükleme izni henüz verilmedi. Ayarlardan "Bu kaynaktan izin ver" seçeneğini aktif edin.'
+      );
+      setPhaseOverride('ready_to_install');
+    }
+  }, [applyUpdate, verifiedApkPath]);
 
   const openLiveWebApp = useCallback(async () => {
     await openLiveCloudWebVersion();
   }, []);
 
   const dismissBanner = useCallback(() => {
+    // Force updates cannot be dismissed/skipped
+    if (evalResult.forceUpdate) return;
     setDismissedKey(evalResult.key);
     writeDismissedUpdateKey(evalResult.key);
-  }, [evalResult.key]);
+  }, [evalResult.forceUpdate, evalResult.key]);
+
+  const computedPhase: AppUpdatePhase =
+    phaseOverride ||
+    (isChecking
+      ? 'checking'
+      : evalResult.blockedReason
+      ? 'error'
+      : evalResult.hasUpdate
+      ? 'available'
+      : 'up_to_date');
 
   return {
-    localVersion: LOCAL_APP_VERSION,
+    localVersion: effectiveLocalVersion,
+    localVersionCode: effectiveLocalVersionCode,
     localBuildId: LOCAL_APP_BUILD_ID,
     isNativeApk,
+    isNativeAndroid,
+    isNativeIos,
     isStandalonePwa,
     serverManifest,
     cloudRelease,
-    updateAvailable: evalResult.hasUpdate,
+    updateAvailable: evalResult.hasUpdate || computedPhase === 'completed' || Boolean(evalResult.blockedReason),
+    updateBlockedReason: evalResult.blockedReason,
     updateReason: evalResult.reason,
-    forceUpdate: evalResult.force,
-    latestVersion: evalResult.latestVersion,
+    updatePhase: computedPhase,
+    forceUpdate: evalResult.forceUpdate,
+    latestVersion: evalResult.latestVersionLabel,
+    latestVersionCode: evalResult.latestVersionCode,
     latestBuildId: evalResult.latestBuildId,
     releaseTitle: evalResult.releaseTitle,
     releaseNotes: evalResult.releaseNotes,
     apkDownloadUrl: evalResult.apkDownloadUrl,
     apkSizeBytes: evalResult.apkSizeBytes,
+    apkSha256: evalResult.apkSha256,
     apkSha256Short: evalResult.apkSha256Short,
+    signingCertSha256: evalResult.signingCertSha256,
+    iosStoreUrl: evalResult.iosStoreUrl,
+    progressPercent,
+    bytesDownloaded,
+    totalBytes,
+    errorMessage: errorMessage || evalResult.blockedReason || '',
+    permissionRequired,
     isChecking,
     isApplying,
     lastCheckedAt,
-    dismissed: Boolean(dismissedKey && dismissedKey === evalResult.key),
+    dismissed: !evalResult.forceUpdate && Boolean(dismissedKey && dismissedKey === evalResult.key),
     checkForUpdates,
     applyUpdate,
+    cancelDownload,
+    retryUpdate,
+    openInstallPermissionSettings,
     openLiveWebApp,
     dismissBanner,
   };
