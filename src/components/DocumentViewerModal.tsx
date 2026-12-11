@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
@@ -738,15 +739,15 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
     ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
     : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-200';
 
-  return (
+  const modalContent = (
     <div
       data-no-swipe="true"
       onClick={onClose}
-      className="fixed inset-0 z-[95] bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-[130] bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 safe-pt safe-pb animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-4xl h-[92vh] sm:h-[88vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${surfaceClass}`}
+        className={`w-full max-w-4xl h-[92dvh] sm:h-[88dvh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${surfaceClass}`}
       >
         {/* TOP HEADER */}
         <header
@@ -1077,4 +1078,6 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

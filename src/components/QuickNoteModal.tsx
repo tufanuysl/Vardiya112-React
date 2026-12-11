@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AppSettings,
   AuthorizedAdminDoc,
@@ -705,14 +706,15 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
 
   const isOfficialFormType = noteType === 'İzin / Rapor' || noteType === 'Nöbet Değişimi';
 
-  return (
+  const modalContent = (
     <div
+      data-no-swipe="true"
       onClick={onDismiss}
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-[110] bg-black/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 safe-pt safe-pb animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full rounded-2xl border overflow-hidden shadow-2xl transition-all ${
+        className={`w-full max-h-[92dvh] flex flex-col rounded-2xl border overflow-hidden shadow-2xl transition-all ${
           isOfficialFormType && showLiveOfficialForm ? 'max-w-2xl' : 'max-w-md'
         } ${
           isLight
@@ -722,7 +724,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
       >
         {/* Header */}
         <div
-          className={`px-5 py-4 border-b flex items-start justify-between gap-2 ${
+          className={`px-5 py-4 border-b flex items-start justify-between gap-2 shrink-0 ${
             isLight ? 'border-slate-100' : 'border-slate-800/80'
           }`}
         >
@@ -754,7 +756,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 flex flex-col gap-3.5 max-h-[75vh] overflow-y-auto">
+        <div className="p-5 flex-1 min-h-0 flex flex-col gap-3.5 overflow-y-auto">
           {/* Pending Approval Requests on this date */}
           {dayPendingRequests.length > 0 && (
             <div className="flex flex-col gap-1.5">
@@ -1914,7 +1916,12 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           </div>
         </div>
       </div>
+    </div>
+  );
 
+  return (
+    <>
+      {typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent}
       {previewDoc && (
         <DocumentViewerModal
           documentItem={previewDoc}
@@ -1922,7 +1929,6 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           onClose={() => setPreviewDoc(null)}
         />
       )}
-
       {selectedRequestForModal && (
         <RequestApprovalDrawerModal
           requestDoc={selectedRequestForModal}
@@ -1941,6 +1947,6 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           onClose={() => setSelectedRequestForModal(null)}
         />
       )}
-    </div>
+    </>
   );
 };

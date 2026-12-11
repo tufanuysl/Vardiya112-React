@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Clock,
@@ -180,14 +181,15 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
 }) => {
   if (!showTableEntryModal) return null;
 
-  return (
+  const modalContent = (
     <div
+      data-no-swipe="true"
       onClick={() => setShowTableEntryModal(false)}
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-[110] bg-black/80 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 safe-pt safe-pb animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[90vh] bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-slate-100"
+        className="w-full max-w-lg max-h-[90dvh] bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-slate-100"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800 bg-slate-950/60 flex-shrink-0">
@@ -1304,4 +1306,6 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

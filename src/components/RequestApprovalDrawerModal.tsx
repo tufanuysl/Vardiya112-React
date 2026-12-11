@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Check,
@@ -254,14 +255,15 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
     }
   };
 
-  return (
+  const modalContent = (
     <div
+      data-no-swipe="true"
       onClick={onClose}
-      className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-[120] bg-black/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 safe-pt safe-pb animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-4xl max-h-[92vh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col ${
+        className={`w-full max-w-4xl max-h-[92dvh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col ${
           isLight
             ? 'bg-white border-slate-200 text-slate-900'
             : 'bg-[#0d1422] border-slate-800 text-slate-100'
@@ -697,4 +699,6 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
