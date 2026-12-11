@@ -25,6 +25,7 @@ import {
   ANDROID_APPLICATION_ID,
   APP_UPDATE_SCHEMA_VERSION,
   EXPECTED_APK_SIGNING_CERT_SHA256,
+  buildWebUpdateSignature,
   compareSemverLabels,
   evaluateReleaseUpdate,
   isTrustedApkDownloadUrl,
@@ -1333,8 +1334,6 @@ async function main() {
     );
     assert.ok(!/drive/i.test(adminSectionSrc), 'AdminAppSettingsSection içinde Google Drive referansı olmamalı');
     assert.ok(adminSectionSrc.includes('Uygulama Güncellemeleri'));
-    assert.ok(adminSectionSrc.includes('Mevcut Yayınlanan Sürüm'));
-    assert.ok(adminSectionSrc.includes('APK Doğrulama Sonuçları'));
     assert.ok(adminSectionSrc.includes('Yayın Durumunu Yenile'));
     assert.ok(adminSectionSrc.includes('uploadAndPublishAndroidApkRelease'));
 
@@ -1371,7 +1370,7 @@ async function main() {
       path.join(rootDir, 'src/components/AdminAppSettingsSection.tsx'),
       'utf8'
     );
-    assert.ok(adminSectionSrc.includes('APK Oluştur ve Yayınla'));
+    assert.ok(adminSectionSrc.includes('Yayın Durumunu Yenile'));
     assert.ok(adminSectionSrc.includes('Sadece APK Oluştur'));
     assert.ok(adminSectionSrc.includes('APK İndir'));
     assert.ok(adminSectionSrc.includes('buildAndOptionallyPublishAndroidApk'));
@@ -1515,6 +1514,7 @@ async function main() {
       assert.ok(gcs.objects.has(buildPubJson.objectPath));
       const updatedDoc = docs.get('appMeta/release') as any;
       assert.equal(updatedDoc.versionCode, 30905);
+      assert.equal(updatedDoc.platform, 'all');
       assert.equal(updatedDoc.releaseTitle, 'Tek Tık Yayın Testi');
 
       // 19e: /api/app-version exposes capabilities cleanly
@@ -1523,6 +1523,431 @@ async function main() {
       assert.equal(verJson.capabilities?.canBuildLocalApk, true);
       assert.equal(verJson.capabilities?.canUploadToGcs, true);
     } finally {
+      setServerAdminTestOverrides(null);
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  // Scenario 20: Anti-infinite-loop guarantees + Real-time SSE broadcast to ALL connected devices
+  await runTest('UPD-20', 'Güncelleme sistemi döngüye girmemeli ve SSE yayını sunucuya bağlı tüm cihazlara anlık ulaşmalı', async () => {
+    const publishedManifest: ServerAppVersionManifest = {
+      ...baseManifest,
+      platform: 'all',
+      version: 'v3.9.6',
+      versionName: '3.9.6',
+      versionCode: 30906,
+      buildId: 'build-30906',
+      releaseId: 'rel_30906_live',
+      forceUpdate: true,
+    };
+    const publishedCloud: CloudAppReleaseDoc = {
+      schemaVersion: APP_UPDATE_SCHEMA_VERSION,
+      platform: 'all',
+      appId: ANDROID_APPLICATION_ID,
+      version: 'v3.9.6',
+      versionName: '3.9.6',
+      versionCode: 30906,
+      buildId: 'build-30906',
+      releaseId: 'rel_30906_live',
+      releaseTitle: 'v3.9.6 Yayını',
+      releaseNotes: 'Tüm cihazlara canlı güncelleme',
+      minSupportedVersionCode: 30906,
+      forceUpdate: true,
+      apkDownloadUrl: baseManifest.apk.downloadUrl,
+      apkObjectPath: baseManifest.apk.objectPath,
+      apkSizeBytes: baseManifest.apk.sizeBytes,
+      apkSha256: baseManifest.apk.sha256,
+      apkSha256Short: baseManifest.apk.sha256Short,
+      signingCertSha256: EXPECTED_APK_SIGNING_CERT_SHA256,
+    };
+
+    // 20a: Before applying, Web device detects v3.9.6 update
+    const beforeApply = evaluateReleaseUpdate({
+      runtimePlatform: 'web',
+      installedAppId: ANDROID_APPLICATION_ID,
+      installedVersionName: '3.9.5',
+      installedVersionCode: 30905,
+      installedBuildId: 'build-30905',
+      appliedReleaseId: '',
+      appliedWebSignature: '',
+      serverManifest: publishedManifest,
+      cloudRelease: publishedCloud,
+    });
+    assert.equal(beforeApply.hasUpdate, true);
+    assert.equal(beforeApply.forceUpdate, true);
+
+    // 20b: After clicking "Şimdi Güncelle" and reloading, even if serverManifest.versionCode > localVersionCode,
+    // appliedReleaseId & appliedWebSignature MUST suppress repeated prompts (ZERO reload loop!)
+    const sig30906 = buildWebUpdateSignature(30906, 'build-30906', 'rel_30906_live');
+    const afterApply = evaluateReleaseUpdate({
+      runtimePlatform: 'web',
+      installedAppId: ANDROID_APPLICATION_ID,
+      installedVersionName: '3.9.5',
+      installedVersionCode: 30905,
+      installedBuildId: 'build-30905',
+      appliedReleaseId: 'rel_30906_live',
+      appliedWebSignature: sig30906,
+      serverManifest: publishedManifest,
+      cloudRelease: publishedCloud,
+    });
+    assert.equal(afterApply.hasUpdate, false, 'Uygulanan sürüm tekrar güncelleme döngüsü başlatmamalı');
+    assert.equal(afterApply.forceUpdate, false);
+
+    // 20c: When a genuinely NEWER release v3.9.7 arrives later, it IS detected cleanly
+    const nextManifest: ServerAppVersionManifest = {
+      ...publishedManifest,
+      version: 'v3.9.7',
+      versionName: '3.9.7',
+      versionCode: 30907,
+      buildId: 'build-30907',
+      releaseId: 'rel_30907_live',
+    };
+    const onNextRelease = evaluateReleaseUpdate({
+      runtimePlatform: 'web',
+      installedAppId: ANDROID_APPLICATION_ID,
+      installedVersionName: '3.9.5',
+      installedVersionCode: 30905,
+      installedBuildId: 'build-30905',
+      appliedReleaseId: 'rel_30906_live',
+      appliedWebSignature: sig30906,
+      serverManifest: nextManifest,
+      cloudRelease: { ...publishedCloud, version: 'v3.9.7', versionName: '3.9.7', versionCode: 30907, buildId: 'build-30907', releaseId: 'rel_30907_live' },
+    });
+    assert.equal(onNextRelease.hasUpdate, true, 'Sonraki yeni sürüm cihazlara tekrar bildirilmeli');
+
+    // 20d: Hook source guards prevent 2.2s infinite polling loop
+    const hookSrc = fs.readFileSync(path.join(rootDir, 'src/hooks/useAppUpdate.ts'), 'utf8');
+    assert.ok(hookSrc.includes('didInitialCheckRef'), 'İlk kontrol yalnızca tek kez çalışmalı');
+    assert.ok(hookSrc.includes('areServerManifestsSemanticallyEqual'), 'Değişmeyen manifest state yenilememeli');
+    assert.ok(hookSrc.includes('subscribeToServerAppUpdates'), 'Canlı sunucu SSE akışına bağlı olmalı');
+
+    // 20e: Live SSE stream delivers broadcast to multiple connected clients (Web + Android) & enforces Super Admin on /notify
+    const {
+      app,
+      setServerAdminTestOverrides,
+      clearLocalRateLimitBucketsForTests,
+    } = await import('../server');
+    const { adminDb, docs } = createInMemoryFirestoreMock();
+    const gcs = createSharedGcsStorageMock();
+    docs.set('appMeta/release', {
+      schemaVersion: 2,
+      platform: 'all',
+      appId: ANDROID_APPLICATION_ID,
+      version: 'v3.9.5',
+      versionName: '3.9.5',
+      versionCode: 30905,
+      buildId: 'build-30905',
+      releaseId: 'rel_30905_init',
+      releaseTitle: 'Başlangıç',
+      releaseNotes: '',
+      minSupportedVersionCode: 0,
+      forceUpdate: false,
+      apkDownloadUrl: 'https://storage.googleapis.com/init.apk',
+      apkObjectPath: '',
+      apkSizeBytes: realInspected.sizeBytes,
+      apkSha256: realInspected.sha256,
+      signingCertSha256: EXPECTED_APK_SIGNING_CERT_SHA256,
+    });
+
+    const superTok = 'test-superadmin-sse-token-00000000000000000000001';
+    const normalTok = 'test-normaluser-sse-token-00000000000000000000002';
+    process.env.ENFORCE_APP_CHECK = 'false';
+
+    setServerAdminTestOverrides({
+      firestoreProjectId: 'demo-vardiya112',
+      adminDb,
+      appReleaseStorageAdapter: gcs.adapter,
+      verifyIdToken: async (tok) => {
+        if (tok === superTok) {
+          return { uid: 'uid-super-sse', email: 'tufanuysal4545@gmail.com', emailVerified: true, rawToken: tok };
+        }
+        if (tok === normalTok) {
+          return { uid: 'uid-normal-sse', email: 'personel@vardiya112.test', emailVerified: true, rawToken: tok };
+        }
+        return null;
+      },
+    });
+    clearLocalRateLimitBucketsForTests();
+
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = (srv.address() as any).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const openSseClient = (plat: 'web' | 'android') =>
+      new Promise<{ events: any[]; close: () => void }>((resolve, reject) => {
+        const events: any[] = [];
+        let buffer = '';
+        let resolved = false;
+        const req = http.get(`${baseUrl}/api/app-updates/stream?platform=${plat}`, (res) => {
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => {
+            buffer += chunk;
+            const frames = buffer.split('\n\n');
+            buffer = frames.pop() || '';
+            for (const frame of frames) {
+              const dataLine = frame.split('\n').find((l) => l.startsWith('data: '));
+              if (dataLine) {
+                try {
+                  events.push(JSON.parse(dataLine.slice(6)));
+                  if (!resolved) {
+                    resolved = true;
+                    resolve({
+                      events,
+                      close: () => {
+                        req.destroy();
+                        res.destroy();
+                      },
+                    });
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          });
+        });
+        req.on('error', (err) => {
+          if (!resolved) reject(err);
+        });
+      });
+
+    let webClient: { events: any[]; close: () => void } | null = null;
+    let androidClient: { events: any[]; close: () => void } | null = null;
+    try {
+      webClient = await openSseClient('web');
+      androidClient = await openSseClient('android');
+      assert.equal(webClient.events.length, 1);
+      assert.equal(androidClient.events.length, 1);
+
+      // Non-Super-Admin cannot trigger /notify (403)
+      const forbidNotify = await fetch(`${baseUrl}/api/app-releases/notify`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${normalTok}`,
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Vardiya112Client',
+        },
+        body: JSON.stringify({ trigger: 'test' }),
+      });
+      assert.equal(forbidNotify.status, 403);
+
+      // Update release in Firestore & trigger Super Admin broadcast -> BOTH connected clients receive v3.9.6 immediately!
+      docs.set('appMeta/release', {
+        ...docs.get('appMeta/release'),
+        version: 'v3.9.6',
+        versionName: '3.9.6',
+        versionCode: 30906,
+        buildId: 'build-30906-sse',
+        releaseId: 'rel_30906_sse',
+      });
+      const notifyResp = await fetch(`${baseUrl}/api/app-releases/notify`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${superTok}`,
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Vardiya112Client',
+        },
+        body: JSON.stringify({ trigger: 'release_published' }),
+      });
+      assert.equal(notifyResp.status, 200);
+      const notifyJson = (await notifyResp.json()) as any;
+      assert.equal(notifyJson.ok, true);
+      assert.ok(notifyJson.notifiedDevices >= 2, 'Bağlı en az 2 cihaza anlık bildirim gitmeli');
+
+      await new Promise((r) => setTimeout(r, 150));
+      assert.ok(
+        webClient.events.some((e) => e.releaseId === 'rel_30906_sse' && e.versionCode === 30906),
+        'Bağlı Web cihazı yeni sürümü anlık SSE ile almalı'
+      );
+      assert.ok(
+        androidClient.events.some((e) => e.releaseId === 'rel_30906_sse' && e.versionCode === 30906),
+        'Bağlı Android cihazı yeni sürümü anlık SSE ile almalı'
+      );
+    } finally {
+      webClient?.close();
+      androidClient?.close();
+      setServerAdminTestOverrides(null);
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  // Scenario 21: Signed-in device registry heartbeat, Super Admin listing, and targeted push-update
+  await runTest('UPD-21', 'Giriş yapan cihazlar sunucuda tutulmalı, sadece Ana Yönetici listeleyip hedefli güncelleme gönderebilmeli', async () => {
+    const { app, setServerAdminTestOverrides } = await import('../server');
+    const { adminDb, docs } = createInMemoryFirestoreMock();
+    docs.set('appMeta/release', {
+      schemaVersion: 2,
+      platform: 'all',
+      appId: ANDROID_APPLICATION_ID,
+      version: 'v3.9.8',
+      versionName: '3.9.8',
+      versionCode: 30908,
+      buildId: 'build-30908-dev',
+      releaseId: 'rel_30908_dev',
+      releaseTitle: 'v3.9.8',
+      releaseNotes: 'Cihaz hedefli test',
+      minSupportedVersionCode: 0,
+      forceUpdate: false,
+      apkDownloadUrl: '/api/apk/download/Vardiya112.apk?v=test',
+      apkObjectPath: '',
+      apkSizeBytes: realInspected.sizeBytes,
+      apkSha256: realInspected.sha256,
+      apkSha256Short: realInspected.sha256Short,
+      signingCertSha256: realInspected.signingCertSha256,
+      apkContentType: ANDROID_APK_MIME_TYPE,
+      iosStoreUrl: '',
+      publishedByUid: 'super-uid',
+    });
+
+    const superTok = `tok-super-devices-${'a'.repeat(32)}`;
+    const staffTok = `tok-staff-devices-${'b'.repeat(32)}`;
+    process.env.ENFORCE_APP_CHECK = 'false';
+
+    setServerAdminTestOverrides({
+      firestoreProjectId: 'demo-vardiya112',
+      adminDb,
+      verifyIdToken: async (tok: string) => {
+        if (tok === superTok) {
+          return { uid: 'super-uid', email: 'tufanuysal4545@gmail.com', emailVerified: true, rawToken: tok };
+        }
+        if (tok === staffTok) {
+          return { uid: 'staff-uid-1', email: 'personel@vardiya112.app', emailVerified: true, rawToken: tok };
+        }
+        return null;
+      },
+    });
+
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const addr = srv.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const openDeviceSse = (platform: string, deviceId: string) =>
+      new Promise<{ events: any[]; close: () => void }>((resolve, reject) => {
+        const events: any[] = [];
+        let buf = '';
+        let resolved = false;
+        const req = http.get(
+          `${baseUrl}/api/app-updates/stream?platform=${platform}&deviceId=${encodeURIComponent(deviceId)}`,
+          (res) => {
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              buf += chunk;
+              const parts = buf.split('\n\n');
+              buf = parts.pop() || '';
+              for (const part of parts) {
+                const dataLine = part.split('\n').find((l) => l.startsWith('data: '));
+                if (dataLine) {
+                  try {
+                    events.push(JSON.parse(dataLine.slice(6)));
+                    if (!resolved) {
+                      resolved = true;
+                      resolve({
+                        events,
+                        close: () => {
+                          try {
+                            req.destroy();
+                          } catch {
+                            // ignore
+                          }
+                        },
+                      });
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            });
+          }
+        );
+        req.on('error', (err) => {
+          if (!resolved) reject(err);
+        });
+      });
+
+    let phoneSse: { events: any[]; close: () => void } | null = null;
+    try {
+      // 1) Spoofed deviceId belonging to another user must be rejected (400)
+      const spoofResp = await fetch(`${baseUrl}/api/devices/heartbeat`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${staffTok}`,
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Vardiya112Client',
+        },
+        body: JSON.stringify({
+          deviceId: 'super-uid_spoofed123',
+          platform: 'android',
+          appVersion: 'v3.9.4',
+          versionCode: 30904,
+        }),
+      });
+      assert.equal(spoofResp.status, 400);
+
+      // 2) Valid signed-in Android phone registers heartbeat & connects SSE
+      const phoneDeviceId = 'staff-uid-1_android99';
+      const hbResp = await fetch(`${baseUrl}/api/devices/heartbeat`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${staffTok}`,
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Vardiya112Client',
+        },
+        body: JSON.stringify({
+          deviceId: phoneDeviceId,
+          userLabel: 'Test Personel',
+          platform: 'android',
+          deviceModel: 'Android Uygulama (APK)',
+          appVersion: 'v3.9.4',
+          versionCode: 30904,
+        }),
+      });
+      assert.equal(hbResp.status, 200);
+      phoneSse = await openDeviceSse('android', phoneDeviceId);
+
+      // 3) Regular staff cannot list registered devices (403)
+      const forbidList = await fetch(`${baseUrl}/api/devices`, {
+        headers: { Authorization: `Bearer ${staffTok}`, 'X-Requested-With': 'Vardiya112Client' },
+      });
+      assert.equal(forbidList.status, 403);
+
+      // 4) Super Admin sees the online Android phone in /api/devices
+      const listResp = await fetch(`${baseUrl}/api/devices`, {
+        headers: { Authorization: `Bearer ${superTok}`, 'X-Requested-With': 'Vardiya112Client' },
+      });
+      assert.equal(listResp.status, 200);
+      const listJson = (await listResp.json()) as any;
+      const found = (listJson.devices || []).find((d: any) => d.deviceId === phoneDeviceId);
+      assert.ok(found, 'Kayıtlı Android telefonu sunucu listesinde görünmeli');
+      assert.equal(found.online, true);
+      assert.equal(found.sseConnected, true);
+      assert.equal(found.versionCode, 30904);
+
+      // 5) Super Admin pushes targeted update directly to that Android phone
+      const pushResp = await fetch(`${baseUrl}/api/devices/push-update`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${superTok}`,
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Vardiya112Client',
+        },
+        body: JSON.stringify({ deviceIds: [phoneDeviceId] }),
+      });
+      assert.equal(pushResp.status, 200);
+      const pushJson = (await pushResp.json()) as any;
+      assert.equal(pushJson.ok, true);
+      assert.equal(pushJson.notifiedDevices, 1);
+
+      await new Promise((r) => setTimeout(r, 120));
+      assert.ok(
+        phoneSse.events.length >= 2 &&
+          phoneSse.events[phoneSse.events.length - 1].versionCode === 30908,
+        'Hedef Android telefon anlık güncelleme sinyalini almalı'
+      );
+    } finally {
+      phoneSse?.close();
       setServerAdminTestOverrides(null);
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }

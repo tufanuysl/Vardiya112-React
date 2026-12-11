@@ -67,6 +67,9 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
 
   useEffect(() => {
     if (!isOpen) return;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     setSearchQuery('');
     if (accessibleUnits.length === 1) {
       setSelectedUnitFilter(accessibleUnits[0].id);
@@ -242,7 +245,6 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Personel adı, kurum, il veya grup ara..."
-              autoFocus
               className={`w-full h-10 pl-9 pr-9 rounded-xl border text-xs sm:text-sm font-medium outline-none transition ${
                 isLight
                   ? 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
@@ -360,13 +362,16 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
                         <button
                           key={row.key}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            if (document.activeElement instanceof HTMLElement) {
+                              document.activeElement.blur();
+                            }
                             onSelectPersonnel({
                               unit: row.unit,
                               groupIdx: row.groupIdx,
                               personName: row.personName,
-                            })
-                          }
+                            });
+                          }}
                           className={`w-full px-3 sm:px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition cursor-pointer ${
                             isCurrent
                               ? isLight

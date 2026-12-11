@@ -3306,8 +3306,31 @@ function getExtraAllowedApkHostsFromEnvAndRequest(req?: Request): string[] {
   return Array.from(hosts);
 }
 
-function buildPublicHttpsUrlForRequest(req: Request | undefined, relativePath: string): string {
-  if (!req) return relativePath;
+function resolveSharedPublicOrigin(): string {
+  const candidates = [process.env.SHARED_APP_URL, process.env.PUBLIC_APP_URL];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === 'https:' && !parsed.hostname.toLowerCase().startsWith('ais-dev-')) {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return '';
+}
+
+function buildPublicHttpsUrlForRequest(
+  req: Request | undefined,
+  relativePath: string,
+  preferSharedPublicOrigin = false
+): string {
+  const sharedOrigin = resolveSharedPublicOrigin();
+  if (!req) {
+    return preferSharedPublicOrigin && sharedOrigin ? `${sharedOrigin}${relativePath}` : relativePath;
+  }
   const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || '')
     .split(',')[0]
     .trim()
@@ -3315,10 +3338,13 @@ function buildPublicHttpsUrlForRequest(req: Request | undefined, relativePath: s
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
     .split(',')[0]
     .trim();
+  if (preferSharedPublicOrigin && host.toLowerCase().startsWith('ais-dev-') && sharedOrigin) {
+    return `${sharedOrigin}${relativePath}`;
+  }
   if (forwardedProto === 'https' && host && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
     return `https://${host}${relativePath}`;
   }
-  return relativePath;
+  return preferSharedPublicOrigin && sharedOrigin ? `${sharedOrigin}${relativePath}` : relativePath;
 }
 
 function inspectLocalApkIfPresent(): {
@@ -3623,8 +3649,10 @@ async function resolveEffectiveServerVersionManifest(
   const baseCode = baseManifest.versionCode;
   const localApkCode = localApk?.inspected.valid ? localApk.inspected.versionCode : 0;
 
-  // Prefer authoritative Firestore `appMeta/release` when present and valid (>= base build)
-  const useCloudDoc = Boolean(cloudDoc && cloudCode >= baseCode);
+  // Authoritative Firestore `appMeta/release` is the single source of truth for ALL connected devices
+  // (Web, PWA, Android, iOS) whenever it exists and no newer local APK overrides it.
+  const hasNewerLocalApk = Boolean(localApk?.inspected.valid && localApkCode > cloudCode);
+  const useCloudDoc = Boolean(cloudDoc && cloudCode > 0 && !hasNewerLocalApk);
 
   const version = useCloudDoc
     ? formatVersionLabel(cloudDoc!.versionName || cloudDoc!.version)
@@ -3689,9 +3717,39 @@ async function resolveEffectiveServerVersionManifest(
     const cert = normalizeSigningCertSha256(cloudDoc!.signingCertSha256);
     const size = Number(cloudDoc!.apkSizeBytes || 0);
     if (sha && size > 0) {
-      const resolvedCloudDownloadUrl = cloudDoc!.apkDownloadUrl.startsWith('/api/apk/')
-        ? buildPublicHttpsUrlForRequest(req, cloudDoc!.apkDownloadUrl)
-        : cloudDoc!.apkDownloadUrl;
+      let resolvedCloudDownloadUrl = cloudDoc!.apkDownloadUrl;
+      if (resolvedCloudDownloadUrl.startsWith('/api/apk/')) {
+        resolvedCloudDownloadUrl = buildPublicHttpsUrlForRequest(
+          req,
+          resolvedCloudDownloadUrl,
+          requestedPlatform === 'android' || requestedPlatform === 'ios'
+        );
+      } else {
+        try {
+          const parsedCloudUrl = new URL(resolvedCloudDownloadUrl);
+          if (
+            parsedCloudUrl.pathname.startsWith('/api/apk/') &&
+            parsedCloudUrl.hostname.toLowerCase().startsWith('ais-dev-')
+          ) {
+            const rewritten = buildPublicHttpsUrlForRequest(
+              req,
+              `${parsedCloudUrl.pathname}${parsedCloudUrl.search}`,
+              true
+            );
+            if (
+              rewritten &&
+              isTrustedApkDownloadUrl(rewritten, {
+                allowRelativeApiPath: true,
+                extraAllowedHosts: extraHosts,
+              })
+            ) {
+              resolvedCloudDownloadUrl = rewritten;
+            }
+          }
+        } catch {
+          // Keep validated URL as-is
+        }
+      }
       apk = {
         available: true,
         objectPath: '',
@@ -3715,7 +3773,8 @@ async function resolveEffectiveServerVersionManifest(
       objectPath: '',
       downloadUrl: buildPublicHttpsUrlForRequest(
         req,
-        `/api/apk/download/Vardiya112.apk?v=${encodeURIComponent(localApk.inspected.sha256Short)}`
+        `/api/apk/download/Vardiya112.apk?v=${encodeURIComponent(localApk.inspected.sha256Short)}`,
+        requestedPlatform === 'android' || requestedPlatform === 'ios'
       ),
       sizeBytes: localApk.inspected.sizeBytes,
       sha256: localApk.inspected.sha256,
@@ -3764,6 +3823,333 @@ app.get('/api/app-version', exportRateLimiter, async (req: Request, res: Respons
   const manifest = await resolveEffectiveServerVersionManifest(req, platform);
   res.json(manifest);
 });
+
+// ============================================================================
+// REAL-TIME LIVE UPDATE BROADCAST & SIGNED-IN DEVICE REGISTRY (SSE + HEARTBEAT)
+// ============================================================================
+interface ConnectedUpdateSseClient {
+  req: Request;
+  res: Response;
+  platform: AppUpdatePlatform;
+  deviceId: string;
+  heartbeat: ReturnType<typeof setInterval>;
+}
+
+interface ServerTrackedDevice {
+  deviceId: string;
+  ownerUid: string;
+  userLabel: string;
+  roleMode: 'super_admin' | 'admin' | 'personnel';
+  platform: 'android' | 'ios' | 'pwa' | 'web';
+  deviceModel: string;
+  appVersion: string;
+  versionCode: number;
+  buildId: string;
+  appliedReleaseId: string;
+  lastSeenAtMs: number;
+  lastPushAtMs: number;
+}
+
+const MAX_SSE_UPDATE_CLIENTS = 500;
+const MAX_TRACKED_SERVER_DEVICES = 1000;
+const DEVICE_STALE_TTL_MS = 24 * 60 * 60 * 1000;
+const DEVICE_ONLINE_WINDOW_MS = 3 * 60 * 1000;
+const connectedUpdateSseClients = new Set<ConnectedUpdateSseClient>();
+const registeredServerDevices = new Map<string, ServerTrackedDevice>();
+
+function sanitizeDeviceIdParam(raw: unknown): string {
+  const val = String(raw || '').trim();
+  return /^[a-zA-Z0-9_-]{6,64}$/.test(val) ? val : '';
+}
+
+function pruneStaleServerDevices(): void {
+  const cutoff = Date.now() - DEVICE_STALE_TTL_MS;
+  for (const [id, rec] of registeredServerDevices.entries()) {
+    if (rec.lastSeenAtMs < cutoff) {
+      registeredServerDevices.delete(id);
+    }
+  }
+  while (registeredServerDevices.size > MAX_TRACKED_SERVER_DEVICES) {
+    const oldestKey = registeredServerDevices.keys().next().value;
+    if (!oldestKey) break;
+    registeredServerDevices.delete(oldestKey);
+  }
+}
+
+function getActiveSseDeviceIds(): Set<string> {
+  const active = new Set<string>();
+  for (const client of connectedUpdateSseClients) {
+    if (client.deviceId && !client.res.writableEnded && !client.res.destroyed) {
+      active.add(client.deviceId);
+    }
+  }
+  return active;
+}
+
+function writeSseReleaseEvent(client: ConnectedUpdateSseClient, manifest: ServerAppVersionManifest): void {
+  try {
+    if (client.res.writableEnded || client.res.destroyed) {
+      connectedUpdateSseClients.delete(client);
+      clearInterval(client.heartbeat);
+      return;
+    }
+    client.res.write(`event: release\ndata: ${JSON.stringify(manifest)}\n\n`);
+  } catch {
+    connectedUpdateSseClients.delete(client);
+    clearInterval(client.heartbeat);
+  }
+}
+
+async function broadcastAppReleaseToConnectedClients(targetDeviceIds?: string[]): Promise<number> {
+  if (connectedUpdateSseClients.size === 0) return 0;
+  const targetSet =
+    Array.isArray(targetDeviceIds) && targetDeviceIds.length > 0
+      ? new Set(targetDeviceIds.map((id) => sanitizeDeviceIdParam(id)).filter(Boolean))
+      : null;
+
+  const clients = Array.from(connectedUpdateSseClients);
+  let delivered = 0;
+
+  // Cache resolved manifest per (host + platform) so broadcasting to hundreds of devices does 1 lookup
+  const manifestCache = new Map<string, ServerAppVersionManifest>();
+  for (const client of clients) {
+    if (targetSet && (!client.deviceId || !targetSet.has(client.deviceId))) {
+      continue;
+    }
+    const hostKey = String(client.req.headers['x-forwarded-host'] || client.req.headers.host || 'local');
+    const cacheKey = `${hostKey}|${client.platform}`;
+    let manifest = manifestCache.get(cacheKey);
+    if (!manifest) {
+      manifest = await resolveEffectiveServerVersionManifest(client.req, client.platform);
+      manifestCache.set(cacheKey, manifest);
+    }
+    writeSseReleaseEvent(client, manifest);
+    delivered += 1;
+  }
+  return delivered;
+}
+
+app.get('/api/app-updates/stream', exportRateLimiter, async (req: Request, res: Response) => {
+  const rawPlat = String(req.query.platform || '').trim().toLowerCase();
+  const platform: AppUpdatePlatform =
+    rawPlat === 'android' || rawPlat === 'ios' || rawPlat === 'web' ? rawPlat : 'all';
+  const deviceId = sanitizeDeviceIdParam(req.query.deviceId);
+
+  // Cap concurrent SSE sockets to prevent resource exhaustion
+  if (connectedUpdateSseClients.size >= MAX_SSE_UPDATE_CLIENTS) {
+    const oldest = connectedUpdateSseClients.values().next().value;
+    if (oldest) {
+      connectedUpdateSseClients.delete(oldest);
+      clearInterval(oldest.heartbeat);
+      try {
+        oldest.res.end();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  const heartbeat = setInterval(() => {
+    try {
+      if (res.writableEnded || res.destroyed) {
+        clearInterval(heartbeat);
+        connectedUpdateSseClients.delete(client);
+        return;
+      }
+      res.write(': heartbeat\n\n');
+    } catch {
+      clearInterval(heartbeat);
+      connectedUpdateSseClients.delete(client);
+    }
+  }, 25_000);
+
+  const client: ConnectedUpdateSseClient = { req, res, platform, deviceId, heartbeat };
+  connectedUpdateSseClients.add(client);
+
+  if (deviceId) {
+    const tracked = registeredServerDevices.get(deviceId);
+    if (tracked) {
+      tracked.lastSeenAtMs = Date.now();
+    }
+  }
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    connectedUpdateSseClients.delete(client);
+  });
+
+  try {
+    const initialManifest = await resolveEffectiveServerVersionManifest(req, platform);
+    writeSseReleaseEvent(client, initialManifest);
+  } catch {
+    // Non-fatal; client still receives subsequent broadcasts
+  }
+});
+
+app.post(
+  '/api/devices/heartbeat',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser?.uid) {
+      res.status(401).json({ error: 'Cihaz kaydı için geçerli oturum gereklidir.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const deviceId = sanitizeDeviceIdParam(body.deviceId);
+    const expectedPrefix = `${verifiedUser.uid}_`;
+    if (!deviceId || !deviceId.startsWith(expectedPrefix)) {
+      res.status(400).json({ error: 'Geçersiz cihaz kimliği.' });
+      return;
+    }
+
+    const rawPlatform = String(body.platform || 'web').trim().toLowerCase();
+    const platform: 'android' | 'ios' | 'pwa' | 'web' =
+      rawPlatform === 'android' || rawPlatform === 'ios' || rawPlatform === 'pwa'
+        ? rawPlatform
+        : 'web';
+    const isSuper = await verifyCallerIsVerifiedSuperAdmin(verifiedUser);
+    const roleMode: 'super_admin' | 'admin' | 'personnel' = isSuper ? 'super_admin' : 'personnel';
+    const existing = registeredServerDevices.get(deviceId);
+    const now = Date.now();
+
+    pruneStaleServerDevices();
+    registeredServerDevices.set(deviceId, {
+      deviceId,
+      ownerUid: verifiedUser.uid,
+      userLabel: sanitizePlainText(String(body.userLabel || verifiedUser.email?.split('@')[0] || 'Kullanıcı'), 80),
+      roleMode,
+      platform,
+      deviceModel: sanitizePlainText(String(body.deviceModel || ''), 80),
+      appVersion: sanitizePlainText(String(body.appVersion || 'v0.0.0'), 24) || 'v0.0.0',
+      versionCode: Math.max(0, Math.min(2147483647, Math.trunc(Number(body.versionCode || 0) || 0))),
+      buildId: sanitizePlainText(String(body.buildId || ''), 64),
+      appliedReleaseId: sanitizePlainText(String(body.appliedReleaseId || ''), 64),
+      lastSeenAtMs: now,
+      lastPushAtMs: existing?.lastPushAtMs || 0,
+    });
+
+    res.json({
+      ok: true,
+      deviceId,
+      online: true,
+      serverTimeMs: now,
+    });
+  }
+);
+
+app.get(
+  '/api/devices',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  async (_req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici kayıtlı cihaz listesini görüntüleyebilir.' });
+      return;
+    }
+
+    pruneStaleServerDevices();
+    const activeSseIds = getActiveSseDeviceIds();
+    const now = Date.now();
+    const devices = Array.from(registeredServerDevices.values())
+      .map((rec) => {
+        const sseConnected = activeSseIds.has(rec.deviceId);
+        const online = sseConnected || now - rec.lastSeenAtMs < DEVICE_ONLINE_WINDOW_MS;
+        return {
+          ...rec,
+          online,
+          sseConnected,
+        };
+      })
+      .sort((a, b) => {
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return b.lastSeenAtMs - a.lastSeenAtMs;
+      });
+
+    res.json({
+      ok: true,
+      devices,
+      connectedSseCount: connectedUpdateSseClients.size,
+    });
+  }
+);
+
+app.post(
+  '/api/devices/push-update',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici cihazlara güncelleme gönderebilir.' });
+      return;
+    }
+
+    const body = (req.body || {}) as { deviceIds?: unknown };
+    const rawIds = Array.isArray(body.deviceIds) ? body.deviceIds : [];
+    const deviceIds = rawIds
+      .slice(0, 200)
+      .map((id) => sanitizeDeviceIdParam(id))
+      .filter(Boolean);
+
+    const now = Date.now();
+    if (deviceIds.length > 0) {
+      for (const id of deviceIds) {
+        const rec = registeredServerDevices.get(id);
+        if (rec) rec.lastPushAtMs = now;
+      }
+    } else {
+      for (const rec of registeredServerDevices.values()) {
+        rec.lastPushAtMs = now;
+      }
+    }
+
+    const notifiedDevices = await broadcastAppReleaseToConnectedClients(
+      deviceIds.length > 0 ? deviceIds : undefined
+    );
+
+    res.json({
+      ok: true,
+      notifiedDevices,
+      trackedDevicesCount: registeredServerDevices.size,
+      pushedAtMs: now,
+    });
+  }
+);
+
+app.post(
+  '/api/app-releases/notify',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici güncelleme yayını bildirebilir.' });
+      return;
+    }
+
+    const notifiedDevices = await broadcastAppReleaseToConnectedClients();
+    res.json({
+      ok: true,
+      notifiedDevices,
+    });
+  }
+);
 
 // ============================================================================
 // SUPER ADMIN ONE-CLICK APK BUILDER, VERSIONED UPLOAD & SIGNED URL REFRESH
@@ -3931,6 +4317,10 @@ app.post(
         const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
         const buildApkScript = path.resolve(__dirname, 'scripts', 'build-apk.mjs');
         const apkPath = path.resolve(__dirname, 'apk-release', 'Vardiya112.apk');
+        const distManifestPath = path.resolve(__dirname, 'dist', 'app-version.json');
+        const prevDistManifestRaw = fs.existsSync(distManifestPath)
+          ? fs.readFileSync(distManifestPath, 'utf-8')
+          : null;
 
         // Defense-in-depth: strip APK signing secrets from Vite frontend build subprocess
         const viteEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -3940,20 +4330,32 @@ app.post(
         viteEnv.VARDIYA_BUILD_VERSION_CODE = String(targetVersionCode);
         viteEnv.VARDIYA_BUILD_RELEASE_TITLE = releaseTitle;
 
-        await execFileAsync(process.execPath, [viteBin, 'build'], {
-          cwd: __dirname,
-          env: viteEnv,
-          timeout: 180_000,
-          maxBuffer: 10 * 1024 * 1024,
-        });
+        try {
+          await execFileAsync(process.execPath, [viteBin, 'build'], {
+            cwd: __dirname,
+            env: viteEnv,
+            timeout: 180_000,
+            maxBuffer: 10 * 1024 * 1024,
+          });
 
-        // Sign & verify APK using existing scripts/build-apk.mjs (NEVER passes --allow-new-key or --allow-downgrade)
-        await execFileAsync(process.execPath, [buildApkScript], {
-          cwd: __dirname,
-          env: { ...process.env },
-          timeout: 120_000,
-          maxBuffer: 10 * 1024 * 1024,
-        });
+          // Sign & verify APK using existing scripts/build-apk.mjs (NEVER passes --allow-new-key or --allow-downgrade)
+          await execFileAsync(process.execPath, [buildApkScript], {
+            cwd: __dirname,
+            env: { ...process.env },
+            timeout: 120_000,
+            maxBuffer: 10 * 1024 * 1024,
+          });
+        } catch (buildErr) {
+          // Avoid leaving dist/app-version.json ahead of Vardiya112.apk if APK packing fails
+          if (prevDistManifestRaw !== null) {
+            try {
+              fs.writeFileSync(distManifestPath, prevDistManifestRaw, 'utf-8');
+            } catch {
+              // ignore restore error
+            }
+          }
+          throw buildErr;
+        }
 
         cachedLocalApkMeta = null;
         apkBuf = fs.readFileSync(apkPath);
@@ -4016,7 +4418,7 @@ app.post(
 
         await releaseRef.set({
           schemaVersion: APP_UPDATE_SCHEMA_VERSION,
-          platform: 'android',
+          platform: 'all',
           appId: ANDROID_APPLICATION_ID,
           version: targetVersion,
           versionName: targetVersionName,
@@ -4039,6 +4441,8 @@ app.post(
           createdAt: createdAtVal,
           updatedAt: FieldValue.serverTimestamp(),
         });
+
+        void broadcastAppReleaseToConnectedClients();
 
         res.json({
           ok: true,
@@ -4293,7 +4697,7 @@ app.post(
 
       const releaseDocData: Record<string, unknown> = {
         schemaVersion: APP_UPDATE_SCHEMA_VERSION,
-        platform: 'android',
+        platform: 'all',
         appId: ANDROID_APPLICATION_ID,
         version,
         versionName: safeVersionName,
@@ -4318,6 +4722,7 @@ app.post(
       };
 
       await releaseRef.set(releaseDocData);
+      void broadcastAppReleaseToConnectedClients();
 
       res.json({
         ok: true,
@@ -4477,6 +4882,8 @@ app.post(
         : FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
+
+    void broadcastAppReleaseToConnectedClients();
 
     res.json({
       ok: true,

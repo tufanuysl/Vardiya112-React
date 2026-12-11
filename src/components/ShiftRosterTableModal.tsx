@@ -552,20 +552,31 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [renderedBottomMode, setRenderedBottomMode] = useState<'bulk' | 'single' | 'idle'>('idle');
 
   const [monthSwipeOffset, setMonthSwipeOffset] = useState<number>(0);
+  const [unitSwipeOffset, setUnitSwipeOffset] = useState<number>(0);
   const swipeClickTimerRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef<number>(0);
+  const wheelResetTimerRef = useRef<number | null>(null);
+  const wheelSwitchCooldownRef = useRef<number>(0);
+  const emptyTouchStartYRef = useRef<number | null>(null);
   const swipeSessionRef = useRef<{
     startX: number;
     startY: number;
     startTime: number;
     isScrollableX: boolean;
-    eligibleDir: 'both' | 'prev' | 'next' | 'none';
-    lockedAxis: 'none' | 'x' | 'y';
+    isScrollableY: boolean;
+    eligibleDirX: 'both' | 'prev' | 'next' | 'none';
+    eligibleDirY: 'both' | 'prev' | 'next' | 'none';
+    lockedAxis: 'none' | 'x' | 'y_unit' | 'y_scroll';
     lastDx: number;
+    lastDy: number;
   } | null>(null);
   const multiSelectModeRef = useRef<boolean>(false);
   const isTableEditModeRef = useRef<boolean>(false);
   const handlePrevMonthRef = useRef<() => void>(() => {});
   const handleNextMonthRef = useRef<() => void>(() => {});
+  const canSwitchUnitsRef = useRef<boolean>(false);
+  const handlePrevUnitRef = useRef<() => void>(() => {});
+  const handleNextUnitRef = useRef<() => void>(() => {});
 
   // Auth & Role Tracking (Ana Yönetici vs Kurum Admini vs Bireysel Kullanıcı)
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
@@ -658,6 +669,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     setTablePrefs(nextTablePrefs);
     setDraftRowOrder(null);
     setIsRowOrderMode(false);
+    setIsTableEditMode(false);
+    setSelectedCell(null);
+    setSelectedCellKeys(new Set());
+    setMultiSelectMode(false);
+    setMonthSwipeOffset(0);
+    setUnitSwipeOffset(0);
   }, [activeUnit?.id]);
 
   useEffect(() => {
@@ -992,6 +1009,46 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   handleNextMonthRef.current = handleNextMonth;
   multiSelectModeRef.current = multiSelectMode;
   isTableEditModeRef.current = isTableEditMode || isRowOrderMode;
+
+  const canSwitchUnits = Boolean(onSelectUnit) && allUnits.length > 1;
+  const activeUnitIndex = useMemo(() => {
+    if (allUnits.length === 0) return -1;
+    if (!activeUnit) return 0;
+    const idx = allUnits.findIndex((u) => u.id === activeUnit.id);
+    return idx >= 0 ? idx : 0;
+  }, [allUnits, activeUnit]);
+
+  const prevUnit = useMemo(() => {
+    if (!canSwitchUnits || activeUnitIndex < 0) return null;
+    return allUnits[(activeUnitIndex - 1 + allUnits.length) % allUnits.length] || null;
+  }, [canSwitchUnits, allUnits, activeUnitIndex]);
+
+  const nextUnit = useMemo(() => {
+    if (!canSwitchUnits || activeUnitIndex < 0) return null;
+    return allUnits[(activeUnitIndex + 1) % allUnits.length] || null;
+  }, [canSwitchUnits, allUnits, activeUnitIndex]);
+
+  const handlePrevUnit = useCallback(() => {
+    if (!prevUnit || !onSelectUnit) return;
+    triggerHaptic('light');
+    setSelectedCell(null);
+    setSelectedCellKeys(new Set());
+    onDismissAdminWelcome?.();
+    onSelectUnit(prevUnit);
+  }, [prevUnit, onSelectUnit, onDismissAdminWelcome]);
+
+  const handleNextUnit = useCallback(() => {
+    if (!nextUnit || !onSelectUnit) return;
+    triggerHaptic('light');
+    setSelectedCell(null);
+    setSelectedCellKeys(new Set());
+    onDismissAdminWelcome?.();
+    onSelectUnit(nextUnit);
+  }, [nextUnit, onSelectUnit, onDismissAdminWelcome]);
+
+  canSwitchUnitsRef.current = canSwitchUnits;
+  handlePrevUnitRef.current = handlePrevUnit;
+  handleNextUnitRef.current = handleNextUnit;
 
   const prevMonthLabel =
     calendarMonth === 1
@@ -1916,8 +1973,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     onCancelDragSelect: handleCancelDragSelectForZoom,
   });
 
-  // Horizontal swipe on the roster sheet switches to previous / next month
-  // (Works freely at 1.0x fit view, and as clean edge-pull when zoomed in so panning stays natural)
+  // Reset viewport scroll & zoom cleanly when switching between institution rosters
+  useEffect(() => {
+    setPinchMultiplier(1);
+    const vp = tableViewportRef.current;
+    if (vp) {
+      vp.scrollTop = 0;
+      vp.scrollLeft = 0;
+    }
+  }, [activeUnit?.id, setPinchMultiplier, tableViewportRef]);
+
+  // Horizontal swipe switches previous / next month; vertical swipe & wheel-edge scroll switches previous / next institution roster
+  // (Works freely at 1.0x fit view, and as clean edge-pull when zoomed or scrollable so panning stays natural)
   useEffect(() => {
     const vp = tableViewportRef.current;
     if (!vp) return;
@@ -1925,6 +1992,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const resetSwipe = () => {
       swipeSessionRef.current = null;
       setMonthSwipeOffset(0);
+      setUnitSwipeOffset(0);
     };
 
     const onSwipeStart = (e: TouchEvent) => {
@@ -1949,18 +2017,39 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
       const maxScrollLeft = Math.max(0, vp.scrollWidth - vp.clientWidth);
       const isScrollableX = maxScrollLeft > 8;
-      let eligibleDir: 'both' | 'prev' | 'next' | 'none' = 'both';
+      let eligibleDirX: 'both' | 'prev' | 'next' | 'none' = 'both';
       if (isScrollableX) {
         const atLeft = vp.scrollLeft <= 6;
         const atRight = vp.scrollLeft >= maxScrollLeft - 6;
         if (atLeft && atRight) {
-          eligibleDir = 'both';
+          eligibleDirX = 'both';
         } else if (atLeft) {
-          eligibleDir = 'prev';
+          eligibleDirX = 'prev';
         } else if (atRight) {
-          eligibleDir = 'next';
+          eligibleDirX = 'next';
         } else {
-          eligibleDir = 'none';
+          eligibleDirX = 'none';
+        }
+      }
+
+      const maxScrollTop = Math.max(0, vp.scrollHeight - vp.clientHeight);
+      const isScrollableY = maxScrollTop > 8;
+      let eligibleDirY: 'both' | 'prev' | 'next' | 'none' = 'none';
+      if (canSwitchUnitsRef.current) {
+        if (!isScrollableY) {
+          eligibleDirY = 'both';
+        } else {
+          const atTop = vp.scrollTop <= 6;
+          const atBottom = vp.scrollTop >= maxScrollTop - 6;
+          if (atTop && atBottom) {
+            eligibleDirY = 'both';
+          } else if (atTop) {
+            eligibleDirY = 'prev';
+          } else if (atBottom) {
+            eligibleDirY = 'next';
+          } else {
+            eligibleDirY = 'none';
+          }
         }
       }
 
@@ -1970,9 +2059,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         startY: t.clientY,
         startTime: Date.now(),
         isScrollableX,
-        eligibleDir,
+        isScrollableY,
+        eligibleDirX,
+        eligibleDirY,
         lockedAxis: 'none',
         lastDx: 0,
+        lastDy: 0,
       };
     };
 
@@ -1995,31 +2087,46 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
       if (s.lockedAxis === 'none') {
         if (Math.hypot(dx, dy) < 12) return;
-        const isHorizontal = Math.abs(dx) > Math.abs(dy) * 1.25;
-        if (!isHorizontal) {
-          s.lockedAxis = 'y';
+        const isHorizontal = Math.abs(dx) > Math.abs(dy) * 1.2;
+        const isVertical = Math.abs(dy) > Math.abs(dx) * 1.2;
+
+        if (isHorizontal) {
+          const canMoveX =
+            (dx > 0 && (s.eligibleDirX === 'both' || s.eligibleDirX === 'prev')) ||
+            (dx < 0 && (s.eligibleDirX === 'both' || s.eligibleDirX === 'next'));
+          if (!canMoveX) {
+            s.lockedAxis = 'y_scroll';
+            return;
+          }
+          s.lockedAxis = 'x';
+          if (holdTimerRef.current !== null) {
+            window.clearTimeout(holdTimerRef.current);
+            holdTimerRef.current = null;
+          }
+          pointerStartRef.current = null;
+        } else if (isVertical) {
+          const canMoveY =
+            (dy > 0 && (s.eligibleDirY === 'both' || s.eligibleDirY === 'prev')) ||
+            (dy < 0 && (s.eligibleDirY === 'both' || s.eligibleDirY === 'next'));
+          if (!canMoveY) {
+            s.lockedAxis = 'y_scroll';
+            return;
+          }
+          s.lockedAxis = 'y_unit';
+          if (holdTimerRef.current !== null) {
+            window.clearTimeout(holdTimerRef.current);
+            holdTimerRef.current = null;
+          }
+          pointerStartRef.current = null;
+        } else {
           return;
         }
-        const canMoveThisWay =
-          (dx > 0 && (s.eligibleDir === 'both' || s.eligibleDir === 'prev')) ||
-          (dx < 0 && (s.eligibleDir === 'both' || s.eligibleDir === 'next'));
-        if (!canMoveThisWay) {
-          s.lockedAxis = 'y';
-          return;
-        }
-        s.lockedAxis = 'x';
-        // Cancel cell press-and-hold timer immediately so swiping never triggers multi-select
-        if (holdTimerRef.current !== null) {
-          window.clearTimeout(holdTimerRef.current);
-          holdTimerRef.current = null;
-        }
-        pointerStartRef.current = null;
       }
 
       if (s.lockedAxis === 'x') {
         if (
           s.isScrollableX &&
-          ((s.eligibleDir === 'prev' && dx < -4) || (s.eligibleDir === 'next' && dx > 4))
+          ((s.eligibleDirX === 'prev' && dx < -4) || (s.eligibleDirX === 'next' && dx > 4))
         ) {
           resetSwipe();
           return;
@@ -2028,22 +2135,35 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         s.lastDx = dx;
         const clampedVisual = Math.max(-54, Math.min(54, Math.round(dx * 0.35)));
         setMonthSwipeOffset(clampedVisual);
+      } else if (s.lockedAxis === 'y_unit') {
+        if (
+          s.isScrollableY &&
+          ((s.eligibleDirY === 'prev' && dy < -4) || (s.eligibleDirY === 'next' && dy > 4))
+        ) {
+          resetSwipe();
+          return;
+        }
+        e.preventDefault();
+        s.lastDy = dy;
+        const clampedVisualY = Math.max(-54, Math.min(54, Math.round(dy * 0.35)));
+        setUnitSwipeOffset(clampedVisualY);
       }
     };
 
     const onSwipeEnd = () => {
       const s = swipeSessionRef.current;
       if (!s) return;
+      const elapsed = Date.now() - s.startTime;
+
       if (s.lockedAxis === 'x') {
-        const elapsed = Date.now() - s.startTime;
         const baseThreshold = s.isScrollableX ? 72 : 52;
         const isQuickFlick = !s.isScrollableX && elapsed < 260 && Math.abs(s.lastDx) >= 36;
         const shouldSwitchNext =
           (s.lastDx <= -baseThreshold || (isQuickFlick && s.lastDx < 0)) &&
-          (s.eligibleDir === 'both' || s.eligibleDir === 'next');
+          (s.eligibleDirX === 'both' || s.eligibleDirX === 'next');
         const shouldSwitchPrev =
           (s.lastDx >= baseThreshold || (isQuickFlick && s.lastDx > 0)) &&
-          (s.eligibleDir === 'both' || s.eligibleDir === 'prev');
+          (s.eligibleDirX === 'both' || s.eligibleDirX === 'prev');
 
         if (shouldSwitchNext || shouldSwitchPrev) {
           suppressNextClickRef.current = true;
@@ -2061,26 +2181,135 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             handlePrevMonthRef.current();
           }
         }
+      } else if (s.lockedAxis === 'y_unit') {
+        const baseThresholdY = s.isScrollableY ? 64 : 46;
+        const isQuickFlickY = !s.isScrollableY && elapsed < 260 && Math.abs(s.lastDy) >= 32;
+        const shouldSwitchNextUnit =
+          (s.lastDy <= -baseThresholdY || (isQuickFlickY && s.lastDy < 0)) &&
+          (s.eligibleDirY === 'both' || s.eligibleDirY === 'next');
+        const shouldSwitchPrevUnit =
+          (s.lastDy >= baseThresholdY || (isQuickFlickY && s.lastDy > 0)) &&
+          (s.eligibleDirY === 'both' || s.eligibleDirY === 'prev');
+
+        if (shouldSwitchNextUnit || shouldSwitchPrevUnit) {
+          suppressNextClickRef.current = true;
+          if (swipeClickTimerRef.current !== null) {
+            window.clearTimeout(swipeClickTimerRef.current);
+          }
+          swipeClickTimerRef.current = window.setTimeout(() => {
+            suppressNextClickRef.current = false;
+            swipeClickTimerRef.current = null;
+          }, 180);
+
+          if (shouldSwitchNextUnit) {
+            handleNextUnitRef.current();
+          } else {
+            handlePrevUnitRef.current();
+          }
+        }
       }
       resetSwipe();
+    };
+
+    const onWheelUnitSwitch = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (
+        !canSwitchUnitsRef.current ||
+        isPinchingRef.current ||
+        isDragSelectingRef.current ||
+        multiSelectModeRef.current ||
+        isTableEditModeRef.current
+      ) {
+        return;
+      }
+      if (Math.abs(e.deltaY) < 4 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        return;
+      }
+
+      const maxScrollTop = Math.max(0, vp.scrollHeight - vp.clientHeight);
+      const isScrollableY = maxScrollTop > 8;
+      const atTop = vp.scrollTop <= 2;
+      const atBottom = vp.scrollTop >= maxScrollTop - 2;
+
+      if (isScrollableY) {
+        if (e.deltaY > 0 && !atBottom) {
+          wheelAccumRef.current = 0;
+          return;
+        }
+        if (e.deltaY < 0 && !atTop) {
+          wheelAccumRef.current = 0;
+          return;
+        }
+      }
+
+      const now = Date.now();
+      if (now - wheelSwitchCooldownRef.current < 550) {
+        e.preventDefault();
+        return;
+      }
+
+      // Reset accumulator if direction reversed
+      if (
+        (wheelAccumRef.current > 0 && e.deltaY < 0) ||
+        (wheelAccumRef.current < 0 && e.deltaY > 0)
+      ) {
+        wheelAccumRef.current = 0;
+      }
+
+      e.preventDefault();
+      wheelAccumRef.current += e.deltaY;
+
+      const visual = Math.max(-42, Math.min(42, Math.round(-wheelAccumRef.current * 0.28)));
+      setUnitSwipeOffset(visual);
+
+      if (wheelResetTimerRef.current !== null) {
+        window.clearTimeout(wheelResetTimerRef.current);
+      }
+      wheelResetTimerRef.current = window.setTimeout(() => {
+        wheelAccumRef.current = 0;
+        setUnitSwipeOffset(0);
+        wheelResetTimerRef.current = null;
+      }, 220);
+
+      if (Math.abs(wheelAccumRef.current) >= 95) {
+        const goNext = wheelAccumRef.current > 0;
+        wheelSwitchCooldownRef.current = now;
+        wheelAccumRef.current = 0;
+        if (wheelResetTimerRef.current !== null) {
+          window.clearTimeout(wheelResetTimerRef.current);
+          wheelResetTimerRef.current = null;
+        }
+        setUnitSwipeOffset(0);
+        if (goNext) {
+          handleNextUnitRef.current();
+        } else {
+          handlePrevUnitRef.current();
+        }
+      }
     };
 
     vp.addEventListener('touchstart', onSwipeStart, { passive: true });
     vp.addEventListener('touchmove', onSwipeMove, { passive: false });
     vp.addEventListener('touchend', onSwipeEnd, { passive: true });
     vp.addEventListener('touchcancel', onSwipeEnd, { passive: true });
+    vp.addEventListener('wheel', onWheelUnitSwitch, { passive: false });
 
     return () => {
       if (swipeClickTimerRef.current !== null) {
         window.clearTimeout(swipeClickTimerRef.current);
         swipeClickTimerRef.current = null;
       }
+      if (wheelResetTimerRef.current !== null) {
+        window.clearTimeout(wheelResetTimerRef.current);
+        wheelResetTimerRef.current = null;
+      }
       vp.removeEventListener('touchstart', onSwipeStart);
       vp.removeEventListener('touchmove', onSwipeMove);
       vp.removeEventListener('touchend', onSwipeEnd);
       vp.removeEventListener('touchcancel', onSwipeEnd);
+      vp.removeEventListener('wheel', onWheelUnitSwitch);
     };
-  }, [showAdminWelcome]);
+  }, [showAdminWelcome, isConfigured, rows.length]);
 
   // Monthly shift count & total hours per row (for optional Totals column & PNG export)
   const rowTotalsMap = useMemo(() => {
@@ -2159,6 +2388,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     }
     swipeSessionRef.current = null;
     setMonthSwipeOffset(0);
+    setUnitSwipeOffset(0);
   }, []);
 
   // Global pointer & touch tracking for rock-solid, zero-shift press-and-hold drag multi-cell selection
@@ -4349,7 +4579,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     >
       {/* TOP BAR: FULL-WIDTH COMPACT MONTH SWITCHER (Hidden on md+ in Desktop Workspace since merged into single-row toolbar) */}
       <header
-        className={`flex items-center gap-1.5 px-2 sm:px-4 py-1.5 border-b flex-shrink-0 ${
+        className={`flex items-center gap-1.5 px-2 sm:px-4 py-1 sm:py-1.5 border-b flex-shrink-0 ${
           desktopWorkspaceMode && embeddedAsAdminHome ? 'md:hidden' : ''
         } ${!embeddedAsAdminHome && !embeddedInViewport ? 'safe-pt' : ''} ${chromeBarBgClass}`}
       >
@@ -4357,7 +4587,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap ${chromeSubtleBtnClass}`}
+            className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 transition-all duration-150 active:scale-[0.97] cursor-pointer shrink-0 whitespace-nowrap ${chromeSubtleBtnClass}`}
             aria-label="Takvime Dön"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -4371,7 +4601,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           <button
             type="button"
             onClick={handlePrevMonth}
-            className={`w-10 h-9 rounded-lg flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
+            className={`w-9 sm:w-10 h-8 sm:h-9 rounded-lg flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
               isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
             }`}
             title={`Önceki Ay (${prevMonthLabel})`}
@@ -4386,7 +4616,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               setMonthPickerYear(calendarYear);
               setShowMonthPickerModal(true);
             }}
-            className={`flex-1 min-w-0 h-9 rounded-lg flex items-center justify-center gap-1.5 font-display text-sm font-bold tracking-tight px-2 whitespace-nowrap tabular-nums select-none transition cursor-pointer ${
+            className={`flex-1 min-w-0 h-8 sm:h-9 rounded-lg flex items-center justify-center gap-1.5 font-display text-xs sm:text-sm font-bold tracking-tight px-2 whitespace-nowrap tabular-nums select-none transition cursor-pointer ${
               isLight ? 'hover:bg-black/5 text-slate-900' : 'hover:bg-white/10 text-white'
             }`}
             title="Takvimden Ay ve Yıl Seç"
@@ -4401,7 +4631,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           <button
             type="button"
             onClick={handleNextMonth}
-            className={`w-10 h-9 rounded-lg flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
+            className={`w-9 sm:w-10 h-8 sm:h-9 rounded-lg flex items-center justify-center transition-all duration-150 active:scale-95 cursor-pointer shrink-0 ${
               isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
             }`}
             title={`Sonraki Ay (${nextMonthLabel})`}
@@ -4414,113 +4644,149 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
       {/* COMPACT ERGONOMIC CONTEXT & ACTION TOOLBAR */}
       <div
-        className={`px-2 sm:px-4 py-1.5 border-b flex-shrink-0 space-y-1.5 ${chromeToolbarBgClass}`}
+        className={`px-2 sm:px-4 py-1 sm:py-1.5 border-b flex-shrink-0 space-y-1 sm:space-y-1.5 ${chromeToolbarBgClass}`}
       >
-        {/* Dedicated Full-Width Institution Selector Row for Admin View */}
+        {/* Dedicated Full-Width Institution Selector Row for Admin View (+ Quick Up/Down Roster Switcher) */}
         {isAdminBureauMode && (
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              setQuickUnitSearchQuery('');
-              setShowQuickUnitPickerSheet(true);
-            }}
-            className={`w-full rounded-xl border px-2.5 py-2 flex items-center justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer ${
-              showAdminWelcome
-                ? isLight
-                  ? 'bg-orange-50/90 hover:bg-orange-100/80 border-orange-300 text-slate-900'
-                  : 'bg-orange-500/12 hover:bg-orange-500/18 border-orange-500/45 text-white'
-                : isLight
-                ? 'bg-slate-100/90 hover:bg-slate-200/75 border-slate-200/90 text-slate-900'
-                : 'bg-slate-900/85 hover:bg-slate-900 border-slate-800 text-slate-100'
-            }`}
-            title="Kurum seçmek veya değiştirmek için dokunun"
-          >
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${chromeTonalBtnClass}`}
-                aria-hidden="true"
-              >
-                <Building2 className="w-4 h-4" style={{ color: themePreset.accentHex }} />
-              </div>
-
-              <div className="min-w-0 flex-1">
-                {showAdminWelcome ? (
-                  <>
-                    <div className="flex items-center gap-1.5 overflow-hidden">
-                      <span
-                        className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
-                          isLight
-                            ? 'bg-orange-200/80 text-orange-900'
-                            : 'bg-orange-500/25 text-orange-200'
-                        }`}
-                      >
-                        KURUM SEÇİMİ
-                      </span>
-                      <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
-                        · {allUnits.length} Kayıtlı Birim
-                      </span>
-                    </div>
-                    <div
-                      className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
-                        isLight ? 'text-slate-900' : 'text-white'
-                      }`}
-                    >
-                      Çizelgeyi açmak için üstten kurum seçiniz
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="flex items-center gap-1.5 overflow-hidden">
-                      <span
-                        className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
-                          isLight
-                            ? 'bg-orange-100 text-orange-800 border border-orange-200'
-                            : 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
-                        }`}
-                      >
-                        {activeUnit
-                          ? getInstitutionMeta(activeUnit.institutionType).shortLabel
-                          : 'Kurum'}
-                      </span>
-                      {activeUnit?.city && (
-                        <span className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${chromeMutedTextClass}`}>
-                          {activeUnit.city}
-                        </span>
-                      )}
-                      <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
-                        ·{' '}
-                        {isMultiPersonGroupBasedUnit
-                          ? `${activeUnit?.numGroups || settings.numGroups} Grup`
-                          : `${allTablePersonnel.length || activeUnit?.numGroups || settings.numGroups} Personel`}
-                      </span>
-                    </div>
-
-                    <div
-                      className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
-                        isLight ? 'text-slate-900' : 'text-white'
-                      }`}
-                    >
-                      {activeUnit?.name || allUnits[0]?.name || 'Kayıtlı Kurum Seçin'}
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <span
-              className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap ${
+          <div className="w-full flex items-stretch gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setQuickUnitSearchQuery('');
+                setShowQuickUnitPickerSheet(true);
+              }}
+              className={`flex-1 min-w-0 rounded-xl border px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center justify-between gap-2 text-left transition active:scale-[0.99] cursor-pointer ${
                 showAdminWelcome
-                  ? 'bg-orange-600 border-orange-500 text-white'
+                  ? isLight
+                    ? 'bg-orange-50/90 hover:bg-orange-100/80 border-orange-300 text-slate-900'
+                    : 'bg-orange-500/12 hover:bg-orange-500/18 border-orange-500/45 text-white'
                   : isLight
-                  ? 'bg-white border-slate-300 text-slate-800 shadow-2xs'
-                  : 'bg-slate-800 border-slate-700 text-slate-100'
+                  ? 'bg-slate-100/90 hover:bg-slate-200/75 border-slate-200/90 text-slate-900'
+                  : 'bg-slate-900/85 hover:bg-slate-900 border-slate-800 text-slate-100'
               }`}
+              title="Kurum seçmek veya değiştirmek için dokunun · Çizelgeyi yukarı/aşağı kaydırarak hızlı geçiş yapabilirsiniz"
             >
-              <span>Kurum Seç</span>
-              <ChevronDown className="w-3.5 h-3.5 opacity-80" />
-            </span>
-          </button>
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${chromeTonalBtnClass}`}
+                  aria-hidden="true"
+                >
+                  <Building2 className="w-4 h-4" style={{ color: themePreset.accentHex }} />
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  {showAdminWelcome ? (
+                    <>
+                      <div className="flex items-center gap-1.5 overflow-hidden">
+                        <span
+                          className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
+                            isLight
+                              ? 'bg-orange-200/80 text-orange-900'
+                              : 'bg-orange-500/25 text-orange-200'
+                          }`}
+                        >
+                          KURUM SEÇİMİ
+                        </span>
+                        <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
+                          · {allUnits.length} Kayıtlı Birim
+                        </span>
+                      </div>
+                      <div
+                        className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
+                          isLight ? 'text-slate-900' : 'text-white'
+                        }`}
+                      >
+                        Çizelgeyi açmak için üstten kurum seçiniz
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-1.5 overflow-hidden">
+                        <span
+                          className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
+                            isLight
+                              ? 'bg-orange-100 text-orange-800 border border-orange-200'
+                              : 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
+                          }`}
+                        >
+                          {activeUnit
+                            ? getInstitutionMeta(activeUnit.institutionType).shortLabel
+                            : 'Kurum'}
+                        </span>
+                        {activeUnit?.city && (
+                          <span className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${chromeMutedTextClass}`}>
+                            {activeUnit.city}
+                          </span>
+                        )}
+                        <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
+                          ·{' '}
+                          {isMultiPersonGroupBasedUnit
+                            ? `${activeUnit?.numGroups || settings.numGroups} Grup`
+                            : `${allTablePersonnel.length || activeUnit?.numGroups || settings.numGroups} Personel`}
+                          {canSwitchUnits && activeUnitIndex >= 0
+                            ? ` · ${activeUnitIndex + 1}/${allUnits.length}`
+                            : ''}
+                        </span>
+                      </div>
+
+                      <div
+                        className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
+                          isLight ? 'text-slate-900' : 'text-white'
+                        }`}
+                      >
+                        {activeUnit?.name || allUnits[0]?.name || 'Kayıtlı Kurum Seçin'}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <span
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap ${
+                  showAdminWelcome
+                    ? 'bg-orange-600 border-orange-500 text-white'
+                    : isLight
+                    ? 'bg-white border-slate-300 text-slate-800 shadow-2xs'
+                    : 'bg-slate-800 border-slate-700 text-slate-100'
+                }`}
+              >
+                <span>Kurum Seç</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+              </span>
+            </button>
+
+            {canSwitchUnits && !showAdminWelcome && (
+              <div
+                className={`flex flex-col border rounded-xl overflow-hidden shrink-0 ${chromeSegmentedBgClass}`}
+              >
+                <button
+                  type="button"
+                  onClick={handlePrevUnit}
+                  className={`flex-1 w-8 flex items-center justify-center transition-colors cursor-pointer border-b ${
+                    isLight
+                      ? 'border-slate-200/90 hover:bg-black/5 text-slate-700'
+                      : 'border-white/10 hover:bg-white/10 text-slate-200'
+                  }`}
+                  title={prevUnit ? `Önceki Çizelge: ${prevUnit.name}` : 'Önceki Çizelge'}
+                  aria-label={prevUnit ? `Önceki Çizelge: ${prevUnit.name}` : 'Önceki Çizelge'}
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNextUnit}
+                  className={`flex-1 w-8 flex items-center justify-center transition-colors cursor-pointer ${
+                    isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/10 text-slate-200'
+                  }`}
+                  title={nextUnit ? `Sonraki Çizelge: ${nextUnit.name}` : 'Sonraki Çizelge'}
+                  aria-label={nextUnit ? `Sonraki Çizelge: ${nextUnit.name}` : 'Sonraki Çizelge'}
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
         )}
 
         {!(isAdminBureauMode && showAdminWelcome) && (
@@ -4578,22 +4844,23 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setRosterMode((m) => (m === 'personnel' ? 'groups' : 'personnel'))}
-                  className={`h-8 px-2.5 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`h-8 px-2 sm:px-2.5 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     rosterMode === 'personnel'
                       ? chromeSubtleBtnClass
                       : 'bg-sky-600 border-sky-500 text-white'
                   }`}
                   title="Personel İsimleri veya Grup Görünümü arasında geçiş yap"
+                  aria-label={rosterMode === 'personnel' ? 'Personel Görünümü' : 'Grup Görünümü'}
                 >
                   {rosterMode === 'personnel' ? (
                     <>
                       <Users className="w-3.5 h-3.5 shrink-0" />
-                      <span>Personel</span>
+                      <span className="hidden sm:inline">Personel</span>
                     </>
                   ) : (
                     <>
                       <Layers className="w-3.5 h-3.5 shrink-0" />
-                      <span>Gruplar</span>
+                      <span className="hidden sm:inline">Gruplar</span>
                     </>
                   )}
                 </button>
@@ -4757,7 +5024,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               <button
                 type="button"
                 onClick={() => openReferenceModal()}
-                className={`h-8 px-2.5 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`h-8 px-2 sm:px-2.5 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
                   isSecurityMode
                     ? 'bg-teal-600 hover:bg-teal-500 border-teal-500 text-white shadow-xs'
                     : 'bg-orange-600 hover:bg-orange-500 border-orange-500 text-white shadow-xs'
@@ -4766,7 +5033,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 aria-label="Referans Ver"
               >
                 <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-                <span>Referans</span>
+                <span className="hidden sm:inline">Referans</span>
               </button>
             )}
 
@@ -4775,7 +5042,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 <button
                   type="button"
                   onClick={handleToggleRowOrderMode}
-                  className={`relative h-8 px-2.5 rounded-xl border text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`relative h-8 w-8 sm:w-auto sm:px-2.5 rounded-xl border text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
                     isRowOrderMode
                       ? 'bg-emerald-600 border-emerald-500 text-white shadow-xs'
                       : chromeSubtleBtnClass
@@ -5368,6 +5635,24 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             <div
               style={{ backgroundColor: outerViewportBgColor }}
               className="relative flex-1 min-h-0 overflow-auto flex items-center justify-center p-4 sm:p-6"
+              onTouchStart={(e) => {
+                if (!canSwitchUnits || e.touches.length !== 1) {
+                  emptyTouchStartYRef.current = null;
+                  return;
+                }
+                emptyTouchStartYRef.current = e.touches[0].clientY;
+              }}
+              onTouchEnd={(e) => {
+                if (!canSwitchUnits || emptyTouchStartYRef.current === null) return;
+                const endY = e.changedTouches[0]?.clientY;
+                const dy = typeof endY === 'number' ? endY - emptyTouchStartYRef.current : 0;
+                emptyTouchStartYRef.current = null;
+                if (dy <= -52) {
+                  handleNextUnit();
+                } else if (dy >= 52) {
+                  handlePrevUnit();
+                }
+              }}
             >
               <div
                 className={`w-full max-w-md rounded-3xl border p-6 sm:p-7 text-center space-y-4 ${
@@ -5502,6 +5787,40 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 <ChevronRight className="w-4 h-4 shrink-0" />
               </div>
             )}
+            {canSwitchUnits && prevUnit && unitSwipeOffset >= 14 && (
+              <div
+                className={`pointer-events-none fixed top-24 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-32px)] px-3.5 py-2 rounded-2xl border shadow-lg text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
+                  unitSwipeOffset >= 18
+                    ? 'bg-orange-600 border-orange-400 text-white'
+                    : isLight
+                    ? 'bg-white/95 border-slate-300 text-slate-800'
+                    : 'bg-slate-900/95 border-slate-700 text-slate-100'
+                }`}
+              >
+                <ChevronUp className="w-4 h-4 shrink-0" />
+                <span className="truncate">{prevUnit.name}</span>
+                <span className="font-mono text-[10.5px] opacity-80 shrink-0 tabular-nums">
+                  {((activeUnitIndex - 1 + allUnits.length) % allUnits.length) + 1}/{allUnits.length}
+                </span>
+              </div>
+            )}
+            {canSwitchUnits && nextUnit && unitSwipeOffset <= -14 && (
+              <div
+                className={`pointer-events-none fixed bottom-28 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-32px)] px-3.5 py-2 rounded-2xl border shadow-lg text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
+                  unitSwipeOffset <= -18
+                    ? 'bg-orange-600 border-orange-400 text-white'
+                    : isLight
+                    ? 'bg-white/95 border-slate-300 text-slate-800'
+                    : 'bg-slate-900/95 border-slate-700 text-slate-100'
+                }`}
+              >
+                <span className="truncate">{nextUnit.name}</span>
+                <span className="font-mono text-[10.5px] opacity-80 shrink-0 tabular-nums">
+                  {((activeUnitIndex + 1) % allUnits.length) + 1}/{allUnits.length}
+                </span>
+                <ChevronDown className="w-4 h-4 shrink-0" />
+              </div>
+            )}
 
             <div
               ref={sheetWrapperRef}
@@ -5527,9 +5846,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                       height: `${Math.ceil(sheetNaturalBox.height * effectiveScale) + 1}px`,
                     }
                   : {}),
-                ...(monthSwipeOffset !== 0
+                ...(monthSwipeOffset !== 0 || unitSwipeOffset !== 0
                   ? {
-                      transform: `translate3d(${monthSwipeOffset}px, 0, 0)`,
+                      transform: `translate3d(${monthSwipeOffset}px, ${unitSwipeOffset}px, 0)`,
                       transition: 'none',
                     }
                   : {

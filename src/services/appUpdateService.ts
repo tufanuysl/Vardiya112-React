@@ -6,8 +6,16 @@
 //  4) Native Android in-app HTTPS APK download, SHA-256 + signing cert + PackageInfo verification,
 //     REQUEST_INSTALL_PACKAGES permission handling, and FileProvider system installer handoff.
 
-import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { auth, db, getAuthHeaders } from '../firebase';
+import {
+  doc,
+  getDoc,
+  getDocFromServer,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import { auth, db, getAuthHeaders, handleFirestoreError, OperationType } from '../firebase';
 import { API_ENDPOINTS, DEFAULT_CLOUD_API_BASE } from '../config/appConfig';
 import { apiGetJson, toAbsoluteApiUrl } from './api/apiClient';
 import {
@@ -28,6 +36,7 @@ import {
   ANDROID_APPLICATION_ID,
   APP_UPDATE_SCHEMA_VERSION,
   EXPECTED_APK_SIGNING_CERT_SHA256,
+  buildWebUpdateSignature,
   compareSemverLabels,
   formatApkSizeMB,
   formatVersionLabel,
@@ -60,6 +69,7 @@ export const LOCAL_APP_BUILT_AT: string =
   typeof __APP_BUILT_AT__ !== 'undefined' && __APP_BUILT_AT__ ? __APP_BUILT_AT__ : '';
 
 const APPLIED_RELEASE_STORAGE_KEY = 'vardiya112_applied_release_id_v1';
+const APPLIED_WEB_SIGNATURE_STORAGE_KEY = 'vardiya112_applied_web_signature_v1';
 const PENDING_INSTALL_STATE_KEY = 'vardiya112_pending_android_install_v1';
 
 export interface PendingAndroidInstallState {
@@ -85,9 +95,49 @@ export function setAppliedReleaseId(releaseId: string): void {
   try {
     if (releaseId) {
       localStorage.setItem(APPLIED_RELEASE_STORAGE_KEY, releaseId);
+    } else {
+      localStorage.removeItem(APPLIED_RELEASE_STORAGE_KEY);
     }
   } catch {
     // ignore storage limits
+  }
+}
+
+export function getAppliedWebUpdateSignature(): string {
+  try {
+    return localStorage.getItem(APPLIED_WEB_SIGNATURE_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAppliedWebUpdateSignature(signature: string): void {
+  try {
+    if (signature) {
+      localStorage.setItem(APPLIED_WEB_SIGNATURE_STORAGE_KEY, signature);
+    } else {
+      localStorage.removeItem(APPLIED_WEB_SIGNATURE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage limits
+  }
+}
+
+export function markWebReleaseAsApplied(opts?: {
+  releaseId?: string;
+  versionCode?: number;
+  buildId?: string;
+}): void {
+  if (opts?.releaseId) {
+    setAppliedReleaseId(opts.releaseId);
+  }
+  const sig = buildWebUpdateSignature(
+    Number(opts?.versionCode || 0),
+    opts?.buildId || '',
+    opts?.releaseId || ''
+  );
+  if (sig) {
+    setAppliedWebUpdateSignature(sig);
   }
 }
 
@@ -200,6 +250,103 @@ export async function refreshServerApkDownloadUrl(): Promise<{
   }
 }
 
+export function subscribeToServerAppUpdates(
+  platformHint: AppUpdatePlatform,
+  onManifest: (manifest: ServerAppVersionManifest) => void,
+  deviceId?: string
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+
+  let closed = false;
+  let source: EventSource | null = null;
+  let reconnectTimer: number | null = null;
+  let retryDelayMs = 5_000;
+
+  const cleanupSource = () => {
+    if (source) {
+      try {
+        source.close();
+      } catch {
+        // ignore close errors
+      }
+      source = null;
+    }
+  };
+
+  const connect = () => {
+    if (closed) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    cleanupSource();
+
+    const deviceParam = deviceId ? `&deviceId=${encodeURIComponent(deviceId)}` : '';
+    const streamUrl = toAbsoluteApiUrl(
+      `${API_ENDPOINTS.APP_UPDATES_STREAM}?platform=${encodeURIComponent(platformHint)}${deviceParam}`
+    );
+    try {
+      const es = new EventSource(streamUrl);
+      source = es;
+
+      es.addEventListener('release', (ev: MessageEvent) => {
+        retryDelayMs = 5_000;
+        try {
+          const parsed = JSON.parse(String(ev.data || '')) as ServerAppVersionManifest;
+          if (parsed && parsed.ok && parsed.version) {
+            onManifest(parsed);
+          }
+        } catch {
+          // ignore malformed SSE payload
+        }
+      });
+
+      es.onerror = () => {
+        cleanupSource();
+        if (closed) return;
+        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+        const delay = retryDelayMs;
+        retryDelayMs = Math.min(retryDelayMs * 2, 60_000);
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, delay);
+      };
+    } catch {
+      // EventSource unavailable in restricted environments
+    }
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    cleanupSource();
+  };
+}
+
+export async function notifyServerAppReleaseBroadcast(): Promise<void> {
+  try {
+    if (!auth.currentUser) return;
+    const authHeaders = await getAuthHeaders();
+    const url = toAbsoluteApiUrl(API_ENDPOINTS.APP_RELEASE_NOTIFY);
+    await fetch(url, {
+      method: 'POST',
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'Vardiya112Client',
+      },
+      body: JSON.stringify({ trigger: 'release_published' }),
+    });
+  } catch {
+    // Non-fatal: Firestore onSnapshot and periodic polling still deliver the update
+  }
+}
+
 // ============================================================================
 // 2. REAL-TIME FIRESTORE RELEASE CHANNEL (/appMeta/release)
 // ============================================================================
@@ -269,8 +416,20 @@ export function subscribeToCloudAppRelease(
 export function normalizeApkDownloadUrl(rawInput?: string): string {
   const extraHosts = getClientExtraAllowedHosts();
   const normalized = normalizeTrustedApkDownloadUrl(rawInput, { extraAllowedHosts: extraHosts });
-  if (normalized) return normalized.slice(0, 1800);
-  return '';
+  if (!normalized) return '';
+  // Never store a developer-cookie-gated ais-dev-* URL in Firestore /appMeta/release;
+  // store the clean relative /api/apk/... path so Android phones resolve it against the public server.
+  if (normalized.startsWith('https://')) {
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.pathname.startsWith('/api/apk/') && parsed.hostname.toLowerCase().startsWith('ais-dev-')) {
+        return `${parsed.pathname}${parsed.search}`.slice(0, 1800);
+      }
+    } catch {
+      // keep normalized
+    }
+  }
+  return normalized.slice(0, 1800);
 }
 
 export async function publishCloudAppRelease(payload: {
@@ -341,7 +500,12 @@ export async function publishCloudAppRelease(payload: {
     .toString(36)
     .slice(2, 6)}`;
   const ref = doc(db, 'appMeta', 'release');
-  const existingSnap = await getDoc(ref);
+  let existingSnap;
+  try {
+    existingSnap = await getDocFromServer(ref);
+  } catch {
+    existingSnap = await getDoc(ref);
+  }
   const existingData = existingSnap.exists() ? (existingSnap.data() as Partial<CloudAppReleaseDoc>) : null;
   const existingCode =
     existingData && typeof existingData.versionCode === 'number'
@@ -367,9 +531,9 @@ export async function publishCloudAppRelease(payload: {
     );
   }
 
-  const docPayload: Record<string, unknown> = {
+  const basePayload: Record<string, unknown> = {
     schemaVersion: APP_UPDATE_SCHEMA_VERSION,
-    platform: payload.platform || (apkDownloadUrl ? 'android' : 'all'),
+    platform: payload.platform || 'all',
     appId: ANDROID_APPLICATION_ID,
     version,
     versionName,
@@ -389,14 +553,45 @@ export async function publishCloudAppRelease(payload: {
     apkContentType: apkDownloadUrl ? ANDROID_APK_MIME_TYPE : '',
     iosStoreUrl,
     publishedByUid: user.uid,
-    createdAt: existingData?.createdAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  await setDoc(ref, docPayload, { merge: false });
+  try {
+    if (existingSnap.exists() && existingData?.createdAt) {
+      await updateDoc(ref, basePayload);
+    } else {
+      await setDoc(
+        ref,
+        {
+          ...basePayload,
+          createdAt: serverTimestamp(),
+        },
+        { merge: false }
+      );
+    }
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    try {
+      handleFirestoreError(
+        error,
+        existingSnap.exists() ? OperationType.UPDATE : OperationType.CREATE,
+        'appMeta/release'
+      );
+    } catch {
+      // Structured FirestoreErrorInfo logged above; surface clear Turkish error to UI
+    }
+    if (/permission|insufficient/i.test(rawMsg)) {
+      throw new Error(
+        'Yayın izni reddedildi. Doğrulanmış Ana Yönetici hesabıyla oturum açtığınızdan ve sürüm kodunun yayındaki sürümden büyük olduğundan emin olun.'
+      );
+    }
+    throw error;
+  }
 
-  if (buildId === LOCAL_APP_BUILD_ID && versionCode === LOCAL_APP_VERSION_CODE) {
-    setAppliedReleaseId(releaseId);
+  void notifyServerAppReleaseBroadcast();
+
+  if (!isCapacitorNative()) {
+    markWebReleaseAsApplied({ releaseId, versionCode, buildId });
   }
 
   return releaseId;
@@ -598,11 +793,12 @@ export async function buildAndOptionallyPublishAndroidApk(params: {
     data.distributionMode === 'gcs' ? 'gcs' : 'server-direct';
 
   // If server built the APK in server-direct mode (e.g. preview without GCS Admin IAM),
-  // publish /appMeta/release directly via verified Super Admin Firestore Client SDK.
+  // publish /appMeta/release directly via verified Super Admin Firestore Client SDK
+  // with platform='all' so Web, PWA, Android APK & iOS devices all receive the update.
   if (params.publishToDevices && !publishedToDevices) {
     params.onStep?.('publishing');
     finalReleaseId = await publishCloudAppRelease({
-      platform: 'android',
+      platform: 'all',
       version,
       versionName,
       versionCode,
@@ -619,6 +815,8 @@ export async function buildAndOptionallyPublishAndroidApk(params: {
       iosStoreUrl: params.iosStoreUrl?.trim() || undefined,
     });
     publishedToDevices = true;
+  } else if (publishedToDevices && !isCapacitorNative()) {
+    markWebReleaseAsApplied({ releaseId: finalReleaseId, versionCode, buildId });
   }
 
   return {
@@ -701,10 +899,10 @@ export async function triggerServiceWorkerCheck(): Promise<void> {
 
 export async function applyWebOrPwaLiveUpdate(options?: {
   releaseId?: string;
+  versionCode?: number;
+  buildId?: string;
 }): Promise<void> {
-  if (options?.releaseId) {
-    setAppliedReleaseId(options.releaseId);
-  }
+  markWebReleaseAsApplied(options);
 
   try {
     await triggerServiceWorkerCheck();

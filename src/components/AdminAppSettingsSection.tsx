@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -8,13 +8,15 @@ import {
   Hammer,
   Loader2,
   MapPin,
+  Monitor,
   Palette,
   RefreshCw,
-  Rocket,
   Send,
   ShieldCheck,
+  Smartphone,
+  Trash2,
 } from 'lucide-react';
-import { AppSettings } from '../types';
+import { AppSettings, RegisteredDeviceDoc, ServerConnectedDeviceInfo } from '../types';
 import { THEME_PRESETS, calculateSunTimes, isLightTheme } from '../themes';
 import {
   DEFAULT_WEATHER_CITY,
@@ -31,6 +33,7 @@ import {
   LOCAL_APP_VERSION_CODE,
   buildAndOptionallyPublishAndroidApk,
   formatApkSizeMB,
+  markWebReleaseAsApplied,
   publishCloudAppRelease,
   uploadAndPublishAndroidApkRelease,
 } from '../services/appUpdateService';
@@ -45,6 +48,32 @@ import {
 } from '../utils/appUpdateManifest';
 import { isCapacitorNative } from '../services/platform/platformService';
 import { API_ENDPOINTS } from '../config/appConfig';
+import {
+  fetchServerConnectedDevices,
+  mergeRegisteredAndServerDevices,
+  pushUpdateToRegisteredDevices,
+  removeRegisteredDevice,
+  subscribeAllRegisteredDevicesForSuperAdmin,
+} from '../services/deviceRegistryService';
+
+function formatRelativeSeenTr(ms?: number): string {
+  if (!ms || ms <= 0) return 'Bilinmiyor';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return 'Az önce';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} dk önce`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} sa önce`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `${diffDay} gün önce`;
+}
+
+function getPlatformBadgeTr(platform: RegisteredDeviceDoc['platform']): string {
+  if (platform === 'android') return 'Android APK';
+  if (platform === 'ios') return 'iOS';
+  if (platform === 'pwa') return 'PWA';
+  return 'Web';
+}
 
 interface AdminAppSettingsSectionProps {
   settings: AppSettings;
@@ -134,6 +163,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     downloadUrl: string;
     published: boolean;
   } | null>(null);
+  const [firestoreDevices, setFirestoreDevices] = useState<RegisteredDeviceDoc[]>([]);
+  const [serverDevices, setServerDevices] = useState<ServerConnectedDeviceInfo[]>([]);
+  const [refreshingDevices, setRefreshingDevices] = useState(false);
+  const [pushingDeviceTarget, setPushingDeviceTarget] = useState<string | null>(null);
 
   const isNativeApkRuntime = Boolean(appUpdate?.isNativeApk) || isCapacitorNative();
   const canPublishReleases = Boolean(isSuperAdmin) && !isNativeApkRuntime;
@@ -142,15 +175,106 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const isBusyReleaseAction =
     Boolean(buildingApkMode) || uploadingCloudStorageApk || publishingRelease;
 
+  const refreshServerDeviceList = useCallback(async () => {
+    if (!isSuperAdmin) return;
+    setRefreshingDevices(true);
+    try {
+      const list = await fetchServerConnectedDevices();
+      setServerDevices(list);
+    } finally {
+      setRefreshingDevices(false);
+    }
+  }, [isSuperAdmin]);
+
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    const unsub = subscribeAllRegisteredDevicesForSuperAdmin((list) => {
+      setFirestoreDevices(list);
+    });
+    void refreshServerDeviceList();
+    return unsub;
+  }, [isSuperAdmin, refreshServerDeviceList]);
+
+  const mergedDevices = useMemo(
+    () => mergeRegisteredAndServerDevices(firestoreDevices, serverDevices),
+    [firestoreDevices, serverDevices]
+  );
+
+  const onlineDevicesCount = useMemo(
+    () => mergedDevices.filter((d) => d.online).length,
+    [mergedDevices]
+  );
+
+  const latestPublishedVersionCode = Math.max(
+    Number(appUpdate?.cloudRelease?.versionCode || 0),
+    Number(appUpdate?.serverManifest?.versionCode || 0),
+    LOCAL_APP_VERSION_CODE || 0
+  );
+
+  const handlePushUpdateToDevices = async (targetDeviceIds?: string[], silent = false) => {
+    const releaseId =
+      appUpdate?.cloudRelease?.releaseId ||
+      appUpdate?.serverManifest?.releaseId ||
+      `rel_${latestPublishedVersionCode}`;
+    const version =
+      appUpdate?.cloudRelease?.version ||
+      appUpdate?.serverManifest?.version ||
+      LOCAL_APP_VERSION;
+    const versionCode = latestPublishedVersionCode;
+
+    const targetKey = targetDeviceIds?.length === 1 ? targetDeviceIds[0] : 'ALL';
+    setPushingDeviceTarget(targetKey);
+    try {
+      const result = await pushUpdateToRegisteredDevices({
+        releaseId,
+        version,
+        versionCode,
+        targetDeviceIds,
+        firestoreDevices: mergedDevices,
+      });
+      await refreshServerDeviceList();
+      if (!silent) {
+        const totalTargeted = Math.max(result.firestoreUpdated, result.serverNotified);
+        onTriggerToast(
+          targetDeviceIds?.length === 1 ? 'Cihaza Güncelleme Gönderildi' : 'Tüm Cihazlara Gönderildi',
+          totalTargeted > 0
+            ? `${version} güncelleme bildirimi ${totalTargeted} kayıtlı cihaza iletildi.`
+            : `${version} sunucu yayın sinyali gönderildi. Cihazlar uygulamayı açtığında otomatik güncellenecek.`
+        );
+      }
+    } catch (err) {
+      if (!silent) {
+        onTriggerToast(
+          'Gönderilemedi',
+          err instanceof Error ? err.message : 'Cihazlara güncelleme sinyali gönderilemedi.'
+        );
+      }
+    } finally {
+      setPushingDeviceTarget(null);
+    }
+  };
+
   useEffect(() => {
     if (versionTouchedByUser) return;
     const cloudCode = Number(appUpdate?.cloudRelease?.versionCode || 0);
-    if (cloudCode > 0) {
-      const next = suggestNextApkVersion(appUpdate?.cloudRelease?.version, cloudCode);
+    const serverCode = Number(appUpdate?.serverManifest?.versionCode || 0);
+    const highestCode = Math.max(cloudCode, serverCode, LOCAL_APP_VERSION_CODE || 0);
+    if (highestCode > 0) {
+      const baseVer =
+        cloudCode >= serverCode
+          ? appUpdate?.cloudRelease?.version || LOCAL_APP_VERSION
+          : appUpdate?.serverManifest?.version || LOCAL_APP_VERSION;
+      const next = suggestNextApkVersion(baseVer, highestCode);
       setPublishVersion(next.version);
       setPublishVersionCode(String(next.versionCode));
     }
-  }, [appUpdate?.cloudRelease?.version, appUpdate?.cloudRelease?.versionCode, versionTouchedByUser]);
+  }, [
+    appUpdate?.cloudRelease?.version,
+    appUpdate?.cloudRelease?.versionCode,
+    appUpdate?.serverManifest?.version,
+    appUpdate?.serverManifest?.versionCode,
+    versionTouchedByUser,
+  ]);
 
   const resolveReleaseBuildId = () =>
     appUpdate?.serverManifest?.buildId && appUpdate.serverManifest.buildId !== 'dev-live'
@@ -218,25 +342,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     }
   };
 
-  const handleRefreshReleaseStatus = async () => {
-    if (!appUpdate) return;
-    const res = await appUpdate.checkForUpdates({ manual: true });
-    if (res.error) {
-      onTriggerToast('Yayın Durumu Alınamadı', res.error);
-      return;
-    }
-    if (res.hasUpdate) {
-      onTriggerToast('Yeni Güncelleme Bulundu', `${res.latestVersion} sürümü yayında.`);
-    } else {
-      onTriggerToast(
-        'Yayın Durumu Güncel',
-        `Aktif sürüm: ${res.latestVersion || appUpdate.localVersion}.`
-      );
-    }
-  };
-
-  const handleBuildApkFlow = async (publishToDevices: boolean) => {
-    const cleanVer = publishVersion.trim() || LOCAL_APP_VERSION;
+  const handleBuildApkFlow = async (
+    publishToDevices: boolean,
+    overrideTarget?: { version: string; versionCode: number }
+  ) => {
+    const cleanVer = (overrideTarget?.version || publishVersion.trim() || LOCAL_APP_VERSION).trim();
     if (!isValidApkPatchableVersionName(cleanVer)) {
       onTriggerToast(
         'Geçersiz Sürüm Numarası',
@@ -246,10 +356,12 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     }
 
     const parsedCode =
-      Number.parseInt(publishVersionCode, 10) || parseVersionCodeFromVersion(cleanVer);
+      overrideTarget?.versionCode ||
+      Number.parseInt(publishVersionCode, 10) ||
+      parseVersionCodeFromVersion(cleanVer);
 
     setBuildingApkMode(publishToDevices ? 'build_and_publish' : 'build');
-    setBuildStepMessage('Güncel uygulama derleniyor ve imzalı APK paketleniyor...');
+    setBuildStepMessage('Uygulamanın güncel hali derleniyor ve imzalı APK oluşturuluyor...');
     try {
       const res = await buildAndOptionallyPublishAndroidApk({
         version: cleanVer,
@@ -262,9 +374,9 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         publishToDevices,
         onStep: (step) => {
           if (step === 'building') {
-            setBuildStepMessage('Web paketi derleniyor ve imzalı APK oluşturuluyor...');
+            setBuildStepMessage('Uygulamanın güncel hali APK dosyasına dönüştürülüyor...');
           } else {
-            setBuildStepMessage('Doğrulanmış APK sürümü cihazlara yayınlanıyor...');
+            setBuildStepMessage('Yeni imzalı APK sürümü tüm cihazlara yayınlanıyor...');
           }
         },
       });
@@ -293,18 +405,33 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       });
 
       if (res.publishedToDevices) {
+        if (!isNativeApkRuntime) {
+          markWebReleaseAsApplied({
+            releaseId: res.releaseId,
+            versionCode: res.versionCode,
+            buildId: res.buildId,
+          });
+        }
+        await pushUpdateToRegisteredDevices({
+          releaseId: res.releaseId,
+          version: res.version,
+          versionCode: res.versionCode,
+          firestoreDevices: mergedDevices,
+        }).catch(() => {});
         const nextSuggested = suggestNextApkVersion(res.version, res.versionCode);
         setVersionTouchedByUser(false);
         setPublishVersion(nextSuggested.version);
         setPublishVersionCode(String(nextSuggested.versionCode));
+        setPublishTitle(`${nextSuggested.version} Güncellemesi`);
       }
 
-      await appUpdate?.checkForUpdates({ manual: true });
+      await appUpdate?.checkForUpdates({ manual: false });
+      void refreshServerDeviceList();
       onTriggerToast(
-        res.publishedToDevices ? 'APK Oluşturuldu ve Yayınlandı' : 'İmzalı APK Oluşturuldu',
+        res.publishedToDevices ? 'APK Oluşturuldu ve Tüm Cihazlara Yayınlandı' : 'İmzalı APK Oluşturuldu',
         res.publishedToDevices
-          ? `${res.version} (${formatApkSizeMB(res.sizeBytes)}) oluşturuldu ve tüm cihazlara yayınlandı.`
-          : `${res.version} (${formatApkSizeMB(res.sizeBytes)}) başarıyla paketlenip imzalandı. İndirebilirsiniz.`
+          ? `${res.version} (${formatApkSizeMB(res.sizeBytes)}) oluşturuldu ve sunucuya bağlı tüm cihazlara gönderildi.`
+          : `${res.version} (${formatApkSizeMB(res.sizeBytes)}) paketlenip imzalandı. İndirebilirsiniz.`
       );
     } catch (err) {
       onTriggerToast(
@@ -314,6 +441,60 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     } finally {
       setBuildingApkMode(null);
       setBuildStepMessage('');
+    }
+  };
+
+  const handleRefreshReleaseStatus = async () => {
+    if (!appUpdate || isBusyReleaseAction) return;
+
+    // On web Super Admin with local APK build capability, refreshing release status
+    // automatically converts the latest updated app into a signed APK and publishes it.
+    if (canPublishReleases && canBuildLocalApk) {
+      setBuildStepMessage('Yayın durumu kontrol ediliyor...');
+      const checked = await appUpdate.checkForUpdates({ manual: true });
+      const checkedCode = checked.latestVersion
+        ? parseVersionCodeFromVersion(checked.latestVersion)
+        : 0;
+      const highestExistingCode = Math.max(
+        Number(appUpdate.cloudRelease?.versionCode || 0),
+        Number(appUpdate.serverManifest?.versionCode || 0),
+        checkedCode,
+        LOCAL_APP_VERSION_CODE || 0
+      );
+
+      let targetVersion = publishVersion.trim() || LOCAL_APP_VERSION;
+      let targetCode =
+        Number.parseInt(publishVersionCode, 10) || parseVersionCodeFromVersion(targetVersion);
+
+      if (!versionTouchedByUser || targetCode <= highestExistingCode) {
+        const baseLabel =
+          checked.latestVersion ||
+          appUpdate.cloudRelease?.version ||
+          appUpdate.serverManifest?.version ||
+          LOCAL_APP_VERSION;
+        const next = suggestNextApkVersion(baseLabel, highestExistingCode);
+        targetVersion = next.version;
+        targetCode = next.versionCode;
+        setPublishVersion(targetVersion);
+        setPublishVersionCode(String(targetCode));
+      }
+
+      await handleBuildApkFlow(true, { version: targetVersion, versionCode: targetCode });
+      return;
+    }
+
+    const res = await appUpdate.checkForUpdates({ manual: true });
+    if (res.error) {
+      onTriggerToast('Yayın Durumu Alınamadı', res.error);
+      return;
+    }
+    if (res.hasUpdate) {
+      onTriggerToast('Yeni Güncelleme Bulundu', `${res.latestVersion} sürümü yayında.`);
+    } else {
+      onTriggerToast(
+        'Yayın Durumu Güncel',
+        `Aktif sürüm: ${res.latestVersion || appUpdate.localVersion}.`
+      );
     }
   };
 
@@ -347,10 +528,17 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         sourceLabel: 'Cloud Storage (Signed URL)',
       });
 
-      await appUpdate?.checkForUpdates({ manual: true });
+      if (!isNativeApkRuntime) {
+        markWebReleaseAsApplied({
+          releaseId: res.releaseId,
+          versionCode: res.versionCode,
+        });
+      }
+
+      await appUpdate?.checkForUpdates({ manual: false });
       onTriggerToast(
         'APK Doğrulandı ve Yayınlandı',
-        `${res.version} (${res.versionCode}) Cloud Storage üzerine yüklenip tüm cihazlara yayınlandı.`
+        `${res.version} (${res.versionCode}) sunucuya bağlı tüm cihazlara gönderildi.`
       );
       setShowAdvancedReleaseOptions(false);
     } catch (err) {
@@ -372,7 +560,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         Number.parseInt(publishVersionCode, 10) || parseVersionCodeFromVersion(resolvedVer);
       const reusableApk = activeApkSummary;
 
-      await publishCloudAppRelease({
+      const publishedId = await publishCloudAppRelease({
         version: resolvedVer,
         versionCode: resolvedCode,
         buildId: resolveReleaseBuildId(),
@@ -388,10 +576,18 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         iosStoreUrl: publishIosStoreUrl.trim() || undefined,
       });
 
-      await appUpdate.checkForUpdates({ manual: true });
+      await pushUpdateToRegisteredDevices({
+        releaseId: publishedId,
+        version: resolvedVer,
+        versionCode: resolvedCode,
+        firestoreDevices: mergedDevices,
+      }).catch(() => {});
+
+      await appUpdate.checkForUpdates({ manual: false });
+      void refreshServerDeviceList();
       onTriggerToast(
         'Güncelleme Yayınlandı',
-        `${resolvedVer} (${resolvedCode}) sürüm bilgileri tüm cihazlara iletildi.`
+        `${resolvedVer} (${resolvedCode}) sürüm bilgileri kayıtlı tüm cihazlara iletildi.`
       );
       setShowAdvancedReleaseOptions(false);
     } catch (err) {
@@ -471,18 +667,18 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const serverManifest = appUpdate?.serverManifest;
 
   return (
-    <div className="max-w-5xl space-y-5 animate-fade-in">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
-        <div>
-          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
+    <div className="max-w-5xl space-y-3 sm:space-y-5 animate-fade-in">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="font-display text-base sm:text-2xl font-bold tracking-tight leading-tight">
             Uygulama Ayarları
           </h2>
-          <p className={`text-xs sm:text-sm mt-1 ${mutedText}`}>
+          <p className={`hidden sm:block text-sm mt-1 ${mutedText}`}>
             Görünüm teması, konum ili, merkezi güncellemeler ve geliştirici geri bildirimi.
           </p>
         </div>
         <span
-          className={`self-start sm:self-auto px-2.5 py-1 rounded-lg border text-xs font-mono tabular-nums ${
+          className={`px-2 sm:px-2.5 py-1 rounded-lg border text-[11px] sm:text-xs font-mono tabular-nums shrink-0 ${
             isLight
               ? 'bg-white border-slate-200 text-slate-600'
               : 'bg-[#0F172A] border-slate-800 text-slate-300'
@@ -620,38 +816,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               </div>
             </div>
           )}
-
-          <div className={`pt-3.5 border-t flex items-center justify-between gap-3 ${borderHairline}`}>
-            <div className="min-w-0">
-              <div className="text-xs sm:text-[13px] font-semibold">3D Animasyonu Kapat</div>
-              <div className={`text-[11px] mt-0.5 ${mutedText}`}>
-                Pil tasarrufu için 3D dünya yerine statik görsel göster
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={Boolean(settings.disable3DAnimation)}
-              aria-label="3D animasyonu kapat"
-              onClick={() => {
-                const nextVal = !settings.disable3DAnimation;
-                applySettings(
-                  { disable3DAnimation: nextVal },
-                  '3D Animasyon Tercihi',
-                  nextVal ? '3D animasyon kapatıldı, statik görsel aktif.' : '3D animasyon açıldı.'
-                );
-              }}
-              className={`min-h-[44px] min-w-[44px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 flex items-center justify-center ${
-                settings.disable3DAnimation
-                  ? 'bg-rose-600 border-rose-600 text-white'
-                  : isLight
-                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                  : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
-              }`}
-            >
-              {settings.disable3DAnimation ? 'Kapalı (Statik)' : 'Açık (3D)'}
-            </button>
-          </div>
         </section>
 
         {/* 2. LOCATION CARD */}
@@ -728,10 +892,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </section>
       </div>
 
-      {/* 3. MERKEZİ UYGULAMA GÜNCELLEMELERİ — BASİT APK OLUŞTUR VE YAYINLA (Ana Yönetici only) */}
+      {/* 3. UYGULAMA GÜNCELLEMELERİ — SADELEŞTİRİLMİŞ TEK TIKLA APK OLUŞTUR & YAYINLA (Ana Yönetici only) */}
       {isSuperAdmin && appUpdate && (
-        <section className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardSurface}`}>
-          <div className="flex items-center justify-between gap-3 flex-wrap">
+        <section className={`p-3.5 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
+          {/* Header + Primary Action */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
@@ -749,69 +914,124 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
                   }`}
                 >
-                  {appUpdate.updateAvailable
-                    ? `${appUpdate.localVersion} → ${appUpdate.latestVersion}`
-                    : `${appUpdate.localVersion} · Güncel`}
+                  {publishedRelease?.version || serverManifest?.version || appUpdate.localVersion}
+                  {activeApkSummary?.sizeBytes ? ` · ${formatApkSizeMB(activeApkSummary.sizeBytes)}` : ''}
                 </span>
               </div>
-              <p className={`text-xs mt-1 ${mutedText}`}>
-                En güncel sürümü imzalı Android APK olarak oluşturun, indirin ve tek tıkla cihazlara
-                yayınlayın.
+              <p className={`text-[11px] sm:text-xs mt-0.5 ${mutedText}`}>
+                {canPublishReleases && canBuildLocalApk
+                  ? 'Yayın durumunu yenilediğinizde uygulamanın güncel hali imzalı APK olarak paketlenip sunucuya bağlı tüm cihazlara gönderilir.'
+                  : 'Sunucuya bağlı cihazlara gönderilen aktif sürüm ve APK durumunu kontrol edin.'}
               </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <div className="flex items-center gap-2 shrink-0">
               {appUpdate.updateAvailable && (
                 <button
                   type="button"
                   disabled={appUpdate.isApplying}
                   onClick={() => void appUpdate.applyUpdate()}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="min-h-[40px] px-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  {appUpdate.isNativeApk ? (
-                    <Download className="w-3.5 h-3.5" />
-                  ) : (
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${appUpdate.isApplying ? 'animate-spin' : ''}`}
-                    />
-                  )}
-                  <span>{appUpdate.isNativeApk ? 'APK İndir ve Kur' : 'Şimdi Güncelle'}</span>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{appUpdate.isNativeApk ? 'APK Kur' : 'Güncelle'}</span>
                 </button>
               )}
+
+              <a
+                href={directApkDownloadHref}
+                download="Vardiya112.apk"
+                className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-800'
+                    : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-100'
+                }`}
+                title="Güncel imzalı APK dosyasını indir"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>APK İndir</span>
+              </a>
+
               <button
                 type="button"
-                disabled={appUpdate.isChecking}
+                disabled={appUpdate.isChecking || isBusyReleaseAction}
                 onClick={() => void handleRefreshReleaseStatus()}
-                className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
+                className={`flex-1 sm:flex-initial min-h-[40px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                  canPublishReleases && canBuildLocalApk
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs'
+                    : isLight
+                    ? 'bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800'
+                    : 'bg-[#090D16] hover:bg-slate-800 border border-slate-700 text-slate-200'
                 }`}
               >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${appUpdate.isChecking ? 'animate-spin' : ''}`}
-                />
-                <span>{appUpdate.isChecking ? 'Yenileniyor...' : 'Yayın Durumunu Yenile'}</span>
+                {buildingApkMode === 'build_and_publish' || appUpdate.isChecking ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {buildingApkMode === 'build_and_publish'
+                    ? 'APK Yayınlanıyor...'
+                    : appUpdate.isChecking
+                    ? 'Yenileniyor...'
+                    : 'Yayın Durumunu Yenile'}
+                </span>
               </button>
             </div>
           </div>
 
-          {/* BASİT APK OLUŞTUR VE YAYINLA ALANI */}
+          {/* Live Build Progress / Success Banner */}
+          {buildStepMessage && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`px-3 py-2 rounded-xl border text-xs flex items-center gap-2 ${
+                isLight
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
+              }`}
+            >
+              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-emerald-500" />
+              <span>{buildStepMessage}</span>
+            </div>
+          )}
+
+          {lastBuildNotice && !buildStepMessage && (
+            <div
+              className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 flex-wrap ${
+                isLight
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+                <span className="font-semibold truncate">
+                  {lastBuildNotice.version} ({formatApkSizeMB(lastBuildNotice.sizeBytes)}) —{' '}
+                  {lastBuildNotice.published ? 'APK oluşturuldu ve cihazlara yayınlandı.' : 'APK indirmeye hazır.'}
+                </span>
+              </div>
+              <a
+                href={lastBuildNotice.downloadUrl || directApkDownloadHref}
+                download="Vardiya112.apk"
+                className="text-[11px] font-bold underline shrink-0"
+              >
+                İndir
+              </a>
+            </div>
+          )}
+
+          {/* Compact Optional Version & Release Note Row */}
           {canPublishReleases && (
-            <div className={`p-4 rounded-xl border space-y-3.5 ${innerSurface}`}>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <label
-                      htmlFor="apk-release-version-input"
-                      className={`text-[11px] font-semibold ${mutedText}`}
-                    >
-                      Sürüm
-                    </label>
-                    <span className={`text-[10.5px] font-mono tabular-nums ${mutedText}`}>
-                      vc{publishVersionCode || '—'}
-                    </span>
-                  </div>
+            <div className={`p-3 rounded-xl border space-y-2.5 ${innerSurface}`}>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <div className="sm:col-span-3">
+                  <label
+                    htmlFor="apk-release-version-input"
+                    className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}
+                  >
+                    Yeni Sürüm
+                  </label>
                   <input
                     id="apk-release-version-input"
                     type="text"
@@ -820,51 +1040,32 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                     disabled={isBusyReleaseAction}
                     maxLength={12}
                     placeholder="v3.9.6"
-                    className={`w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-xl border text-xs font-mono font-bold outline-none transition-colors ${inputSurface}`}
+                    className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs font-mono font-bold outline-none transition-colors ${inputSurface}`}
                   />
                 </div>
 
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-9">
                   <label
-                    htmlFor="apk-release-title-input"
-                    className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}
+                    htmlFor="apk-release-notes-input"
+                    className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}
                   >
-                    Yayın Başlığı
+                    Güncelleme Notu (isteğe bağlı)
                   </label>
                   <input
-                    id="apk-release-title-input"
+                    id="apk-release-notes-input"
                     type="text"
-                    value={publishTitle}
-                    onChange={(e) => setPublishTitle(e.target.value)}
+                    value={publishNotes}
+                    onChange={(e) => setPublishNotes(e.target.value)}
                     disabled={isBusyReleaseAction}
-                    maxLength={140}
-                    placeholder="Örn: v3.9.6 Güncellemesi"
-                    className={`w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-xl border text-xs sm:text-sm font-medium outline-none transition-colors ${inputSurface}`}
+                    maxLength={800}
+                    placeholder="Cihazlardaki bildirimde görünecek kısa not..."
+                    className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs outline-none transition-colors ${inputSurface}`}
                   />
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="apk-release-notes-input"
-                  className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}
-                >
-                  Sürüm Notu (isteğe bağlı)
-                </label>
-                <textarea
-                  id="apk-release-notes-input"
-                  value={publishNotes}
-                  onChange={(e) => setPublishNotes(e.target.value)}
-                  disabled={isBusyReleaseAction}
-                  rows={2}
-                  maxLength={800}
-                  placeholder="Cihazlardaki güncelleme bildiriminde görünecek kısa açıklama..."
-                  className={`w-full px-3 py-2.5 rounded-xl border text-xs sm:text-sm outline-none resize-none transition-colors ${inputSurface}`}
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 flex-wrap pt-0.5">
-                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer select-none min-h-[36px]">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={publishForce}
@@ -872,258 +1073,44 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                     disabled={isBusyReleaseAction}
                     className="w-4 h-4 rounded border-slate-400 accent-rose-600"
                   />
-                  <span>Zorunlu güncelleme olarak yayınla</span>
+                  <span>Zorunlu güncelleme</span>
                 </label>
 
-                <span className={`text-[11px] font-mono tabular-nums ${mutedText}`}>
-                  İmza korumalı · com.tufanuysal.vardiya112
-                </span>
-              </div>
-
-              {/* PRIMARY ONE-CLICK ACTIONS */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-                {canBuildLocalApk && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={isBusyReleaseAction}
-                      onClick={() => void handleBuildApkFlow(true)}
-                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                    >
-                      {buildingApkMode === 'build_and_publish' ? (
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      ) : (
-                        <Rocket className="w-4 h-4 shrink-0" />
-                      )}
-                      <span>
-                        {buildingApkMode === 'build_and_publish'
-                          ? 'APK Oluşturuluyor ve Yayınlanıyor...'
-                          : 'APK Oluştur ve Yayınla'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusyReleaseAction}
-                      onClick={() => void handleBuildApkFlow(false)}
-                      className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
-                        isLight
-                          ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                          : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-100'
-                      }`}
-                    >
-                      {buildingApkMode === 'build' ? (
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      ) : (
-                        <Hammer className="w-4 h-4 shrink-0" />
-                      )}
-                      <span>
-                        {buildingApkMode === 'build' ? 'Oluşturuluyor...' : 'Sadece APK Oluştur'}
-                      </span>
-                    </button>
-                  </>
-                )}
-
-                <a
-                  href={directApkDownloadHref}
-                  download="Vardiya112.apk"
-                  className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    isLight
-                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                      : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-100'
-                  }`}
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedReleaseOptions((v) => !v)}
+                  className={`inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer ${mutedText} hover:text-rose-500`}
                 >
-                  <Download className="w-4 h-4 text-emerald-500 shrink-0" />
-                  <span>
-                    APK İndir
-                    {activeApkSummary?.sizeBytes
-                      ? ` (${formatApkSizeMB(activeApkSummary.sizeBytes)})`
-                      : ''}
-                  </span>
-                </a>
+                  <span>Gelişmiş</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      showAdvancedReleaseOptions ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
               </div>
 
-              {buildStepMessage && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center gap-2 ${
-                    isLight
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
-                  }`}
-                >
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0 text-emerald-500" />
-                  <span>{buildStepMessage}</span>
-                </div>
-              )}
-
-              {lastBuildNotice && !buildStepMessage && (
-                <div
-                  className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 flex-wrap ${
-                    isLight
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
-                    <span className="font-semibold">
-                      {lastBuildNotice.version} (vc{lastBuildNotice.versionCode} ·{' '}
-                      {formatApkSizeMB(lastBuildNotice.sizeBytes)}) —{' '}
-                      {lastBuildNotice.published
-                        ? 'Cihazlara yayınlandı.'
-                        : 'İndirmeye hazır.'}
-                    </span>
-                  </div>
-                  <span className="font-mono tabular-nums text-[11px] opacity-80">
-                    SHA-256: {lastBuildNotice.sha256Short}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Mevcut Yayınlanan Sürüm & APK Doğrulama Sonuçları */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className={`p-3.5 rounded-xl border space-y-2 ${innerSurface}`}>
-              <div className="text-[11px] font-bold uppercase tracking-wider text-rose-500">
-                Mevcut Yayınlanan Sürüm
-              </div>
-              {publishedRelease || serverManifest ? (
-                <div className="space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>Sürüm / Kod:</span>
-                    <span className="font-mono tabular-nums font-bold">
-                      {publishedRelease?.version || serverManifest?.version} (
-                      {publishedRelease?.versionCode || serverManifest?.versionCode})
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>Yayın Başlığı:</span>
-                    <span className="font-semibold truncate max-w-[210px]">
-                      {publishedRelease?.releaseTitle || serverManifest?.releaseTitle}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>Minimum Desteklenen Kod:</span>
-                    <span className="font-mono tabular-nums">
-                      {publishedRelease?.minSupportedVersionCode ??
-                        serverManifest?.minSupportedVersionCode ??
-                        0}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>Zorunlu Güncelleme:</span>
-                    <span
-                      className={`font-semibold ${
-                        publishedRelease?.forceUpdate || serverManifest?.forceUpdate
-                          ? 'text-amber-500'
-                          : 'text-emerald-500'
-                      }`}
-                    >
-                      {publishedRelease?.forceUpdate || serverManifest?.forceUpdate
-                        ? 'Evet (Zorunlu)'
-                        : 'Hayır (İsteğe Bağlı)'}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className={`text-xs ${mutedText}`}>
-                  Henüz aktif bulut sürüm kaydı alınmadı. &quot;Yayın Durumunu Yenile&quot; ile
-                  kontrol edin.
-                </div>
-              )}
-            </div>
-
-            <div className={`p-3.5 rounded-xl border space-y-2 ${innerSurface}`}>
-              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-500 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>APK Doğrulama Sonuçları</span>
-              </div>
-              {activeApkSummary ? (
-                <div className="space-y-1.5 text-[11.5px] font-mono tabular-nums">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>Paket Kimliği:</span>
-                    <span className="font-bold truncate">{activeApkSummary.appId}</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>Boyut / Sürüm Kodu:</span>
-                    <span>
-                      {formatApkSizeMB(activeApkSummary.sizeBytes)} · vc
-                      {activeApkSummary.versionCode}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>SHA-256:</span>
-                    <span title={activeApkSummary.sha256}>
-                      {activeApkSummary.sha256.slice(0, 12)}...
-                      {activeApkSummary.sha256.slice(-8)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>İmza Sertifikası:</span>
-                    <span title={activeApkSummary.signingCertSha256}>
-                      {activeApkSummary.signingCertSha256.slice(0, 10)}...
-                      {activeApkSummary.signingCertSha256.slice(-6)} ✓
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={mutedText}>Dağıtım Kaynağı:</span>
-                    <span className="text-emerald-500 font-semibold font-sans">
-                      {activeApkSummary.sourceLabel}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className={`text-xs ${mutedText}`}>
-                  Henüz doğrulanmış Android APK paketi bulunmuyor. Yukarıdan &quot;APK Oluştur ve
-                  Yayınla&quot; ile oluşturabilirsiniz.
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* GELİŞMİŞ SEÇENEKLER (Harici İmzalı .apk Yükleme, Min. Sürüm, iOS Mağaza, Yalnızca Not Yayını) */}
-          {canPublishReleases && (
-            <div className={`pt-3.5 border-t space-y-3 ${borderHairline}`}>
-              <button
-                type="button"
-                onClick={() => setShowAdvancedReleaseOptions((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer min-h-[36px]"
-              >
-                <span className={`text-xs font-semibold ${mutedText}`}>
-                  Gelişmiş Seçenekler (Harici .apk Yükle, Minimum Sürüm, iOS)
-                </span>
-                <ChevronDown
-                  className={`w-4 h-4 ${mutedText} transition-transform ${
-                    showAdvancedReleaseOptions ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
+              {/* Collapsed Advanced Options & Technical Details */}
               {showAdvancedReleaseOptions && (
-                <div className="space-y-3.5 pt-1">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className={`pt-2.5 border-t space-y-3 ${borderHairline}`}>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div>
-                      <label className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}>
-                        Sürüm Kodu (versionCode)
+                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                        Yayın Başlığı
                       </label>
                       <input
-                        type="number"
-                        value={publishVersionCode}
-                        onChange={(e) => {
-                          setVersionTouchedByUser(true);
-                          setPublishVersionCode(e.target.value);
-                        }}
-                        min={1}
-                        placeholder="30906"
-                        className={`w-full min-h-[40px] px-3 rounded-xl border text-xs font-mono font-bold outline-none transition-colors ${inputSurface}`}
+                        type="text"
+                        value={publishTitle}
+                        onChange={(e) => setPublishTitle(e.target.value)}
+                        disabled={isBusyReleaseAction}
+                        maxLength={140}
+                        placeholder="v3.9.6 Güncellemesi"
+                        className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs outline-none transition-colors ${inputSurface}`}
                       />
                     </div>
                     <div>
-                      <label className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}>
-                        Min. Desteklenen Kod (0 = yok)
+                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                        Min. Desteklenen Kod
                       </label>
                       <input
                         type="number"
@@ -1131,12 +1118,12 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         onChange={(e) => setPublishMinVersionCode(e.target.value)}
                         min={0}
                         placeholder="0"
-                        className={`w-full min-h-[40px] px-3 rounded-xl border text-xs font-mono outline-none transition-colors ${inputSurface}`}
+                        className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs font-mono outline-none transition-colors ${inputSurface}`}
                       />
                     </div>
                     <div>
-                      <label className={`block text-[11px] font-semibold mb-1.5 ${mutedText}`}>
-                        iOS App Store / TestFlight URL
+                      <label className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}>
+                        iOS App Store URL
                       </label>
                       <input
                         type="url"
@@ -1144,84 +1131,285 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         onChange={(e) => setPublishIosStoreUrl(e.target.value)}
                         maxLength={300}
                         placeholder="https://apps.apple.com/..."
-                        className={`w-full min-h-[40px] px-3 rounded-xl border text-xs font-mono outline-none transition-colors ${inputSurface}`}
+                        className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs font-mono outline-none transition-colors ${inputSurface}`}
                       />
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2.5 flex-wrap pt-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <label
-                        className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  {activeApkSummary && (
+                    <div className={`text-[11px] font-mono tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1 ${mutedText}`}>
+                      <span>{activeApkSummary.appId}</span>
+                      <span>vc{activeApkSummary.versionCode}</span>
+                      <span title={activeApkSummary.sha256}>
+                        SHA: {activeApkSummary.sha256.slice(0, 10)}...
+                      </span>
+                      <span className="text-emerald-500 font-sans font-semibold">
+                        {activeApkSummary.sourceLabel}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {canBuildLocalApk && (
+                      <button
+                        type="button"
+                        disabled={isBusyReleaseAction}
+                        onClick={() => void handleBuildApkFlow(false)}
+                        className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                            : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-200'
+                            : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
-                        {uploadingCloudStorageApk ? (
+                        {buildingApkMode === 'build' ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
-                          <CloudUpload className="w-3.5 h-3.5 text-emerald-500" />
+                          <Hammer className="w-3.5 h-3.5" />
                         )}
-                        <span>
-                          {uploadingCloudStorageApk
-                            ? 'Yükleniyor...'
-                            : 'Harici İmzalı .apk Yükle (GCS)'}
-                        </span>
-                        <input
-                          type="file"
-                          accept=".apk,application/vnd.android.package-archive"
-                          disabled={isBusyReleaseAction}
-                          className="hidden"
-                          onChange={(e) => {
-                            const selected = e.target.files?.[0];
-                            e.target.value = '';
-                            if (selected) {
-                              void handleUploadAndPublishApk({ apkFile: selected });
-                            }
-                          }}
-                        />
-                      </label>
+                        <span>{buildingApkMode === 'build' ? 'Oluşturuluyor...' : 'Sadece APK Oluştur'}</span>
+                      </button>
+                    )}
 
-                      {canUploadToGcs && serverManifest?.apk?.available && (
-                        <button
-                          type="button"
-                          disabled={isBusyReleaseAction}
-                          onClick={() =>
-                            void handleUploadAndPublishApk({ useServerLocalApk: true })
-                          }
-                          className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                            isLight
-                              ? 'bg-white hover:bg-slate-100 border-emerald-300 text-emerald-800'
-                              : 'bg-[#090D16] hover:bg-slate-800 border-emerald-500/40 text-emerald-300'
-                          }`}
-                        >
-                          <CloudUpload className="w-3.5 h-3.5" />
-                          <span>Sunucu APK Paketini GCS&apos;ye Aktar</span>
-                        </button>
+                    <label
+                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isLight
+                          ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                          : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
+                      }`}
+                    >
+                      {uploadingCloudStorageApk ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CloudUpload className="w-3.5 h-3.5 text-emerald-500" />
                       )}
-                    </div>
+                      <span>{uploadingCloudStorageApk ? 'Yükleniyor...' : 'Harici .apk Yükle'}</span>
+                      <input
+                        type="file"
+                        accept=".apk,application/vnd.android.package-archive"
+                        disabled={isBusyReleaseAction}
+                        className="hidden"
+                        onChange={(e) => {
+                          const selected = e.target.files?.[0];
+                          e.target.value = '';
+                          if (selected) {
+                            void handleUploadAndPublishApk({ apkFile: selected });
+                          }
+                        }}
+                      />
+                    </label>
+
+                    {canUploadToGcs && serverManifest?.apk?.available && (
+                      <button
+                        type="button"
+                        disabled={isBusyReleaseAction}
+                        onClick={() =>
+                          void handleUploadAndPublishApk({ useServerLocalApk: true })
+                        }
+                        className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                          isLight
+                            ? 'bg-white hover:bg-slate-100 border-emerald-300 text-emerald-800'
+                            : 'bg-[#0F172A] hover:bg-slate-800 border-emerald-500/40 text-emerald-300'
+                        }`}
+                      >
+                        <CloudUpload className="w-3.5 h-3.5" />
+                        <span>GCS&apos;ye Aktar</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
                       disabled={isBusyReleaseAction}
                       onClick={() => void handlePublishMetadataRelease()}
-                      className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      className="min-h-[36px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ml-auto"
                     >
                       {publishingRelease ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <Send className="w-3.5 h-3.5" />
                       )}
-                      <span>
-                        {publishingRelease ? 'Yayınlanıyor...' : 'Sadece Sürüm Notunu Yayınla'}
-                      </span>
+                      <span>{publishingRelease ? 'Yayınlanıyor...' : 'Sadece Notu Yayınla'}</span>
                     </button>
                   </div>
                 </div>
               )}
             </div>
           )}
+
+          {/* Kayıtlı ve Sunucuya Bağlı Cihazlar Listesi */}
+          <div className={`p-3 rounded-xl border space-y-2.5 ${innerSurface}`}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <Smartphone className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span className="text-xs font-bold">Kayıtlı Cihazlar</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md border text-[10.5px] font-mono tabular-nums font-semibold ${
+                    isLight
+                      ? 'bg-white border-slate-200 text-slate-700'
+                      : 'bg-[#0F172A] border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {onlineDevicesCount}/{mergedDevices.length} aktif
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={refreshingDevices}
+                  onClick={() => void refreshServerDeviceList()}
+                  className={`min-h-[32px] px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 ${
+                    isLight
+                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                      : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                  title="Cihaz listesini yenile"
+                >
+                  <RefreshCw className={`w-3 h-3 ${refreshingDevices ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">Yenile</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    Boolean(pushingDeviceTarget) || isBusyReleaseAction || mergedDevices.length === 0
+                  }
+                  onClick={() => void handlePushUpdateToDevices(undefined)}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {pushingDeviceTarget === 'ALL' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Send className="w-3 h-3" />
+                  )}
+                  <span>Tümüne Gönder</span>
+                </button>
+              </div>
+            </div>
+
+            {mergedDevices.length === 0 ? (
+              <p className={`text-[11px] ${mutedText}`}>
+                Giriş yapılan telefon ve tarayıcı cihazları burada otomatik görünür. Telefonunuzdaki
+                uygulamayı açıp oturum açtığınızda cihaz listede yer alacaktır.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                {mergedDevices.map((dev) => {
+                  const isCurrentDevice = Boolean(
+                    appUpdate.currentDeviceId && dev.deviceId === appUpdate.currentDeviceId
+                  );
+                  const isUpToDate =
+                    dev.versionCode >= latestPublishedVersionCode && latestPublishedVersionCode > 0;
+                  const isPushingThis = pushingDeviceTarget === dev.deviceId;
+                  const isMobilePlatform = dev.platform === 'android' || dev.platform === 'ios';
+
+                  return (
+                    <div
+                      key={dev.deviceId}
+                      className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 ${
+                        isLight
+                          ? 'bg-white border-slate-200/90'
+                          : 'bg-[#0F172A] border-slate-800/90'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 relative ${
+                            isLight ? 'bg-slate-100 text-slate-700' : 'bg-slate-800/90 text-slate-200'
+                          }`}
+                        >
+                          {isMobilePlatform ? (
+                            <Smartphone className="w-3.5 h-3.5" />
+                          ) : (
+                            <Monitor className="w-3.5 h-3.5" />
+                          )}
+                          <span
+                            className={`w-2 h-2 rounded-full absolute -top-0.5 -right-0.5 border ${
+                              isLight ? 'border-white' : 'border-[#0F172A]'
+                            } ${dev.online ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                          />
+                        </span>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-semibold truncate max-w-[140px] sm:max-w-[200px]">
+                              {dev.userLabel || 'Kullanıcı'}
+                            </span>
+                            {isCurrentDevice && (
+                              <span className="text-[10px] font-semibold text-rose-500 shrink-0">
+                                (Bu Cihaz)
+                              </span>
+                            )}
+                            <span
+                              className={`text-[10px] font-mono px-1.5 py-0.2 rounded border shrink-0 ${
+                                isUpToDate
+                                  ? isLight
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : isLight
+                                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                  : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                              }`}
+                            >
+                              {dev.appVersion}
+                            </span>
+                          </div>
+                          <div className={`text-[10.5px] truncate ${mutedText}`}>
+                            {dev.deviceModel || getPlatformBadgeTr(dev.platform)} ·{' '}
+                            {dev.online ? 'Çevrimiçi' : formatRelativeSeenTr(dev.lastSeenAtMs)} ·{' '}
+                            {isUpToDate ? 'Güncel' : 'Güncelleme bekliyor'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={Boolean(pushingDeviceTarget) || isBusyReleaseAction}
+                          onClick={() => void handlePushUpdateToDevices([dev.deviceId])}
+                          className={`min-h-[30px] px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
+                            isLight
+                              ? 'bg-slate-50 hover:bg-emerald-50 border-slate-300 hover:border-emerald-300 text-slate-800 hover:text-emerald-700'
+                              : 'bg-[#090D16] hover:bg-emerald-500/15 border-slate-700 hover:border-emerald-500/40 text-slate-200 hover:text-emerald-300'
+                          }`}
+                          title="Bu cihaza güncel sürümü gönder"
+                        >
+                          {isPushingThis ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                          <span>Gönder</span>
+                        </button>
+
+                        {!isCurrentDevice && (dev.source === 'firestore' || dev.source === 'both') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await removeRegisteredDevice(dev.deviceId);
+                                onTriggerToast('Cihaz Kaldırıldı', `${dev.userLabel} cihaz kaydı silindi.`);
+                              } catch {
+                                onTriggerToast('Silinemedi', 'Cihaz kaydı kaldırılamadı.');
+                              }
+                            }}
+                            className={`min-h-[30px] w-[30px] rounded-lg border inline-flex items-center justify-center transition-colors cursor-pointer ${
+                              isLight
+                                ? 'bg-white hover:bg-rose-50 border-slate-200 text-slate-400 hover:text-rose-600'
+                                : 'bg-[#090D16] hover:bg-rose-500/15 border-slate-800 text-slate-500 hover:text-rose-400'
+                            }`}
+                            title="Cihaz kaydını listeden kaldır"
+                            aria-label="Cihaz kaydını kaldır"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </section>
       )}
 

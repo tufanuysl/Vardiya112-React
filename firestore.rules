@@ -1447,6 +1447,67 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidRegisteredDevice(data) {
+      return data.keys().hasAll([
+        'deviceId',
+        'ownerUid',
+        'userLabel',
+        'roleMode',
+        'platform',
+        'deviceModel',
+        'appVersion',
+        'versionCode',
+        'buildId',
+        'appliedReleaseId',
+        'pendingReleaseId',
+        'pendingVersion',
+        'pendingVersionCode',
+        'pushNonce',
+        'lastPushAtMs',
+        'lastSeenAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'deviceId',
+        'ownerUid',
+        'userLabel',
+        'roleMode',
+        'platform',
+        'deviceModel',
+        'appVersion',
+        'versionCode',
+        'buildId',
+        'appliedReleaseId',
+        'pendingReleaseId',
+        'pendingVersion',
+        'pendingVersionCode',
+        'pushNonce',
+        'lastPushAtMs',
+        'lastSeenAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.deviceId) && data.deviceId.size() >= 6 && data.deviceId.size() <= 128 &&
+      data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+      data.userLabel is string && data.userLabel.size() <= 80 &&
+      data.roleMode is string && data.roleMode in ['super_admin', 'admin', 'personnel'] &&
+      data.platform is string && data.platform in ['android', 'ios', 'pwa', 'web'] &&
+      data.deviceModel is string && data.deviceModel.size() <= 80 &&
+      data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 24 &&
+      data.versionCode is int && data.versionCode >= 0 && data.versionCode <= 2147483647 &&
+      data.buildId is string && data.buildId.size() <= 64 &&
+      data.appliedReleaseId is string && data.appliedReleaseId.size() <= 64 &&
+      data.pendingReleaseId is string && data.pendingReleaseId.size() <= 64 &&
+      data.pendingVersion is string && data.pendingVersion.size() <= 24 &&
+      data.pendingVersionCode is int && data.pendingVersionCode >= 0 && data.pendingVersionCode <= 2147483647 &&
+      data.pushNonce is string && data.pushNonce.size() <= 64 &&
+      data.lastPushAtMs is int && data.lastPushAtMs >= 0 && data.lastPushAtMs <= 9999999999999 &&
+      data.lastSeenAt is timestamp &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // 7. Collection: /authorizedAdmins/{adminEmail}
     match /authorizedAdmins/{adminEmail} {
       allow get: if isVerifiedUser() &&
@@ -2692,7 +2753,10 @@ service cloud.firestore {
         docId == 'release' &&
         isValidAppReleaseInfo(incoming()) &&
         incoming().publishedByUid == request.auth.uid &&
-        incoming().createdAt == existing().createdAt &&
+        (
+          ('createdAt' in existing() && incoming().createdAt == existing().createdAt) ||
+          (!('createdAt' in existing()) && incoming().createdAt == request.time)
+        ) &&
         incoming().updatedAt == request.time &&
         incoming().versionCode >= existing().get('versionCode', 0) &&
         (
@@ -2722,6 +2786,7 @@ service cloud.firestore {
           'apkContentType',
           'iosStoreUrl',
           'publishedByUid',
+          'createdAt',
           'updatedAt'
         ]);
 
@@ -2741,6 +2806,93 @@ service cloud.firestore {
     // 18. Collection: /ephemeralCalendarExports/{exportId} (Authoritative Server Admin SDK Only — Multi-Instance Cloud Run Export TTL Store)
     match /ephemeralCalendarExports/{exportId} {
       allow read, write: if false;
+    }
+
+    // 19. Collection: /registeredDevices/{deviceId} (Signed-In Device Registry & Targeted Update Delivery)
+    match /registeredDevices/{deviceId} {
+      allow get: if isSignedIn() &&
+        isValidId(deviceId) && (
+          isSuperAdmin() ||
+          (resource != null && existing().ownerUid == request.auth.uid) ||
+          (resource == null && deviceId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]{6,32}$'))
+        );
+
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(deviceId) &&
+        deviceId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]{6,32}$') &&
+        isValidRegisteredDevice(incoming()) &&
+        incoming().deviceId == deviceId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().pendingReleaseId == '' &&
+        incoming().pendingVersion == '' &&
+        incoming().pendingVersionCode == 0 &&
+        incoming().pushNonce == '' &&
+        incoming().lastPushAtMs == 0 &&
+        incoming().lastSeenAt == request.time &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().roleMode == 'personnel' ||
+          (incoming().roleMode == 'admin' && isAuthorizedAdmin()) ||
+          (incoming().roleMode == 'super_admin' && isSuperAdmin())
+        );
+
+      allow update: if isSignedIn() &&
+        resource != null &&
+        isValidId(deviceId) &&
+        isValidRegisteredDevice(incoming()) &&
+        incoming().deviceId == deviceId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Device Owner Heartbeat / Version Check-In
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().lastSeenAt == request.time &&
+            (
+              incoming().roleMode == 'personnel' ||
+              (incoming().roleMode == 'admin' && isAuthorizedAdmin()) ||
+              (incoming().roleMode == 'super_admin' && isSuperAdmin())
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'userLabel',
+              'roleMode',
+              'platform',
+              'deviceModel',
+              'appVersion',
+              'versionCode',
+              'buildId',
+              'appliedReleaseId',
+              'lastSeenAt',
+              'updatedAt'
+            ])
+          ) ||
+          // Action 2: Super Admin Targeted/Broadcast Update Push to Device
+          (
+            isSuperAdmin() &&
+            incoming().lastSeenAt == existing().lastSeenAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'pendingReleaseId',
+              'pendingVersion',
+              'pendingVersionCode',
+              'pushNonce',
+              'lastPushAtMs',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() &&
+        resource != null &&
+        isValidId(deviceId) && (
+          existing().ownerUid == request.auth.uid ||
+          isSuperAdmin()
+        );
     }
   }
 }

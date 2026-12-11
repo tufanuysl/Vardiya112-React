@@ -261,6 +261,18 @@ export function normalizeTrustedApkDownloadUrl(
 
 export type UpdateEvaluationSource = 'sw' | 'server_build' | 'cloud_release' | null;
 
+export function buildWebUpdateSignature(
+  versionCode: number,
+  buildId?: string | null,
+  releaseId?: string | null
+): string {
+  const code = Number.isFinite(versionCode) && versionCode > 0 ? Math.trunc(versionCode) : 0;
+  const cleanBuild = String(buildId || '').trim();
+  const cleanRelease = String(releaseId || '').trim();
+  if (!code && !cleanBuild && !cleanRelease) return '';
+  return `vc${code}|b:${cleanBuild}|r:${cleanRelease}`;
+}
+
 export interface ReleaseComparisonInput {
   runtimePlatform: 'android' | 'ios' | 'web';
   installedAppId: string;
@@ -271,6 +283,7 @@ export interface ReleaseComparisonInput {
   installedSigningCertSha256?: string;
   isDevClient?: boolean;
   appliedReleaseId?: string;
+  appliedWebSignature?: string;
   hasSwRefresh?: boolean;
   serverManifest: ServerAppVersionManifest | null;
   cloudRelease: CloudAppReleaseDoc | null;
@@ -563,8 +576,41 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
   }
 
   // Web / PWA: preserve Service Worker + buildId + versionCode/semver live refresh detection
+  // while strictly preventing post-reload infinite update loops once a release is applied.
   const isDevClient = Boolean(input.isDevClient);
-  const appliedReleaseId = input.appliedReleaseId || '';
+  const appliedReleaseId = String(input.appliedReleaseId || '').trim();
+  const appliedWebSignature = String(input.appliedWebSignature || '').trim();
+
+  const candidateReleaseIds = new Set<string>(
+    [effectiveReleaseId, server?.releaseId || '', cloud?.releaseId || '']
+      .map((id) => String(id || '').trim())
+      .filter(Boolean)
+  );
+  const effectiveWebSig = buildWebUpdateSignature(
+    effectiveVersionCode,
+    effectiveBuildId,
+    effectiveReleaseId
+  );
+  const serverWebSig = server
+    ? buildWebUpdateSignature(serverCode, server.buildId, server.releaseId)
+    : '';
+  const cloudWebSig = cloud
+    ? buildWebUpdateSignature(cloudCode, cloud.buildId, cloud.releaseId)
+    : '';
+
+  const matchesAppliedReleaseId = Boolean(
+    appliedReleaseId && candidateReleaseIds.has(appliedReleaseId)
+  );
+  const matchesAppliedWebSignature = Boolean(
+    appliedWebSignature &&
+      (appliedWebSignature === effectiveWebSig ||
+        (serverWebSig && appliedWebSignature === serverWebSig) ||
+        (cloudWebSig && appliedWebSignature === cloudWebSig) ||
+        (effectiveVersionCode > 0 &&
+          effectiveBuildId &&
+          appliedWebSignature.startsWith(`vc${effectiveVersionCode}|b:${effectiveBuildId}|`)))
+  );
+  const isAlreadyAppliedOnWeb = matchesAppliedReleaseId || matchesAppliedWebSignature;
 
   const serverVersionCmp = serverCode - localVersionCode;
   const serverVersionNewer = serverVersionCmp > 0;
@@ -586,24 +632,30 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     cloud!.buildId !== input.installedBuildId;
   const cloudBroadcastUnapplied =
     Boolean(cloud?.releaseId) &&
-    cloud!.releaseId !== appliedReleaseId &&
+    !isAlreadyAppliedOnWeb &&
     (cloudVersionNewer || cloudSameVersionNewerBuild);
+
+  const serverUpdateUnapplied = !isAlreadyAppliedOnWeb && (serverVersionNewer || serverBuildNewer);
 
   let reason: UpdateEvaluationSource = null;
   if (input.hasSwRefresh) {
     reason = 'sw';
-  } else if (serverVersionNewer || serverBuildNewer) {
+  } else if (serverUpdateUnapplied) {
     reason = 'server_build';
   } else if (cloudBroadcastUnapplied) {
     reason = 'cloud_release';
   }
 
-  const requiresMin = minSupportedVersionCode > 0 && localVersionCode < minSupportedVersionCode;
+  const hasUpdate = reason !== null;
+  const requiresMin =
+    hasUpdate && minSupportedVersionCode > 0 && localVersionCode < minSupportedVersionCode;
   const force =
-    requiresMin || Boolean((cloudBroadcastUnapplied && cloud?.forceUpdate) || server?.forceUpdate);
+    hasUpdate &&
+    (requiresMin ||
+      Boolean((cloudBroadcastUnapplied && cloud?.forceUpdate) || (serverUpdateUnapplied && server?.forceUpdate)));
 
   return {
-    hasUpdate: reason !== null,
+    hasUpdate,
     reason,
     forceUpdate: force,
     requiresMinVersionUpdate: requiresMin,

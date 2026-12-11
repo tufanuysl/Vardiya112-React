@@ -688,22 +688,22 @@ export const AdminHierarchyScopeBanner: React.FC<AdminHierarchyScopeBannerProps>
 
   return (
     <div
-      className={`rounded-2xl border ${
+      className={`rounded-xl sm:rounded-2xl border ${
         isLight
           ? 'bg-white border-slate-200/90 text-slate-900 shadow-xs'
           : 'bg-[#0F172A] border-slate-800/90 text-slate-100'
-      } ${compact ? 'p-3.5' : 'p-4 sm:p-5'} space-y-3`}
+      } ${compact ? 'p-2 sm:p-3.5' : 'p-3.5 sm:p-5'} space-y-2 sm:space-y-3`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold tracking-wide border ${tierBadgeCls}`}
+            className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-lg text-[10.5px] sm:text-[11px] font-bold tracking-wide border shrink-0 ${tierBadgeCls}`}
           >
-            <Shield className="w-3.5 h-3.5 shrink-0" />
-            <span>{uiContext.tierMeta.label}</span>
+            <Shield className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+            <span className="truncate max-w-[170px] sm:max-w-none">{uiContext.tierMeta.label}</span>
           </span>
           <span
-            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold ${
+            className={`hidden sm:inline-flex px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold shrink-0 ${
               isLight
                 ? 'bg-slate-50 border-slate-200 text-slate-500'
                 : 'bg-[#090D16] border-slate-800 text-slate-400'
@@ -712,7 +712,7 @@ export const AdminHierarchyScopeBanner: React.FC<AdminHierarchyScopeBannerProps>
             {uiContext.tierMeta.shortLabel}
           </span>
           <span
-            className={`text-xs font-semibold truncate ${
+            className={`text-[11px] sm:text-xs font-semibold truncate min-w-0 ${
               isLight ? 'text-slate-700' : 'text-slate-200'
             }`}
           >
@@ -720,19 +720,19 @@ export const AdminHierarchyScopeBanner: React.FC<AdminHierarchyScopeBannerProps>
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+        <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-[11px] font-semibold shrink-0">
           <span
-            className={`px-2.5 py-1 rounded-lg border font-mono tabular-nums ${
+            className={`px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-lg border font-mono tabular-nums whitespace-nowrap ${
               isLight
                 ? 'bg-sky-50 border-sky-200 text-sky-700'
                 : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
             }`}
           >
-            {uiContext.effectivePermissions.length} Aktif Yetki
+            {uiContext.effectivePermissions.length} <span className="hidden sm:inline">Aktif </span>Yetki
           </span>
           {uiContext.canApproveFinalDirector && (
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+              className={`${compact ? 'hidden sm:inline-flex' : 'inline-flex'} items-center gap-1.5 px-2.5 py-1 rounded-lg border whitespace-nowrap ${
                 isLight
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                   : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'

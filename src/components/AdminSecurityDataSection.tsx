@@ -307,24 +307,26 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   };
 
   return (
-    <div className="space-y-5 animate-fade-in">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
+    <div className="space-y-3 sm:space-y-5 animate-fade-in">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-3">
+        <div className="min-w-0">
+          <h2 className="font-display text-base sm:text-2xl font-bold tracking-tight leading-tight">
             {subTab === 'security'
               ? 'Yönetici Atamaları ve Yetki Devri'
               : subTab === 'history'
               ? 'Yetki ve İşlem Geçmişi'
               : 'Yedekleme ve Veri Yönetimi'}
           </h2>
-          <p className={`text-xs sm:text-sm mt-1 ${mutedText}`}>
+          <p className={`hidden sm:block text-sm mt-1 ${mutedText}`}>
             Hiyerarşik yönetici atamaları, çoklu görev kapsamı, efektif izin matrisi ve veri yedekleme.
           </p>
         </div>
 
         {/* Role-filtered sub-tab switcher */}
         <div
-          className={`flex flex-wrap p-1 rounded-xl border shrink-0 gap-1 ${
+          className={`grid ${
+            canManageAdmins ? 'grid-cols-3' : 'grid-cols-2'
+          } sm:flex p-1 rounded-xl border shrink-0 gap-1 ${
             isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#090D16] border-slate-800'
           }`}
         >
@@ -332,7 +334,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
             <button
               type="button"
               onClick={() => setSubTab('security')}
-              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[36px] sm:min-h-[38px] px-1.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
                 subTab === 'security'
                   ? 'bg-rose-600 text-white'
                   : isLight
@@ -340,14 +342,14 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                   : 'text-slate-400 hover:text-slate-100'
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>Yönetici Atamaları</span>
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+              <span className="truncate">Yönetici Atamaları</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => setSubTab('history')}
-            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[36px] sm:min-h-[38px] px-1.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
               subTab === 'history'
                 ? 'bg-rose-600 text-white'
                 : isLight
@@ -355,13 +357,13 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                 : 'text-slate-400 hover:text-slate-100'
             }`}
           >
-            <History className="w-3.5 h-3.5 shrink-0" />
-            <span>Yetki &amp; Geçmiş</span>
+            <History className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+            <span className="truncate">Yetki &amp; Geçmiş</span>
           </button>
           <button
             type="button"
             onClick={() => setSubTab('backup')}
-            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[36px] sm:min-h-[38px] px-1.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
               subTab === 'backup'
                 ? 'bg-rose-600 text-white'
                 : isLight
@@ -369,8 +371,8 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                 : 'text-slate-400 hover:text-slate-100'
             }`}
           >
-            <Database className="w-3.5 h-3.5 shrink-0" />
-            <span>Yedekleme ve Veri</span>
+            <Database className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+            <span className="truncate">Yedekleme ve Veri</span>
           </button>
         </div>
       </div>

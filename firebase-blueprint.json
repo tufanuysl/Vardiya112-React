@@ -1271,6 +1271,131 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RegisteredDevice": {
+      "title": "RegisteredDevice",
+      "description": "Giriş yapmış kullanıcı cihazlarının sürüm takibi ve merkezi güncelleme gönderim kaydı",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "description": "Kullanıcı ve cihaz bazlı benzersiz kimlik",
+          "minLength": 6,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Cihazda oturum açmış kullanıcının Firebase Auth UID değeri",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "userLabel": {
+          "type": "string",
+          "description": "Cihaz sahibinin kısa görüntüleme adı",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "roleMode": {
+          "type": "string",
+          "description": "Cihazdaki doğrulanmış hesap rolü",
+          "enum": ["super_admin", "admin", "personnel"]
+        },
+        "platform": {
+          "type": "string",
+          "description": "Cihaz çalışma ortamı (Android APK, iOS, PWA veya Web)",
+          "enum": ["android", "ios", "pwa", "web"]
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Cihaz veya tarayıcı kısa etiketi",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Cihazda yüklü uygulama sürümü (örn. v3.9.5)",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "versionCode": {
+          "type": "integer",
+          "description": "Cihazda yüklü sayısal sürüm kodu"
+        },
+        "buildId": {
+          "type": "string",
+          "description": "Cihazda yüklü derleme kimliği",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "appliedReleaseId": {
+          "type": "string",
+          "description": "Cihazda son uygulanan yayın kimliği",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "pendingReleaseId": {
+          "type": "string",
+          "description": "Ana Yönetici tarafından bu cihaza gönderilen hedef yayın kimliği",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "pendingVersion": {
+          "type": "string",
+          "description": "Ana Yönetici tarafından cihaza gönderilen hedef sürüm etiketi",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "pendingVersionCode": {
+          "type": "integer",
+          "description": "Ana Yönetici tarafından cihaza gönderilen hedef sürüm kodu"
+        },
+        "pushNonce": {
+          "type": "string",
+          "description": "Cihaza gönderilen son güncelleme tetikleyici belirteci",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "lastPushAtMs": {
+          "type": "integer",
+          "description": "Son güncelleme gönderim zamanı (epoch ms)"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Cihazın son sunucu/bulut görülme zamanı"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Cihazın ilk kayıt zamanı"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son güncelleme zamanı"
+        }
+      },
+      "required": [
+        "deviceId",
+        "ownerUid",
+        "userLabel",
+        "roleMode",
+        "platform",
+        "deviceModel",
+        "appVersion",
+        "versionCode",
+        "buildId",
+        "appliedReleaseId",
+        "pendingReleaseId",
+        "pendingVersion",
+        "pendingVersionCode",
+        "pushNonce",
+        "lastPushAtMs",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1351,6 +1476,12 @@
         "$ref": "AppReleaseInfo"
       },
       "description": "Sunucuya bağlı canlı uygulama güncelleme sürüm ve yayın kaydı (herkes okur, yalnızca Ana Yönetici yazar)"
+    },
+    "/registeredDevices/{deviceId}": {
+      "schema": {
+        "$ref": "RegisteredDevice"
+      },
+      "description": "Giriş yapmış cihazların platform, sürüm ve güncelleme dağıtım durumu kayıtları (kullanıcı kendi cihazını yazar/okur, Ana Yönetici tüm cihazları görür ve güncelleme gönderir)"
     }
   }
 }

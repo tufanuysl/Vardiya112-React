@@ -3165,7 +3165,7 @@ export const App: React.FC = () => {
                 }
               >
                 <ShiftRosterTableModal
-                  key={`admin_home_${activeUnit?.id || settings.activeUnitId || 'local'}`}
+                  key="admin_home_roster"
                   settings={effectiveSettings}
                   refHistory={refHistory}
                   notes={combinedNotes}

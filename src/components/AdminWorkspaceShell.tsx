@@ -5,6 +5,7 @@ import {
   CalendarClock,
   ChevronRight,
   Download,
+  Eye,
   FileSpreadsheet,
   History,
   LayoutDashboard,
@@ -139,6 +140,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   userEmail = null,
   userUid = null,
   activeAssignmentId = null,
+  onOpenPersonnelPanelPicker,
   onSwitchToPersonnelMode,
   onSignOut,
   children,
@@ -326,21 +328,18 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
 
   const adminInitials = useMemo(() => getDisplayInitials(adminDisplayName), [adminDisplayName]);
 
-  // Mobile 5-slot primary tabs (adapts cleanly to role permissions)
+  // Mobile 5-slot primary tabs (matches the 4 buttons rendered in the bottom nav bar)
   const mobilePrimaryViews = useMemo(() => {
     const primary: AdminWorkspaceView[] = ['overview', 'roster'];
-    if (uiContext.canManageLeaveAndSwaps) {
-      primary.push('operations');
-    } else if (uiContext.canManageSettings) {
-      primary.push('announcements');
-    }
-    if (uiContext.canManagePersonnelAndGroups) {
-      primary.push('staff');
-    } else if (uiContext.canManageSettings && !primary.includes('announcements')) {
-      primary.push('announcements');
-    }
+    primary.push(uiContext.canManageLeaveAndSwaps ? 'operations' : 'announcements');
+    primary.push(uiContext.canManagePersonnelAndGroups ? 'staff' : 'app_settings');
     return primary;
-  }, [uiContext]);
+  }, [uiContext.canManageLeaveAndSwaps, uiContext.canManagePersonnelAndGroups]);
+
+  const mobileMoreNavItems = useMemo(
+    () => navItems.filter((item) => !mobilePrimaryViews.includes(item.id)),
+    [navItems, mobilePrimaryViews]
+  );
 
   const isMobileMoreActive =
     mobileMoreOpen || !mobilePrimaryViews.includes(activeView);
@@ -847,19 +846,19 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
         {/* PERSISTENT MOBILE ADMIN BOTTOM BAR (< 768px) */}
         <nav
           aria-label="Mobil Yönetim Gezinme Çubuğu"
-          className={`md:hidden shrink-0 border-t px-1.5 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] select-none z-30 ${
+          className={`md:hidden shrink-0 border-t px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] select-none z-30 ${
             isLight
               ? 'bg-white/95 border-slate-200 shadow-[0_-4px_16px_-6px_rgba(15,23,42,0.08)]'
               : 'bg-[#0C1220]/95 border-slate-800/90 shadow-[0_-4px_20px_-6px_rgba(0,0,0,0.45)]'
           }`}
         >
-          <div className="max-w-lg mx-auto grid grid-cols-5 gap-1">
+          <div className="max-w-lg mx-auto grid grid-cols-5 gap-0.5">
             {/* 1. Ana Ekran */}
             <button
               type="button"
               onClick={() => handleMobileNavigate('overview')}
               aria-current={activeView === 'overview' && !mobileMoreOpen ? 'page' : undefined}
-              className={`relative min-h-[48px] px-1 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+              className={`relative min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                 activeView === 'overview' && !mobileMoreOpen
                   ? isLight
                     ? 'bg-rose-50 text-rose-600 font-bold'
@@ -869,7 +868,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                   : 'text-slate-400 hover:bg-slate-800/60'
               }`}
             >
-              <LayoutDashboard className="w-[18px] h-[18px] shrink-0" />
+              <LayoutDashboard className="w-[17px] h-[17px] shrink-0" />
               <span className="text-[10px] leading-none truncate max-w-full">Ana Ekran</span>
             </button>
 
@@ -878,7 +877,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
               type="button"
               onClick={() => handleMobileNavigate('roster')}
               aria-current={activeView === 'roster' && !mobileMoreOpen ? 'page' : undefined}
-              className={`relative min-h-[48px] px-1 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+              className={`relative min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                 activeView === 'roster' && !mobileMoreOpen
                   ? isLight
                     ? 'bg-rose-50 text-rose-600 font-bold'
@@ -888,7 +887,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                   : 'text-slate-400 hover:bg-slate-800/60'
               }`}
             >
-              <FileSpreadsheet className="w-[18px] h-[18px] shrink-0" />
+              <FileSpreadsheet className="w-[17px] h-[17px] shrink-0" />
               <span className="text-[10px] leading-none truncate max-w-full">Çizelge</span>
             </button>
 
@@ -898,7 +897,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                 type="button"
                 onClick={() => handleMobileNavigate('operations')}
                 aria-current={activeView === 'operations' && !mobileMoreOpen ? 'page' : undefined}
-                className={`relative min-h-[48px] px-1 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                className={`relative min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                   activeView === 'operations' && !mobileMoreOpen
                     ? isLight
                       ? 'bg-rose-50 text-rose-600 font-bold'
@@ -908,10 +907,10 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                     : 'text-slate-400 hover:bg-slate-800/60'
                 }`}
               >
-                <Repeat className="w-[18px] h-[18px] shrink-0" />
+                <Repeat className="w-[17px] h-[17px] shrink-0" />
                 <span className="text-[10px] leading-none truncate max-w-full">Onaylar</span>
                 {pendingLeaveRequestsCount > 0 && (
-                  <span className="absolute top-1 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
+                  <span className="absolute top-0.5 right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
                     {pendingLeaveRequestsCount}
                   </span>
                 )}
@@ -923,7 +922,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                 aria-current={
                   activeView === 'announcements' && !mobileMoreOpen ? 'page' : undefined
                 }
-                className={`relative min-h-[48px] px-1 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                className={`relative min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                   activeView === 'announcements' && !mobileMoreOpen
                     ? isLight
                       ? 'bg-rose-50 text-rose-600 font-bold'
@@ -933,23 +932,23 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                     : 'text-slate-400 hover:bg-slate-800/60'
                 }`}
               >
-                <Megaphone className="w-[18px] h-[18px] shrink-0" />
+                <Megaphone className="w-[17px] h-[17px] shrink-0" />
                 <span className="text-[10px] leading-none truncate max-w-full">Duyurular</span>
                 {activeAnnouncementsCount > 0 && (
-                  <span className="absolute top-1 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
+                  <span className="absolute top-0.5 right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
                     {activeAnnouncementsCount}
                   </span>
                 )}
               </button>
             )}
 
-            {/* 4. Personel (or Duyurular fallback) */}
+            {/* 4. Personel (or Ayarlar fallback) */}
             {uiContext.canManagePersonnelAndGroups ? (
               <button
                 type="button"
                 onClick={() => handleMobileNavigate('staff')}
                 aria-current={activeView === 'staff' && !mobileMoreOpen ? 'page' : undefined}
-                className={`relative min-h-[48px] px-1 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                className={`relative min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                   activeView === 'staff' && !mobileMoreOpen
                     ? isLight
                       ? 'bg-rose-50 text-rose-600 font-bold'
@@ -959,7 +958,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                     : 'text-slate-400 hover:bg-slate-800/60'
                 }`}
               >
-                <Users className="w-[18px] h-[18px] shrink-0" />
+                <Users className="w-[17px] h-[17px] shrink-0" />
                 <span className="text-[10px] leading-none truncate max-w-full">Personel</span>
               </button>
             ) : (
@@ -969,7 +968,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                 aria-current={
                   activeView === 'app_settings' && !mobileMoreOpen ? 'page' : undefined
                 }
-                className={`relative min-h-[48px] px-1 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                className={`relative min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                   activeView === 'app_settings' && !mobileMoreOpen
                     ? isLight
                       ? 'bg-rose-50 text-rose-600 font-bold'
@@ -979,7 +978,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                     : 'text-slate-400 hover:bg-slate-800/60'
                 }`}
               >
-                <Settings2 className="w-[18px] h-[18px] shrink-0" />
+                <Settings2 className="w-[17px] h-[17px] shrink-0" />
                 <span className="text-[10px] leading-none truncate max-w-full">Ayarlar</span>
               </button>
             )}
@@ -990,7 +989,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
               onClick={() => setMobileMoreOpen((prev) => !prev)}
               aria-expanded={mobileMoreOpen}
               aria-label="Daha fazla menü öğesi"
-              className={`relative min-h-[48px] px-1 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+              className={`relative min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                 isMobileMoreActive
                   ? isLight
                     ? 'bg-rose-50 text-rose-600 font-bold'
@@ -1000,10 +999,10 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                   : 'text-slate-400 hover:bg-slate-800/60'
               }`}
             >
-              <MoreHorizontal className="w-[18px] h-[18px] shrink-0" />
+              <MoreHorizontal className="w-[17px] h-[17px] shrink-0" />
               <span className="text-[10px] leading-none truncate max-w-full">Daha fazla</span>
               {mobileMoreBadgeCount > 0 && (
-                <span className="absolute top-1 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
+                <span className="absolute top-0.5 right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
                   {mobileMoreBadgeCount}
                 </span>
               )}
@@ -1140,64 +1139,66 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                 </div>
               </div>
 
-              {/* Navigation List */}
-              <div
-                className={`rounded-2xl border divide-y overflow-hidden ${
-                  isLight
-                    ? 'bg-white border-slate-200 divide-slate-200/80'
-                    : 'bg-[#0F172A] border-slate-800 divide-slate-800/80'
-                }`}
-              >
-                {navItems.map((item) => {
-                  const isActive = activeView === item.id;
-                  return (
-                    <button
-                      key={`mob-more-${item.id}`}
-                      type="button"
-                      onClick={() => handleMobileNavigate(item.id)}
-                      className={`w-full min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                        isActive
-                          ? isLight
-                            ? 'bg-rose-50 text-rose-700'
-                            : 'bg-rose-500/15 text-rose-200'
-                          : isLight
-                          ? 'hover:bg-slate-50 text-slate-800'
-                          : 'hover:bg-slate-800/50 text-slate-200'
-                      }`}
-                    >
-                      <span className="flex items-center gap-3 min-w-0">
-                        <span
-                          className={
-                            isActive
-                              ? isLight
-                                ? 'text-rose-600'
-                                : 'text-rose-400'
-                              : mutedText
-                          }
-                        >
-                          {item.icon}
-                        </span>
-                        <span className="text-sm font-medium truncate">{item.label}</span>
-                      </span>
-
-                      <span className="flex items-center gap-2 shrink-0">
-                        {typeof item.count === 'number' && (
+              {/* Navigation List (Only views not already shown in the bottom bar) */}
+              {mobileMoreNavItems.length > 0 && (
+                <div
+                  className={`rounded-2xl border divide-y overflow-hidden ${
+                    isLight
+                      ? 'bg-white border-slate-200 divide-slate-200/80'
+                      : 'bg-[#0F172A] border-slate-800 divide-slate-800/80'
+                  }`}
+                >
+                  {mobileMoreNavItems.map((item) => {
+                    const isActive = activeView === item.id;
+                    return (
+                      <button
+                        key={`mob-more-${item.id}`}
+                        type="button"
+                        onClick={() => handleMobileNavigate(item.id)}
+                        className={`w-full min-h-[50px] px-4 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                          isActive
+                            ? isLight
+                              ? 'bg-rose-50 text-rose-700'
+                              : 'bg-rose-500/15 text-rose-200'
+                            : isLight
+                            ? 'hover:bg-slate-50 text-slate-800'
+                            : 'hover:bg-slate-800/50 text-slate-200'
+                        }`}
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
                           <span
-                            className={`text-xs font-mono tabular-nums ${
-                              item.highlight
-                                ? 'min-w-[22px] h-5 px-1.5 rounded-md bg-rose-600 text-white font-bold inline-flex items-center justify-center'
+                            className={
+                              isActive
+                                ? isLight
+                                  ? 'text-rose-600'
+                                  : 'text-rose-400'
                                 : mutedText
-                            }`}
+                            }
                           >
-                            {item.count}
+                            {item.icon}
                           </span>
-                        )}
-                        <ChevronRight className={`w-4 h-4 ${mutedText}`} />
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                          <span className="text-sm font-medium truncate">{item.label}</span>
+                        </span>
+
+                        <span className="flex items-center gap-2 shrink-0">
+                          {typeof item.count === 'number' && (
+                            <span
+                              className={`text-xs font-mono tabular-nums ${
+                                item.highlight
+                                  ? 'min-w-[22px] h-5 px-1.5 rounded-md bg-rose-600 text-white font-bold inline-flex items-center justify-center'
+                                  : mutedText
+                              }`}
+                            >
+                              {item.count}
+                            </span>
+                          )}
+                          <ChevronRight className={`w-4 h-4 ${mutedText}`} />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Action Buttons */}
               <div className="space-y-2.5">
@@ -1216,6 +1217,24 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                   </a>
                 )}
 
+                {onOpenPersonnelPanelPicker && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      onOpenPersonnelPanelPicker();
+                    }}
+                    className={`w-full min-h-[44px] px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      isLight
+                        ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                        : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/35 text-sky-300'
+                    }`}
+                  >
+                    <Eye className="w-4 h-4 shrink-0" />
+                    <span>Personel Panellerini Görüntüle</span>
+                  </button>
+                )}
+
                 {onSwitchToPersonnelMode && (
                   <button
                     type="button"
@@ -1223,7 +1242,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                       setMobileMoreOpen(false);
                       onSwitchToPersonnelMode();
                     }}
-                    className={`w-full min-h-[46px] px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    className={`w-full min-h-[44px] px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                       isLight
                         ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-800'
                         : 'bg-[#0F172A] hover:bg-slate-800 border-slate-800 text-slate-100'

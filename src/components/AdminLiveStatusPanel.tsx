@@ -7,14 +7,12 @@ import {
   createLocalDate,
   EffectiveGroupMemberItem,
   getActiveReferenceForDate,
-  getDayShifts,
   getEffectiveGroupMembersForShift,
   getShiftDurations,
   isSamePersonNameTR,
   isSecurityNwhMode,
   isTechnicalTeamMode,
   parseHM,
-  querySingleDayForGroup,
   resolveSecurityDaySchedule,
   resolveTechnicalDaySchedule,
   toISODate,
@@ -23,6 +21,7 @@ import {
 import {
   applyUnitDocToLocalState,
   convertCloudNotesToLocalNotes,
+  getInstitutionMeta,
   isKutahyaSecurityGuardName,
   isLeakedSecurityRosterOnNonSecurityUnit,
   resolveSlotPersonnelList,
@@ -64,8 +63,8 @@ interface AdminLiveStatusPanelProps {
   refHistory: RefRecord[];
   allNotes: NoteItem[];
   activeProfileName?: string;
-  dutyQueryDate: string;
-  dutyQueryTime: string;
+  dutyQueryDate?: string;
+  dutyQueryTime?: string;
   allUnits?: InstitutionUnitDoc[];
   activeUnit?: InstitutionUnitDoc | null;
   widescreen?: boolean;
@@ -77,8 +76,6 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
   refHistory,
   allNotes,
   activeProfileName,
-  dutyQueryDate,
-  dutyQueryTime,
   allUnits = [],
   activeUnit = null,
   widescreen = false,
@@ -86,23 +83,36 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
 }) => {
   const themePreset = getThemePreset(settings.theme);
   const isLight = themePreset.isLight;
-  const selectedCityName = getProvinceByName(
-    activeUnit?.city || settings.weatherCity || DEFAULT_WEATHER_CITY
-  ).name;
 
-  // Keep cache warm for whichever unit is currently active in the admin roster table
+  // Live real-time clock so the province status card always shows who is on duty RIGHT NOW
+  const [liveNow, setLiveNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const tick = () => setLiveNow(new Date());
+    const id = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Strictly province-based (il bazlı): anchored to configured province (or first available unit city),
+  // NEVER changes when the admin switches between institutions on the roster screen.
+  const selectedCityName = useMemo(() => {
+    const firstUnitCity = (allUnits || []).find((u) => (u.city || '').trim())?.city;
+    return getProvinceByName(settings.weatherCity || firstUnitCity || DEFAULT_WEATHER_CITY).name;
+  }, [settings.weatherCity, allUnits]);
+
+  // Keep cache warm whenever notes arrive for whichever unit happens to be active in the roster
   useEffect(() => {
     if (activeUnit?.id) {
       unitNotesCache.set(activeUnit.id, allNotes);
     }
   }, [activeUnit?.id, allNotes]);
 
-  // Core Province 112 Units for the support status row (112 Çağrı Alıcı, Teknik, Güvenlik)
+  // Resolve all units belonging to this province (strictly province-scoped)
   const provinceCoreUnits = useMemo(() => {
     const units = allUnits || [];
     const sameCityUnits = units.filter((u) =>
-      isSamePersonNameTR(u.city || 'Kütahya', selectedCityName)
+      isSamePersonNameTR(u.city || DEFAULT_WEATHER_CITY, selectedCityName)
     );
+    const scopedUnits = sameCityUnits.length > 0 ? sameCityUnits : units;
 
     const matchCagri = (u: InstitutionUnitDoc) =>
       u.institutionType === 'CAGRI_ALICI' ||
@@ -123,16 +133,35 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         `${u.name || ''} ${u.unitCode || ''} ${u.institutionType || ''}`
       );
 
-    const cagriUnit = sameCityUnits.find(matchCagri) || units.find(matchCagri) || null;
-    const teknikUnit = sameCityUnits.find(matchTeknik) || units.find(matchTeknik) || null;
-    const guvenlikUnit = sameCityUnits.find(matchGuvenlik) || units.find(matchGuvenlik) || null;
+    const cagriUnit = scopedUnits.find(matchCagri) || null;
+    const teknikUnit = scopedUnits.find(matchTeknik) || null;
+    const guvenlikUnit = scopedUnits.find(matchGuvenlik) || null;
 
-    return { cagriUnit, teknikUnit, guvenlikUnit };
+    // Primary province hero unit is ALWAYS the province's 112 Çağrı Alıcı unit
+    // (falls back to first configured unit in the province only if no Çağrı Alıcı unit exists).
+    const primaryUnit =
+      cagriUnit ||
+      scopedUnits.find((u) => Boolean(u.refDate)) ||
+      scopedUnits[0] ||
+      null;
+
+    const coreIds = new Set(
+      [primaryUnit?.id, teknikUnit?.id, guvenlikUnit?.id].filter(Boolean) as string[]
+    );
+    const otherUnits = scopedUnits.filter((u) => !coreIds.has(u.id));
+
+    return {
+      primaryUnit,
+      cagriUnit,
+      teknikUnit,
+      guvenlikUnit,
+      otherUnits,
+    };
   }, [allUnits, selectedCityName]);
 
-  const [cagriCloudNotes, setCagriCloudNotes] = useState<NoteItem[]>(() =>
-    provinceCoreUnits.cagriUnit?.id
-      ? unitNotesCache.get(provinceCoreUnits.cagriUnit.id) || []
+  const [primaryCloudNotes, setPrimaryCloudNotes] = useState<NoteItem[]>(() =>
+    provinceCoreUnits.primaryUnit?.id
+      ? unitNotesCache.get(provinceCoreUnits.primaryUnit.id) || []
       : []
   );
   const [teknikCloudNotes, setTeknikCloudNotes] = useState<NoteItem[]>(() =>
@@ -146,22 +175,17 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       : []
   );
 
-  // Subscribe to Çağrı Alıcı cloud notes whenever admin is viewing another institution
+  // Subscribe to primary province unit notes independently of whichever institution is open in the roster
   useEffect(() => {
-    const cUnit = provinceCoreUnits.cagriUnit;
-    if (!cUnit) {
-      setCagriCloudNotes([]);
+    const pUnit = provinceCoreUnits.primaryUnit;
+    if (!pUnit) {
+      setPrimaryCloudNotes([]);
       return;
     }
-    if (cUnit.id === activeUnit?.id) {
-      unitNotesCache.set(cUnit.id, allNotes);
-      setCagriCloudNotes(allNotes);
-      return;
-    }
-    const cached = unitNotesCache.get(cUnit.id);
-    if (cached) setCagriCloudNotes(cached);
+    const cached = unitNotesCache.get(pUnit.id);
+    if (cached) setPrimaryCloudNotes(cached);
 
-    const cleanUnit = sanitizeNonSecurityUnit(cUnit);
+    const cleanUnit = sanitizeNonSecurityUnit(pUnit);
     const validMembers: string[] = [];
     for (let g = 0; g < cleanUnit.numGroups; g++) {
       validMembers.push(
@@ -169,29 +193,27 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       );
     }
 
-    const unsub = subscribeToUnitRosterNotes(cUnit.id, (rawNotes) => {
-      const filtered = rawNotes.filter(
-        (cn) =>
-          !isKutahyaSecurityGuardName(cn.personName) ||
-          validMembers.some((m) => isSamePersonNameTR(m, cn.personName))
-      );
+    const unsub = subscribeToUnitRosterNotes(pUnit.id, (rawNotes) => {
+      const filtered =
+        pUnit.institutionType === 'GUVENLIK'
+          ? rawNotes
+          : rawNotes.filter(
+              (cn) =>
+                !isKutahyaSecurityGuardName(cn.personName) ||
+                validMembers.some((m) => isSamePersonNameTR(m, cn.personName))
+            );
       const converted = convertCloudNotesToLocalNotes(filtered);
-      unitNotesCache.set(cUnit.id, converted);
-      setCagriCloudNotes(converted);
+      unitNotesCache.set(pUnit.id, converted);
+      setPrimaryCloudNotes(converted);
     });
     return () => unsub();
-  }, [provinceCoreUnits.cagriUnit, activeUnit?.id, allNotes]);
+  }, [provinceCoreUnits.primaryUnit]);
 
-  // Subscribe to Teknik cloud notes
+  // Subscribe to province Teknik cloud notes
   useEffect(() => {
     const tUnit = provinceCoreUnits.teknikUnit;
     if (!tUnit) {
       setTeknikCloudNotes([]);
-      return;
-    }
-    if (tUnit.id === activeUnit?.id) {
-      unitNotesCache.set(tUnit.id, allNotes);
-      setTeknikCloudNotes(allNotes);
       return;
     }
     const cached = unitNotesCache.get(tUnit.id);
@@ -214,18 +236,13 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       setTeknikCloudNotes(converted);
     });
     return () => unsub();
-  }, [provinceCoreUnits.teknikUnit, activeUnit?.id, allNotes]);
+  }, [provinceCoreUnits.teknikUnit]);
 
-  // Subscribe to Güvenlik cloud notes
+  // Subscribe to province Güvenlik cloud notes
   useEffect(() => {
     const gUnit = provinceCoreUnits.guvenlikUnit;
     if (!gUnit) {
       setGuvenlikCloudNotes([]);
-      return;
-    }
-    if (gUnit.id === activeUnit?.id) {
-      unitNotesCache.set(gUnit.id, allNotes);
-      setGuvenlikCloudNotes(allNotes);
       return;
     }
     const cached = unitNotesCache.get(gUnit.id);
@@ -237,43 +254,37 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       setGuvenlikCloudNotes(converted);
     });
     return () => unsub();
-  }, [provinceCoreUnits.guvenlikUnit, activeUnit?.id, allNotes]);
+  }, [provinceCoreUnits.guvenlikUnit]);
 
-  // Primary unit powering the top section of the Admin status card reflects the currently selected activeUnit
-  // (falling back to the province's 112 Çağrı Alıcı unit only if no unit is active).
+  // Primary unit settings/refs/notes are ALWAYS anchored to the province's primary 112 unit,
+  // completely independent of which institution roster the admin is viewing.
   const { panelSettings, panelRefs, panelNotes, panelUnit } = useMemo(() => {
-    if (activeUnit) {
-      return {
-        panelSettings: settings,
-        panelRefs: refHistory,
-        panelNotes: allNotes,
-        panelUnit: activeUnit,
-      };
-    }
-    const cUnit = provinceCoreUnits.cagriUnit;
-    if (cUnit) {
-      const cleanCagri = sanitizeNonSecurityUnit(cUnit);
+    const pUnit = provinceCoreUnits.primaryUnit;
+    if (pUnit) {
+      const cleanUnit = sanitizeNonSecurityUnit(pUnit);
       const { nextSettings, nextRefs } = applyUnitDocToLocalState(
-        cleanCagri,
+        cleanUnit,
         settings,
         [],
-        cleanCagri.refGroupIdx,
+        cleanUnit.refGroupIdx,
         ''
       );
+      const effectiveNotes =
+        pUnit.id === activeUnit?.id && allNotes.length > 0 ? allNotes : primaryCloudNotes;
       return {
         panelSettings: nextSettings,
         panelRefs: nextRefs,
-        panelNotes: cagriCloudNotes,
-        panelUnit: cleanCagri,
+        panelNotes: effectiveNotes,
+        panelUnit: cleanUnit,
       };
     }
     return {
       panelSettings: settings,
       panelRefs: refHistory,
       panelNotes: allNotes,
-      panelUnit: activeUnit,
+      panelUnit: null,
     };
-  }, [provinceCoreUnits.cagriUnit, activeUnit, settings, refHistory, allNotes, cagriCloudNotes]);
+  }, [provinceCoreUnits.primaryUnit, activeUnit?.id, settings, refHistory, allNotes, primaryCloudNotes]);
 
   const isConfigured = panelRefs && panelRefs.length > 0;
 
@@ -295,66 +306,31 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
     [panelSettings, panelUnit?.institutionType]
   );
 
-  const [h, m] = parseHM(dutyQueryTime);
-
-  const queryD = useMemo(() => {
-    try {
-      return createLocalDate(dutyQueryDate);
-    } catch {
-      return new Date();
-    }
-  }, [dutyQueryDate]);
-
-  const queryDT = useMemo(() => {
-    const base = new Date(queryD);
-    base.setHours(h, m, 0, 0);
-    return base;
-  }, [queryD, h, m]);
-
-  const currentShifts = useMemo(
-    () => whoIsOnDutyAt(queryDT, panelSettings, panelRefs, panelNotes),
-    [queryDT, panelSettings, panelRefs, panelNotes]
-  );
-  const currentSh = currentShifts[0] || null;
-
-  const dayShifts = useMemo(
-    () => getDayShifts(queryD, panelSettings, panelRefs, panelNotes),
-    [queryD, panelSettings, panelRefs, panelNotes]
+  const liveTodayISO = useMemo(() => toISODate(liveNow), [liveNow]);
+  const liveClockText = useMemo(
+    () =>
+      `${String(liveNow.getHours()).padStart(2, '0')}:${String(liveNow.getMinutes()).padStart(
+        2,
+        '0'
+      )}`,
+    [liveNow]
   );
 
   const [dayStartH] = parseHM(panelSettings.dayStart);
   const [nightStartH] = parseHM(panelSettings.nightStart);
-  const isNightHour = h >= nightStartH || h < dayStartH;
+  const curHour = liveNow.getHours();
+  const isNightHour = curHour >= nightStartH || curHour < dayStartH;
 
-  // Always prioritize the live on-duty shift at queryDT (including overnight 00:00–09:00 carryover from yesterday).
-  // Only fall back to dutyQueryDate's scheduled shift when no shift is actively running and not in Security/Teknik special off-shift modes.
-  const effectiveSh = useMemo(() => {
-    if (currentSh) {
-      return currentSh;
-    }
-    if (isPanelUnitTeknik || isPanelSecurity) {
-      return null;
-    }
-    if (isNightHour) {
-      return dayShifts.nightShift || dayShifts.dayShift || null;
-    }
-    return dayShifts.dayShift || dayShifts.nightShift || null;
-  }, [currentSh, isNightHour, dayShifts, isPanelUnitTeknik, isPanelSecurity]);
-
-  const curIsNight = effectiveSh ? effectiveSh.shiftType === 'AKSAM' : isNightHour;
+  // Strictly evaluate who is ON DUTY RIGHT NOW at liveNow
+  const currentShifts = useMemo(
+    () => whoIsOnDutyAt(liveNow, panelSettings, panelRefs, panelNotes),
+    [liveNow, panelSettings, panelRefs, panelNotes]
+  );
+  const currentSh = currentShifts[0] || null;
+  const curIsNight = currentSh ? currentSh.shiftType === 'AKSAM' : isNightHour;
 
   const { progressFrac, remainText } = useMemo(() => {
     if (!currentSh) {
-      if (effectiveSh) {
-        return {
-          progressFrac: 0,
-          remainText: panelSettings.is24HourSystem
-            ? `${panelSettings.shift24Start} · 24 Saat`
-            : effectiveSh.shiftType === 'AKSAM'
-            ? `${panelSettings.nightStart}–${panelSettings.nightEnd}`
-            : `${panelSettings.dayStart}–${panelSettings.dayEnd}`,
-        };
-      }
       if (isPanelSecurity && !isNightHour) {
         return {
           progressFrac: 0,
@@ -367,20 +343,28 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
           remainText: `Gündüz ${panelSettings.dayStart}–${panelSettings.dayEnd}`,
         };
       }
-      return { progressFrac: 0, remainText: '' };
+      return {
+        progressFrac: 0,
+        remainText: panelSettings.is24HourSystem
+          ? `${panelSettings.shift24Start} · 24 Saat`
+          : isNightHour
+          ? `${panelSettings.nightStart}–${panelSettings.nightEnd}`
+          : `${panelSettings.dayStart}–${panelSettings.dayEnd}`,
+      };
     }
     const totalMs = Math.max(1, currentSh.endDT.getTime() - currentSh.startDT.getTime());
-    const elMs = queryDT.getTime() - currentSh.startDT.getTime();
+    const elMs = liveNow.getTime() - currentSh.startDT.getTime();
     const frac = Math.min(1, Math.max(0, elMs / totalMs));
-    const remMin = Math.max(0, Math.floor((currentSh.endDT.getTime() - queryDT.getTime()) / 60000));
+    const remMin = Math.max(0, Math.floor((currentSh.endDT.getTime() - liveNow.getTime()) / 60000));
     const remH = Math.floor(remMin / 60);
     const remM = remMin % 60;
     return {
       progressFrac: frac,
       remainText: `${remH} sa ${remM} dk kaldı`,
     };
-  }, [currentSh, effectiveSh, queryDT, panelSettings, isPanelSecurity, isPanelUnitTeknik, isNightHour]);
+  }, [currentSh, liveNow, panelSettings, isPanelSecurity, isPanelUnitTeknik, isNightHour]);
 
+  // Personnel currently on duty RIGHT NOW in the primary province unit
   const activeGroupMemberItems = useMemo<EffectiveGroupMemberItem[]>(() => {
     const items: EffectiveGroupMemberItem[] = [];
     const seen = new Set<string>();
@@ -392,13 +376,13 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       items.push(item);
     };
 
-    const effectiveShiftDateISO = effectiveSh ? toISODate(effectiveSh.startDT) : dutyQueryDate;
+    const effectiveShiftDateISO = currentSh ? toISODate(currentSh.startDT) : liveTodayISO;
 
-    if (effectiveSh) {
+    if (currentSh) {
       const primaryItems = getEffectiveGroupMembersForShift(
         effectiveShiftDateISO,
-        effectiveSh.groupIdx,
-        panelSettings.is24HourSystem ? 'GUNDUZ' : effectiveSh.shiftType,
+        currentSh.groupIdx,
+        panelSettings.is24HourSystem ? 'GUNDUZ' : currentSh.shiftType,
         panelSettings,
         panelRefs,
         panelNotes,
@@ -407,12 +391,12 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       primaryItems.forEach(pushUnique);
     }
 
-    // Technical Team weekday daytime when rotating S person took leave: covered by fixed daytime staff
-    if (isConfigured && isPanelUnitTeknik && !effectiveSh && !isNightHour) {
-      const ref = getActiveReferenceForDate(dutyQueryDate, panelRefs);
+    // Technical Team weekday daytime fallback when rotating S person is on leave (covered by fixed daytime staff)
+    if (isConfigured && isPanelUnitTeknik && !currentSh && !isNightHour) {
+      const ref = getActiveReferenceForDate(liveTodayISO, panelRefs);
       if (ref) {
         const techPlan = resolveTechnicalDaySchedule(
-          dutyQueryDate,
+          liveTodayISO,
           ref,
           panelSettings,
           panelNotes
@@ -425,27 +409,8 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       }
     }
 
-    // Security mode weekday daytime (before 18:00): no daytime guard, show tonight's scheduled guard clearly
-    if (isConfigured && isPanelSecurity && !effectiveSh && !isNightHour && dayShifts.nightShift) {
-      const nightItems = getEffectiveGroupMembersForShift(
-        dutyQueryDate,
-        dayShifts.nightShift.groupIdx,
-        'AKSAM',
-        panelSettings,
-        panelRefs,
-        panelNotes,
-        activeProfileName
-      ).memberItems;
-      nightItems.forEach((it) =>
-        pushUnique({
-          ...it,
-          name: `Gündüz Nöbeti Yok · Akşam (${panelSettings.nightStart}): ${it.name}`,
-        })
-      );
-    }
-
-    // In SECURITY_NWH mode, also show that shift day's standby (İcapçı) guard if an active shift exists
-    if (isConfigured && isSecurityNwhMode(panelSettings) && (effectiveSh || curIsNight)) {
+    // In SECURITY_NWH mode, include tonight's active standby (İcapçı) guard if a shift is currently running
+    if (isConfigured && isSecurityNwhMode(panelSettings) && currentSh) {
       const ref = getActiveReferenceForDate(effectiveShiftDateISO, panelRefs);
       if (ref) {
         const secPlan = resolveSecurityDaySchedule(
@@ -472,54 +437,23 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       }
     }
 
-    // Fallback: if still empty, check any group on dutyQueryDate (skip for Security & Teknik so only live on-duty personnel appear)
-    if (items.length === 0 && isConfigured && !isPanelSecurity && !isPanelUnitTeknik) {
-      for (let g = 0; g < panelSettings.numGroups; g++) {
-        const gInfo = querySingleDayForGroup(
-          dutyQueryDate,
-          g,
-          panelSettings,
-          panelRefs,
-          isSecurityNwhMode(panelSettings) || isTechnicalTeamMode(panelSettings)
-            ? panelNotes
-            : []
-        );
-        if (gInfo.dayShift || gInfo.nightShift) {
-          const st = gInfo.dayShift ? 'GUNDUZ' : 'AKSAM';
-          const gItems = getEffectiveGroupMembersForShift(
-            dutyQueryDate,
-            g,
-            st,
-            panelSettings,
-            panelRefs,
-            panelNotes,
-            activeProfileName
-          ).memberItems;
-          gItems.forEach(pushUnique);
-        }
-      }
-    }
-
     return items;
   }, [
-    effectiveSh,
-    dutyQueryDate,
+    currentSh,
+    liveTodayISO,
     panelSettings,
     panelRefs,
     panelNotes,
     activeProfileName,
-    dayShifts,
     isConfigured,
-    curIsNight,
     isNightHour,
     isPanelUnitTeknik,
-    isPanelSecurity,
   ]);
 
+  // Strictly resolve who is ON DUTY RIGHT NOW for any province support/secondary unit
   const resolveSupportUnitDutyNames = useCallback(
     (rawUnit: InstitutionUnitDoc | null, externalNotes: NoteItem[]): string => {
       if (!rawUnit) return '';
-      // Only omit from the support row if this exact unit is already being rendered as the primary panel unit
       if (panelUnit?.id && rawUnit.id === panelUnit.id) return '';
 
       const unitDoc = sanitizeNonSecurityUnit(rawUnit);
@@ -538,7 +472,10 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         unitDoc.refGroupIdx,
         ''
       );
-      const unitNotes = unitDoc.id === activeUnit?.id ? allNotes : externalNotes;
+      if (!uRefs || uRefs.length === 0) return '';
+
+      const unitNotes =
+        unitDoc.id === activeUnit?.id && allNotes.length > 0 ? allNotes : externalNotes;
       const secNotes =
         isSecurityNwhMode(uSettings) || isTechnicalTeamMode(uSettings) ? unitNotes : [];
       const [uDayHours, uNightHours] = getShiftDurations(uSettings);
@@ -551,8 +488,8 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         liveNames.push(clean);
       };
 
-      // 1) Strictly resolve currently active scheduled shifts at queryDT (including overnight carryover)
-      const liveUnitShifts = whoIsOnDutyAt(queryDT, uSettings, uRefs, secNotes);
+      // 1) Strictly resolve currently active scheduled shifts at liveNow (including overnight carryover)
+      const liveUnitShifts = whoIsOnDutyAt(liveNow, uSettings, uRefs, secNotes);
       for (const liveUnitSh of liveUnitShifts) {
         const shiftDateISO = toISODate(liveUnitSh.startDT);
         const res = getEffectiveGroupMembersForShift(
@@ -566,12 +503,27 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         for (const item of res.memberItems) {
           pushUniqueName(item.name);
         }
+
+        // Security active shift: also surface tonight's standby guard if assigned
+        if (isSecurityNwhMode(uSettings)) {
+          const ref = getActiveReferenceForDate(shiftDateISO, uRefs);
+          if (ref) {
+            const secPlan = resolveSecurityDaySchedule(shiftDateISO, ref, uSettings, unitNotes);
+            if (secPlan.standbyGroupIdx !== null && secPlan.standbyGroupIdx >= 0) {
+              const standbyNames = resolveSlotPersonnelList(
+                uSettings.groupNames[secPlan.standbyGroupIdx],
+                uSettings.groupMembers[secPlan.standbyGroupIdx]
+              );
+              standbyNames.forEach((sName) => pushUniqueName(`${sName} (İcapçı)`));
+            }
+          }
+        }
       }
 
-      // 2) Also include explicit manual duty notes (24 Saat / Ek Nöbet / İcap) whose exact time window contains queryDT
-      const queryTodayISO = toISODate(queryDT);
-      const queryYesterdayISO = toISODate(addDays(queryDT, -1));
-      const queryMs = queryDT.getTime();
+      // 2) Also include explicit manual duty notes (24 Saat / Ek Nöbet / İcap) whose exact time window contains liveNow
+      const queryTodayISO = toISODate(liveNow);
+      const queryYesterdayISO = toISODate(addDays(liveNow, -1));
+      const queryMs = liveNow.getTime();
 
       const isPersonOffOnDate = (personName: string, dateISO: string): boolean =>
         unitNotes.some((n) => {
@@ -600,9 +552,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
           n.type === 'İcap Nöbeti' ||
           n.type === 'İcap (Sabah)' ||
           n.type === 'İcap (Akşam)';
-        if (!isManualDutyNote) {
-          continue;
-        }
+        if (!isManualDutyNote) continue;
 
         let startDT: Date;
         let durHours: number;
@@ -635,7 +585,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
         }
       }
 
-      // 3) Technical weekday daytime fallback when rotating S person is on leave (covered by fixed daytime staff)
+      // 3) Technical weekday daytime fallback when rotating S person is on leave
       if (liveNames.length === 0 && isTechnicalTeamMode(uSettings) && !isNightHour) {
         const ref = getActiveReferenceForDate(queryTodayISO, uRefs);
         if (ref) {
@@ -648,18 +598,56 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
 
       return liveNames.join(', ');
     },
-    [panelUnit?.id, settings, activeUnit?.id, allNotes, queryDT, isNightHour]
+    [panelUnit?.id, settings, activeUnit?.id, allNotes, liveNow, isNightHour]
   );
 
-  const teknikOnDutyText = useMemo(
-    () => resolveSupportUnitDutyNames(provinceCoreUnits.teknikUnit, teknikCloudNotes),
-    [resolveSupportUnitDutyNames, provinceCoreUnits.teknikUnit, teknikCloudNotes]
-  );
+  // Build full list of currently on-duty support/other units across the province
+  const provinceSupportRows = useMemo(() => {
+    const rows: Array<{ id: string; label: string; names: string }> = [];
 
-  const guvenlikOnDutyText = useMemo(
-    () => resolveSupportUnitDutyNames(provinceCoreUnits.guvenlikUnit, guvenlikCloudNotes),
-    [resolveSupportUnitDutyNames, provinceCoreUnits.guvenlikUnit, guvenlikCloudNotes]
-  );
+    const teknikNames = resolveSupportUnitDutyNames(provinceCoreUnits.teknikUnit, teknikCloudNotes);
+    if (teknikNames) {
+      rows.push({
+        id: provinceCoreUnits.teknikUnit?.id || 'teknik',
+        label: 'Teknik',
+        names: teknikNames,
+      });
+    }
+
+    const guvenlikNames = resolveSupportUnitDutyNames(
+      provinceCoreUnits.guvenlikUnit,
+      guvenlikCloudNotes
+    );
+    if (guvenlikNames) {
+      rows.push({
+        id: provinceCoreUnits.guvenlikUnit?.id || 'guvenlik',
+        label: 'Güvenlik',
+        names: guvenlikNames,
+      });
+    }
+
+    for (const otherUnit of provinceCoreUnits.otherUnits) {
+      const cachedNotes = unitNotesCache.get(otherUnit.id) || [];
+      const names = resolveSupportUnitDutyNames(otherUnit, cachedNotes);
+      if (names) {
+        const meta = getInstitutionMeta(otherUnit.institutionType);
+        rows.push({
+          id: otherUnit.id,
+          label: meta.shortLabel || otherUnit.name,
+          names,
+        });
+      }
+    }
+
+    return rows;
+  }, [
+    provinceCoreUnits.teknikUnit,
+    provinceCoreUnits.guvenlikUnit,
+    provinceCoreUnits.otherUnits,
+    teknikCloudNotes,
+    guvenlikCloudNotes,
+    resolveSupportUnitDutyNames,
+  ]);
 
   const pctNum = Math.round(Math.min(100, Math.max(0, progressFrac * 100)));
 
@@ -669,34 +657,42 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
 
   const dividerClass = isLight ? 'border-slate-200/85' : 'border-slate-800/90';
 
-  const mutedTextClass = isLight ? 'text-slate-500' : 'text-slate-400';
+  const mutedTextClass = isLight ? 'text-slate-600' : 'text-slate-400';
 
   const headerTitle = useMemo(() => {
-    if (!isConfigured) return '112';
+    if (!isConfigured) return `${selectedCityName} 112`;
     if (isPanelUnitTeknik) {
       if (activeGroupMemberItems.length === 1) {
         return `Teknik · ${activeGroupMemberItems[0].name}`;
       }
-      if (effectiveSh) {
-        const rawGName = (effectiveSh.groupName || '').trim();
+      if (currentSh) {
+        const rawGName = (currentSh.groupName || '').trim();
         return /grup/i.test(rawGName)
           ? `Teknik · ${rawGName}`
-          : `Teknik · ${effectiveSh.groupIdx + 1}. Grup`;
+          : `Teknik · ${currentSh.groupIdx + 1}. Grup`;
       }
       return 'Teknik Ekip';
     }
     if (isPanelSecurity) {
-      if (effectiveSh && activeGroupMemberItems.length > 0) {
+      if (currentSh && activeGroupMemberItems.length > 0) {
         return `Güvenlik · ${activeGroupMemberItems[0].name}`;
       }
-      if (!effectiveSh && !isNightHour) {
+      if (!currentSh && !isNightHour) {
         return 'Güvenlik · Gündüz Nöbeti Yok';
       }
     }
-    if (effectiveSh) return effectiveSh.groupName;
+    if (currentSh) return currentSh.groupName;
     if (activeGroupMemberItems.length > 0) return activeGroupMemberItems[0].name;
-    return '--';
-  }, [isConfigured, isPanelUnitTeknik, isPanelSecurity, isNightHour, effectiveSh, activeGroupMemberItems]);
+    return `${selectedCityName} 112`;
+  }, [
+    isConfigured,
+    selectedCityName,
+    isPanelUnitTeknik,
+    isPanelSecurity,
+    isNightHour,
+    currentSh,
+    activeGroupMemberItems,
+  ]);
 
   return (
     <div
@@ -705,14 +701,14 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
       } border overflow-hidden transition-colors duration-200 ${cardSurfaceClass}`}
     >
       <div className="flex items-stretch">
-        {/* Left: Authentic 112 Acil Çağrı Merkezi & Province Emblem Zone */}
+        {/* Left: Province 112 Emblem Zone (Full legible province name, zero tiny clipping) */}
         <div
-          className={`w-[84px] sm:w-[96px] px-2 py-2.5 shrink-0 flex flex-col items-center justify-center border-r ${dividerClass} ${
+          className={`w-[74px] sm:w-[92px] px-1.5 sm:px-2 py-2.5 shrink-0 flex flex-col items-center justify-center gap-1.5 border-r ${dividerClass} ${
             isLight ? 'bg-slate-50/90' : 'bg-[#090D16]/75'
           }`}
         >
-          <div className="relative z-10 mb-1.5 px-2 py-0.5 rounded-md bg-rose-600 max-w-[76px] flex items-center justify-center">
-            <span className="font-display text-[7.5px] sm:text-[8px] font-bold tracking-wider text-white uppercase leading-none truncate">
+          <div className="w-full px-1 py-0.5 rounded-md bg-rose-600 flex items-center justify-center">
+            <span className="font-display text-[9px] sm:text-[9.5px] font-bold tracking-wide text-white uppercase leading-tight text-center break-words">
               {selectedCityName.toLocaleUpperCase('tr-TR')}
             </span>
           </div>
@@ -721,17 +717,17 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
             src="/assets/official-112-badge.png"
             alt={`${selectedCityName} 112 Acil Çağrı Merkezi`}
             draggable={false}
-            className="w-[58px] h-[58px] sm:w-[64px] sm:h-[64px] object-contain rounded-xl select-none"
+            className="w-11 h-11 sm:w-14 sm:h-14 object-contain rounded-xl select-none"
           />
         </div>
 
-        {/* Right: Live Group, Shift Phase, Remaining Time & On-Duty Personnel (Consistent Across All Institutions) */}
-        <div className="flex-1 min-w-0 px-3.5 sm:px-4 py-2.5 flex flex-col justify-between gap-2">
-          {/* Top Row: Group Identity + Shift Type Button + Tabular Progress */}
+        {/* Right: Province-Wide Live On-Duty Status (Fully Legible, Zero Clipping, Independent of Active Institution) */}
+        <div className="flex-1 min-w-0 px-3 sm:px-4 py-2.5 flex flex-col justify-between gap-2">
+          {/* Top Header Row: Wraps cleanly on narrow screens so title, phase & remaining time never get cut off */}
           <div
-            className={`flex items-center justify-between gap-2 min-w-0 pb-2 border-b ${dividerClass}`}
+            className={`flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 pb-2 border-b ${dividerClass}`}
           >
-            <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
                   currentSh ? 'bg-emerald-500' : 'bg-slate-400'
@@ -739,10 +735,9 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
                 aria-hidden="true"
               />
               <span
-                className={`font-display text-[13px] sm:text-[15px] font-bold tracking-tight leading-none truncate min-w-0 ${
+                className={`font-display text-[13px] sm:text-[15px] font-bold tracking-tight leading-snug break-words ${
                   isLight ? 'text-slate-900' : 'text-slate-100'
                 }`}
-                title={headerTitle}
               >
                 {headerTitle}
               </span>
@@ -751,7 +746,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
                 type="button"
                 onClick={() => onOpenShiftRefSettings?.()}
                 title="Vardiya Saatleri ve Referans Ayarlarını Aç"
-                className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-semibold leading-none shrink-0 inline-flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[26px] px-2 rounded-lg text-[11px] font-semibold leading-none shrink-0 inline-flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap ${
                   curIsNight
                     ? isLight
                       ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-800'
@@ -774,36 +769,39 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
               </button>
             </div>
 
-            {remainText ? (
-              <div
-                className={`text-[11px] sm:text-xs font-mono tabular-nums whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-                  isLight ? 'text-slate-700' : 'text-slate-200'
-                }`}
-              >
-                {currentSh && (
-                  <>
-                    <span className="font-bold text-rose-500">%{pctNum}</span>
-                    <span className="opacity-40" aria-hidden="true">
-                      ·
-                    </span>
-                  </>
-                )}
-                <span className="font-medium">{remainText}</span>
-              </div>
-            ) : null}
-          </div>
-
-          {/* Bottom Row: Clean Scannable On-Duty Personnel List + Support Units (Teknik & Güvenlik) */}
-          <div
-            className={`flex flex-col ${
-              widescreen ? 'lg:flex-row lg:items-center lg:justify-between gap-2.5' : 'gap-1.5'
-            } min-w-0`}
-          >
             <div
-              className={`flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 ${
-                widescreen ? 'flex-1' : 'max-h-[52px] overflow-y-auto no-scrollbar'
+              className={`text-[11px] sm:text-xs font-mono tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5 ${
+                isLight ? 'text-slate-700' : 'text-slate-200'
               }`}
             >
+              <span className={`font-semibold ${mutedTextClass}`}>{liveClockText}</span>
+              {currentSh && (
+                <>
+                  <span className="opacity-40" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-bold text-rose-500">%{pctNum}</span>
+                </>
+              )}
+              {remainText && (
+                <>
+                  <span className="opacity-40" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-medium whitespace-nowrap">{remainText}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Middle & Bottom: Full Unclipped List of Currently On-Duty Personnel + Province Units */}
+          <div
+            className={`flex flex-col ${
+              widescreen ? 'lg:flex-row lg:items-start lg:justify-between gap-2.5' : 'gap-2'
+            } min-w-0`}
+          >
+            {/* Primary Unit On-Duty Staff (Zero max-h slicing — every person is fully readable) */}
+            <div className={`flex flex-wrap items-baseline gap-x-2 gap-y-1 min-w-0 ${widescreen ? 'flex-1' : ''}`}>
               {isConfigured && activeGroupMemberItems.length > 0 ? (
                 activeGroupMemberItems.map((item, idx) => {
                   const isSpecial = item.isSwappedIn || item.isExtraShift || item.isIcap;
@@ -814,7 +812,7 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
                   return (
                     <span
                       key={`${item.name}-${idx}`}
-                      className={`text-[11px] sm:text-xs leading-snug inline-flex items-center gap-1 ${
+                      className={`text-xs leading-snug inline-flex items-center gap-1 break-words ${
                         item.isSwappedIn
                           ? isLight
                             ? 'px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-900 font-semibold border border-sky-200'
@@ -845,47 +843,35 @@ export const AdminLiveStatusPanel: React.FC<AdminLiveStatusPanelProps> = ({
                   );
                 })
               ) : (
-                <span className={`text-[11px] sm:text-xs font-medium leading-tight ${mutedTextClass}`}>
+                <span className={`text-xs font-medium leading-snug ${mutedTextClass}`}>
                   {isConfigured
-                    ? 'Bu vardiyada aktif nöbetçi personel bulunmuyor'
-                    : 'Kurum vardiya kurulumu bekleniyor'}
+                    ? 'Şu an aktif nöbetçi personel bulunmuyor'
+                    : 'İl geneli vardiya kurulumu bekleniyor'}
                 </span>
               )}
             </div>
 
-            {(teknikOnDutyText || guvenlikOnDutyText) && (
+            {/* Province Support & Other Active Units (Teknik, Güvenlik, etc. — zero truncation) */}
+            {provinceSupportRows.length > 0 && (
               <div
-                className={`text-[11px] font-medium leading-tight flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ${
+                className={`text-[11.5px] leading-snug flex flex-col sm:flex-row sm:flex-wrap gap-x-3 gap-y-1 min-w-0 ${
                   widescreen
-                    ? `pt-1 lg:pt-0 lg:pl-3 border-t lg:border-t-0 lg:border-l shrink-0 ${dividerClass}`
-                    : `pt-1 border-t ${dividerClass}`
+                    ? `pt-1.5 lg:pt-0 lg:pl-3 border-t lg:border-t-0 lg:border-l lg:max-w-[46%] ${dividerClass}`
+                    : `pt-1.5 border-t ${dividerClass}`
                 } ${mutedTextClass}`}
               >
-                {teknikOnDutyText && (
-                  <span className="truncate max-w-full">
-                    <span className="font-semibold opacity-80">Teknik:</span>{' '}
+                {provinceSupportRows.map((row) => (
+                  <div key={row.id} className="whitespace-normal break-words min-w-0">
+                    <span className="font-semibold">{row.label}:</span>{' '}
                     <span
-                      className={isLight ? 'text-slate-800 font-semibold' : 'text-slate-200 font-semibold'}
+                      className={
+                        isLight ? 'text-slate-900 font-semibold' : 'text-slate-100 font-semibold'
+                      }
                     >
-                      {teknikOnDutyText}
+                      {row.names}
                     </span>
-                  </span>
-                )}
-                {teknikOnDutyText && guvenlikOnDutyText && (
-                  <span className="opacity-35" aria-hidden="true">
-                    ·
-                  </span>
-                )}
-                {guvenlikOnDutyText && (
-                  <span className="truncate max-w-full">
-                    <span className="font-semibold opacity-80">Güvenlik:</span>{' '}
-                    <span
-                      className={isLight ? 'text-slate-800 font-semibold' : 'text-slate-200 font-semibold'}
-                    >
-                      {guvenlikOnDutyText}
-                    </span>
-                  </span>
-                )}
+                  </div>
+                ))}
               </div>
             )}
           </div>

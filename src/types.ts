@@ -729,6 +729,51 @@ export interface NativeInstalledAppInfo {
   canRequestPackageInstalls: boolean;
 }
 
+export type RegisteredDevicePlatform = 'android' | 'ios' | 'pwa' | 'web';
+
+export type RegisteredDeviceRoleMode = 'super_admin' | 'admin' | 'personnel';
+
+export interface RegisteredDeviceDoc {
+  deviceId: string;
+  ownerUid: string;
+  userLabel: string;
+  roleMode: RegisteredDeviceRoleMode;
+  platform: RegisteredDevicePlatform;
+  deviceModel: string;
+  appVersion: string;
+  versionCode: number;
+  buildId: string;
+  appliedReleaseId: string;
+  pendingReleaseId: string;
+  pendingVersion: string;
+  pendingVersionCode: number;
+  pushNonce: string;
+  lastPushAtMs: number;
+  lastSeenAtMs?: number;
+  lastSeenAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  online?: boolean;
+  source?: 'firestore' | 'server' | 'both';
+}
+
+export interface ServerConnectedDeviceInfo {
+  deviceId: string;
+  ownerUid: string;
+  userLabel: string;
+  roleMode: RegisteredDeviceRoleMode;
+  platform: RegisteredDevicePlatform;
+  deviceModel: string;
+  appVersion: string;
+  versionCode: number;
+  buildId: string;
+  appliedReleaseId: string;
+  online: boolean;
+  sseConnected: boolean;
+  lastSeenAtMs: number;
+  lastPushAtMs: number;
+}
+
 
 
 

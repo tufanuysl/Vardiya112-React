@@ -293,17 +293,24 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
             onClick: () =>
               onNavigate('operations', pendingLeaveRequests.length > 0 ? 'pending' : 'create'),
           };
-        case 'institution_settings':
+        case 'institution_settings': {
+          const isSecOverviewUnit =
+            editingUnitDoc?.institutionType === 'GUVENLIK' ||
+            draftSettings.groupCycleMode === 'SECURITY_NWH' ||
+            /güvenlik|guvenlik|koruma/i.test(`${unitName || ''} ${editingUnitDoc?.unitCode || ''}`);
           return {
             id: key,
             title: 'Kurum Ayarları',
-            meta: `${shiftSystemSummary} · ${shiftHoursSummary} · Ref: ${trDateFormatter(refDate)} (${
-              draftSettings.is24HourSystem ? '24s' : refType === 'GUNDUZ' ? 'S' : 'A'
-            } · ${refGroupName}) · ${recentAnnouncements.length} duyuru`,
+            meta: isSecOverviewUnit
+              ? `${shiftSystemSummary} · ${shiftHoursSummary} · ${recentAnnouncements.length} duyuru`
+              : `${shiftSystemSummary} · ${shiftHoursSummary} · Ref: ${trDateFormatter(refDate)} (${
+                  draftSettings.is24HourSystem ? '24s' : refType === 'GUNDUZ' ? 'S' : 'A'
+                } · ${refGroupName}) · ${recentAnnouncements.length} duyuru`,
             badge: undefined,
             icon: <CalendarClock className="w-4 h-4 text-emerald-500 shrink-0" />,
             onClick: () => onNavigate('shifts', 'rules'),
           };
+        }
         case 'permissions_and_history':
           return {
             id: key,
@@ -321,6 +328,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
     uiContext,
     allUnitsCount,
     unitCity,
+    unitName,
     editingUnitDoc,
     totalPersonnelCount,
     numGroups,
@@ -330,6 +338,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
     shiftHoursSummary,
     refDate,
     draftSettings.is24HourSystem,
+    draftSettings.groupCycleMode,
     refType,
     refGroupName,
     recentAnnouncements.length,
@@ -350,38 +359,41 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
   const showAnnouncementsCard = uiContext.canManageSettings;
   const showRecentOpsCard = uiContext.canManageLeaveAndSwaps || uiContext.canViewHistory;
 
+  const [mobileOverviewTab, setMobileOverviewTab] = useState<'modules' | 'ops' | 'feed'>('modules');
+
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-4">
+    <div className="flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-4">
       {/* 1. PAGE HEADER & PRIMARY ACTION */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight leading-tight">
+      <div className="flex items-center justify-between gap-2 sm:gap-3">
+        <div className="min-w-0 flex-1">
+          <h1 className="font-display text-base sm:text-2xl font-bold tracking-tight leading-tight truncate">
             Yönetici Ana Ekranı
           </h1>
-          <p className={`text-xs sm:text-sm mt-1 truncate ${mutedText}`}>
+          <p className={`text-[11px] sm:text-sm mt-0.5 sm:mt-1 truncate ${mutedText}`}>
             <span className={isLight ? 'font-semibold text-slate-700' : 'font-semibold text-slate-200'}>
               {editingUnitDoc?.name || unitName || 'Kurum Seçilmedi'}
             </span>
-            {unitCity ? ` · ${unitCity}` : ''} · {adminDisplayName}
+            {unitCity ? ` · ${unitCity}` : ''}
+            <span className="hidden sm:inline"> · {adminDisplayName}</span>
           </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <span
-            className={`inline-flex items-center gap-1.5 h-10 px-3 rounded-xl border font-mono text-xs sm:text-sm font-bold tabular-nums ${
+            className={`inline-flex items-center gap-1 sm:gap-1.5 h-8 sm:h-10 px-2 sm:px-3 rounded-xl border font-mono text-[11px] sm:text-sm font-bold tabular-nums ${
               isLight
                 ? 'bg-white border-slate-200 text-slate-700'
                 : 'bg-[#0F172A] border-slate-800 text-slate-200'
             }`}
           >
-            <Clock className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+            <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-rose-500 shrink-0" />
             <span>{formattedClockTime}</span>
           </span>
           {onOpenRosterTable && (
             <button
               type="button"
               onClick={onOpenRosterTable}
-              className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-[13px] font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="hidden md:inline-flex min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[13px] font-semibold items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" />
               <span>Nöbet Çizelgesi</span>
@@ -399,10 +411,10 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         isLight={isLight}
       />
 
-      {/* QUICK UNIT SWITCHER (When authorized across multiple units) */}
+      {/* QUICK UNIT SWITCHER (Desktop/tablet pill strip; mobile uses compact top select) */}
       {allUnits.length > 1 && (
         <div
-          className={`px-3.5 py-2.5 rounded-2xl border flex flex-wrap items-center gap-1.5 ${cardSurface}`}
+          className={`hidden md:flex px-3.5 py-2.5 rounded-2xl border flex-wrap items-center gap-1.5 ${cardSurface}`}
         >
           <span
             className={`inline-flex items-center gap-1.5 text-[11px] font-semibold pr-1.5 ${mutedText}`}
@@ -435,18 +447,18 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         </div>
       )}
 
-      {/* 2. 4-CARD KPI ROW (Mobile: full-width live card + 2-col metrics; Desktop: 4 columns) */}
-      <section aria-label="Temel Göstergeler" className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+      {/* 2. 4-CARD KPI ROW (Mobile: compact 2x2 grid; Desktop: 4 columns) */}
+      <section aria-label="Temel Göstergeler" className="grid grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-3">
         {/* KPI 1: ŞU AN NÖBETÇİ */}
         <div
-          className={`col-span-2 xl:col-span-1 p-4 rounded-2xl border flex flex-col justify-between gap-2.5 ${cardSurface}`}
+          className={`p-2.5 sm:p-4 rounded-xl sm:rounded-2xl border flex flex-col justify-between gap-1.5 sm:gap-2.5 min-w-0 ${cardSurface}`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className={`text-[10px] font-bold uppercase tracking-wider leading-tight ${mutedText}`}>
               Şu An Nöbetçi
             </span>
             <span
-              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[9.5px] sm:text-[10px] font-semibold shrink-0 ${
                 liveDuty.isActive
                   ? isLight
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
@@ -466,18 +478,17 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           </div>
 
           <div className="min-w-0">
-            <div className="font-display text-lg sm:text-xl font-bold tracking-tight leading-snug truncate">
+            <div className="font-display text-sm sm:text-xl font-bold tracking-tight leading-snug break-words">
               {liveDuty.groupName}
             </div>
-            <div className={`text-xs font-mono tabular-nums mt-0.5 truncate ${mutedText}`}>
+            <div className={`text-[11px] sm:text-xs font-mono tabular-nums mt-0.5 leading-snug break-words ${mutedText}`}>
               {liveDuty.shiftLabel} · {liveDuty.timeRange}
             </div>
             {showDistinctDutyMembers && (
               <div
-                className={`text-[11px] font-medium mt-1.5 truncate ${
-                  isLight ? 'text-slate-600' : 'text-slate-300'
+                className={`text-[11px] font-medium mt-1.5 leading-snug break-words ${
+                  isLight ? 'text-slate-700' : 'text-slate-200'
                 }`}
-                title={liveDuty.onDutyMembers}
               >
                 {liveDuty.onDutyMembers}
               </div>
@@ -490,7 +501,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           type="button"
           disabled={!uiContext.canManageLeaveAndSwaps}
           onClick={() => onNavigate('operations', 'pending')}
-          className={`p-4 rounded-2xl border text-left flex flex-col justify-between gap-2 transition-colors ${cardSurface} ${
+          className={`p-2.5 sm:p-4 rounded-xl sm:rounded-2xl border text-left flex flex-col justify-between gap-1.5 sm:gap-2 min-w-0 transition-colors ${cardSurface} ${
             uiContext.canManageLeaveAndSwaps
               ? isLight
                 ? 'hover:border-amber-300 cursor-pointer'
@@ -498,15 +509,15 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               : 'cursor-default opacity-80'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className={`text-[9.5px] sm:text-[10px] font-bold uppercase tracking-wider truncate ${mutedText}`}>
               Bekleyen Onay
             </span>
-            <Repeat className="w-4 h-4 text-amber-500 shrink-0" />
+            <Repeat className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500 shrink-0" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div
-              className={`font-mono text-2xl sm:text-3xl font-bold tabular-nums leading-none ${
+              className={`font-mono text-xl sm:text-3xl font-bold tabular-nums leading-none ${
                 pendingLeaveRequests.length > 0
                   ? 'text-amber-500'
                   : isLight
@@ -516,7 +527,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
             >
               {pendingLeaveRequests.length}
             </div>
-            <div className={`text-[11px] mt-1.5 truncate ${mutedText}`}>
+            <div className={`text-[10.5px] sm:text-[11px] mt-1 sm:mt-1.5 truncate ${mutedText}`}>
               {pendingLeaveRequests.length > 0
                 ? 'İzin ve becayiş talebi'
                 : 'Onay bekleyen talep yok'}
@@ -529,7 +540,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           type="button"
           disabled={!uiContext.canManagePersonnelAndGroups}
           onClick={() => onNavigate('staff', 'personnel')}
-          className={`p-4 rounded-2xl border text-left flex flex-col justify-between gap-2 transition-colors ${cardSurface} ${
+          className={`p-2.5 sm:p-4 rounded-xl sm:rounded-2xl border text-left flex flex-col justify-between gap-1.5 sm:gap-2 min-w-0 transition-colors ${cardSurface} ${
             uiContext.canManagePersonnelAndGroups
               ? isLight
                 ? 'hover:border-rose-300 cursor-pointer'
@@ -537,17 +548,17 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               : 'cursor-default opacity-80'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className={`text-[9.5px] sm:text-[10px] font-bold uppercase tracking-wider truncate ${mutedText}`}>
               Toplam Personel
             </span>
-            <Users className="w-4 h-4 text-rose-500 shrink-0" />
+            <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-500 shrink-0" />
           </div>
-          <div>
-            <div className="font-mono text-2xl sm:text-3xl font-bold tabular-nums leading-none">
+          <div className="min-w-0">
+            <div className="font-mono text-xl sm:text-3xl font-bold tabular-nums leading-none">
               {totalPersonnelCount}
             </div>
-            <div className={`text-[11px] font-mono tabular-nums mt-1.5 truncate ${mutedText}`}>
+            <div className={`text-[10.5px] sm:text-[11px] font-mono tabular-nums mt-1 sm:mt-1.5 truncate ${mutedText}`}>
               {numGroups} nöbet grubu
             </div>
           </div>
@@ -558,7 +569,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           type="button"
           disabled={!uiContext.canManagePersonnelAndGroups}
           onClick={() => onNavigate('staff', 'personnel')}
-          className={`col-span-2 sm:col-span-1 p-4 rounded-2xl border text-left flex flex-col justify-between gap-2 transition-colors ${
+          className={`p-2.5 sm:p-4 rounded-xl sm:rounded-2xl border text-left flex flex-col justify-between gap-1.5 sm:gap-2 min-w-0 transition-colors ${
             emptyGroupsCount > 0
               ? isLight
                 ? 'bg-amber-50/75 border-amber-300 text-amber-950 hover:border-amber-400'
@@ -566,9 +577,9 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               : cardSurface
           } ${uiContext.canManagePersonnelAndGroups ? 'cursor-pointer' : 'cursor-default opacity-80'}`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-1.5">
             <span
-              className={`text-[10px] font-bold uppercase tracking-wider ${
+              className={`text-[9.5px] sm:text-[10px] font-bold uppercase tracking-wider truncate ${
                 emptyGroupsCount > 0
                   ? isLight
                     ? 'text-amber-800'
@@ -579,21 +590,21 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               Boş Grup
             </span>
             <AlertTriangle
-              className={`w-4 h-4 shrink-0 ${
+              className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${
                 emptyGroupsCount > 0 ? 'text-amber-500' : 'text-emerald-500'
               }`}
             />
           </div>
-          <div>
+          <div className="min-w-0">
             <div
-              className={`font-mono text-2xl sm:text-3xl font-bold tabular-nums leading-none ${
+              className={`font-mono text-xl sm:text-3xl font-bold tabular-nums leading-none ${
                 emptyGroupsCount > 0 ? 'text-amber-500' : 'text-emerald-500'
               }`}
             >
               {emptyGroupsCount}
             </div>
             <div
-              className={`text-[11px] mt-1.5 truncate ${
+              className={`text-[10.5px] sm:text-[11px] mt-1 sm:mt-1.5 truncate ${
                 emptyGroupsCount > 0
                   ? isLight
                     ? 'text-amber-800/85'
@@ -610,32 +621,104 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
       {/* 3. PRIORITY ALERT BAR */}
       {primaryAlert && (
         <div
-          className={`px-4 py-3 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+          className={`px-3 py-2 sm:px-4 sm:py-3 rounded-xl sm:rounded-2xl border flex items-center justify-between gap-2 sm:gap-3 ${
             isLight
               ? 'bg-amber-50 border-amber-200 text-amber-950'
               : 'bg-amber-950/25 border-amber-500/35 text-amber-100'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0 flex-1 text-xs sm:text-[13px] font-semibold leading-snug">
-            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-            <span>{primaryAlert.title}</span>
+          <div className="flex items-center gap-2 min-w-0 flex-1 text-[11px] sm:text-[13px] font-semibold leading-snug">
+            <AlertTriangle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500 shrink-0" />
+            <span className="line-clamp-2">{primaryAlert.title}</span>
           </div>
           <button
             type="button"
             onClick={primaryAlert.onClick}
-            className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shrink-0 transition-colors cursor-pointer"
+            className="min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] sm:text-xs font-semibold shrink-0 transition-colors cursor-pointer whitespace-nowrap"
           >
             {primaryAlert.actionLabel}
           </button>
         </div>
       )}
 
+      {/* MOBILE-ONLY COMPACT OVERVIEW SEGMENTED SWITCHER (< 768px — Prevents long vertical scroll) */}
+      <div
+        role="tablist"
+        aria-label="Ana Ekran Bölümleri"
+        className={`md:hidden p-1 rounded-xl border grid grid-cols-3 gap-1 ${
+          isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#0F172A] border-slate-800'
+        }`}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileOverviewTab === 'modules'}
+          onClick={() => setMobileOverviewTab('modules')}
+          className={`min-h-[34px] px-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer text-center truncate ${
+            mobileOverviewTab === 'modules'
+              ? isLight
+                ? 'bg-white text-rose-700 shadow-xs'
+                : 'bg-rose-600 text-white shadow-xs'
+              : mutedText
+          }`}
+        >
+          Hızlı İşlemler
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileOverviewTab === 'ops'}
+          onClick={() => setMobileOverviewTab('ops')}
+          className={`min-h-[34px] px-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer text-center flex items-center justify-center gap-1 truncate ${
+            mobileOverviewTab === 'ops'
+              ? isLight
+                ? 'bg-white text-rose-700 shadow-xs'
+                : 'bg-rose-600 text-white shadow-xs'
+              : mutedText
+          }`}
+        >
+          <span className="truncate">Talepler &amp; Gruplar</span>
+          {pendingLeaveRequests.length > 0 && (
+            <span
+              className={`px-1 rounded text-[9.5px] font-mono tabular-nums ${
+                mobileOverviewTab === 'ops'
+                  ? isLight
+                    ? 'bg-rose-100 text-rose-700'
+                    : 'bg-white/20 text-white'
+                  : 'bg-rose-600 text-white'
+              }`}
+            >
+              {pendingLeaveRequests.length}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileOverviewTab === 'feed'}
+          onClick={() => setMobileOverviewTab('feed')}
+          className={`min-h-[34px] px-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer text-center truncate ${
+            mobileOverviewTab === 'feed'
+              ? isLight
+                ? 'bg-white text-rose-700 shadow-xs'
+                : 'bg-rose-600 text-white shadow-xs'
+              : mutedText
+          }`}
+        >
+          Duyuru &amp; Kayıt
+        </button>
+      </div>
+
       {/* 4. MID 2-COLUMN OPERATIONAL ROW (Bekleyen Talepler + Nöbet Grupları) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div
+        className={`${
+          mobileOverviewTab === 'ops' ? 'grid' : 'hidden md:grid'
+        } grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4`}
+      >
         {uiContext.canManageLeaveAndSwaps && (
           <section className={`lg:col-span-7 rounded-2xl border flex flex-col overflow-hidden ${cardSurface}`}>
             <div
-              className={`px-4 py-3.5 border-b flex items-center justify-between gap-2 ${
+              className={`px-3.5 sm:px-4 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-2 ${
                 isLight ? 'border-slate-200/85' : 'border-slate-800/85'
               }`}
             >
@@ -660,10 +743,10 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
             </div>
 
             {visiblePendingPreview.length === 0 ? (
-              <div className="p-6 text-center space-y-1.5 flex-1 flex flex-col items-center justify-center">
+              <div className="p-4 sm:p-6 text-center space-y-1 flex-1 flex flex-col items-center justify-center">
                 <Clock className={`w-5 h-5 ${mutedText}`} />
-                <div className="text-sm font-semibold">Bekleyen talep bulunmuyor</div>
-                <p className={`text-xs ${mutedText}`}>
+                <div className="text-xs sm:text-sm font-semibold">Bekleyen talep bulunmuyor</div>
+                <p className={`text-[11px] sm:text-xs ${mutedText}`}>
                   Personeller izin veya becayiş talebi gönderdiğinde burada özetlenir.
                 </p>
               </div>
@@ -672,11 +755,11 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                 {visiblePendingPreview.map((req) => (
                   <div
                     key={req.id}
-                    className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    className="px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2.5"
                   >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                       <div
-                        className={`w-9 h-9 rounded-full font-display font-bold text-xs flex items-center justify-center shrink-0 ${
+                        className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full font-display font-bold text-xs flex items-center justify-center shrink-0 ${
                           isLight
                             ? 'bg-slate-100 text-slate-700'
                             : 'bg-slate-800 text-slate-200'
@@ -685,10 +768,10 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                         {getInitials(req.personName)}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-semibold truncate">{req.personName}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs sm:text-sm font-semibold truncate">{req.personName}</span>
                           <span
-                            className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                            className={`px-1.5 sm:px-2 py-0.5 rounded-md border text-[9.5px] sm:text-[10px] font-semibold ${
                               req.type === 'Nöbet Değişimi'
                                 ? isLight
                                   ? 'bg-sky-50 border-sky-200 text-sky-700'
@@ -705,7 +788,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                             {req.type}
                           </span>
                         </div>
-                        <div className={`text-xs font-mono tabular-nums mt-0.5 truncate ${mutedText}`}>
+                        <div className={`text-[11px] sm:text-xs font-mono tabular-nums mt-0.5 truncate ${mutedText}`}>
                           {trDateFormatter(req.startDate)}
                           {req.endDate && req.endDate !== req.startDate
                             ? ` – ${trDateFormatter(req.endDate)}`
@@ -718,7 +801,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                     <button
                       type="button"
                       onClick={() => onNavigate('operations', 'pending')}
-                      className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 self-end sm:self-center ${
+                      className={`min-h-[34px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 ${
                         isLight
                           ? 'bg-white hover:bg-rose-50 border-slate-200 hover:border-rose-200 text-slate-700 hover:text-rose-700'
                           : 'bg-[#090D16] hover:bg-rose-500/15 border-slate-800 hover:border-rose-500/35 text-slate-200 hover:text-rose-200'
@@ -741,7 +824,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           } rounded-2xl border flex flex-col overflow-hidden ${cardSurface}`}
         >
           <div
-            className={`px-4 py-3.5 border-b flex items-center justify-between gap-2 ${
+            className={`px-3.5 sm:px-4 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-2 ${
               isLight ? 'border-slate-200/85' : 'border-slate-800/85'
             }`}
           >
@@ -772,7 +855,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                 type="button"
                 disabled={!uiContext.canManagePersonnelAndGroups}
                 onClick={() => onNavigate('staff', 'personnel')}
-                className={`w-full px-4 py-2.5 flex items-center justify-between gap-2.5 text-left transition-colors ${
+                className={`w-full px-3.5 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-2.5 text-left transition-colors ${
                   uiContext.canManagePersonnelAndGroups
                     ? isLight
                       ? 'hover:bg-slate-50 cursor-pointer'
@@ -829,11 +912,21 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
       </div>
 
       {/* 5. BOTTOM 3-COLUMN ROW (Son Duyurular + Son İşlemler + Rol Filtreli Hızlı İşlemler) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div
+        className={`${
+          mobileOverviewTab === 'modules' || mobileOverviewTab === 'feed'
+            ? 'grid'
+            : 'hidden md:grid'
+        } grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4`}
+      >
         {showAnnouncementsCard && (
-          <section className={`lg:col-span-4 rounded-2xl border flex flex-col overflow-hidden ${cardSurface}`}>
+          <section
+            className={`${
+              mobileOverviewTab === 'feed' ? 'flex' : 'hidden md:flex'
+            } lg:col-span-4 rounded-2xl border flex-col overflow-hidden ${cardSurface}`}
+          >
             <div
-              className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
+              className={`px-3.5 sm:px-4 py-2.5 sm:py-3 border-b flex items-center justify-between gap-2 ${
                 isLight ? 'border-slate-200/85' : 'border-slate-800/85'
               }`}
             >
@@ -851,7 +944,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
             </div>
 
             {visibleAnnouncementsPreview.length === 0 ? (
-              <div className={`p-5 text-center text-xs ${mutedText}`}>
+              <div className={`p-4 sm:p-5 text-center text-xs ${mutedText}`}>
                 Yayınlanmış duyuru bulunmuyor.
               </div>
             ) : (
@@ -861,7 +954,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                     key={ann.id}
                     type="button"
                     onClick={() => onNavigate('announcements')}
-                    className={`w-full px-4 py-2.5 text-left transition-colors cursor-pointer ${
+                    className={`w-full px-3.5 sm:px-4 py-2 sm:py-2.5 text-left transition-colors cursor-pointer ${
                       isLight ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
                     }`}
                   >
@@ -875,9 +968,13 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         )}
 
         {showRecentOpsCard && (
-          <section className={`lg:col-span-4 rounded-2xl border flex flex-col overflow-hidden ${cardSurface}`}>
+          <section
+            className={`${
+              mobileOverviewTab === 'feed' ? 'flex' : 'hidden md:flex'
+            } lg:col-span-4 rounded-2xl border flex-col overflow-hidden ${cardSurface}`}
+          >
             <div
-              className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${
+              className={`px-3.5 sm:px-4 py-2.5 sm:py-3 border-b flex items-center justify-between gap-2 ${
                 isLight ? 'border-slate-200/85' : 'border-slate-800/85'
               }`}
             >
@@ -900,7 +997,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
             </div>
 
             {visibleNotesPreview.length === 0 ? (
-              <div className={`p-5 text-center text-xs ${mutedText}`}>
+              <div className={`p-4 sm:p-5 text-center text-xs ${mutedText}`}>
                 Henüz işlenmiş çizelge kaydı yok.
               </div>
             ) : (
@@ -908,7 +1005,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                 {visibleNotesPreview.map((note) => (
                   <div
                     key={note.id}
-                    className="px-4 py-2.5 flex items-center justify-between gap-2"
+                    className="px-3.5 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
                       <div className="text-xs sm:text-[13px] font-semibold truncate">
@@ -929,16 +1026,18 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         {/* Hızlı İşlemler (6 Rol Filtreli Yönetim Modülü) */}
         <section
           className={`${
+            mobileOverviewTab === 'modules' ? 'flex' : 'hidden md:flex'
+          } ${
             showAnnouncementsCard && showRecentOpsCard
               ? 'lg:col-span-4'
               : showAnnouncementsCard || showRecentOpsCard
               ? 'lg:col-span-8'
               : 'lg:col-span-12'
-          } rounded-2xl border p-4 flex flex-col gap-3 ${cardSurface}`}
+          } rounded-2xl border p-3 sm:p-4 flex-col gap-2.5 sm:gap-3 ${cardSurface}`}
         >
           <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-sm font-bold">Hızlı İşlemler</h2>
-            <span className={`text-[11px] font-mono tabular-nums ${mutedText}`}>
+            <h2 className="font-display text-xs sm:text-sm font-bold">Hızlı İşlemler</h2>
+            <span className={`text-[10.5px] sm:text-[11px] font-mono tabular-nums ${mutedText}`}>
               {categoryCards.length} modül
             </span>
           </div>
@@ -946,8 +1045,8 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           <div
             className={`grid gap-2 ${
               showAnnouncementsCard && showRecentOpsCard
-                ? 'grid-cols-1 sm:grid-cols-2'
-                : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'
+                ? 'grid-cols-2'
+                : 'grid-cols-2 xl:grid-cols-3'
             }`}
           >
             {categoryCards.map((mod) => (
@@ -955,7 +1054,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                 key={mod.id}
                 type="button"
                 onClick={mod.onClick}
-                className={`p-3 rounded-xl border text-left flex flex-col justify-between gap-2 transition-colors cursor-pointer ${innerSurface} ${
+                className={`p-2.5 sm:p-3 rounded-xl border text-left flex flex-col justify-between gap-1.5 sm:gap-2 min-w-0 transition-colors cursor-pointer ${innerSurface} ${
                   isLight
                     ? 'hover:border-rose-300 hover:bg-rose-50/40'
                     : 'hover:border-rose-500/40 hover:bg-slate-800/70'
@@ -982,8 +1081,8 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
                 </div>
 
                 <div className="w-full min-w-0">
-                  <div className="text-xs font-bold leading-snug truncate">{mod.title}</div>
-                  <div className={`text-[10.5px] leading-snug mt-0.5 line-clamp-2 ${mutedText}`}>
+                  <div className="text-[11.5px] sm:text-xs font-bold leading-snug truncate">{mod.title}</div>
+                  <div className={`text-[10px] sm:text-[10.5px] leading-snug mt-0.5 line-clamp-1 sm:line-clamp-2 ${mutedText}`}>
                     {mod.meta}
                   </div>
                 </div>

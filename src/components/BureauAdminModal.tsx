@@ -555,6 +555,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     activeUnit?.refType || refHistory[0]?.refType || 'GUNDUZ'
   );
 
+  const isSecurityUnit = useMemo<boolean>(
+    () =>
+      unitType === 'GUVENLIK' ||
+      groupCycleMode === 'SECURITY_NWH' ||
+      /güvenlik|guvenlik|koruma/i.test(`${unitName || ''} ${unitCode || ''}`),
+    [unitType, groupCycleMode, unitName, unitCode]
+  );
+
+  useEffect(() => {
+    if (isSecurityUnit && shiftsSubTab === 'reference') {
+      setShiftsSubTab('rules');
+    }
+  }, [isSecurityUnit, shiftsSubTab]);
+
   // Bureau Record Form
   const [noteDate, setNoteDate] = useState<string>(() => toISODate(new Date()));
   const [noteEndDate, setNoteEndDate] = useState<string>('');
@@ -3130,17 +3144,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
               {/* MOBILE-ONLY UNIFIED TOP COMMAND & INSTITUTION BAR (< 768px) */}
               <div
-                className={`md:hidden px-3 py-2 border-b flex items-center gap-1.5 shrink-0 ${
+                className={`md:hidden px-2.5 py-1.5 border-b flex items-center gap-1.5 shrink-0 overflow-hidden ${
                   isLight ? 'bg-white border-slate-200/90' : 'bg-[#0D1322] border-slate-800/90'
                 }`}
               >
-                <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                  <Building2 className="w-4 h-4 text-rose-500 shrink-0" />
+                <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                  <Building2 className="w-4 h-4 text-rose-500 shrink-0" aria-hidden="true" />
                   <select
                     aria-label="Aktif Kurum Seçimi"
                     value={editingUnitId || '__NEW__'}
                     onChange={(e) => handleRequestSwitchUnit(e.target.value)}
-                    className={`w-full min-h-[38px] px-2.5 rounded-xl border text-xs font-bold outline-none truncate cursor-pointer transition-colors ${
+                    className={`w-full min-w-0 h-9 px-2 rounded-xl border text-xs font-bold outline-none truncate cursor-pointer transition-colors ${
                       isLight
                         ? 'bg-slate-50 border-slate-200 text-slate-900 focus:border-rose-500'
                         : 'bg-[#090D16] border-slate-800 text-slate-100 focus:border-rose-500'
@@ -3163,40 +3177,23 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleRequestSwitchUnit('__NEW__')}
-                  className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                  className={`w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                     isLight
                       ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
                       : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-white'
                   }`}
                   title="Yeni Kurum Oluştur"
+                  aria-label="Yeni Kurum Oluştur"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Yeni</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (hasUnsavedUnitChanges) {
-                      handleRequestClose();
-                    } else {
-                      if (!embeddedInWorkspace) {
-                        onClose();
-                      }
-                      onOpenRosterTable();
-                    }
-                  }}
-                  className="min-h-[38px] px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-                  <span>Çizelge</span>
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Yeni</span>
                 </button>
 
                 {onOpenPersonnelPanelPicker && (
                   <button
                     type="button"
                     onClick={onOpenPersonnelPanelPicker}
-                    className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                    className={`w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                       isLight
                         ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
                         : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/35 text-sky-300'
@@ -3204,91 +3201,116 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     title="Kayıtlı Personel Bireysel Paneline Gir"
                     aria-label="Personel Paneline Gir"
                   >
-                    <Eye className="w-3.5 h-3.5 shrink-0" />
-                    <span>Paneller</span>
+                    <Eye className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">Paneller</span>
                   </button>
                 )}
 
-                {onSwitchToPersonnelMode && (
-                  <button
-                    type="button"
-                    onClick={onSwitchToPersonnelMode}
-                    className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-                      isLight
-                        ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                        : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
-                    }`}
-                    title="Personel Ekranına Geç"
-                  >
-                    <Users className="w-3.5 h-3.5 shrink-0" />
-                    <span>Personel</span>
-                  </button>
-                )}
+                {!embeddedInWorkspace && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hasUnsavedUnitChanges) {
+                          handleRequestClose();
+                        } else {
+                          onClose();
+                          onOpenRosterTable();
+                        }
+                      }}
+                      className="w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                      title="Nöbet Çizelgesi"
+                      aria-label="Nöbet Çizelgesi"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                      <span className="hidden sm:inline">Çizelge</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => void signOutBureau()}
-                  className={`w-[38px] h-[38px] rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                    isLight
-                      ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
-                      : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
-                  }`}
-                  title="Oturumu Kapat"
-                  aria-label="Oturumu Kapat"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* MOBILE-ONLY CENTERED WRAPPED CATEGORY BAR (< 768px — No horizontal scroll, no truncated labels) */}
-              <div
-                className={`md:hidden px-3 py-2 border-b shrink-0 ${
-                  isLight ? 'bg-slate-50/95 border-slate-200/90' : 'bg-[#090D16] border-slate-800/90'
-                }`}
-              >
-                <div className="max-w-md mx-auto flex flex-wrap items-center justify-center gap-1.5">
-                  {sidebarNavItems.map((item) => {
-                    const isActive = adminSection === item.id;
-                    return (
+                    {onSwitchToPersonnelMode && (
                       <button
-                        key={`mob-${item.id}`}
                         type="button"
-                        onClick={() => handleSelectSection(item.id)}
-                        className={`min-h-[36px] px-2.5 py-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-colors cursor-pointer leading-tight text-center ${
-                          isActive
-                            ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
-                            : isLight
-                            ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                            : 'bg-[#0F172A] border-slate-800 text-slate-200 hover:bg-slate-800'
+                        onClick={onSwitchToPersonnelMode}
+                        className={`w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                          isLight
+                            ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                            : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
                         }`}
+                        title="Personel Ekranına Geç"
+                        aria-label="Personel Ekranına Geç"
                       >
-                        <span>{item.shortLabel}</span>
-                        {item.highlight && typeof item.count === 'number' && (
-                          <span
-                            className={`text-[9.5px] font-mono tabular-nums font-bold px-1.5 rounded shrink-0 ${
-                              isActive ? 'bg-white/20 text-white' : 'bg-rose-600 text-white'
-                            }`}
-                          >
-                            {item.count}
-                          </span>
-                        )}
+                        <Users className="w-4 h-4 shrink-0" />
+                        <span className="hidden sm:inline">Personel</span>
                       </button>
-                    );
-                  })}
-                </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void signOutBureau()}
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                        isLight
+                          ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
+                          : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/30 text-rose-400'
+                      }`}
+                      title="Oturumu Kapat"
+                      aria-label="Oturumu Kapat"
+                    >
+                      <LogOut className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
               </div>
+
+              {/* MOBILE-ONLY WRAPPED CATEGORY BAR (Only in standalone modal mode; embedded workspace uses persistent bottom nav + Daha Fazla sheet) */}
+              {!embeddedInWorkspace && (
+                <div
+                  className={`md:hidden px-2.5 py-1.5 border-b shrink-0 ${
+                    isLight ? 'bg-slate-50/95 border-slate-200/90' : 'bg-[#090D16] border-slate-800/90'
+                  }`}
+                >
+                  <div className="max-w-md mx-auto flex flex-wrap items-center justify-center gap-1">
+                    {sidebarNavItems.map((item) => {
+                      const isActive = adminSection === item.id;
+                      return (
+                        <button
+                          key={`mob-${item.id}`}
+                          type="button"
+                          onClick={() => handleSelectSection(item.id)}
+                          className={`min-h-[34px] px-2 py-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-colors cursor-pointer leading-tight text-center ${
+                            isActive
+                              ? 'bg-rose-600 border-rose-500 text-white shadow-xs'
+                              : isLight
+                              ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                              : 'bg-[#0F172A] border-slate-800 text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{item.shortLabel}</span>
+                          {item.highlight && typeof item.count === 'number' && (
+                            <span
+                              className={`text-[9.5px] font-mono tabular-nums font-bold px-1.5 rounded shrink-0 ${
+                                isActive ? 'bg-white/20 text-white' : 'bg-rose-600 text-white'
+                              }`}
+                            >
+                              {item.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* MAIN CONTENT PANEL (Compact low-scroll layout across all sections) */}
               <div
                 role="tabpanel"
-                className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 xl:px-8 xl:py-6"
+                className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2.5 sm:p-5 xl:px-8 xl:py-6"
               >
-                <div className="w-full max-w-[1320px] mx-auto space-y-4">
+                <div className="w-full max-w-[1320px] mx-auto space-y-2.5 sm:space-y-4">
                 {/* Inline Validation / Error Banner */}
                 {authError && (
                   <div
                     role="alert"
-                    className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2.5 ${
+                    className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2.5 ${
                       isLight
                         ? 'bg-rose-50 border-rose-300 text-rose-800'
                         : 'bg-rose-950/35 border-rose-500/40 text-rose-300'
@@ -3312,7 +3334,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* NEW INSTITUTION GUIDED STEPPER (Only shown while creating a new draft) */}
                 {isDraftMode && isUnitConfigSection && (
                   <div
-                    className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                    className={`p-3 rounded-2xl border space-y-2 ${
                       isLight
                         ? 'bg-rose-50/75 border-rose-200'
                         : 'bg-rose-950/20 border-rose-500/30'
@@ -3336,7 +3358,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </button>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div
+                      className={`grid grid-cols-2 ${
+                        isSecurityUnit ? 'sm:grid-cols-3' : 'sm:grid-cols-4'
+                      } gap-1.5 sm:gap-2`}
+                    >
                       {[
                         {
                           key: 'identity' as AdminSection,
@@ -3351,14 +3377,18 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           step: '2. Vardiya',
                           active: adminSection === 'shifts' && shiftsSubTab === 'rules',
                         },
-                        {
-                          key: 'reference' as AdminSection,
-                          step: '3. Referans',
-                          active: adminSection === 'shifts' && shiftsSubTab === 'reference',
-                        },
+                        ...(!isSecurityUnit
+                          ? [
+                              {
+                                key: 'reference' as AdminSection,
+                                step: '3. Referans',
+                                active: adminSection === 'shifts' && shiftsSubTab === 'reference',
+                              },
+                            ]
+                          : []),
                         {
                           key: 'personnel' as AdminSection,
-                          step: `4. Personel (${totalPersonnelCount})`,
+                          step: `${isSecurityUnit ? '3' : '4'}. Personel (${totalPersonnelCount})`,
                           active: adminSection === 'staff' && staffSubTab === 'personnel',
                         },
                       ].map((st) => (
@@ -3366,7 +3396,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           key={st.key}
                           type="button"
                           onClick={() => navigateToSection(st.key)}
-                          className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
+                          className={`min-h-[38px] sm:min-h-[40px] px-2 py-1 rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
                             st.active
                               ? 'bg-rose-600 text-white shadow-xs'
                               : isLight
@@ -3393,7 +3423,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setStaffSubTab('personnel')}
-                      className={`min-h-[42px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
+                      className={`min-h-[38px] sm:min-h-[42px] px-2 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
                         staffSubTab === 'personnel'
                           ? isLight
                             ? 'bg-white text-rose-700 shadow-xs'
@@ -3402,7 +3432,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       }`}
                     >
                       <Users className="w-3.5 h-3.5 shrink-0" />
-                      <span>
+                      <span className="truncate">
                         Personel Listesi (
                         <span className="font-mono tabular-nums">{totalPersonnelCount}</span>)
                       </span>
@@ -3410,7 +3440,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setStaffSubTab('groups')}
-                      className={`min-h-[42px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
+                      className={`min-h-[38px] sm:min-h-[42px] px-2 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
                         staffSubTab === 'groups'
                           ? isLight
                             ? 'bg-white text-rose-700 shadow-xs'
@@ -3419,7 +3449,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       }`}
                     >
                       <Layers className="w-3.5 h-3.5 shrink-0" />
-                      <span>
+                      <span className="truncate">
                         Grup Yapısı (<span className="font-mono tabular-nums">{numGroups}</span>)
                       </span>
                     </button>
@@ -3428,9 +3458,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                 {/* CATEGORY C INTERNAL SEGMENTED BAR: VARDİYA SİSTEMİ */}
                 {adminSection === 'shifts' && (
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <div
-                      className={`p-1 rounded-xl border grid grid-cols-3 gap-1 max-w-2xl mx-auto md:mx-0 ${
+                      className={`p-1 rounded-xl border grid ${
+                        isSecurityUnit ? 'grid-cols-2' : 'grid-cols-3'
+                      } gap-1 max-w-2xl mx-auto md:mx-0 ${
                         isLight
                           ? 'bg-slate-100 border-slate-200'
                           : 'bg-[#0F172A] border-slate-800/90'
@@ -3439,7 +3471,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setShiftsSubTab('rules')}
-                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
+                        className={`min-h-[38px] sm:min-h-[42px] px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
                           shiftsSubTab === 'rules'
                             ? isLight
                               ? 'bg-white text-rose-700 shadow-xs'
@@ -3449,23 +3481,25 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       >
                         Vardiya ve Saatler
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setShiftsSubTab('reference')}
-                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
-                          shiftsSubTab === 'reference'
-                            ? isLight
-                              ? 'bg-white text-rose-700 shadow-xs'
-                              : 'bg-rose-600 text-white shadow-xs'
-                            : `${mutedText} hover:text-slate-900 dark:hover:text-slate-100`
-                        }`}
-                      >
-                        Referans ve Döngü
-                      </button>
+                      {!isSecurityUnit && (
+                        <button
+                          type="button"
+                          onClick={() => setShiftsSubTab('reference')}
+                          className={`min-h-[38px] sm:min-h-[42px] px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
+                            shiftsSubTab === 'reference'
+                              ? isLight
+                                ? 'bg-white text-rose-700 shadow-xs'
+                                : 'bg-rose-600 text-white shadow-xs'
+                              : `${mutedText} hover:text-slate-900 dark:hover:text-slate-100`
+                          }`}
+                        >
+                          Referans ve Döngü
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setShiftsSubTab('institution')}
-                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
+                        className={`min-h-[38px] sm:min-h-[42px] px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight ${
                           shiftsSubTab === 'institution'
                             ? isLight
                               ? 'bg-white text-rose-700 shadow-xs'
@@ -3478,11 +3512,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     </div>
 
                     {shiftsSubTab === 'institution' && (
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 sm:gap-2">
                         <button
                           type="button"
                           onClick={() => setInstitutionSubView('identity')}
-                          className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                          className={`min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3.5 rounded-xl border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center ${
                             institutionSubView === 'identity'
                               ? isLight
                                 ? 'bg-rose-50 border-rose-300 text-rose-700'
@@ -3497,7 +3531,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setInstitutionSubView('directory')}
-                          className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer tabular-nums ${
+                          className={`min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3.5 rounded-xl border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer tabular-nums text-center ${
                             institutionSubView === 'directory'
                               ? isLight
                                 ? 'bg-rose-50 border-rose-300 text-rose-700'
@@ -4786,14 +4820,6 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         >
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <div className="font-bold">Revize Güvenlik Nöbet Sistemi Aktif</div>
-                            <button
-                              type="button"
-                              onClick={() => setShiftsSubTab('reference')}
-                              className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
-                            >
-                              <CalendarClock className="w-3.5 h-3.5" />
-                              <span>Güvenlik Referansı Belirle →</span>
-                            </button>
                           </div>
                           <p className="text-[11px] leading-relaxed opacity-90">
                             <strong>Hafta içi (Pzt–Cum):</strong> Sadece <strong>{nightStart}–{nightEnd} (A)</strong> gece nöbeti döner.{' '}
@@ -5450,7 +5476,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* =========================================================
                     CATEGORY C-2: REFERANS VE DÖNGÜ AYARLARI
                    ========================================================= */}
-                {adminSection === 'shifts' && shiftsSubTab === 'reference' && (
+                {adminSection === 'shifts' && shiftsSubTab === 'reference' && !isSecurityUnit && (
                   <div className="space-y-5 animate-fade-in">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div>
@@ -6569,8 +6595,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     CATEGORY D: NÖBET İŞLEMLERİ (İCAP, İZİN, NÖBET DEĞİŞİMİ & BECAYİŞ)
                    ========================================================= */}
                 {adminSection === 'operations' && (
-                  <div className="space-y-4 animate-fade-in">
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-3 sm:space-y-4 animate-fade-in">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3">
                       <div>
                         <h3 className="font-['Outfit',sans-serif] text-base sm:text-lg font-extrabold tracking-tight">
                           Nöbet İşlemleri
@@ -6591,7 +6617,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('pending')}
-                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
+                        className={`min-h-[38px] sm:min-h-[42px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[10.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           recordsSubView === 'pending'
                             ? isLight
                               ? 'bg-white text-rose-700 shadow-xs'
@@ -6604,7 +6630,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('create')}
-                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
+                        className={`min-h-[38px] sm:min-h-[42px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[10.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           recordsSubView === 'create'
                             ? isLight
                               ? 'bg-white text-rose-700 shadow-xs'
@@ -6617,7 +6643,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setRecordsSubView('history')}
-                        className={`min-h-[42px] px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
+                        className={`min-h-[38px] sm:min-h-[42px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[10.5px] sm:text-xs font-bold transition-colors cursor-pointer text-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           recordsSubView === 'history'
                             ? isLight
                               ? 'bg-white text-rose-700 shadow-xs'
@@ -7843,7 +7869,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               {/* CONTEXTUAL STICKY SAVE / DISCARD FOOTER */}
               {showSaveFooter && (
                 <footer
-                  className={`px-3 sm:px-6 xl:px-8 py-2.5 sm:py-3 border-t shrink-0 ${
+                  className={`px-2.5 sm:px-6 xl:px-8 py-2 sm:py-3 border-t shrink-0 ${
                     hasUnsavedUnitChanges
                       ? isLight
                         ? 'bg-amber-50/95 border-amber-300'
@@ -7912,14 +7938,16 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     {isDraftMode && adminSection === 'shifts' && shiftsSubTab === 'rules' && (
                       <button
                         type="button"
-                        onClick={() => navigateToSection('reference')}
+                        onClick={() =>
+                          navigateToSection(isSecurityUnit ? 'personnel' : 'reference')
+                        }
                         className={`min-h-[40px] h-10 px-3 sm:px-3.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                             : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
                         }`}
                       >
-                        Referans →
+                        {isSecurityUnit ? 'Personel →' : 'Referans →'}
                       </button>
                     )}
                     {isDraftMode && adminSection === 'shifts' && shiftsSubTab === 'reference' && (
