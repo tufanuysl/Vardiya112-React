@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { AppSettings } from '../types';
+import { getActiveOtaRuntime } from '../services/otaUpdateService';
 
 export const APP_VERSION_LABEL = 'v3.9.5';
 
@@ -268,6 +269,7 @@ interface DeveloperInfoModalProps {
 
 export const DeveloperInfoModal: React.FC<DeveloperInfoModalProps> = ({ settings, onDismiss }) => {
   const isLight = settings?.theme === 'light';
+  const activeVersionLabel = getActiveOtaRuntime()?.version || APP_VERSION_LABEL;
 
   return (
     <div
@@ -298,7 +300,7 @@ export const DeveloperInfoModal: React.FC<DeveloperInfoModalProps> = ({ settings
               <div className="flex items-center gap-2">
                 <span className="text-sm font-black tracking-tight">Vardiya 112</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-500 border border-emerald-500/25">
-                  {APP_VERSION_LABEL}
+                  {activeVersionLabel}
                 </span>
               </div>
               <div className="text-[11px] text-slate-400 truncate">

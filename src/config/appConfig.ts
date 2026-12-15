@@ -22,6 +22,7 @@ export const API_ENDPOINTS = {
   APP_VERSION: '/api/app-version',
   APP_UPDATES_STREAM: '/api/app-updates/stream',
   APK_DOWNLOAD: '/api/apk/download/Vardiya112.apk',
+  APP_RELEASE_OTA_BUNDLE: '/api/app-releases/ota-bundle',
   APP_RELEASE_BUILD: '/api/app-releases/android/build',
   APP_RELEASE_UPLOAD: '/api/app-releases/android/upload',
   APP_RELEASE_PUBLISH: '/api/app-releases/publish',

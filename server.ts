@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
+import zlib from 'zlib';
 import { GoogleGenAI, Type } from '@google/genai';
 import nodemailer from 'nodemailer';
 import type {
@@ -15,6 +16,7 @@ import type {
   InstitutionUnitDoc,
   ServerApkInfo,
   ServerAppVersionManifest,
+  ServerOtaInfo,
 } from './src/types.ts';
 import {
   type AdminTargetScope,
@@ -3387,6 +3389,52 @@ function inspectLocalApkIfPresent(): {
   }
 }
 
+interface LocalOtaBundleInspection {
+  otaPath: string;
+  version: string;
+  versionName: string;
+  versionCode: number;
+  buildId: string;
+  builtAt: string;
+  sizeBytes: number;
+  sha256: string;
+  sha256Short: string;
+  updatedAt: string;
+}
+
+function inspectLocalOtaIfPresent(): LocalOtaBundleInspection | null {
+  const otaPath = path.resolve(__dirname, 'apk-release', 'Vardiya112-ota.bin');
+  const metaPath = path.resolve(__dirname, 'apk-release', 'Vardiya112-ota.json');
+  if (!fs.existsSync(otaPath) || !fs.existsSync(metaPath)) return null;
+
+  try {
+    const stat = fs.statSync(otaPath);
+    if (stat.size <= 0) return null;
+    const rawMeta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Partial<LocalOtaBundleInspection>;
+    const sha = normalizeSha256Hex(rawMeta.sha256);
+    if (!sha || typeof rawMeta.versionCode !== 'number' || rawMeta.versionCode < 1) {
+      return null;
+    }
+    if (typeof rawMeta.sizeBytes === 'number' && rawMeta.sizeBytes > 0 && rawMeta.sizeBytes !== stat.size) {
+      return null;
+    }
+    return {
+      otaPath,
+      version: sanitizePlainText(rawMeta.version || '', 24) || formatVersionLabel(String(rawMeta.versionName || '')),
+      versionName: sanitizePlainText(rawMeta.versionName || '', 24) || normalizeVersionName(String(rawMeta.version || '')),
+      versionCode: Math.trunc(rawMeta.versionCode),
+      buildId: sanitizePlainText(rawMeta.buildId || '', 64),
+      builtAt: sanitizePlainText(rawMeta.builtAt || '', 40) || stat.mtime.toISOString(),
+      sizeBytes: stat.size,
+      sha256: sha,
+      sha256Short: sha.slice(0, 12),
+      updatedAt: stat.mtime.toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function readLocalReleaseMetadataCompanion(): Partial<CloudAppReleaseDoc> | null {
   const candidates = [
     path.resolve(__dirname, 'apk-release', 'Vardiya112.release.json'),
@@ -3637,6 +3685,7 @@ async function resolveEffectiveServerVersionManifest(
   const cloudDoc = await fetchActiveAppMetaReleaseDoc();
   const companion = readLocalReleaseMetadataCompanion();
   const localApk = inspectLocalApkIfPresent();
+  const localOta = inspectLocalOtaIfPresent();
   const extraHosts = getExtraAllowedApkHostsFromEnvAndRequest(req);
 
   const cloudCode =
@@ -3680,9 +3729,19 @@ async function resolveEffectiveServerVersionManifest(
     (typeof process.env.IOS_APP_STORE_URL === 'string' ? process.env.IOS_APP_STORE_URL : '');
   const iosStoreUrl = isTrustedIosStoreUrl(iosStoreUrlRaw) ? iosStoreUrlRaw.trim() : '';
 
+  const cloudApkPackageId = useCloudDoc
+    ? sanitizePlainText(String(cloudDoc!.apkPackageId || ''), 128)
+    : '';
+  const cloudOtaPackageId = useCloudDoc
+    ? sanitizePlainText(String(cloudDoc!.otaPackageId || ''), 128)
+    : '';
+  const cloudOtaSha256 = useCloudDoc ? normalizeSha256Hex(cloudDoc!.otaSha256) : '';
+  const cloudOtaSizeBytes = useCloudDoc ? Math.max(0, Math.trunc(Number(cloudDoc!.otaSizeBytes || 0))) : 0;
+
   let apk: ServerApkInfo = {
     available: false,
     objectPath: '',
+    packageId: cloudApkPackageId || undefined,
     downloadUrl: '',
     sizeBytes: 0,
     sha256: '',
@@ -3705,26 +3764,30 @@ async function resolveEffectiveServerVersionManifest(
           : baseManifest.builtAt,
       req,
     });
+    if (cloudApkPackageId) {
+      apk.packageId = cloudApkPackageId;
+    }
   } else if (
     useCloudDoc &&
-    cloudDoc!.apkDownloadUrl &&
-    isTrustedApkDownloadUrl(cloudDoc!.apkDownloadUrl, {
-      allowRelativeApiPath: true,
-      extraAllowedHosts: extraHosts,
-    })
+    (cloudApkPackageId ||
+      (cloudDoc!.apkDownloadUrl &&
+        isTrustedApkDownloadUrl(cloudDoc!.apkDownloadUrl, {
+          allowRelativeApiPath: true,
+          extraAllowedHosts: extraHosts,
+        })))
   ) {
     const sha = normalizeSha256Hex(cloudDoc!.apkSha256);
     const cert = normalizeSigningCertSha256(cloudDoc!.signingCertSha256);
     const size = Number(cloudDoc!.apkSizeBytes || 0);
     if (sha && size > 0) {
-      let resolvedCloudDownloadUrl = cloudDoc!.apkDownloadUrl;
+      let resolvedCloudDownloadUrl = cloudDoc!.apkDownloadUrl || '';
       if (resolvedCloudDownloadUrl.startsWith('/api/apk/')) {
         resolvedCloudDownloadUrl = buildPublicHttpsUrlForRequest(
           req,
           resolvedCloudDownloadUrl,
           requestedPlatform === 'android' || requestedPlatform === 'ios'
         );
-      } else {
+      } else if (resolvedCloudDownloadUrl) {
         try {
           const parsedCloudUrl = new URL(resolvedCloudDownloadUrl);
           if (
@@ -3753,6 +3816,7 @@ async function resolveEffectiveServerVersionManifest(
       apk = {
         available: true,
         objectPath: '',
+        packageId: cloudApkPackageId || undefined,
         downloadUrl: resolvedCloudDownloadUrl,
         sizeBytes: size,
         sha256: sha,
@@ -3785,6 +3849,47 @@ async function resolveEffectiveServerVersionManifest(
     };
   }
 
+  let ota: ServerOtaInfo = {
+    available: false,
+    packageId: '',
+    downloadUrl: '',
+    sizeBytes: 0,
+    sha256: '',
+    sha256Short: '',
+    updatedAt: '',
+  };
+
+  if (useCloudDoc && cloudOtaPackageId && cloudOtaSha256 && cloudOtaSizeBytes > 0) {
+    const localMatchesCloudOta = Boolean(localOta && localOta.sha256 === cloudOtaSha256);
+    ota = {
+      available: true,
+      packageId: cloudOtaPackageId,
+      downloadUrl: localMatchesCloudOta
+        ? buildPublicHttpsUrlForRequest(
+            req,
+            `/api/app-releases/ota-bundle?v=${encodeURIComponent(cloudOtaSha256.slice(0, 12))}`
+          )
+        : '',
+      sizeBytes: cloudOtaSizeBytes,
+      sha256: cloudOtaSha256,
+      sha256Short: cloudOtaSha256.slice(0, 12),
+      updatedAt: typeof cloudDoc!.updatedAt === 'string' ? cloudDoc!.updatedAt : baseManifest.builtAt,
+    };
+  } else if (!useCloudDoc && localOta && localOta.versionCode >= baseCode) {
+    ota = {
+      available: true,
+      packageId: '',
+      downloadUrl: buildPublicHttpsUrlForRequest(
+        req,
+        `/api/app-releases/ota-bundle?v=${encodeURIComponent(localOta.sha256Short)}`
+      ),
+      sizeBytes: localOta.sizeBytes,
+      sha256: localOta.sha256,
+      sha256Short: localOta.sha256Short,
+      updatedAt: localOta.updatedAt,
+    };
+  }
+
   return {
     ok: true,
     schemaVersion: APP_UPDATE_SCHEMA_VERSION,
@@ -3803,6 +3908,7 @@ async function resolveEffectiveServerVersionManifest(
     iosStoreUrl: iosStoreUrl || undefined,
     environment: IS_PRODUCTION ? 'production' : 'development',
     apk,
+    ota,
     capabilities: {
       canBuildLocalApk: canRunLocalApkBuild(),
       canUploadToGcs: Boolean(resolveAppReleaseStorageAdapter() && resolveAuthoritativeAdminFirestore()),
@@ -4302,6 +4408,15 @@ app.post(
       let apkBuf: Buffer;
       let builtBuildId: string;
       let builtAt: string;
+      let builtOtaInfo: ServerOtaInfo = {
+        available: false,
+        packageId: '',
+        downloadUrl: '',
+        sizeBytes: 0,
+        sha256: '',
+        sha256Short: '',
+        updatedAt: '',
+      };
 
       if (serverAdminTestOverrides?.runLocalApkBuilder) {
         const mocked = await serverAdminTestOverrides.runLocalApkBuilder({
@@ -4317,12 +4432,15 @@ app.post(
         const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
         const buildApkScript = path.resolve(__dirname, 'scripts', 'build-apk.mjs');
         const apkPath = path.resolve(__dirname, 'apk-release', 'Vardiya112.apk');
+        const otaBinPath = path.resolve(__dirname, 'apk-release', 'Vardiya112-ota.bin');
+        const otaMetaPath = path.resolve(__dirname, 'apk-release', 'Vardiya112-ota.json');
         const distManifestPath = path.resolve(__dirname, 'dist', 'app-version.json');
+        const distOtaDir = path.resolve(__dirname, 'dist-ota');
         const prevDistManifestRaw = fs.existsSync(distManifestPath)
           ? fs.readFileSync(distManifestPath, 'utf-8')
           : null;
 
-        // Defense-in-depth: strip APK signing secrets from Vite frontend build subprocess
+        // Defense-in-depth: strip APK signing secrets from Vite frontend build subprocesses
         const viteEnv: NodeJS.ProcessEnv = { ...process.env };
         delete viteEnv.APK_SIGNING_KEY_PEM;
         delete viteEnv.APK_SIGNING_CERT_PEM;
@@ -4331,6 +4449,7 @@ app.post(
         viteEnv.VARDIYA_BUILD_RELEASE_TITLE = releaseTitle;
 
         try {
+          // 1. Compile full web/PWA + APK assets into dist/
           await execFileAsync(process.execPath, [viteBin, 'build'], {
             cwd: __dirname,
             env: viteEnv,
@@ -4338,7 +4457,75 @@ app.post(
             maxBuffer: 10 * 1024 * 1024,
           });
 
-          // Sign & verify APK using existing scripts/build-apk.mjs (NEVER passes --allow-new-key or --allow-downgrade)
+          const distMetaAfterWeb = readServerAppVersionManifest();
+
+          // 2. Compile self-contained live OTA update bundle (single ES module + CSS) with identical buildId
+          const otaViteEnv: NodeJS.ProcessEnv = {
+            ...viteEnv,
+            VARDIYA_OTA_SINGLE_BUNDLE: '1',
+            VARDIYA_BUILD_ID: distMetaAfterWeb.buildId,
+            VARDIYA_BUILT_AT: distMetaAfterWeb.builtAt,
+          };
+          await execFileAsync(process.execPath, [viteBin, 'build'], {
+            cwd: __dirname,
+            env: otaViteEnv,
+            timeout: 180_000,
+            maxBuffer: 10 * 1024 * 1024,
+          });
+
+          const otaJsPath = path.resolve(distOtaDir, 'ota-app.js');
+          const otaCssPath = path.resolve(distOtaDir, 'ota-app.css');
+          if (!fs.existsSync(otaJsPath)) {
+            throw new Error('Canlı güncelleme (OTA) JS paketi derlenemedi.');
+          }
+          const otaJs = fs.readFileSync(otaJsPath, 'utf-8');
+          const otaCss = fs.existsSync(otaCssPath) ? fs.readFileSync(otaCssPath, 'utf-8') : '';
+          const otaPayloadJson = JSON.stringify({
+            schemaVersion: 1,
+            version: targetVersion,
+            versionName: targetVersionName,
+            versionCode: targetVersionCode,
+            buildId: distMetaAfterWeb.buildId,
+            builtAt: distMetaAfterWeb.builtAt,
+            css: otaCss,
+            js: otaJs,
+          });
+          const otaGzipBuf = zlib.gzipSync(Buffer.from(otaPayloadJson, 'utf-8'), { level: 9 });
+          const otaSha256 = crypto.createHash('sha256').update(otaGzipBuf).digest('hex');
+          const otaSha256Short = otaSha256.slice(0, 12);
+
+          fs.mkdirSync(path.dirname(otaBinPath), { recursive: true });
+          fs.writeFileSync(otaBinPath, otaGzipBuf);
+          fs.writeFileSync(
+            otaMetaPath,
+            JSON.stringify(
+              {
+                version: targetVersion,
+                versionName: targetVersionName,
+                versionCode: targetVersionCode,
+                buildId: distMetaAfterWeb.buildId,
+                builtAt: distMetaAfterWeb.builtAt,
+                sizeBytes: otaGzipBuf.length,
+                sha256: otaSha256,
+                sha256Short: otaSha256Short,
+              },
+              null,
+              2
+            ),
+            'utf-8'
+          );
+
+          builtOtaInfo = {
+            available: true,
+            packageId: '',
+            downloadUrl: `/api/app-releases/ota-bundle?v=${encodeURIComponent(otaSha256Short)}`,
+            sizeBytes: otaGzipBuf.length,
+            sha256: otaSha256,
+            sha256Short: otaSha256Short,
+            updatedAt: distMetaAfterWeb.builtAt,
+          };
+
+          // 3. Sign & verify APK using existing scripts/build-apk.mjs (NEVER passes --allow-new-key or --allow-downgrade)
           await execFileAsync(process.execPath, [buildApkScript], {
             cwd: __dirname,
             env: { ...process.env },
@@ -4436,6 +4623,9 @@ app.post(
           apkSha256Short: inspected.sha256Short,
           signingCertSha256: inspected.signingCertSha256,
           apkContentType: ANDROID_APK_MIME_TYPE,
+          otaPackageId: '',
+          otaSizeBytes: builtOtaInfo.sizeBytes,
+          otaSha256: builtOtaInfo.sha256,
           iosStoreUrl,
           publishedByUid: verifiedUser.uid,
           createdAt: createdAtVal,
@@ -4457,12 +4647,13 @@ app.post(
           buildId: builtBuildId,
           builtAt,
           apk: resolvedApk,
+          ota: builtOtaInfo,
           directDownloadUrl,
         });
         return;
       }
 
-      // Server-direct mode (build-only OR preview environment where client Firestore SDK publishes /appMeta/release)
+      // Server-direct mode (build-only OR preview environment where client Firestore SDK uploads packages & publishes /appMeta/release)
       res.json({
         ok: true,
         publishedToCloud: false,
@@ -4486,13 +4677,14 @@ app.post(
           contentType: ANDROID_APK_MIME_TYPE,
           updatedAt: builtAt,
         },
+        ota: builtOtaInfo,
         directDownloadUrl,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'APK derleme hatası';
       logSecurityEvent('WARN', 'APK_BUILD_FAILED', req, msg.slice(0, 220));
       res.status(500).json({
-        error: 'APK oluşturulurken sunucu hatası oluştu. Lütfen sürüm bilgilerini kontrol edip tekrar deneyin.',
+        error: 'APK veya canlı güncelleme paketi oluşturulurken sunucu hatası oluştu. Lütfen sürüm bilgilerini kontrol edip tekrar deneyin.',
       });
     } finally {
       apkBuildInFlight = false;
@@ -5029,6 +5221,33 @@ app.head('/api/apk/download/release/:releaseId/:filename', exportRateLimiter, ha
 app.get('/api/apk/download/release/:releaseId/:filename', exportRateLimiter, handleApkDownload);
 app.head('/Vardiya112.apk', exportRateLimiter, handleApkDownload);
 app.get('/Vardiya112.apk', exportRateLimiter, handleApkDownload);
+
+function handleOtaBundleDownload(req: Request, res: Response): void {
+  const isHead = req.method === 'HEAD';
+  const localOta = inspectLocalOtaIfPresent();
+  if (!localOta) {
+    res.status(404).json({ error: 'Canlı güncelleme paketi (OTA) bulunamadı.' });
+    return;
+  }
+
+  const stat = fs.statSync(localOta.otaPath);
+  res.writeHead(200, {
+    'Content-Type': 'application/gzip',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': 'attachment; filename="Vardiya112-ota.bin"',
+    'Content-Length': String(stat.size),
+    ETag: `"${localOta.sha256}"`,
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+  });
+  if (isHead) {
+    res.end();
+    return;
+  }
+  fs.createReadStream(localOta.otaPath).pipe(res);
+}
+
+app.head('/api/app-releases/ota-bundle', exportRateLimiter, handleOtaBundleDownload);
+app.get('/api/app-releases/ota-bundle', exportRateLimiter, handleOtaBundleDownload);
 
 // ============================================================================
 // ADMIN PERMISSION VERIFICATION ENDPOINT (Server-Side Central Engine Check)

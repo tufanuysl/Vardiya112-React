@@ -1225,6 +1225,28 @@
           "type": "string",
           "description": "APK MIME türü"
         },
+        "apkPackageId": {
+          "type": "string",
+          "description": "Firestore üzerinde parçalı saklanan doğrulanmış APK paketi kimliği",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "otaPackageId": {
+          "type": "string",
+          "description": "Firestore üzerinde parçalı saklanan uygulama içi canlı güncelleme (OTA) paket kimliği",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "otaSizeBytes": {
+          "type": "integer",
+          "description": "Sıkıştırılmış OTA güncelleme paketi boyutu (bayt)"
+        },
+        "otaSha256": {
+          "type": "string",
+          "description": "OTA güncelleme paketinin 64 karakterlik SHA-256 doğrulama özeti",
+          "minLength": 0,
+          "maxLength": 64
+        },
         "iosStoreUrl": {
           "type": "string",
           "description": "iOS App Store veya TestFlight bağlantısı"
@@ -1270,6 +1292,127 @@
         "publishedByUid",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "AppReleasePackage": {
+      "title": "AppReleasePackage",
+      "description": "Ana Yönetici tarafından derlenip buluta yüklenen gerçek uygulama içi OTA güncelleme paketi veya imzalı Android APK paket üst verisi",
+      "type": "object",
+      "properties": {
+        "packageId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "releaseId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["ota", "apk"]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "versionCode": {
+          "type": "integer"
+        },
+        "buildId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "contentType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "signingCertSha256": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "publishedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "packageId",
+        "releaseId",
+        "kind",
+        "version",
+        "versionCode",
+        "buildId",
+        "fileName",
+        "contentType",
+        "sizeBytes",
+        "sha256",
+        "signingCertSha256",
+        "chunkCount",
+        "publishedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppReleasePackageChunk": {
+      "title": "AppReleasePackageChunk",
+      "description": "Derlenmiş OTA veya imzalı APK paketinin 1 MB Firestore belge sınırına uygun parçalı ikili veri bloğu",
+      "type": "object",
+      "properties": {
+        "packageId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "chunkData": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 760000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "packageId",
+        "chunkIndex",
+        "chunkData",
+        "createdAt"
       ]
     },
     "RegisteredDevice": {
@@ -1482,6 +1625,18 @@
         "$ref": "RegisteredDevice"
       },
       "description": "Giriş yapmış cihazların platform, sürüm ve güncelleme dağıtım durumu kayıtları (kullanıcı kendi cihazını yazar/okur, Ana Yönetici tüm cihazları görür ve güncelleme gönderir)"
+    },
+    "/appReleasePackages/{packageId}": {
+      "schema": {
+        "$ref": "AppReleasePackage"
+      },
+      "description": "Ana Yönetici tarafından derlenen gerçek OTA uygulama paketi ve imzalı Android APK paketlerinin üst verileri"
+    },
+    "/appReleasePackages/{packageId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "AppReleasePackageChunk"
+      },
+      "description": "Derlenmiş OTA ve APK ikili dosyalarının 1 MB Firestore belge sınırına uygun parçalı blokları"
     }
   }
 }

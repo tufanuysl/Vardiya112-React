@@ -27,23 +27,28 @@ function getPhaseLabel(update: AppUpdateState): string {
     case 'up_to_date':
       return 'Uygulama güncel';
     case 'available':
-      return 'Yeni sürüm bulundu';
+      return 'Yeni sürüm hazır';
     case 'downloading':
-      return `APK indiriliyor (%${update.progressPercent})`;
+      return update.isDownloadingApk || (!update.hasOtaPackage && update.hasApkPackage)
+        ? `APK indiriliyor (%${update.progressPercent})`
+        : `Güncelleme indiriliyor (%${update.progressPercent})`;
     case 'verifying':
-      return 'APK doğrulanıyor';
+      return 'SHA-256 doğrulaması yapılıyor';
     case 'ready_to_install':
-      return 'Yüklemeye hazır';
+      return 'Dosya doğrulandı ve indirmeye hazır';
     case 'installing':
+      if (update.hasOtaPackage && !update.isDownloadingApk) {
+        return 'Yeni sürüm kuruluyor...';
+      }
       return update.isNativeIos
         ? 'App Store / TestFlight açılıyor'
-        : 'Android yükleyicisi açılıyor';
+        : 'Yeni sürüm başlatılıyor';
     case 'completed':
       return 'Güncelleme tamamlandı';
     case 'error':
       return 'İndirme veya doğrulama hatası';
     default:
-      return 'Yeni sürüm bulundu';
+      return 'Yeni sürüm hazır';
   }
 }
 
@@ -52,23 +57,27 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
     return null;
   }
 
+  const primarySizeBytes = update.hasOtaPackage ? update.otaSizeBytes : update.apkSizeBytes;
+  const primarySizeLabel = formatApkSizeMB(primarySizeBytes);
   const apkSizeLabel = formatApkSizeMB(update.apkSizeBytes);
   const phaseLabel = getPhaseLabel(update);
   const isDownloading = update.updatePhase === 'downloading';
   const isVerifying = update.updatePhase === 'verifying';
+  const isInstalling = update.updatePhase === 'installing';
   const isError = update.updatePhase === 'error';
   const isCompleted = update.updatePhase === 'completed';
   const isReady = update.updatePhase === 'ready_to_install';
+  const isBusy = update.isApplying || update.isDownloadingApk || isVerifying || isInstalling;
 
   const progressBarBlock =
-    (isDownloading || isVerifying) && update.isNativeAndroid ? (
+    isDownloading || isVerifying || isInstalling ? (
       <div className="space-y-1.5">
         <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
           <span className="font-semibold text-emerald-500">{phaseLabel}</span>
           <span>
-            {update.totalBytes > 0
+            {update.totalBytes > 0 && (isDownloading || isVerifying)
               ? `${formatApkSizeMB(update.bytesDownloaded)} / ${formatApkSizeMB(update.totalBytes)}`
-              : `%${update.progressPercent}`}
+              : `%${Math.max(0, Math.min(100, update.progressPercent))}`}
           </span>
         </div>
         <div
@@ -130,18 +139,69 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
           : 'bg-slate-900/70 border-slate-800 text-slate-300'
       }`}
     >
-      <span>
-        Yüklü: {update.localVersion}
-        {update.isNativeApk && update.localVersionCode > 0 ? ` (${update.localVersionCode})` : ''}
-      </span>
+      <span>Yüklü: {update.localVersion}</span>
       <span>→</span>
-      <span className="font-bold text-emerald-500">
-        Yeni: {update.latestVersion}
-        {update.isNativeApk && update.latestVersionCode > 0 ? ` (${update.latestVersionCode})` : ''}
-      </span>
-      {apkSizeLabel && <span className="text-slate-400">· {apkSizeLabel}</span>}
+      <span className="font-bold text-emerald-500">Yeni: {update.latestVersion}</span>
+      {primarySizeLabel && <span className="text-slate-400">· {primarySizeLabel}</span>}
     </div>
   );
+
+  const renderPrimaryActionContent = (compact = false) => {
+    if (isBusy) {
+      return (
+        <>
+          <Loader2 className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} animate-spin shrink-0`} />
+          <span>{phaseLabel}</span>
+        </>
+      );
+    }
+    if (isError) {
+      return (
+        <>
+          <RefreshCw className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} shrink-0`} />
+          <span>Tekrar Dene</span>
+        </>
+      );
+    }
+    if (update.hasOtaPackage) {
+      return (
+        <>
+          <Download className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} shrink-0`} />
+          <span>
+            {compact
+              ? `İndir ve Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`
+              : `Şimdi İndir ve Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`}
+          </span>
+        </>
+      );
+    }
+    if (update.isNativeIos) {
+      return (
+        <>
+          <ExternalLink className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} shrink-0`} />
+          <span>App Store / TestFlight</span>
+        </>
+      );
+    }
+    if (update.hasApkPackage) {
+      return (
+        <>
+          <Download className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} shrink-0`} />
+          <span>
+            {isReady
+              ? 'Yüklemeyi Başlat'
+              : `APK İndir${apkSizeLabel ? ` (${apkSizeLabel})` : ''}`}
+          </span>
+        </>
+      );
+    }
+    return (
+      <>
+        <RefreshCw className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} shrink-0`} />
+        <span>Şimdi Güncelle</span>
+      </>
+    );
+  };
 
   // MANDATORY (FORCE) UPDATE MODAL — Dismissing/skipping is blocked
   if (update.forceUpdate && !isCompleted) {
@@ -175,7 +235,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
 
           <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
             {update.releaseNotes ||
-              'Sunucuda yeni uygulama sürümü yayınlandı. Uygulamayı kullanmaya devam edebilmek için şimdi güncelleyin.'}
+              'Sunucuda yeni uygulama sürümü yayınlandı. Güncel paketi indirip kurarak devam edebilirsiniz.'}
           </p>
 
           {statusPillRow}
@@ -191,7 +251,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
               }`}
             >
               <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500" />
-              <span>APK dosyası ve imzası doğrulandı. Kuruluma devam etmek için dokunun.</span>
+              <span>APK dosyası SHA-256 ile doğrulandı ve cihazınıza indirildi.</span>
             </div>
           )}
 
@@ -208,55 +268,27 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
             ) : (
               <button
                 type="button"
-                disabled={update.isApplying || isVerifying}
+                disabled={isBusy}
                 onClick={() => void (isError ? update.retryUpdate() : update.applyUpdate())}
                 className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
               >
-                {update.isApplying || isVerifying ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                    <span>{phaseLabel}</span>
-                  </>
-                ) : isError ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 shrink-0" />
-                    <span>Tekrar Dene</span>
-                  </>
-                ) : update.isNativeIos ? (
-                  <>
-                    <ExternalLink className="w-4 h-4 shrink-0" />
-                    <span>App Store / TestFlight ile Güncelle</span>
-                  </>
-                ) : update.isNativeAndroid ? (
-                  <>
-                    <Download className="w-4 h-4 shrink-0" />
-                    <span>
-                      {isReady
-                        ? 'Yüklemeyi Başlat'
-                        : `Şimdi İndir ve Yükle${apkSizeLabel ? ` (${apkSizeLabel})` : ''}`}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="w-4 h-4 shrink-0" />
-                    <span>Şimdi Güncelle</span>
-                  </>
-                )}
+                {renderPrimaryActionContent(false)}
               </button>
             )}
 
-            {update.isNativeAndroid && (
+            {!isDownloading && update.hasOtaPackage && update.hasApkPackage && (
               <button
                 type="button"
-                onClick={() => void update.openLiveWebApp()}
-                className={`w-full h-9 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                disabled={isBusy}
+                onClick={() => void update.downloadApkFile()}
+                className={`w-full h-9 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
                   isLight
                     ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
                     : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
                 }`}
               >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Canlı Sunucu Sürümünü Tarayıcıda Aç</span>
+                <Download className="w-3.5 h-3.5 text-emerald-500" />
+                <span>İmzalı APK İndir{apkSizeLabel ? ` (${apkSizeLabel})` : ''}</span>
               </button>
             )}
           </div>
@@ -288,10 +320,10 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
             <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-500 flex items-center justify-center shrink-0 mt-0.5">
               {isCompleted ? (
                 <CheckCircle2 className="w-4 h-4" />
-              ) : update.isNativeAndroid ? (
+              ) : update.hasOtaPackage || update.hasApkPackage ? (
                 <Download className="w-4 h-4" />
               ) : (
-                <RefreshCw className={`w-4 h-4 ${update.isApplying ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-4 h-4 ${isBusy ? 'animate-spin' : ''}`} />
               )}
             </div>
             <div className="min-w-0">
@@ -312,7 +344,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
               </p>
             </div>
           </div>
-          {!isDownloading && (
+          {!isDownloading && !isVerifying && !isInstalling && (
             <button
               type="button"
               onClick={update.dismissBanner}
@@ -330,6 +362,19 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
         {progressBarBlock}
         {errorOrPermissionBlock}
 
+        {isReady && !update.permissionRequired && !isCompleted && (
+          <div
+            className={`px-3 py-2 rounded-xl border text-[11px] flex items-center gap-2 ${
+              isLight
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-emerald-950/35 border-emerald-500/35 text-emerald-200'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500" />
+            <span>APK dosyası doğrulandı ve cihazınıza indirildi.</span>
+          </div>
+        )}
+
         {!isCompleted && (
           <div className="flex items-center gap-2">
             {isDownloading ? (
@@ -344,44 +389,32 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
             ) : (
               <button
                 type="button"
-                disabled={update.isApplying || isVerifying}
+                disabled={isBusy}
                 onClick={() => void (isError ? update.retryUpdate() : update.applyUpdate())}
                 className="flex-1 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
-                {update.isApplying || isVerifying ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    <span>{phaseLabel}</span>
-                  </>
-                ) : isError ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                    <span>Tekrar Dene</span>
-                  </>
-                ) : update.isNativeIos ? (
-                  <>
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                    <span>App Store / TestFlight</span>
-                  </>
-                ) : update.isNativeAndroid ? (
-                  <>
-                    <Download className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {isReady
-                        ? 'Yüklemeyi Başlat'
-                        : `Güncellemeyi İndir${apkSizeLabel ? ` (${apkSizeLabel})` : ''}`}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                    <span>Şimdi Güncelle</span>
-                  </>
-                )}
+                {renderPrimaryActionContent(true)}
               </button>
             )}
 
-            {!isDownloading && (
+            {!isDownloading && !isVerifying && !isInstalling && update.hasOtaPackage && update.hasApkPackage && update.isNativeAndroid && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void update.downloadApkFile()}
+                className={`h-9 px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer shrink-0 disabled:opacity-60 ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+                title="İmzalı APK dosyasını indir"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-500" />
+                <span>APK</span>
+              </button>
+            )}
+
+            {!isDownloading && !isVerifying && !isInstalling && (
               <button
                 type="button"
                 onClick={update.dismissBanner}

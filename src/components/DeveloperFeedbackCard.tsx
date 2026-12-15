@@ -115,7 +115,9 @@ export const DeveloperFeedbackCard: React.FC<DeveloperFeedbackCardProps> = ({
           contactNote: contactNote.trim(),
           appRole,
           unitName: unitName.trim(),
-          appVersion: APP_VERSION_LABEL,
+          appVersion:
+            (typeof window !== 'undefined' && window.__VARDIYA_OTA_ACTIVE__?.version) ||
+            APP_VERSION_LABEL,
           deviceInfo,
         },
         { timeoutMs: API_TIMEOUTS.DEFAULT_MS }

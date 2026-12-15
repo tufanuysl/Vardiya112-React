@@ -5,20 +5,25 @@ import { auth } from '../firebase';
 import {
   CloudAppReleaseDoc,
   LOCAL_APP_BUILD_ID,
-  LOCAL_APP_BUILT_AT,
-  LOCAL_APP_VERSION,
   LOCAL_APP_VERSION_CODE,
   NativeInstalledAppInfo,
   ServerAppVersionManifest,
   applyWebOrPwaLiveUpdate,
   cancelNativeApkDownload,
   cleanupNativeOldApks,
+  downloadAndInstallLiveOtaUpdate,
+  downloadVerifiedApkToDevice,
   fetchServerAppVersion,
   getAppliedReleaseId,
   getAppliedWebUpdateSignature,
   getClientExtraAllowedHosts,
+  getEffectiveLocalAppVersion,
+  getEffectiveLocalBuildId,
+  getEffectiveLocalBuiltAt,
+  getEffectiveLocalVersionCode,
   getNativeInstalledAppInfo,
   getPendingAndroidInstallState,
+  hasNativeAndroidUpdaterPlugin,
   initServiceWorkerUpdater,
   installVerifiedNativeApkFile,
   onServiceWorkerNeedRefresh,
@@ -34,6 +39,10 @@ import {
   triggerServiceWorkerCheck,
   verifyExistingNativeApkFile,
 } from '../services/appUpdateService';
+import {
+  consumeOtaJustInstalledNotice,
+  getActiveOtaRuntime,
+} from '../services/otaUpdateService';
 import {
   buildUserDeviceId,
   registerOrHeartbeatCurrentDevice,
@@ -63,6 +72,7 @@ export interface AppUpdateState {
   localVersion: string;
   localVersionCode: number;
   localBuildId: string;
+  isOtaActive: boolean;
   currentDeviceId: string;
   isNativeApk: boolean;
   isNativeAndroid: boolean;
@@ -81,10 +91,17 @@ export interface AppUpdateState {
   releaseTitle: string;
   releaseNotes: string;
   apkDownloadUrl: string;
+  apkPackageId: string;
   apkSizeBytes: number;
   apkSha256: string;
   apkSha256Short: string;
   signingCertSha256: string;
+  otaPackageId: string;
+  otaDownloadUrl: string;
+  otaSizeBytes: number;
+  otaSha256: string;
+  hasOtaPackage: boolean;
+  hasApkPackage: boolean;
   iosStoreUrl: string;
   progressPercent: number;
   bytesDownloaded: number;
@@ -93,6 +110,7 @@ export interface AppUpdateState {
   permissionRequired: boolean;
   isChecking: boolean;
   isApplying: boolean;
+  isDownloadingApk: boolean;
   lastCheckedAt: number | null;
   dismissed: boolean;
   checkForUpdates: (options?: { manual?: boolean }) => Promise<{
@@ -101,6 +119,7 @@ export interface AppUpdateState {
     error?: string;
   }>;
   applyUpdate: () => Promise<void>;
+  downloadApkFile: () => Promise<void>;
   cancelDownload: () => Promise<void>;
   retryUpdate: () => Promise<void>;
   openInstallPermissionSettings: () => Promise<void>;
@@ -151,9 +170,15 @@ function areServerManifestsSemanticallyEqual(
     a.apk?.available === b.apk?.available &&
     a.apk?.downloadUrl === b.apk?.downloadUrl &&
     a.apk?.objectPath === b.apk?.objectPath &&
+    a.apk?.packageId === b.apk?.packageId &&
     a.apk?.sizeBytes === b.apk?.sizeBytes &&
     a.apk?.sha256 === b.apk?.sha256 &&
     a.apk?.signingCertSha256 === b.apk?.signingCertSha256 &&
+    a.ota?.available === b.ota?.available &&
+    a.ota?.downloadUrl === b.ota?.downloadUrl &&
+    a.ota?.packageId === b.ota?.packageId &&
+    a.ota?.sizeBytes === b.ota?.sizeBytes &&
+    a.ota?.sha256 === b.ota?.sha256 &&
     a.capabilities?.canBuildLocalApk === b.capabilities?.canBuildLocalApk &&
     a.capabilities?.canUploadToGcs === b.capabilities?.canUploadToGcs
   );
@@ -166,6 +191,8 @@ export function useAppUpdate(): AppUpdateState {
   const isNativeIos = platform.isNative && platform.isIOS;
   const isStandalonePwa = platform.isStandalonePWA;
 
+  const activeOtaRuntime = useMemo(() => getActiveOtaRuntime(), []);
+
   const [installedNativeInfo, setInstalledNativeInfo] = useState<NativeInstalledAppInfo | null>(null);
   const [serverManifest, setServerManifest] = useState<ServerAppVersionManifest | null>(null);
   const [cloudRelease, setCloudRelease] = useState<CloudAppReleaseDoc | null>(null);
@@ -173,6 +200,7 @@ export function useAppUpdate(): AppUpdateState {
 
   const [isChecking, setIsChecking] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
+  const [isDownloadingApk, setIsDownloadingApk] = useState(false);
   const [phaseOverride, setPhaseOverride] = useState<AppUpdatePhase | null>(null);
   const [progressPercent, setProgressPercent] = useState(0);
   const [bytesDownloaded, setBytesDownloaded] = useState(0);
@@ -188,6 +216,7 @@ export function useAppUpdate(): AppUpdateState {
   const didInitialCheckRef = useRef(false);
   const lastSyncedCloudReleaseIdRef = useRef('');
   const lastSeenPushNonceRef = useRef('');
+  const downloadAbortControllerRef = useRef<AbortController | null>(null);
 
   const currentDeviceId = useMemo(
     () => (signedInUid ? buildUserDeviceId(signedInUid) : ''),
@@ -200,19 +229,45 @@ export function useAppUpdate(): AppUpdateState {
     });
   }, []);
 
+  // If the app just rebooted into a freshly downloaded & SHA-256-verified OTA bundle,
+  // display a brief confirmation banner to the user.
+  useEffect(() => {
+    const notice = consumeOtaJustInstalledNotice();
+    if (notice && activeOtaRuntime && activeOtaRuntime.versionCode >= notice.versionCode) {
+      setPhaseOverride('completed');
+    }
+  }, [activeOtaRuntime]);
+
   const runtimePlatform: 'android' | 'ios' | 'web' = isNativeAndroid
     ? 'android'
     : isNativeIos
     ? 'ios'
     : 'web';
 
-  const effectiveLocalVersion = installedNativeInfo?.versionName
-    ? `v${installedNativeInfo.versionName.replace(/^v/i, '')}`
-    : LOCAL_APP_VERSION;
-  const effectiveLocalVersionCode =
+  const nativeVersionCode =
     installedNativeInfo?.versionCode && installedNativeInfo.versionCode > 0
       ? installedNativeInfo.versionCode
       : LOCAL_APP_VERSION_CODE;
+  const useOtaRuntimeIdentity = Boolean(
+    activeOtaRuntime && activeOtaRuntime.versionCode >= nativeVersionCode
+  );
+
+  const effectiveLocalVersion = useOtaRuntimeIdentity
+    ? activeOtaRuntime!.version
+    : installedNativeInfo?.versionName
+    ? `v${installedNativeInfo.versionName.replace(/^v/i, '')}`
+    : getEffectiveLocalAppVersion();
+  const effectiveLocalVersionCode = useOtaRuntimeIdentity
+    ? activeOtaRuntime!.versionCode
+    : Math.max(nativeVersionCode, getEffectiveLocalVersionCode());
+  const effectiveLocalBuildId = useOtaRuntimeIdentity
+    ? activeOtaRuntime!.buildId
+    : getEffectiveLocalBuildId();
+  const effectiveLocalBuiltAt = useOtaRuntimeIdentity
+    ? activeOtaRuntime!.builtAt
+    : getEffectiveLocalBuiltAt();
+  const effectiveIsDevClient =
+    !useOtaRuntimeIdentity && (import.meta.env.DEV || LOCAL_APP_BUILD_ID === 'dev-live');
 
   const evalResult = useMemo(
     () =>
@@ -221,10 +276,10 @@ export function useAppUpdate(): AppUpdateState {
         installedAppId: installedNativeInfo?.appId || 'com.tufanuysal.vardiya112',
         installedVersionName: effectiveLocalVersion,
         installedVersionCode: effectiveLocalVersionCode,
-        installedBuildId: LOCAL_APP_BUILD_ID,
-        installedBuiltAt: LOCAL_APP_BUILT_AT,
+        installedBuildId: effectiveLocalBuildId,
+        installedBuiltAt: effectiveLocalBuiltAt,
         installedSigningCertSha256: installedNativeInfo?.signingCertSha256,
-        isDevClient: import.meta.env.DEV || LOCAL_APP_BUILD_ID === 'dev-live',
+        isDevClient: effectiveIsDevClient,
         appliedReleaseId: getAppliedReleaseId(),
         appliedWebSignature: getAppliedWebUpdateSignature(),
         hasSwRefresh: swNeedRefresh,
@@ -234,6 +289,9 @@ export function useAppUpdate(): AppUpdateState {
       }),
     [
       cloudRelease,
+      effectiveIsDevClient,
+      effectiveLocalBuildId,
+      effectiveLocalBuiltAt,
       effectiveLocalVersion,
       effectiveLocalVersionCode,
       installedNativeInfo?.appId,
@@ -263,6 +321,12 @@ export function useAppUpdate(): AppUpdateState {
   effectiveLocalVersionRef.current = effectiveLocalVersion;
   const effectiveLocalVersionCodeRef = useRef(effectiveLocalVersionCode);
   effectiveLocalVersionCodeRef.current = effectiveLocalVersionCode;
+  const effectiveLocalBuildIdRef = useRef(effectiveLocalBuildId);
+  effectiveLocalBuildIdRef.current = effectiveLocalBuildId;
+  const effectiveLocalBuiltAtRef = useRef(effectiveLocalBuiltAt);
+  effectiveLocalBuiltAtRef.current = effectiveLocalBuiltAt;
+  const effectiveIsDevClientRef = useRef(effectiveIsDevClient);
+  effectiveIsDevClientRef.current = effectiveIsDevClient;
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -319,8 +383,6 @@ export function useAppUpdate(): AppUpdateState {
       setPhaseOverride('completed');
       void cleanupNativeOldApks();
     } else if (pending && pending.filePath && !verifiedApkPathRef.current) {
-      // Cold launch / crash / device reboot before system install completed:
-      // re-verify the downloaded APK on disk so user can resume install without re-downloading.
       const check = await verifyExistingNativeApkFile({
         filePath: pending.filePath,
         expectedVersionCode: pending.targetVersionCode,
@@ -401,17 +463,26 @@ export function useAppUpdate(): AppUpdateState {
           applyIncomingServerManifest(manifest);
         }
         const currentNative = nativeInfo || installedNativeInfoRef.current;
+        const otaMeta = getActiveOtaRuntime();
+        const nativeCode =
+          currentNative?.versionCode && currentNative.versionCode > 0
+            ? currentNative.versionCode
+            : effectiveLocalVersionCodeRef.current;
+        const preferOta = Boolean(otaMeta && otaMeta.versionCode >= nativeCode);
+
         const reEvaluated = evaluateReleaseUpdate({
           runtimePlatform,
           installedAppId: currentNative?.appId || 'com.tufanuysal.vardiya112',
-          installedVersionName: currentNative?.versionName
+          installedVersionName: preferOta
+            ? otaMeta!.version
+            : currentNative?.versionName
             ? `v${currentNative.versionName.replace(/^v/i, '')}`
             : effectiveLocalVersionRef.current,
-          installedVersionCode: currentNative?.versionCode || effectiveLocalVersionCodeRef.current,
-          installedBuildId: LOCAL_APP_BUILD_ID,
-          installedBuiltAt: LOCAL_APP_BUILT_AT,
+          installedVersionCode: preferOta ? otaMeta!.versionCode : nativeCode,
+          installedBuildId: preferOta ? otaMeta!.buildId : effectiveLocalBuildIdRef.current,
+          installedBuiltAt: preferOta ? otaMeta!.builtAt : effectiveLocalBuiltAtRef.current,
           installedSigningCertSha256: currentNative?.signingCertSha256,
-          isDevClient: import.meta.env.DEV || LOCAL_APP_BUILD_ID === 'dev-live',
+          isDevClient: !preferOta && effectiveIsDevClientRef.current,
           appliedReleaseId: getAppliedReleaseId(),
           appliedWebSignature: getAppliedWebUpdateSignature(),
           hasSwRefresh: swNeedRefreshRef.current,
@@ -447,7 +518,9 @@ export function useAppUpdate(): AppUpdateState {
   useEffect(() => {
     return subscribeToCloudAppRelease((rel) => {
       setCloudRelease(rel);
-      const nextId = rel?.releaseId ? `${rel.releaseId}:${rel.versionCode || 0}` : '';
+      const nextId = rel?.releaseId
+        ? `${rel.releaseId}:${rel.versionCode || 0}:${rel.otaPackageId || ''}:${rel.apkPackageId || ''}`
+        : '';
       if (nextId && nextId !== lastSyncedCloudReleaseIdRef.current) {
         lastSyncedCloudReleaseIdRef.current = nextId;
         const currentSrv = serverManifestRef.current;
@@ -478,14 +551,14 @@ export function useAppUpdate(): AppUpdateState {
   }, [applyIncomingServerManifest, currentDeviceId, runtimePlatform]);
 
   // Register signed-in device in Firestore (/registeredDevices/{deviceId}) + Server live registry
-  // so Super Admin sees every signed-in device and can push updates reliably to it.
+  // reporting active runtime version (including installed OTA version!).
   const syncDeviceRegistration = useCallback(
     (force = false) => {
       if (!signedInUid) return;
       void registerOrHeartbeatCurrentDevice({
         appVersion: effectiveLocalVersionRef.current,
         versionCode: effectiveLocalVersionCodeRef.current,
-        buildId: LOCAL_APP_BUILD_ID,
+        buildId: effectiveLocalBuildIdRef.current,
         appliedReleaseId: getAppliedReleaseId(),
         force,
       });
@@ -496,10 +569,9 @@ export function useAppUpdate(): AppUpdateState {
   useEffect(() => {
     if (!signedInUid) return;
     syncDeviceRegistration(true);
-  }, [effectiveLocalVersion, effectiveLocalVersionCode, signedInUid, syncDeviceRegistration]);
+  }, [effectiveLocalVersion, effectiveLocalVersionCode, effectiveLocalBuildId, signedInUid, syncDeviceRegistration]);
 
   // Real-time push channel #3: Per-device Firestore record (/registeredDevices/{deviceId})
-  // Wakes up this device immediately whenever Super Admin sends an update push (even after dismiss).
   useEffect(() => {
     if (!currentDeviceId) return;
     return subscribeOwnRegisteredDevice(currentDeviceId, (devDoc) => {
@@ -507,7 +579,6 @@ export function useAppUpdate(): AppUpdateState {
       if (!nonce) return;
       if (!lastSeenPushNonceRef.current) {
         lastSeenPushNonceRef.current = nonce;
-        // If this device was offline when a newer version was pushed, check once immediately.
         if ((devDoc?.pendingVersionCode || 0) > effectiveLocalVersionCodeRef.current) {
           setDismissedKey('');
           writeDismissedUpdateKey('');
@@ -524,7 +595,7 @@ export function useAppUpdate(): AppUpdateState {
     });
   }, [checkForUpdates, currentDeviceId]);
 
-  // Mount-once lifecycle & 5-minute resilient fallback polling (NEVER re-runs on manifest changes!)
+  // Mount-once lifecycle & 5-minute resilient fallback polling
   useEffect(() => {
     let initialTimer: number | null = null;
     if (!didInitialCheckRef.current) {
@@ -544,7 +615,6 @@ export function useAppUpdate(): AppUpdateState {
     const unsubLifecycle = subscribeAppLifecycle(async (isActive) => {
       if (!isActive) return;
       const latestNative = await syncInstalledAppAndPendingCompletion();
-      // If returning from Android Unknown Sources permission screen with a verified APK waiting:
       if (
         isNativeAndroid &&
         permissionRequiredRef.current &&
@@ -587,6 +657,82 @@ export function useAppUpdate(): AppUpdateState {
     try {
       const currentEval = evalResultRef.current;
 
+      // 1) REAL IN-APP LIVE OTA UPDATE (works across Web, Installed PWA, Chrome, Android APK WebView & iOS WebView)
+      // Downloads the real compiled JS+CSS bundle with live MB/% progress, verifies SHA-256,
+      // decompresses & stores it in IndexedDB, and reloads directly into the new version.
+      const shouldPreferNativeApkInstall =
+        isNativeAndroid && hasNativeAndroidUpdaterPlugin() && Boolean(verifiedApkPathRef.current);
+
+      if (currentEval.hasOtaPackage && !shouldPreferNativeApkInstall) {
+        const controller = new AbortController();
+        downloadAbortControllerRef.current = controller;
+        setProgressPercent(0);
+        setBytesDownloaded(0);
+        setTotalBytes(currentEval.otaSizeBytes);
+        setPhaseOverride('downloading');
+
+        try {
+          await downloadAndInstallLiveOtaUpdate({
+            releaseId: currentEval.releaseId || `ota_${currentEval.latestVersionCode}`,
+            version: currentEval.latestVersionLabel,
+            versionCode: currentEval.latestVersionCode,
+            buildId: currentEval.latestBuildId,
+            otaPackageId: currentEval.otaPackageId || undefined,
+            otaDownloadUrl: currentEval.otaDownloadUrl || undefined,
+            otaSizeBytes: currentEval.otaSizeBytes,
+            otaSha256: currentEval.otaSha256,
+            signal: controller.signal,
+            onProgress: (p) => {
+              setBytesDownloaded(p.bytesTransferred);
+              setTotalBytes(p.totalBytes || currentEval.otaSizeBytes);
+              setProgressPercent(p.percent);
+              if (p.phase === 'verifying') {
+                setPhaseOverride('verifying');
+              } else {
+                setPhaseOverride('downloading');
+              }
+            },
+          });
+
+          setPhaseOverride('installing');
+          setProgressPercent(100);
+          setSwNeedRefresh(false);
+
+          // Purge stale non-font browser caches before booting the newly installed OTA bundle
+          if (typeof window !== 'undefined' && 'caches' in window) {
+            try {
+              const keys = await window.caches.keys();
+              await Promise.all(
+                keys
+                  .filter((k) => !k.includes('google-fonts'))
+                  .map((k) => window.caches.delete(k))
+              );
+            } catch {
+              // ignore cache API restrictions
+            }
+          }
+
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.set('_upd', String(Date.now()));
+            window.location.replace(url.toString());
+          }
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Güncelleme paketi indirilemedi.';
+          if (controller.signal.aborted || /iptal|abort/i.test(msg)) {
+            setErrorMessage('İndirme iptal edildi. İstediğiniz zaman tekrar deneyebilirsiniz.');
+          } else {
+            setErrorMessage(msg);
+          }
+          setPhaseOverride('error');
+          return;
+        } finally {
+          downloadAbortControllerRef.current = null;
+        }
+      }
+
+      // 2) Native iOS Store fallback when no OTA package is published
       if (isNativeIos) {
         setPhaseOverride('installing');
         const opened = await triggerNativeIosStoreUpdate(currentEval.iosStoreUrl);
@@ -597,8 +743,8 @@ export function useAppUpdate(): AppUpdateState {
         return;
       }
 
-      if (isNativeAndroid) {
-        // If already downloaded & verified on device, just verify permission & launch installer
+      // 3) Native Android with custom VardiyaAppUpdate plugin (direct APK install)
+      if (isNativeAndroid && hasNativeAndroidUpdaterPlugin()) {
         if (verifiedApkPathRef.current) {
           setPhaseOverride('installing');
           const res = await installVerifiedNativeApkFile(verifiedApkPathRef.current);
@@ -668,12 +814,46 @@ export function useAppUpdate(): AppUpdateState {
           await syncInstalledAppAndPendingCompletion();
           return;
         }
-        // External browser handoff fallback (legacy shell APK without VardiyaAppUpdate plugin)
         setPhaseOverride('installing');
         return;
       }
 
-      // Web / Installed PWA: persist releaseId + signature before cache purge & single reload
+      // 4) Verified APK file download fallback when release has an APK package but no OTA package
+      if (currentEval.hasApkPackage) {
+        const controller = new AbortController();
+        downloadAbortControllerRef.current = controller;
+        setProgressPercent(0);
+        setBytesDownloaded(0);
+        setTotalBytes(currentEval.apkSizeBytes);
+        setPhaseOverride('downloading');
+        try {
+          await downloadVerifiedApkToDevice({
+            version: currentEval.latestVersionLabel,
+            apkPackageId: currentEval.apkPackageId || undefined,
+            apkDownloadUrl: currentEval.apkDownloadUrl || undefined,
+            apkSizeBytes: currentEval.apkSizeBytes,
+            apkSha256: currentEval.apkSha256,
+            signal: controller.signal,
+            onProgress: (p) => {
+              setBytesDownloaded(p.bytesTransferred);
+              setTotalBytes(p.totalBytes || currentEval.apkSizeBytes);
+              setProgressPercent(p.percent);
+              setPhaseOverride(p.phase === 'verifying' ? 'verifying' : 'downloading');
+            },
+          });
+          setPhaseOverride('ready_to_install');
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'APK indirilemedi.';
+          setErrorMessage(controller.signal.aborted ? 'İndirme iptal edildi.' : msg);
+          setPhaseOverride('error');
+          return;
+        } finally {
+          downloadAbortControllerRef.current = null;
+        }
+      }
+
+      // 5) Service Worker / Web reload fallback (only for SW-only refreshes)
       setPhaseOverride('downloading');
       setSwNeedRefresh(false);
       await applyWebOrPwaLiveUpdate({
@@ -686,9 +866,67 @@ export function useAppUpdate(): AppUpdateState {
     }
   }, [isApplying, isNativeAndroid, isNativeIos, syncInstalledAppAndPendingCompletion]);
 
+  const downloadApkFile = useCallback(async () => {
+    if (isApplying || isDownloadingApk) return;
+    const currentEval = evalResultRef.current;
+    const cloud = cloudReleaseRef.current;
+    const srv = serverManifestRef.current;
+
+    const apkPackageId = currentEval.apkPackageId || cloud?.apkPackageId || srv?.apk?.packageId || '';
+    const apkDownloadUrl = currentEval.apkDownloadUrl || cloud?.apkDownloadUrl || srv?.apk?.downloadUrl || '';
+    const apkSizeBytes = currentEval.apkSizeBytes || Number(cloud?.apkSizeBytes || srv?.apk?.sizeBytes || 0);
+    const apkSha256 = currentEval.apkSha256 || cloud?.apkSha256 || srv?.apk?.sha256 || '';
+    const version = currentEval.latestVersionLabel || cloud?.version || srv?.version || effectiveLocalVersionRef.current;
+
+    if ((!apkPackageId && !apkDownloadUrl) || !apkSha256 || apkSizeBytes <= 0) {
+      setErrorMessage('Doğrulanmış imzalı APK paketi bulunamadı.');
+      setPhaseOverride('error');
+      return;
+    }
+
+    const controller = new AbortController();
+    downloadAbortControllerRef.current = controller;
+    setErrorMessage('');
+    setIsDownloadingApk(true);
+    setProgressPercent(0);
+    setBytesDownloaded(0);
+    setTotalBytes(apkSizeBytes);
+    setPhaseOverride('downloading');
+
+    try {
+      await downloadVerifiedApkToDevice({
+        version,
+        apkPackageId: apkPackageId || undefined,
+        apkDownloadUrl: apkDownloadUrl || undefined,
+        apkSizeBytes,
+        apkSha256,
+        signal: controller.signal,
+        onProgress: (p) => {
+          setBytesDownloaded(p.bytesTransferred);
+          setTotalBytes(p.totalBytes || apkSizeBytes);
+          setProgressPercent(p.percent);
+          setPhaseOverride(p.phase === 'verifying' ? 'verifying' : 'downloading');
+        },
+      });
+      setPhaseOverride('ready_to_install');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'APK dosyası indirilemedi.';
+      setErrorMessage(controller.signal.aborted ? 'APK indirmesi iptal edildi.' : msg);
+      setPhaseOverride('error');
+    } finally {
+      downloadAbortControllerRef.current = null;
+      setIsDownloadingApk(false);
+    }
+  }, [isApplying, isDownloadingApk]);
+
   const cancelDownload = useCallback(async () => {
+    if (downloadAbortControllerRef.current) {
+      downloadAbortControllerRef.current.abort();
+      downloadAbortControllerRef.current = null;
+    }
     await cancelNativeApkDownload();
     setIsApplying(false);
+    setIsDownloadingApk(false);
     setProgressPercent(0);
     setErrorMessage('İndirme iptal edildi.');
     setPhaseOverride('error');
@@ -733,7 +971,6 @@ export function useAppUpdate(): AppUpdateState {
       setPhaseOverride(null);
       return;
     }
-    // Force updates cannot be dismissed/skipped
     if (evalResultRef.current.forceUpdate) return;
     setDismissedKey(evalResultRef.current.key);
     writeDismissedUpdateKey(evalResultRef.current.key);
@@ -752,7 +989,8 @@ export function useAppUpdate(): AppUpdateState {
   return {
     localVersion: effectiveLocalVersion,
     localVersionCode: effectiveLocalVersionCode,
-    localBuildId: LOCAL_APP_BUILD_ID,
+    localBuildId: effectiveLocalBuildId,
+    isOtaActive: useOtaRuntimeIdentity,
     currentDeviceId,
     isNativeApk,
     isNativeAndroid,
@@ -771,10 +1009,17 @@ export function useAppUpdate(): AppUpdateState {
     releaseTitle: evalResult.releaseTitle,
     releaseNotes: evalResult.releaseNotes,
     apkDownloadUrl: evalResult.apkDownloadUrl,
+    apkPackageId: evalResult.apkPackageId,
     apkSizeBytes: evalResult.apkSizeBytes,
     apkSha256: evalResult.apkSha256,
     apkSha256Short: evalResult.apkSha256Short,
     signingCertSha256: evalResult.signingCertSha256,
+    otaPackageId: evalResult.otaPackageId,
+    otaDownloadUrl: evalResult.otaDownloadUrl,
+    otaSizeBytes: evalResult.otaSizeBytes,
+    otaSha256: evalResult.otaSha256,
+    hasOtaPackage: evalResult.hasOtaPackage,
+    hasApkPackage: evalResult.hasApkPackage,
     iosStoreUrl: evalResult.iosStoreUrl,
     progressPercent,
     bytesDownloaded,
@@ -783,6 +1028,7 @@ export function useAppUpdate(): AppUpdateState {
     permissionRequired,
     isChecking,
     isApplying,
+    isDownloadingApk,
     lastCheckedAt,
     dismissed:
       phaseOverride !== 'completed' &&
@@ -790,6 +1036,7 @@ export function useAppUpdate(): AppUpdateState {
       Boolean(dismissedKey && dismissedKey === evalResult.key),
     checkForUpdates,
     applyUpdate,
+    downloadApkFile,
     cancelDownload,
     retryUpdate,
     openInstallPermissionSettings,

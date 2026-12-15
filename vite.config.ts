@@ -75,12 +75,78 @@ function appVersionManifestPlugin(meta: {
   }
 }
 
+function otaSingleBundleVirtualShimsPlugin(): Plugin {
+  const VIRTUAL_PWA_ID = 'virtual:pwa-register'
+  const RESOLVED_PWA_ID = '\0virtual:pwa-register-ota-stub'
+  const RESOLVED_PDF_WORKER_ID = '\0vardiya-pdf-worker-url'
+
+  return {
+    name: 'vardiya112-ota-virtual-shims',
+    enforce: 'pre',
+    resolveId(source) {
+      if (source === VIRTUAL_PWA_ID) {
+        return RESOLVED_PWA_ID
+      }
+      if (source.includes('pdfjs-dist/build/pdf.worker.min.mjs?url')) {
+        return RESOLVED_PDF_WORKER_ID
+      }
+      return null
+    },
+    load(id) {
+      if (id === RESOLVED_PWA_ID) {
+        return 'export function registerSW() { return async () => {}; }\n'
+      }
+      if (id === RESOLVED_PDF_WORKER_ID) {
+        return 'export default "/pdf.worker.min.mjs";\n'
+      }
+      return null
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ command }) => {
   const isProdBuild = command === 'build'
+  const isOtaSingleBundle = process.env.VARDIYA_OTA_SINGLE_BUNDLE === '1'
+  const explicitBuildId = String(process.env.VARDIYA_BUILD_ID || '').trim().slice(0, 64)
+  const explicitBuiltAt = String(process.env.VARDIYA_BUILT_AT || '').trim().slice(0, 40)
   const stamp = isProdBuild
-    ? createBuildStamp()
+    ? explicitBuildId
+      ? { buildId: explicitBuildId, builtAt: explicitBuiltAt || new Date().toISOString() }
+      : createBuildStamp()
     : { buildId: 'dev-live', builtAt: new Date().toISOString() }
+
+  if (isOtaSingleBundle) {
+    return {
+      base: '/',
+      publicDir: false,
+      define: {
+        __APP_VERSION__: JSON.stringify(APP_VERSION_LABEL),
+        __APP_VERSION_CODE__: JSON.stringify(APP_VERSION_CODE),
+        __APP_BUILD_ID__: JSON.stringify(stamp.buildId),
+        __APP_BUILT_AT__: JSON.stringify(stamp.builtAt),
+        'process.env.NODE_ENV': JSON.stringify('production'),
+      },
+      plugins: [otaSingleBundleVirtualShimsPlugin(), react(), tailwindcss()],
+      build: {
+        outDir: 'dist-ota',
+        emptyOutDir: true,
+        sourcemap: false,
+        cssCodeSplit: false,
+        assetsInlineLimit: 100 * 1024 * 1024,
+        rollupOptions: {
+          input: 'src/otaEntry.tsx',
+          output: {
+            format: 'es',
+            inlineDynamicImports: true,
+            entryFileNames: 'ota-app.js',
+            chunkFileNames: 'ota-app.js',
+            assetFileNames: 'ota-app[extname]',
+          },
+        },
+      },
+    }
+  }
 
   return {
     base: '/',
@@ -156,7 +222,7 @@ export default defineConfig(({ command }) => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff2}'],
-          globIgnores: ['**/app-version.json'],
+          globIgnores: ['**/app-version.json', '**/pdf.worker.min.mjs'],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//, /^\/app-version\.json$/],
           runtimeCaching: [

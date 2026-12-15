@@ -1813,7 +1813,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             )}
             <div className="px-1 text-[10.5px] text-slate-400 flex items-center justify-between">
               <span>{isAdminMode ? 'Yönetici Modu' : 'Personel Modu'}</span>
-              <span className="font-mono">{APP_VERSION_LABEL}</span>
+              <span className="font-mono">{appUpdate?.localVersion || APP_VERSION_LABEL}</span>
             </div>
           </div>
         </aside>
@@ -3021,7 +3021,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 text-slate-400 group-hover:text-sky-500 transition shrink-0">
-                    <span className="text-[11px] font-semibold">{APP_VERSION_LABEL}</span>
+                    <span className="text-[11px] font-semibold">
+                      {appUpdate?.localVersion || APP_VERSION_LABEL}
+                    </span>
                     <ChevronRight className="w-4 h-4" />
                   </div>
                 </button>
@@ -4395,7 +4397,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             </div>
             <span className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold bg-emerald-500/15 text-emerald-500 border border-emerald-500/25 shrink-0">
-              {APP_VERSION_LABEL}
+              {appUpdate?.localVersion || APP_VERSION_LABEL}
             </span>
           </div>
 
@@ -4427,17 +4429,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
                   {appUpdate.updatePhase === 'downloading'
-                    ? `İndiriliyor (%${appUpdate.progressPercent})...`
+                    ? `Güncelleme paketi indiriliyor (%${appUpdate.progressPercent})...`
                     : appUpdate.updatePhase === 'verifying'
-                    ? 'APK bütünlük ve imza doğrulaması yapılıyor...'
+                    ? 'SHA-256 güvenlik ve bütünlük doğrulaması yapılıyor...'
                     : appUpdate.updatePhase === 'installing'
-                    ? 'Kurulum ekranı açılıyor...'
+                    ? 'Yeni sürüm kuruluyor...'
                     : appUpdate.updatePhase === 'error'
                     ? appUpdate.errorMessage || 'Güncelleme başarısız oldu.'
                     : appUpdate.updateAvailable
                     ? `${appUpdate.releaseTitle}${
-                        appUpdate.apkSizeBytes
-                          ? ` • ${(appUpdate.apkSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        (appUpdate.hasOtaPackage ? appUpdate.otaSizeBytes : appUpdate.apkSizeBytes)
+                          ? ` • ${(
+                              (appUpdate.hasOtaPackage
+                                ? appUpdate.otaSizeBytes
+                                : appUpdate.apkSizeBytes) /
+                              (1024 * 1024)
+                            ).toFixed(1)} MB`
                           : ''
                       }`
                     : `Kurulu sürüm (${appUpdate.localVersion}) sunucuyla güncel.`}
@@ -4456,18 +4463,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   appUpdate.updateAvailable && (
                     <button
                       type="button"
-                      disabled={appUpdate.isApplying}
+                      disabled={appUpdate.isApplying || appUpdate.isDownloadingApk}
                       onClick={() => void appUpdate.applyUpdate()}
                       className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
                     >
-                      {appUpdate.isNativeApk ? (
-                        <Download className="w-3.5 h-3.5" />
-                      ) : (
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${appUpdate.isApplying ? 'animate-spin' : ''}`}
-                        />
-                      )}
-                      <span>{appUpdate.isNativeApk ? 'APK İndir ve Kur' : 'Güncelle'}</span>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {appUpdate.hasOtaPackage
+                          ? 'İndir ve Güncelle'
+                          : appUpdate.isNativeApk
+                          ? 'APK İndir ve Kur'
+                          : 'Güncelle'}
+                      </span>
                     </button>
                   )
                 )}

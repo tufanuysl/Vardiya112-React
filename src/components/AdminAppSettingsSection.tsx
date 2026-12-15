@@ -24,17 +24,15 @@ import {
   findNearestProvinceByCoords,
 } from '../utils/weather';
 import { requestCurrentLocation } from '../utils/nativeBridge';
-import { APP_VERSION_LABEL } from './DeveloperInfoModal';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
 import {
-  LOCAL_APP_BUILD_ID,
   LOCAL_APP_VERSION,
   LOCAL_APP_VERSION_CODE,
   buildAndOptionallyPublishAndroidApk,
+  downloadVerifiedApkToDevice,
   formatApkSizeMB,
-  markWebReleaseAsApplied,
-  publishCloudAppRelease,
+  getEffectiveLocalAppVersion,
   uploadAndPublishAndroidApkRelease,
 } from '../services/appUpdateService';
 import {
@@ -47,7 +45,6 @@ import {
   suggestNextApkVersion,
 } from '../utils/appUpdateManifest';
 import { isCapacitorNative } from '../services/platform/platformService';
-import { API_ENDPOINTS } from '../config/appConfig';
 import {
   fetchServerConnectedDevices,
   mergeRegisteredAndServerDevices,
@@ -94,7 +91,11 @@ interface VerifiedApkSummary {
   sha256: string;
   signingCertSha256: string;
   objectPath: string;
+  packageId: string;
   downloadUrl: string;
+  otaPackageId: string;
+  otaSizeBytes: number;
+  otaSha256: string;
   sourceLabel: string;
 }
 
@@ -152,14 +153,18 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   );
   const [lastUploadedApk, setLastUploadedApk] = useState<VerifiedApkSummary | null>(null);
   const [uploadingCloudStorageApk, setUploadingCloudStorageApk] = useState(false);
-  const [publishingRelease, setPublishingRelease] = useState(false);
+  const [downloadingAdminApk, setDownloadingAdminApk] = useState(false);
+  const [downloadingAdminApkPercent, setDownloadingAdminApkPercent] = useState(0);
   const [buildingApkMode, setBuildingApkMode] = useState<'build' | 'build_and_publish' | null>(null);
   const [buildStepMessage, setBuildStepMessage] = useState('');
+  const [buildStepProgress, setBuildStepProgress] = useState<number>(0);
   const [lastBuildNotice, setLastBuildNotice] = useState<{
     version: string;
     versionCode: number;
     sizeBytes: number;
+    otaSizeBytes: number;
     sha256Short: string;
+    apkPackageId: string;
     downloadUrl: string;
     published: boolean;
   } | null>(null);
@@ -173,7 +178,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const canBuildLocalApk = appUpdate?.serverManifest?.capabilities?.canBuildLocalApk !== false;
   const canUploadToGcs = Boolean(appUpdate?.serverManifest?.capabilities?.canUploadToGcs);
   const isBusyReleaseAction =
-    Boolean(buildingApkMode) || uploadingCloudStorageApk || publishingRelease;
+    Boolean(buildingApkMode) || uploadingCloudStorageApk || downloadingAdminApk;
 
   const refreshServerDeviceList = useCallback(async () => {
     if (!isSuperAdmin) return;
@@ -276,18 +281,12 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     versionTouchedByUser,
   ]);
 
-  const resolveReleaseBuildId = () =>
-    appUpdate?.serverManifest?.buildId && appUpdate.serverManifest.buildId !== 'dev-live'
-      ? appUpdate.serverManifest.buildId
-      : LOCAL_APP_BUILD_ID !== 'dev-live'
-      ? LOCAL_APP_BUILD_ID
-      : `live-${Date.now().toString(36)}`;
-
   const activeApkSummary: VerifiedApkSummary | null = (() => {
     if (lastUploadedApk) return lastUploadedApk;
 
     const cloud = appUpdate?.cloudRelease;
     const srvApk = appUpdate?.serverManifest?.apk;
+    const srvOta = appUpdate?.serverManifest?.ota;
     const cloudSha = normalizeSha256Hex(cloud?.apkSha256);
     const srvSha = normalizeSha256Hex(srvApk?.sha256);
 
@@ -301,8 +300,14 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         signingCertSha256:
           normalizeSigningCertSha256(cloud.signingCertSha256) || EXPECTED_APK_SIGNING_CERT_SHA256,
         objectPath: cloud.apkObjectPath || '',
-        downloadUrl: cloud.apkDownloadUrl || '',
-        sourceLabel: cloud.apkObjectPath
+        packageId: cloud.apkPackageId || srvApk?.packageId || '',
+        downloadUrl: cloud.apkDownloadUrl || srvApk?.downloadUrl || '',
+        otaPackageId: cloud.otaPackageId || srvOta?.packageId || '',
+        otaSizeBytes: Number(cloud.otaSizeBytes || srvOta?.sizeBytes || 0),
+        otaSha256: normalizeSha256Hex(cloud.otaSha256 || srvOta?.sha256),
+        sourceLabel: cloud.apkPackageId
+          ? 'Bulut Doğrulamalı Paket (OTA + APK)'
+          : cloud.apkObjectPath
           ? 'Cloud Storage (Signed URL)'
           : 'Sunucu Doğrulamalı APK',
       };
@@ -318,7 +323,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         signingCertSha256:
           normalizeSigningCertSha256(srvApk.signingCertSha256) || EXPECTED_APK_SIGNING_CERT_SHA256,
         objectPath: srvApk.objectPath || '',
+        packageId: srvApk.packageId || '',
         downloadUrl: srvApk.downloadUrl || '',
+        otaPackageId: srvOta?.packageId || '',
+        otaSizeBytes: Number(srvOta?.sizeBytes || 0),
+        otaSha256: normalizeSha256Hex(srvOta?.sha256),
         sourceLabel: srvApk.objectPath ? 'Cloud Storage (Signed URL)' : 'Sunucu Derleme Paketi',
       };
     }
@@ -326,12 +335,43 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     return null;
   })();
 
-  const directApkDownloadHref = (() => {
-    if (lastBuildNotice?.downloadUrl) return lastBuildNotice.downloadUrl;
-    const candidate = activeApkSummary?.downloadUrl || appUpdate?.serverManifest?.apk?.downloadUrl || '';
-    if (candidate) return candidate;
-    return API_ENDPOINTS.APK_DOWNLOAD;
-  })();
+  const handleVerifiedAdminApkDownload = async () => {
+    if (downloadingAdminApk) return;
+    if (!activeApkSummary || !activeApkSummary.sha256 || activeApkSummary.sizeBytes <= 0) {
+      onTriggerToast(
+        'APK Paketi Bulunamadı',
+        'Önce "Yayın Durumunu Yenile" ile uygulamanın güncel sürümünü derleyip paketleyin.'
+      );
+      return;
+    }
+
+    setDownloadingAdminApk(true);
+    setDownloadingAdminApkPercent(0);
+    try {
+      await downloadVerifiedApkToDevice({
+        version: activeApkSummary.version,
+        apkPackageId: activeApkSummary.packageId || undefined,
+        apkDownloadUrl: activeApkSummary.downloadUrl || undefined,
+        apkSizeBytes: activeApkSummary.sizeBytes,
+        apkSha256: activeApkSummary.sha256,
+        onProgress: (p) => {
+          setDownloadingAdminApkPercent(p.percent);
+        },
+      });
+      onTriggerToast(
+        'APK Doğrulandı ve İndirildi',
+        `Vardiya112-${activeApkSummary.version}.apk (${formatApkSizeMB(activeApkSummary.sizeBytes)}) SHA-256 doğrulamasından geçti.`
+      );
+    } catch (err) {
+      onTriggerToast(
+        'APK İndirilemedi',
+        err instanceof Error ? err.message : 'APK dosyası indirilirken bir hata oluştu.'
+      );
+    } finally {
+      setDownloadingAdminApk(false);
+      setDownloadingAdminApkPercent(0);
+    }
+  };
 
   const handleVersionInputChange = (rawVal: string) => {
     setVersionTouchedByUser(true);
@@ -361,7 +401,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       parseVersionCodeFromVersion(cleanVer);
 
     setBuildingApkMode(publishToDevices ? 'build_and_publish' : 'build');
-    setBuildStepMessage('Uygulamanın güncel hali derleniyor ve imzalı APK oluşturuluyor...');
+    setBuildStepProgress(8);
+    setBuildStepMessage('1/4 Uygulamanın güncel hali (Canlı Paket + İmzalı APK) derleniyor...');
     try {
       const res = await buildAndOptionallyPublishAndroidApk({
         version: cleanVer,
@@ -372,11 +413,23 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         forceUpdate: publishForce,
         iosStoreUrl: publishIosStoreUrl.trim() || undefined,
         publishToDevices,
-        onStep: (step) => {
+        onStep: (step, pct) => {
           if (step === 'building') {
-            setBuildStepMessage('Uygulamanın güncel hali APK dosyasına dönüştürülüyor...');
+            setBuildStepProgress(pct ?? 15);
+            setBuildStepMessage('1/4 Uygulamanın güncel hali (Canlı Paket + İmzalı APK) derleniyor...');
+          } else if (step === 'uploading_ota') {
+            setBuildStepProgress(pct ?? 40);
+            setBuildStepMessage(
+              `2/4 Canlı uygulama paketi buluta yükleniyor${typeof pct === 'number' ? ` (%${pct})` : ''}...`
+            );
+          } else if (step === 'uploading_apk') {
+            setBuildStepProgress(pct ?? 75);
+            setBuildStepMessage(
+              `3/4 İmzalı Android APK buluta yükleniyor${typeof pct === 'number' ? ` (%${pct})` : ''}...`
+            );
           } else {
-            setBuildStepMessage('Yeni imzalı APK sürümü tüm cihazlara yayınlanıyor...');
+            setBuildStepProgress(100);
+            setBuildStepMessage('4/4 Yeni sürüm kayıtlı tüm cihazlara yayınlanıyor...');
           }
         },
       });
@@ -389,29 +442,29 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         sha256: res.sha256,
         signingCertSha256: res.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256,
         objectPath: res.objectPath,
+        packageId: res.apkPackageId || '',
         downloadUrl: res.directDownloadUrl || res.downloadUrl,
-        sourceLabel:
-          res.distributionMode === 'gcs'
-            ? 'Cloud Storage (Signed URL)'
-            : 'Sunucu Doğrulamalı APK',
+        otaPackageId: res.otaPackageId || '',
+        otaSizeBytes: res.otaSizeBytes || 0,
+        otaSha256: res.otaSha256 || '',
+        sourceLabel: res.otaPackageId
+          ? 'Bulut Doğrulamalı Paket (OTA + APK)'
+          : res.distributionMode === 'gcs'
+          ? 'Cloud Storage (Signed URL)'
+          : 'Sunucu Doğrulamalı APK',
       });
       setLastBuildNotice({
         version: res.version,
         versionCode: res.versionCode,
         sizeBytes: res.sizeBytes,
+        otaSizeBytes: res.otaSizeBytes || 0,
         sha256Short: res.sha256Short,
+        apkPackageId: res.apkPackageId || '',
         downloadUrl: res.directDownloadUrl || res.downloadUrl,
         published: res.publishedToDevices,
       });
 
       if (res.publishedToDevices) {
-        if (!isNativeApkRuntime) {
-          markWebReleaseAsApplied({
-            releaseId: res.releaseId,
-            versionCode: res.versionCode,
-            buildId: res.buildId,
-          });
-        }
         await pushUpdateToRegisteredDevices({
           releaseId: res.releaseId,
           version: res.version,
@@ -428,19 +481,22 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       await appUpdate?.checkForUpdates({ manual: false });
       void refreshServerDeviceList();
       onTriggerToast(
-        res.publishedToDevices ? 'APK Oluşturuldu ve Tüm Cihazlara Yayınlandı' : 'İmzalı APK Oluşturuldu',
         res.publishedToDevices
-          ? `${res.version} (${formatApkSizeMB(res.sizeBytes)}) oluşturuldu ve sunucuya bağlı tüm cihazlara gönderildi.`
-          : `${res.version} (${formatApkSizeMB(res.sizeBytes)}) paketlenip imzalandı. İndirebilirsiniz.`
+          ? 'Güncel Sürüm Derlendi ve Tüm Cihazlara Yayınlandı'
+          : 'Canlı Paket ve İmzalı APK Derlendi',
+        res.publishedToDevices
+          ? `${res.version} (Canlı Paket ${formatApkSizeMB(res.otaSizeBytes)} · APK ${formatApkSizeMB(res.sizeBytes)}) buluta yüklendi ve tüm cihazlara iletildi.`
+          : `${res.version} (${formatApkSizeMB(res.sizeBytes)}) derlenip imzalandı. İndirebilirsiniz.`
       );
     } catch (err) {
       onTriggerToast(
-        publishToDevices ? 'APK Yayınlanamadı' : 'APK Oluşturulamadı',
-        err instanceof Error ? err.message : 'APK oluşturma işlemi başarısız oldu.'
+        publishToDevices ? 'Güncelleme Yayınlanamadı' : 'Derleme Başarısız',
+        err instanceof Error ? err.message : 'Uygulama derleme ve yayınlama işlemi başarısız oldu.'
       );
     } finally {
       setBuildingApkMode(null);
       setBuildStepMessage('');
+      setBuildStepProgress(0);
     }
   };
 
@@ -524,18 +580,23 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         sha256: res.sha256,
         signingCertSha256: res.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256,
         objectPath: res.objectPath,
+        packageId: '',
         downloadUrl: res.downloadUrl,
+        otaPackageId: activeApkSummary?.otaPackageId || '',
+        otaSizeBytes: activeApkSummary?.otaSizeBytes || 0,
+        otaSha256: activeApkSummary?.otaSha256 || '',
         sourceLabel: 'Cloud Storage (Signed URL)',
       });
 
-      if (!isNativeApkRuntime) {
-        markWebReleaseAsApplied({
-          releaseId: res.releaseId,
-          versionCode: res.versionCode,
-        });
-      }
+      await pushUpdateToRegisteredDevices({
+        releaseId: res.releaseId,
+        version: res.version,
+        versionCode: res.versionCode,
+        firestoreDevices: mergedDevices,
+      }).catch(() => {});
 
       await appUpdate?.checkForUpdates({ manual: false });
+      void refreshServerDeviceList();
       onTriggerToast(
         'APK Doğrulandı ve Yayınlandı',
         `${res.version} (${res.versionCode}) sunucuya bağlı tüm cihazlara gönderildi.`
@@ -548,55 +609,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       );
     } finally {
       setUploadingCloudStorageApk(false);
-    }
-  };
-
-  const handlePublishMetadataRelease = async () => {
-    if (!appUpdate) return;
-    setPublishingRelease(true);
-    try {
-      const resolvedVer = publishVersion.trim() || LOCAL_APP_VERSION;
-      const resolvedCode =
-        Number.parseInt(publishVersionCode, 10) || parseVersionCodeFromVersion(resolvedVer);
-      const reusableApk = activeApkSummary;
-
-      const publishedId = await publishCloudAppRelease({
-        version: resolvedVer,
-        versionCode: resolvedCode,
-        buildId: resolveReleaseBuildId(),
-        releaseTitle: publishTitle.trim() || `${resolvedVer} Güncellemesi`,
-        releaseNotes: publishNotes.trim(),
-        minSupportedVersionCode: Number.parseInt(publishMinVersionCode, 10) || 0,
-        forceUpdate: publishForce,
-        apkDownloadUrl: reusableApk?.downloadUrl || undefined,
-        apkObjectPath: reusableApk?.objectPath || undefined,
-        apkSizeBytes: reusableApk?.sizeBytes || undefined,
-        apkSha256: reusableApk?.sha256 || undefined,
-        signingCertSha256: reusableApk?.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256,
-        iosStoreUrl: publishIosStoreUrl.trim() || undefined,
-      });
-
-      await pushUpdateToRegisteredDevices({
-        releaseId: publishedId,
-        version: resolvedVer,
-        versionCode: resolvedCode,
-        firestoreDevices: mergedDevices,
-      }).catch(() => {});
-
-      await appUpdate.checkForUpdates({ manual: false });
-      void refreshServerDeviceList();
-      onTriggerToast(
-        'Güncelleme Yayınlandı',
-        `${resolvedVer} (${resolvedCode}) sürüm bilgileri kayıtlı tüm cihazlara iletildi.`
-      );
-      setShowAdvancedReleaseOptions(false);
-    } catch (err) {
-      onTriggerToast(
-        'Yayınlanamadı',
-        err instanceof Error ? err.message : 'Güncelleme yayını başarısız.'
-      );
-    } finally {
-      setPublishingRelease(false);
     }
   };
 
@@ -684,7 +696,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               : 'bg-[#0F172A] border-slate-800 text-slate-300'
           }`}
         >
-          Vardiya 112 · {APP_VERSION_LABEL}
+          Vardiya 112 · {appUpdate?.localVersion || getEffectiveLocalAppVersion()}
         </span>
       </div>
 
@@ -920,37 +932,52 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               </div>
               <p className={`text-[11px] sm:text-xs mt-0.5 ${mutedText}`}>
                 {canPublishReleases && canBuildLocalApk
-                  ? 'Yayın durumunu yenilediğinizde uygulamanın güncel hali imzalı APK olarak paketlenip sunucuya bağlı tüm cihazlara gönderilir.'
-                  : 'Sunucuya bağlı cihazlara gönderilen aktif sürüm ve APK durumunu kontrol edin.'}
+                  ? 'Yayın durumunu yenilediğinizde uygulamanın güncel hali canlı güncelleme paketi ve imzalı Android APK olarak derlenip buluta yüklenir ve tüm cihazlara gönderilir.'
+                  : 'Sunucuya bağlı cihazlara gönderilen aktif sürüm ve indirilebilir paket durumunu kontrol edin.'}
               </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               {appUpdate.updateAvailable && (
                 <button
                   type="button"
-                  disabled={appUpdate.isApplying}
+                  disabled={appUpdate.isApplying || appUpdate.isDownloadingApk}
                   onClick={() => void appUpdate.applyUpdate()}
                   className="min-h-[40px] px-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{appUpdate.isNativeApk ? 'APK Kur' : 'Güncelle'}</span>
+                  {appUpdate.isApplying ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {appUpdate.isApplying
+                      ? `%${appUpdate.progressPercent}`
+                      : 'Bu Cihazı Güncelle'}
+                  </span>
                 </button>
               )}
 
-              <a
-                href={directApkDownloadHref}
-                download="Vardiya112.apk"
-                className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+              <button
+                type="button"
+                disabled={downloadingAdminApk || isBusyReleaseAction || !activeApkSummary}
+                onClick={() => void handleVerifiedAdminApkDownload()}
+                className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-55 ${
                   isLight
                     ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-800'
                     : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-100'
                 }`}
-                title="Güncel imzalı APK dosyasını indir"
+                title="SHA-256 doğrulamalı imzalı APK dosyasını indir"
               >
-                <Download className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>APK İndir</span>
-              </a>
+                {downloadingAdminApk ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500 shrink-0" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                )}
+                <span>
+                  {downloadingAdminApk ? `İndiriliyor (%${downloadingAdminApkPercent})` : 'APK İndir'}
+                </span>
+              </button>
 
               <button
                 type="button"
@@ -971,7 +998,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 )}
                 <span>
                   {buildingApkMode === 'build_and_publish'
-                    ? 'APK Yayınlanıyor...'
+                    ? 'Derleniyor ve Yayınlanıyor...'
                     : appUpdate.isChecking
                     ? 'Yenileniyor...'
                     : 'Yayın Durumunu Yenile'}
@@ -980,19 +1007,38 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             </div>
           </div>
 
-          {/* Live Build Progress / Success Banner */}
+          {/* Live Build + Cloud Upload Progress Banner */}
           {buildStepMessage && (
             <div
               role="status"
               aria-live="polite"
-              className={`px-3 py-2 rounded-xl border text-xs flex items-center gap-2 ${
+              className={`px-3 py-2.5 rounded-xl border text-xs space-y-2 ${
                 isLight
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                   : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
               }`}
             >
-              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-emerald-500" />
-              <span>{buildStepMessage}</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0 text-emerald-500" />
+                  <span className="truncate">{buildStepMessage}</span>
+                </div>
+                {buildStepProgress > 0 && (
+                  <span className="font-mono tabular-nums font-bold shrink-0">
+                    %{Math.min(100, Math.round(buildStepProgress))}
+                  </span>
+                )}
+              </div>
+              <div
+                className={`h-1.5 w-full rounded-full overflow-hidden ${
+                  isLight ? 'bg-emerald-200/70' : 'bg-slate-800'
+                }`}
+              >
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-200"
+                  style={{ width: `${Math.max(8, Math.min(100, buildStepProgress))}%` }}
+                />
+              </div>
             </div>
           )}
 
@@ -1007,17 +1053,24 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               <div className="flex items-center gap-2 min-w-0">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
                 <span className="font-semibold truncate">
-                  {lastBuildNotice.version} ({formatApkSizeMB(lastBuildNotice.sizeBytes)}) —{' '}
-                  {lastBuildNotice.published ? 'APK oluşturuldu ve cihazlara yayınlandı.' : 'APK indirmeye hazır.'}
+                  {lastBuildNotice.version} (
+                  {lastBuildNotice.otaSizeBytes > 0
+                    ? `Canlı Paket ${formatApkSizeMB(lastBuildNotice.otaSizeBytes)} · `
+                    : ''}
+                  APK {formatApkSizeMB(lastBuildNotice.sizeBytes)}) —{' '}
+                  {lastBuildNotice.published
+                    ? 'buluta yüklendi ve tüm cihazlara yayınlandı.'
+                    : 'derlenip imzalandı.'}
                 </span>
               </div>
-              <a
-                href={lastBuildNotice.downloadUrl || directApkDownloadHref}
-                download="Vardiya112.apk"
-                className="text-[11px] font-bold underline shrink-0"
+              <button
+                type="button"
+                disabled={downloadingAdminApk}
+                onClick={() => void handleVerifiedAdminApkDownload()}
+                className="text-[11px] font-bold underline shrink-0 cursor-pointer"
               >
-                İndir
-              </a>
+                APK İndir
+              </button>
             </div>
           )}
 
@@ -1141,8 +1194,16 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       <span>{activeApkSummary.appId}</span>
                       <span>vc{activeApkSummary.versionCode}</span>
                       <span title={activeApkSummary.sha256}>
-                        SHA: {activeApkSummary.sha256.slice(0, 10)}...
+                        APK SHA: {activeApkSummary.sha256.slice(0, 10)}...
                       </span>
+                      {activeApkSummary.otaSizeBytes > 0 && (
+                        <span title={activeApkSummary.otaSha256}>
+                          OTA: {formatApkSizeMB(activeApkSummary.otaSizeBytes)}
+                          {activeApkSummary.otaSha256
+                            ? ` (${activeApkSummary.otaSha256.slice(0, 8)})`
+                            : ''}
+                        </span>
+                      )}
                       <span className="text-emerald-500 font-sans font-semibold">
                         {activeApkSummary.sourceLabel}
                       </span>
@@ -1166,7 +1227,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         ) : (
                           <Hammer className="w-3.5 h-3.5" />
                         )}
-                        <span>{buildingApkMode === 'build' ? 'Oluşturuluyor...' : 'Sadece APK Oluştur'}</span>
+                        <span>{buildingApkMode === 'build' ? 'Derleniyor...' : 'Yayınlamadan Derle'}</span>
                       </button>
                     )}
 
@@ -1215,20 +1276,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         <span>GCS&apos;ye Aktar</span>
                       </button>
                     )}
-
-                    <button
-                      type="button"
-                      disabled={isBusyReleaseAction}
-                      onClick={() => void handlePublishMetadataRelease()}
-                      className="min-h-[36px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ml-auto"
-                    >
-                      {publishingRelease ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Send className="w-3.5 h-3.5" />
-                      )}
-                      <span>{publishingRelease ? 'Yayınlanıyor...' : 'Sadece Notu Yayınla'}</span>
-                    </button>
                   </div>
                 </div>
               )}

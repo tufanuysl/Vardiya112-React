@@ -306,10 +306,17 @@ export interface ReleaseComparisonResult {
   minSupportedVersionCode: number;
   apkDownloadUrl: string;
   apkObjectPath: string;
+  apkPackageId: string;
   apkSizeBytes: number;
   apkSha256: string;
   apkSha256Short: string;
   signingCertSha256: string;
+  otaPackageId: string;
+  otaDownloadUrl: string;
+  otaSizeBytes: number;
+  otaSha256: string;
+  hasOtaPackage: boolean;
+  hasApkPackage: boolean;
   iosStoreUrl: string;
   key: string;
 }
@@ -325,9 +332,11 @@ function isRemoteTimestampStrictlyNewer(remoteIso?: string, localIso?: string): 
 /**
  * Authoritative client & test evaluation for whether an update exists.
  * - Android: strictly compares `versionCode` (never suggests equal or lower), validates appId,
- *   APK availability, full 64-char SHA-256, signing cert SHA-256 compatibility, and HTTPS trust.
- * - iOS: never suggests APK downloads; checks iOS version + App Store / TestFlight link.
- * - Web/PWA: preserves Service Worker + `buildId` + `versionCode`/semver forward-only detection.
+ *   verifies real OTA package OR verified APK package availability (cloud package ID or HTTPS URL),
+ *   full 64-char SHA-256, and signing cert compatibility.
+ * - iOS: never suggests APK downloads; checks iOS version + OTA or App Store / TestFlight link.
+ * - Web/PWA: supports real downloadable OTA packages + Service Worker + buildId/versionCode detection
+ *   while strictly preventing post-update infinite loops.
  */
 export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseComparisonResult {
   const localVersionCode =
@@ -340,8 +349,6 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
   const server = input.serverManifest;
   const cloud = input.cloudRelease;
 
-  // Determine effective remote candidate (pick whichever of server / cloud has higher versionCode,
-  // or tie-break in favor of cloudRelease for metadata/release notes when versionCode equals).
   const serverCode =
     server && Number.isFinite(server.versionCode) && server.versionCode > 0
       ? Math.trunc(server.versionCode)
@@ -404,6 +411,12 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     server?.apk?.objectPath ||
     cloud?.apkObjectPath ||
     '';
+  const apkPackageId = String(
+    (useCloudAsPrimary ? cloud?.apkPackageId : server?.apk?.packageId) ||
+      cloud?.apkPackageId ||
+      server?.apk?.packageId ||
+      ''
+  ).trim();
   const apkSizeBytes =
     Number(
       (useCloudAsPrimary && cloud?.apkSizeBytes ? cloud.apkSizeBytes : server?.apk?.sizeBytes) ??
@@ -430,6 +443,40 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
         server?.apk?.signingCertSha256 ||
         cloud?.signingCertSha256
     ) || '';
+
+  const otaPackageId = String(
+    (useCloudAsPrimary ? cloud?.otaPackageId : server?.ota?.packageId) ||
+      cloud?.otaPackageId ||
+      server?.ota?.packageId ||
+      ''
+  ).trim();
+  const otaDownloadUrl = String(
+    server?.ota?.available && server?.ota?.downloadUrl ? server.ota.downloadUrl : ''
+  ).trim();
+  const otaSizeBytes =
+    Number(
+      (useCloudAsPrimary && cloud?.otaSizeBytes ? cloud.otaSizeBytes : server?.ota?.sizeBytes) ??
+        cloud?.otaSizeBytes ??
+        server?.ota?.sizeBytes ??
+        0
+    ) || 0;
+  const otaSha256 =
+    normalizeSha256Hex(
+      (useCloudAsPrimary && cloud?.otaSha256 ? cloud.otaSha256 : server?.ota?.sha256) ||
+        cloud?.otaSha256 ||
+        server?.ota?.sha256
+    ) || '';
+
+  const hasOtaPackage = Boolean((otaPackageId || otaDownloadUrl) && otaSizeBytes > 0 && otaSha256);
+  const hasTrustedApkUrl = Boolean(
+    apkDownloadUrl &&
+      isTrustedApkDownloadUrl(apkDownloadUrl, {
+        allowRelativeApiPath: true,
+        extraAllowedHosts: input.extraAllowedHosts,
+      })
+  );
+  const hasApkPackage = Boolean((apkPackageId || hasTrustedApkUrl) && apkSizeBytes > 0 && apkSha256);
+
   const remoteAppId =
     ((useCloudAsPrimary ? cloud?.appId : server?.appId) ||
       server?.appId ||
@@ -459,15 +506,22 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     minSupportedVersionCode,
     apkDownloadUrl: '',
     apkObjectPath: '',
+    apkPackageId: '',
     apkSizeBytes: 0,
     apkSha256: '',
     apkSha256Short: '',
     signingCertSha256: remoteCert,
+    otaPackageId: '',
+    otaDownloadUrl: '',
+    otaSizeBytes: 0,
+    otaSha256: '',
+    hasOtaPackage: false,
+    hasApkPackage: false,
     iosStoreUrl,
     key: `${localVersionLabel}:${input.installedBuildId}`,
   });
 
-  // Check native Android strictly by versionCode + cryptographic & URL invariants
+  // Check native Android strictly by versionCode + real package & cryptographic invariants
   if (input.runtimePlatform === 'android') {
     if (serverCode <= localVersionCode && cloudCode <= localVersionCode) {
       return baseEmpty();
@@ -477,31 +531,11 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
       return baseEmpty('Uygulama paket kimliği (applicationId) uyuşmuyor.');
     }
 
-    // Do NOT show APK update if the server explicitly reports no APK binary exists
-    const serverExplicitlyMissing =
-      server &&
-      serverCode >= cloudCode &&
-      server.apk &&
-      server.apk.available === false;
-    if (serverExplicitlyMissing && !cloud?.apkDownloadUrl) {
-      return baseEmpty('APK paketi sunucu depolama alanında henüz hazır değil.');
+    if (!hasOtaPackage && !hasApkPackage) {
+      return baseEmpty('Güncelleme paketi bulutta henüz hazır değil. Yönetici yeniden derleyip yayınlamalıdır.');
     }
 
-    if (
-      !apkDownloadUrl ||
-      !isTrustedApkDownloadUrl(apkDownloadUrl, {
-        allowRelativeApiPath: true,
-        extraAllowedHosts: input.extraAllowedHosts,
-      })
-    ) {
-      return baseEmpty('Güncelleme indirme bağlantısı güvenli veya yetkili bir kaynakta değil.');
-    }
-
-    if (apkSizeBytes <= 0 || !apkSha256) {
-      return baseEmpty('Sürüm manifestosunda dosya boyutu veya 64 karakter SHA-256 doğrulama bilgisi eksik.');
-    }
-
-    if (localCert && remoteCert && localCert !== remoteCert) {
+    if (hasApkPackage && localCert && remoteCert && localCert !== remoteCert && !hasOtaPackage) {
       return baseEmpty(
         'Yeni sürümün imza sertifikası yüklü uygulama ile uyuşmuyor. Güvenlik nedeniyle güncelleme durduruldu.'
       );
@@ -530,23 +564,30 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
       minSupportedVersionCode,
       apkDownloadUrl,
       apkObjectPath,
+      apkPackageId,
       apkSizeBytes,
       apkSha256,
       apkSha256Short,
       signingCertSha256: remoteCert || EXPECTED_APK_SIGNING_CERT_SHA256,
+      otaPackageId,
+      otaDownloadUrl,
+      otaSizeBytes,
+      otaSha256,
+      hasOtaPackage,
+      hasApkPackage,
       iosStoreUrl,
       key: `android:${effectiveVersionCode}:${effectiveReleaseId || effectiveBuildId}`,
     };
   }
 
-  // Native iOS: never use APK download flow — check versionCode & App Store / TestFlight channel
+  // Native iOS: never use APK download flow — check versionCode & OTA or App Store / TestFlight channel
   if (input.runtimePlatform === 'ios') {
     const versionIsNewer = serverCode > localVersionCode || cloudCode > localVersionCode;
     if (!versionIsNewer) {
       return baseEmpty();
     }
-    if (!iosStoreUrl) {
-      return baseEmpty('iOS App Store / TestFlight bağlantı adresi henüz yapılandırılmadı.');
+    if (!hasOtaPackage && !iosStoreUrl) {
+      return baseEmpty('iOS güncelleme paketi veya App Store bağlantısı henüz yapılandırılmadı.');
     }
     const requiresMin = minSupportedVersionCode > 0 && localVersionCode < minSupportedVersionCode;
     const force =
@@ -566,17 +607,24 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
       minSupportedVersionCode,
       apkDownloadUrl: '',
       apkObjectPath: '',
+      apkPackageId: '',
       apkSizeBytes: 0,
       apkSha256: '',
       apkSha256Short: '',
       signingCertSha256: '',
+      otaPackageId,
+      otaDownloadUrl,
+      otaSizeBytes,
+      otaSha256,
+      hasOtaPackage,
+      hasApkPackage: false,
       iosStoreUrl,
       key: `ios:${effectiveVersionCode}:${effectiveReleaseId || effectiveBuildId}`,
     };
   }
 
-  // Web / PWA: preserve Service Worker + buildId + versionCode/semver live refresh detection
-  // while strictly preventing post-reload infinite update loops once a release is applied.
+  // Web / PWA: support real OTA package updates + Service Worker + buildId/versionCode detection
+  // while strictly preventing post-reload infinite update loops once a release is installed.
   const isDevClient = Boolean(input.isDevClient);
   const appliedReleaseId = String(input.appliedReleaseId || '').trim();
   const appliedWebSignature = String(input.appliedWebSignature || '').trim();
@@ -626,10 +674,10 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
   const cloudVersionNewer = cloudVersionCmp > 0;
   const cloudSameVersionNewerBuild =
     cloudVersionCmp === 0 &&
-    !isDevClient &&
     Boolean(cloud?.buildId) &&
     cloud!.buildId !== 'dev-live' &&
-    cloud!.buildId !== input.installedBuildId;
+    cloud!.buildId !== input.installedBuildId &&
+    (hasOtaPackage || !isDevClient);
   const cloudBroadcastUnapplied =
     Boolean(cloud?.releaseId) &&
     !isAlreadyAppliedOnWeb &&
@@ -640,6 +688,8 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
   let reason: UpdateEvaluationSource = null;
   if (input.hasSwRefresh) {
     reason = 'sw';
+  } else if (cloudBroadcastUnapplied && (hasOtaPackage || cloudCode >= serverCode)) {
+    reason = 'cloud_release';
   } else if (serverUpdateUnapplied) {
     reason = 'server_build';
   } else if (cloudBroadcastUnapplied) {
@@ -669,10 +719,17 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     minSupportedVersionCode,
     apkDownloadUrl,
     apkObjectPath,
+    apkPackageId,
     apkSizeBytes,
     apkSha256,
     apkSha256Short,
     signingCertSha256: remoteCert,
+    otaPackageId,
+    otaDownloadUrl,
+    otaSizeBytes,
+    otaSha256,
+    hasOtaPackage,
+    hasApkPackage,
     iosStoreUrl,
     key: `web:${effectiveVersionCode}:${effectiveBuildId}:${cloudBroadcastUnapplied ? effectiveReleaseId : ''}:${input.hasSwRefresh ? 'sw' : ''}`,
   };

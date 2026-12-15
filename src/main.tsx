@@ -1,5 +1,3 @@
-import React from 'react';
-import ReactDOM from 'react-dom/client';
 import '@fontsource/plus-jakarta-sans/400.css';
 import '@fontsource/plus-jakarta-sans/500.css';
 import '@fontsource/plus-jakarta-sans/600.css';
@@ -12,24 +10,20 @@ import '@fontsource/outfit/800.css';
 import '@fontsource/outfit/900.css';
 import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/700.css';
-import { App } from './App';
-import './index.css';
+import { tryBootInstalledOtaBundle } from './services/otaUpdateService';
 
-if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  void navigator.serviceWorker
-    .getRegistrations()
-    .then((registrations) => {
-      for (const reg of registrations) {
-        void reg.unregister();
-      }
-    })
-    .catch(() => {
-      // Ignore SW cleanup errors in restricted iframes
-    });
+const HOST_VERSION_CODE =
+  typeof __APP_VERSION_CODE__ !== 'undefined' && __APP_VERSION_CODE__ > 0
+    ? __APP_VERSION_CODE__
+    : 30905;
+const HOST_BUILD_ID =
+  typeof __APP_BUILD_ID__ !== 'undefined' && __APP_BUILD_ID__ ? __APP_BUILD_ID__ : 'dev-live';
+
+async function bootstrapApplication(): Promise<void> {
+  const otaBooted = await tryBootInstalledOtaBundle(HOST_VERSION_CODE, HOST_BUILD_ID);
+  if (!otaBooted) {
+    await import('./mountApp');
+  }
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+void bootstrapApplication();

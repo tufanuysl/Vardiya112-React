@@ -660,6 +660,7 @@ export type AppUpdatePlatform = 'android' | 'ios' | 'web' | 'all';
 export interface ServerApkInfo {
   available: boolean;
   objectPath?: string;
+  packageId?: string;
   downloadUrl: string;
   sizeBytes: number;
   sha256: string;
@@ -668,6 +669,17 @@ export interface ServerApkInfo {
   contentType: string;
   updatedAt: string;
   urlExpiresAt?: string;
+}
+
+export interface ServerOtaInfo {
+  available: boolean;
+  downloadUrl: string;
+  sizeBytes: number;
+  rawSizeBytes?: number;
+  sha256: string;
+  sha256Short: string;
+  packageId?: string;
+  updatedAt: string;
 }
 
 export interface ServerAppVersionManifest {
@@ -688,6 +700,9 @@ export interface ServerAppVersionManifest {
   iosStoreUrl?: string;
   environment?: string;
   apk?: ServerApkInfo;
+  ota?: ServerOtaInfo;
+  apkPackageId?: string;
+  otaPackageId?: string;
   capabilities?: {
     canBuildLocalApk: boolean;
     canUploadToGcs: boolean;
@@ -715,7 +730,29 @@ export interface CloudAppReleaseDoc {
   apkSha256Short?: string;
   signingCertSha256?: string;
   apkContentType?: string;
+  apkPackageId?: string;
+  otaPackageId?: string;
+  otaSizeBytes?: number;
+  otaSha256?: string;
   iosStoreUrl?: string;
+  publishedByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AppReleasePackageDoc {
+  packageId: string;
+  releaseId: string;
+  kind: 'ota' | 'apk';
+  version: string;
+  versionCode: number;
+  buildId: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  signingCertSha256: string;
+  chunkCount: number;
   publishedByUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;

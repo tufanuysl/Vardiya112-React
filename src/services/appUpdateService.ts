@@ -48,9 +48,27 @@ import {
   normalizeVersionName,
   parseVersionCodeFromVersion,
 } from '../utils/appUpdateManifest';
+import {
+  getActiveOtaRuntime,
+  installVerifiedOtaArchive,
+  type ActiveOtaRuntimeMeta,
+} from './otaUpdateService';
+import {
+  downloadVerifiedBinaryWithFallback,
+  makeReleasePackageId,
+  triggerBrowserFileDownload,
+  uploadReleasePackageToFirestore,
+  type PackageTransferProgress,
+} from './releasePackageStore';
 
 export { compareSemverLabels, formatApkSizeMB };
-export type { CloudAppReleaseDoc, NativeInstalledAppInfo, ServerAppVersionManifest };
+export type {
+  ActiveOtaRuntimeMeta,
+  CloudAppReleaseDoc,
+  NativeInstalledAppInfo,
+  PackageTransferProgress,
+  ServerAppVersionManifest,
+};
 
 export const LOCAL_APP_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : APP_VERSION_LABEL;
@@ -67,6 +85,27 @@ export const LOCAL_APP_BUILD_ID: string =
 
 export const LOCAL_APP_BUILT_AT: string =
   typeof __APP_BUILT_AT__ !== 'undefined' && __APP_BUILT_AT__ ? __APP_BUILT_AT__ : '';
+
+export function getEffectiveLocalAppVersion(): string {
+  return getActiveOtaRuntime()?.version || LOCAL_APP_VERSION;
+}
+
+export function getEffectiveLocalVersionName(): string {
+  return getActiveOtaRuntime()?.versionName || LOCAL_APP_VERSION_NAME;
+}
+
+export function getEffectiveLocalVersionCode(): number {
+  const otaCode = getActiveOtaRuntime()?.versionCode;
+  return typeof otaCode === 'number' && otaCode > 0 ? otaCode : LOCAL_APP_VERSION_CODE;
+}
+
+export function getEffectiveLocalBuildId(): string {
+  return getActiveOtaRuntime()?.buildId || LOCAL_APP_BUILD_ID;
+}
+
+export function getEffectiveLocalBuiltAt(): string {
+  return getActiveOtaRuntime()?.builtAt || LOCAL_APP_BUILT_AT;
+}
 
 const APPLIED_RELEASE_STORAGE_KEY = 'vardiya112_applied_release_id_v1';
 const APPLIED_WEB_SIGNATURE_STORAGE_KEY = 'vardiya112_applied_web_signature_v1';
@@ -398,6 +437,10 @@ export function subscribeToCloudAppRelease(
           signingCertSha256:
             typeof raw.signingCertSha256 === 'string' ? raw.signingCertSha256 : '',
           apkContentType: typeof raw.apkContentType === 'string' ? raw.apkContentType : '',
+          apkPackageId: typeof raw.apkPackageId === 'string' ? raw.apkPackageId : '',
+          otaPackageId: typeof raw.otaPackageId === 'string' ? raw.otaPackageId : '',
+          otaSizeBytes: typeof raw.otaSizeBytes === 'number' ? raw.otaSizeBytes : 0,
+          otaSha256: typeof raw.otaSha256 === 'string' ? raw.otaSha256 : '',
           iosStoreUrl: typeof raw.iosStoreUrl === 'string' ? raw.iosStoreUrl : '',
           publishedByUid: typeof raw.publishedByUid === 'string' ? raw.publishedByUid : '',
           createdAt: raw.createdAt,
@@ -433,6 +476,7 @@ export function normalizeApkDownloadUrl(rawInput?: string): string {
 }
 
 export async function publishCloudAppRelease(payload: {
+  releaseId?: string;
   version: string;
   versionName?: string;
   versionCode?: number;
@@ -447,6 +491,10 @@ export async function publishCloudAppRelease(payload: {
   apkSizeBytes?: number;
   apkSha256?: string;
   signingCertSha256?: string;
+  apkPackageId?: string;
+  otaPackageId?: string;
+  otaSizeBytes?: number;
+  otaSha256?: string;
   iosStoreUrl?: string;
 }): Promise<string> {
   const user = auth.currentUser;
@@ -454,14 +502,14 @@ export async function publishCloudAppRelease(payload: {
     throw new Error('Güncelleme yayınlamak için Ana Yönetici hesabıyla giriş yapmalısınız.');
   }
 
-  const version = formatVersionLabel(payload.version.trim().slice(0, 24) || LOCAL_APP_VERSION);
+  const version = formatVersionLabel(payload.version.trim().slice(0, 24) || getEffectiveLocalAppVersion());
   const versionName =
     (payload.versionName || '').trim().slice(0, 24) || normalizeVersionName(version);
   const versionCode =
     typeof payload.versionCode === 'number' && payload.versionCode > 0
       ? Math.trunc(payload.versionCode)
       : parseVersionCodeFromVersion(versionName);
-  const buildId = payload.buildId.trim().slice(0, 64) || LOCAL_APP_BUILD_ID;
+  const buildId = payload.buildId.trim().slice(0, 64) || getEffectiveLocalBuildId();
   const releaseTitle = payload.releaseTitle.trim().slice(0, 140) || `${version} Güncellemesi`;
   const releaseNotes = payload.releaseNotes.trim().slice(0, 800);
   const minSupportedVersionCode = Math.min(
@@ -478,9 +526,11 @@ export async function publishCloudAppRelease(payload: {
   }
 
   const apkObjectPath = (payload.apkObjectPath || '').trim().slice(0, 300);
-  const apkSha256 = apkDownloadUrl ? normalizeSha256Hex(payload.apkSha256) : '';
-  const apkSizeBytes = apkDownloadUrl ? Math.max(0, Math.trunc(Number(payload.apkSizeBytes || 0))) : 0;
-  const signingCertSha256 = apkDownloadUrl
+  const apkPackageId = (payload.apkPackageId || '').trim().slice(0, 128);
+  const hasApk = Boolean(apkDownloadUrl || apkPackageId);
+  const apkSha256 = hasApk ? normalizeSha256Hex(payload.apkSha256) : '';
+  const apkSizeBytes = hasApk ? Math.max(0, Math.trunc(Number(payload.apkSizeBytes || 0))) : 0;
+  const signingCertSha256 = hasApk
     ? normalizeSigningCertSha256(payload.signingCertSha256 || EXPECTED_APK_SIGNING_CERT_SHA256)
     : '';
 
@@ -490,15 +540,19 @@ export async function publishCloudAppRelease(payload: {
     );
   }
 
+  const otaPackageId = (payload.otaPackageId || '').trim().slice(0, 128);
+  const otaSha256 = otaPackageId ? normalizeSha256Hex(payload.otaSha256) : '';
+  const otaSizeBytes = otaPackageId ? Math.max(0, Math.trunc(Number(payload.otaSizeBytes || 0))) : 0;
+
   const rawIos = (payload.iosStoreUrl || '').trim();
   if (rawIos && !isTrustedIosStoreUrl(rawIos)) {
     throw new Error('iOS mağaza adresi yalnızca apps.apple.com veya testflight.apple.com olabilir.');
   }
   const iosStoreUrl = rawIos ? rawIos.slice(0, 300) : '';
 
-  const releaseId = `rel_${versionCode}_${Date.now().toString(36)}_${Math.random()
-    .toString(36)
-    .slice(2, 6)}`;
+  const releaseId =
+    (payload.releaseId || '').trim().slice(0, 64) ||
+    `rel_${versionCode}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const ref = doc(db, 'appMeta', 'release');
   let existingSnap;
   try {
@@ -550,7 +604,11 @@ export async function publishCloudAppRelease(payload: {
     apkSha256,
     apkSha256Short: apkSha256 ? apkSha256.slice(0, 12) : '',
     signingCertSha256,
-    apkContentType: apkDownloadUrl ? ANDROID_APK_MIME_TYPE : '',
+    apkContentType: hasApk ? ANDROID_APK_MIME_TYPE : '',
+    apkPackageId,
+    otaPackageId,
+    otaSizeBytes,
+    otaSha256,
     iosStoreUrl,
     publishedByUid: user.uid,
     updatedAt: serverTimestamp(),
@@ -590,7 +648,7 @@ export async function publishCloudAppRelease(payload: {
 
   void notifyServerAppReleaseBroadcast();
 
-  if (!isCapacitorNative()) {
+  if (!isCapacitorNative() && (!otaPackageId || getEffectiveLocalVersionCode() >= versionCode)) {
     markWebReleaseAsApplied({ releaseId, versionCode, buildId });
   }
 
@@ -705,6 +763,10 @@ export interface BuiltAndroidApkResult {
   sha256: string;
   sha256Short: string;
   signingCertSha256: string;
+  apkPackageId: string;
+  otaPackageId: string;
+  otaSizeBytes: number;
+  otaSha256: string;
   publishedToDevices: boolean;
   distributionMode: 'gcs' | 'server-direct';
 }
@@ -718,14 +780,17 @@ export async function buildAndOptionallyPublishAndroidApk(params: {
   forceUpdate: boolean;
   iosStoreUrl?: string;
   publishToDevices: boolean;
-  onStep?: (step: 'building' | 'publishing') => void;
+  onStep?: (
+    step: 'building' | 'uploading_ota' | 'uploading_apk' | 'publishing',
+    progressPercent?: number
+  ) => void;
 }): Promise<BuiltAndroidApkResult> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('APK oluşturmak ve yayınlamak için Ana Yönetici hesabıyla oturum açmalısınız.');
+    throw new Error('Uygulamayı derlemek ve yayınlamak için Ana Yönetici hesabıyla oturum açmalısınız.');
   }
 
-  params.onStep?.('building');
+  params.onStep?.('building', 10);
   const authHeaders = await getAuthHeaders();
   const url = toAbsoluteApiUrl(API_ENDPOINTS.APP_RELEASE_BUILD);
 
@@ -768,10 +833,17 @@ export async function buildAndOptionallyPublishAndroidApk(params: {
       sha256Short?: string;
       signingCertSha256?: string;
     };
+    ota?: {
+      available?: boolean;
+      downloadUrl?: string;
+      sizeBytes?: number;
+      sha256?: string;
+      sha256Short?: string;
+    };
   };
 
   if (!resp.ok || !data.ok || !data.apk?.sha256 || !data.apk?.sizeBytes) {
-    throw new Error(data.error || `APK oluşturma başarısız oldu (HTTP ${resp.status}).`);
+    throw new Error(data.error || `Uygulama derleme işlemi başarısız oldu (HTTP ${resp.status}).`);
   }
 
   const version = data.version || LOCAL_APP_VERSION;
@@ -787,36 +859,118 @@ export async function buildAndOptionallyPublishAndroidApk(params: {
   const signingCertSha256 =
     normalizeSigningCertSha256(data.apk.signingCertSha256) || EXPECTED_APK_SIGNING_CERT_SHA256;
 
-  let finalReleaseId = data.releaseId || '';
+  const otaAvailable = Boolean(data.ota?.available && data.ota?.sha256 && data.ota?.sizeBytes);
+  const otaSha256 = otaAvailable ? normalizeSha256Hex(data.ota?.sha256) : '';
+  const otaSizeBytes = otaAvailable ? Number(data.ota?.sizeBytes || 0) : 0;
+  const otaDownloadPath = data.ota?.downloadUrl || API_ENDPOINTS.APP_RELEASE_OTA_BUNDLE;
+
+  let finalReleaseId =
+    data.releaseId ||
+    `rel_${versionCode}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   let publishedToDevices = Boolean(data.publishedToCloud);
   const distributionMode: 'gcs' | 'server-direct' =
     data.distributionMode === 'gcs' ? 'gcs' : 'server-direct';
 
-  // If server built the APK in server-direct mode (e.g. preview without GCS Admin IAM),
-  // publish /appMeta/release directly via verified Super Admin Firestore Client SDK
-  // with platform='all' so Web, PWA, Android APK & iOS devices all receive the update.
-  if (params.publishToDevices && !publishedToDevices) {
-    params.onStep?.('publishing');
-    finalReleaseId = await publishCloudAppRelease({
-      platform: 'all',
-      version,
-      versionName,
-      versionCode,
-      buildId,
-      releaseTitle: params.releaseTitle.trim() || `${version} Güncellemesi`,
-      releaseNotes: params.releaseNotes.trim(),
-      minSupportedVersionCode: params.minSupportedVersionCode || 0,
-      forceUpdate: Boolean(params.forceUpdate),
-      apkDownloadUrl: downloadUrl,
-      apkObjectPath: '',
-      apkSizeBytes: sizeBytes,
-      apkSha256: sha256,
-      signingCertSha256,
-      iosStoreUrl: params.iosStoreUrl?.trim() || undefined,
-    });
-    publishedToDevices = true;
-  } else if (publishedToDevices && !isCapacitorNative()) {
-    markWebReleaseAsApplied({ releaseId: finalReleaseId, versionCode, buildId });
+  let uploadedOtaPackageId = '';
+  let uploadedApkPackageId = '';
+
+  if (params.publishToDevices) {
+    // 1. Upload compiled live OTA bundle to Firestore so EVERY signed-in device (Web, PWA, Chrome, Android WebView)
+    // can genuinely download, SHA-256 verify, and boot the new app code without reinstall!
+    if (otaAvailable && otaSha256 && otaSizeBytes > 0) {
+      params.onStep?.('uploading_ota', 0);
+      const otaResp = await fetch(toAbsoluteApiUrl(otaDownloadPath), {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!otaResp.ok) {
+        throw new Error(`Derlenen canlı güncelleme paketi alınamadı (HTTP ${otaResp.status}).`);
+      }
+      const otaBytes = new Uint8Array(await otaResp.arrayBuffer());
+      const otaPkgId = makeReleasePackageId('ota', finalReleaseId);
+      await uploadReleasePackageToFirestore({
+        packageId: otaPkgId,
+        releaseId: finalReleaseId,
+        kind: 'ota',
+        version,
+        versionCode,
+        buildId,
+        fileName: `Vardiya112-ota-${versionName}.bin`,
+        contentType: 'application/gzip',
+        bytes: otaBytes,
+        expectedSha256: otaSha256,
+        onProgress: (p) => params.onStep?.('uploading_ota', p.percent),
+      });
+      uploadedOtaPackageId = otaPkgId;
+    }
+
+    // 2. Upload freshly built & signed Android APK to Firestore so every signed-in Android device
+    // can download the real verified .apk even across preview/cookie-protected servers.
+    if (!publishedToDevices) {
+      params.onStep?.('uploading_apk', 0);
+      const apkResp = await fetch(toAbsoluteApiUrl(downloadUrl), {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!apkResp.ok) {
+        throw new Error(`Derlenen imzalı APK dosyası alınamadı (HTTP ${apkResp.status}).`);
+      }
+      const apkBytes = new Uint8Array(await apkResp.arrayBuffer());
+      const apkPkgId = makeReleasePackageId('apk', finalReleaseId);
+      await uploadReleasePackageToFirestore({
+        packageId: apkPkgId,
+        releaseId: finalReleaseId,
+        kind: 'apk',
+        version,
+        versionCode,
+        buildId,
+        fileName: `Vardiya112-${version}.apk`,
+        contentType: ANDROID_APK_MIME_TYPE,
+        bytes: apkBytes,
+        expectedSha256: sha256,
+        signingCertSha256,
+        onProgress: (p) => params.onStep?.('uploading_apk', p.percent),
+      });
+      uploadedApkPackageId = apkPkgId;
+    }
+
+    // 3. Publish authoritative /appMeta/release pointing to the real verified cloud packages
+    params.onStep?.('publishing', 100);
+    if (!publishedToDevices) {
+      finalReleaseId = await publishCloudAppRelease({
+        releaseId: finalReleaseId,
+        platform: 'all',
+        version,
+        versionName,
+        versionCode,
+        buildId,
+        releaseTitle: params.releaseTitle.trim() || `${version} Güncellemesi`,
+        releaseNotes: params.releaseNotes.trim(),
+        minSupportedVersionCode: params.minSupportedVersionCode || 0,
+        forceUpdate: Boolean(params.forceUpdate),
+        apkDownloadUrl: downloadUrl,
+        apkObjectPath: '',
+        apkSizeBytes: sizeBytes,
+        apkSha256: sha256,
+        signingCertSha256,
+        apkPackageId: uploadedApkPackageId,
+        otaPackageId: uploadedOtaPackageId,
+        otaSizeBytes,
+        otaSha256,
+        iosStoreUrl: params.iosStoreUrl?.trim() || undefined,
+      });
+      publishedToDevices = true;
+    } else if (uploadedOtaPackageId) {
+      // Server already published to GCS; attach the uploaded Firestore OTA package ID so live devices get instant OTA
+      const releaseRef = doc(db, 'appMeta', 'release');
+      await updateDoc(releaseRef, {
+        otaPackageId: uploadedOtaPackageId,
+        otaSizeBytes,
+        otaSha256,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      void notifyServerAppReleaseBroadcast();
+    }
   }
 
   return {
@@ -833,9 +987,84 @@ export async function buildAndOptionallyPublishAndroidApk(params: {
     sha256,
     sha256Short,
     signingCertSha256,
+    apkPackageId: uploadedApkPackageId,
+    otaPackageId: uploadedOtaPackageId,
+    otaSizeBytes,
+    otaSha256,
     publishedToDevices,
     distributionMode,
   };
+}
+
+export async function downloadAndInstallLiveOtaUpdate(options: {
+  releaseId: string;
+  version: string;
+  versionCode: number;
+  buildId?: string;
+  otaPackageId?: string;
+  otaDownloadUrl?: string;
+  otaSizeBytes: number;
+  otaSha256: string;
+  signal?: AbortSignal;
+  onProgress?: (progress: PackageTransferProgress) => void;
+}): Promise<ActiveOtaRuntimeMeta> {
+  const directUrl = options.otaDownloadUrl
+    ? options.otaDownloadUrl.startsWith('/')
+      ? toAbsoluteApiUrl(options.otaDownloadUrl)
+      : options.otaDownloadUrl
+    : undefined;
+
+  const bytes = await downloadVerifiedBinaryWithFallback({
+    directUrl,
+    packageId: options.otaPackageId,
+    expectedSha256: options.otaSha256,
+    expectedSizeBytes: options.otaSizeBytes,
+    signal: options.signal,
+    onProgress: options.onProgress,
+  });
+
+  const installed = await installVerifiedOtaArchive(bytes, {
+    releaseId: options.releaseId,
+    expectedSha256: options.otaSha256,
+    expectedVersionCode: options.versionCode,
+    expectedBuildId: options.buildId,
+  });
+
+  markWebReleaseAsApplied({
+    releaseId: options.releaseId,
+    versionCode: installed.versionCode,
+    buildId: installed.buildId,
+  });
+
+  return installed;
+}
+
+export async function downloadVerifiedApkToDevice(options: {
+  version: string;
+  apkPackageId?: string;
+  apkDownloadUrl?: string;
+  apkSizeBytes: number;
+  apkSha256: string;
+  signal?: AbortSignal;
+  onProgress?: (progress: PackageTransferProgress) => void;
+}): Promise<void> {
+  const directUrl = options.apkDownloadUrl
+    ? options.apkDownloadUrl.startsWith('/')
+      ? toAbsoluteApiUrl(options.apkDownloadUrl)
+      : options.apkDownloadUrl
+    : undefined;
+
+  const bytes = await downloadVerifiedBinaryWithFallback({
+    directUrl,
+    packageId: options.apkPackageId,
+    expectedSha256: options.apkSha256,
+    expectedSizeBytes: options.apkSizeBytes,
+    signal: options.signal,
+    onProgress: options.onProgress,
+  });
+
+  const safeVer = options.version.replace(/[^a-zA-Z0-9._-]/g, '');
+  triggerBrowserFileDownload(bytes, `Vardiya112-${safeVer || 'guncel'}.apk`, ANDROID_APK_MIME_TYPE);
 }
 
 // ============================================================================
