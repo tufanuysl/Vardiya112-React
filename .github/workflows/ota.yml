@@ -1,0 +1,61 @@
+name: Prepare Firebase OTA candidate
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ota-main
+  cancel-in-progress: true
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: node --import tsx scripts/test-app-update-system.ts
+      - run: node scripts/build-ota.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ota
+          path: ota-out/
+          if-no-files-found: error
+          retention-days: 7
+  stage:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: ota
+          path: ota-out
+      - name: Stage only the tested main revision
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git config user.name github-actions
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git read-tree --empty
+          git add -f ota-out/latest.json ota-out/candidate.gz
+          git fetch origin refs/heads/ota-candidates || true
+          parent=$(git rev-parse --verify -q FETCH_HEAD || true)
+          tree=$(git write-tree)
+          commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "OTA candidate $GITHUB_SHA")
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          git push origin "$commit:refs/heads/ota-candidates"
