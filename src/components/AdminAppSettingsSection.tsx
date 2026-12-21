@@ -1,3 +1,4 @@
+import { GithubReleasePanel } from './GithubReleasePanel';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -163,7 +164,8 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const canPublishReleases = Boolean(isSuperAdmin) && !isNativeApkRuntime;
   const canBuildLocalApk = appUpdate?.serverManifest?.capabilities?.canBuildLocalApk === true;
   const canUploadToGcs = Boolean(appUpdate?.serverManifest?.capabilities?.canUploadToGcs);
-  const isBusyReleaseAction =
+  const [githubBusy, setGithubBusy] = useState(false);
+  const isBusyReleaseAction = githubBusy ||
     Boolean(buildingApkMode) || uploadingCloudStorageApk || downloadingAdminApk;
 
   const refreshServerDeviceList = useCallback(async () => {
@@ -199,7 +201,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const latestPublishedVersionCode = Math.max(
     Number(appUpdate?.cloudRelease?.versionCode || 0),
     Number(appUpdate?.serverManifest?.versionCode || 0),
-    LOCAL_APP_VERSION_CODE || 0
+    appUpdate?.localVersionCode || LOCAL_APP_VERSION_CODE || 0
   );
 
   const handlePushUpdateToDevices = async (targetDeviceIds?: string[], silent = false) => {
@@ -249,7 +251,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     if (versionTouchedByUser) return;
     const cloudCode = Number(appUpdate?.cloudRelease?.versionCode || 0);
     const serverCode = Number(appUpdate?.serverManifest?.versionCode || 0);
-    const highestCode = Math.max(cloudCode, serverCode, LOCAL_APP_VERSION_CODE || 0);
+    const highestCode = Math.max(cloudCode, serverCode, appUpdate?.localVersionCode || LOCAL_APP_VERSION_CODE || 0);
     if (highestCode > 0) {
       const baseVer =
         cloudCode >= serverCode
@@ -263,6 +265,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     appUpdate?.cloudRelease?.versionCode,
     appUpdate?.serverManifest?.version,
     appUpdate?.serverManifest?.versionCode,
+    appUpdate?.localVersionCode,
     versionTouchedByUser,
   ]);
 
@@ -1023,6 +1026,15 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             </div>
           )}
 
+          {canPublishReleases && (
+            <GithubReleasePanel
+              currentCode={Math.max(latestPublishedVersionCode,appUpdate.localVersionCode)}
+              publishedBuild={appUpdate.cloudRelease?.buildId}
+              disabled={Boolean(buildingApkMode) || uploadingCloudStorageApk || downloadingAdminApk || appUpdate.isChecking}
+              working={githubBusy}
+              setWorking={setGithubBusy}
+            />
+          )}
           {/* Compact Optional Version & Release Note Row */}
           {canPublishReleases && (
             <div className={`p-3 rounded-xl border space-y-2.5 ${innerSurface}`}>
@@ -1032,7 +1044,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                     htmlFor="apk-release-version-input"
                     className={`block text-[10.5px] font-semibold mb-1 ${mutedText}`}
                   >
-                    Yeni Sürüm
+                    APK sürümü
                   </label>
                   <input
                     id="apk-release-version-input"
