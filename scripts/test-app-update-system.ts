@@ -1975,6 +1975,49 @@ async function main() {
     }
   });
 
+  await runTest('UPD-22', 'GitHub paketi eski APK bilgileriyle karışmaz ve yalnızca bir kez önerilir', () => {
+    const cloudRelease: CloudAppReleaseDoc = {
+      appId: ANDROID_APPLICATION_ID, platform:'all', version:'v3.9.8', versionCode:30908,
+      releaseId:'gh_release_1', buildId:'gh-'+'1'.repeat(40), releaseTitle:'OTA',
+      releaseNotes:'', forceUpdate:false, apkDownloadUrl:'', publishedByUid:'admin',
+      otaPackageId:'ota_gh_release_1', otaSizeBytes:1048576, otaSha256:'a'.repeat(64),
+    };
+    for (const runtimePlatform of ['android','web'] as const) {
+      const input = {
+        runtimePlatform, installedAppId:ANDROID_APPLICATION_ID, installedVersionName:'3.9.7',
+        installedVersionCode:30907, installedBuildId:'previous', appliedReleaseId:baseManifest.releaseId,
+        cloudRelease, serverManifest:{...baseManifest,forceUpdate:true}
+      };
+      const candidate = evaluateReleaseUpdate(input);
+      assert.equal(candidate.hasUpdate,true);
+      assert.equal(candidate.hasOtaPackage,true);
+      assert.equal(candidate.hasApkPackage,false);
+      assert.equal(candidate.forceUpdate,false);
+      assert.equal(candidate.otaPackageId,cloudRelease.otaPackageId);
+      assert.equal(evaluateReleaseUpdate({...input,installedVersionCode:30908,
+        installedBuildId:cloudRelease.buildId}).hasUpdate,false);
+      assert.equal(evaluateReleaseUpdate({...input,cloudRelease:{...cloudRelease,otaSha256:''}}).hasUpdate,false);
+      assert.equal(evaluateReleaseUpdate({...input,runtimePlatform:'ios'}).hasUpdate,false);
+    }
+  });
+
+  await runTest('UPD-23', 'GitHub paketi değiştirilmiş veya farklı bir commit için üretilmişse reddedilir', async () => {
+    const {prepareGithubArchive} = await import('../src/services/githubOta');
+    const tag = {schemaVersion:1, appId:ANDROID_APPLICATION_ID, commit:'1'.repeat(40),
+      buildId:'gh-'+'1'.repeat(40),builtAt:'2026-12-21T00:00:00.000Z'};
+    const source = { ...tag, js:'/* __VARDIYA_OTA_BOOT_OK__ */'.repeat(12), css:'body{}' };
+    const bytes = zlib.gzipSync(JSON.stringify(source));
+    const manifest = {...tag,revision:'2'.repeat(40),sizeBytes:bytes.length,
+      sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
+    const next = suggestNextApkVersion('v3.9.7',30907);
+    const packed = await prepareGithubArchive(manifest,bytes,next);
+    assert.deepEqual(JSON.parse(zlib.gunzipSync(packed).toString()),{...source,...next});
+    await assert.rejects(prepareGithubArchive({...manifest,commit:'3'.repeat(40)},bytes,next),/eşleşmiyor/);
+    const broken = Buffer.from(bytes);
+    broken[0] ^= 1;
+    await assert.rejects(prepareGithubArchive(manifest,broken,next),/SHA-256/);
+  });
+
   console.log('\n---------------------------------------------------------------------');
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.filter((r) => !r.passed).length;
