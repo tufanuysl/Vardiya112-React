@@ -269,20 +269,17 @@ export const App: React.FC = () => {
   const [announcementsLoadedUnitId, setAnnouncementsLoadedUnitId] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
   const [authResolved, setAuthResolved] = useState<boolean>(() => Boolean(auth.currentUser));
-  const [myAdminDoc, setMyAdminDoc] = useState<AuthorizedAdminDoc | null>(() => {
-    try {
-      const raw = localStorage.getItem('VARDIYA_112_CACHED_ADMIN_DOC');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as AuthorizedAdminDoc | null;
-      if (parsed && typeof parsed === 'object' && typeof parsed.email === 'string') {
-        return parsed;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  });
-  const [adminDocResolved, setAdminDocResolved] = useState<boolean>(false);
+  // Never restore a role from browser storage or carry it across account changes.
+  const [adminSnapshot, setAdminSnapshot] = useState<{
+    uid: string;
+    email: string;
+    doc: AuthorizedAdminDoc | null;
+  } | null>(null);
+  const currentAdminSnapshot = adminSnapshot &&
+    adminSnapshot.uid === currentUser?.uid && adminSnapshot.email === currentUser?.email
+      ? adminSnapshot : null;
+  const myAdminDoc = currentAdminSnapshot?.doc ?? null;
+  const adminDocResolved = !currentUser?.email || currentAdminSnapshot !== null;
   const [cloudUserProfile, setCloudUserProfile] = useState<UserCloudProfileDoc | null>(null);
   const [cloudUserProfileResolved, setCloudUserProfileResolved] = useState<boolean>(false);
   const [impersonatedPersonnel, setImpersonatedPersonnel] =
@@ -349,6 +346,11 @@ export const App: React.FC = () => {
         setAuthResolved(true);
       }
     }, 2200);
+    try {
+      localStorage.removeItem('VARDIYA_112_CACHED_ADMIN_DOC');
+    } catch {
+      // Storage can be disabled. This key is never read.
+    }
     const unsub = onAuthStateChanged(auth, (u) => {
       settled = true;
       window.clearTimeout(safetyTimer);
@@ -359,7 +361,6 @@ export const App: React.FC = () => {
         setImpersonatedPersonnel(null);
         setShowPersonnelPickerModal(false);
         try {
-          localStorage.removeItem('VARDIYA_112_CACHED_ADMIN_DOC');
           sessionStorage.removeItem(IMPERSONATED_PERSONNEL_STORAGE_KEY);
         } catch {
           // ignore
@@ -373,40 +374,24 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!currentUser?.email) {
-      setAdminDocResolved(true);
-      if (authResolved) {
-        setMyAdminDoc(null);
-      }
-      return;
-    }
-    let settled = false;
-    setAdminDocResolved(false);
-    const safetyTimer = window.setTimeout(() => {
-      if (!settled) {
-        setAdminDocResolved(true);
-      }
+    setAdminSnapshot(null);
+    if (!currentUser?.email) return;
+    const { uid, email } = currentUser;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (active) setAdminSnapshot({ uid, email, doc: null });
     }, 2200);
-    const unsub = subscribeToMyAdminDoc(currentUser.email, (docData) => {
-      settled = true;
-      window.clearTimeout(safetyTimer);
-      setMyAdminDoc(docData);
-      setAdminDocResolved(true);
-      try {
-        if (docData && canAccessAdminPortal(false, docData)) {
-          localStorage.setItem('VARDIYA_112_CACHED_ADMIN_DOC', JSON.stringify(docData));
-        } else {
-          localStorage.removeItem('VARDIYA_112_CACHED_ADMIN_DOC');
-        }
-      } catch {
-        // ignore
-      }
+    const unsub = subscribeToMyAdminDoc(email, (doc) => {
+      if (!active) return;
+      window.clearTimeout(timer);
+      setAdminSnapshot({ uid, email, doc });
     });
     return () => {
-      window.clearTimeout(safetyTimer);
+      active = false;
+      window.clearTimeout(timer);
       unsub();
     };
-  }, [currentUser?.email, authResolved]);
+  }, [currentUser?.uid, currentUser?.email]);
 
   useEffect(() => {
     if (!currentUser?.uid) {
@@ -1777,17 +1762,6 @@ export const App: React.FC = () => {
       guardWorkerName &&
       hasPersonnelUnitBinding
   );
-  const hasOptimisticAdminSession = Boolean(
-    !showFirstLaunchAuth &&
-      hasCompletedLocalLogin &&
-      currentRoleMode === 'admin' &&
-      myAdminDoc &&
-      canAccessAdminPortal(false, myAdminDoc, {
-        knownUnits: allUnits,
-        activeAssignmentId,
-      })
-  );
-
   const isTestAdminUser = isTestAdminRole(isSuperAdmin, myAdminDoc);
   const canInspectPersonnelPanels = Boolean(isSuperAdmin || isTestAdminUser);
   const isImpersonatingPersonnel = Boolean(impersonatedPersonnel && canInspectPersonnelPanels);
@@ -1835,7 +1809,6 @@ export const App: React.FC = () => {
     !showFirstLaunchAuth &&
     hasCompletedLocalLogin &&
     !hasOptimisticPersonnelSession &&
-    !hasOptimisticAdminSession &&
     (!authResolved || (Boolean(currentUser) && !adminDocResolved));
 
   const isWorkerIdentityValidForUser = useCallback(
@@ -1886,20 +1859,19 @@ export const App: React.FC = () => {
     !isOnline &&
       !showFirstLaunchAuth &&
       hasCompletedLocalLogin &&
-      (hasOptimisticPersonnelSession || hasOptimisticAdminSession || refHistory.length > 0)
+      currentRoleMode === 'personnel' &&
+      (hasOptimisticPersonnelSession || refHistory.length > 0)
   );
 
   const isSessionVerifiedForMainUI = Boolean(
     canUseOfflineCachedShiftData ||
       (!showFirstLaunchAuth &&
         hasCompletedLocalLogin &&
-        ((!authResolved && (hasOptimisticPersonnelSession || hasOptimisticAdminSession)) ||
+        ((!authResolved && hasOptimisticPersonnelSession) ||
           (authResolved &&
             currentUser &&
             (currentRoleMode === 'admin'
-              ? adminDocResolved
-                ? isAuthorizedAdmin
-                : hasOptimisticAdminSession
+              ? adminDocResolved && isAuthorizedAdmin
               : Boolean(settings.kvkkAccepted) &&
                 Boolean(guardWorkerName) &&
                 (!adminDocResolved
@@ -3152,8 +3124,7 @@ export const App: React.FC = () => {
                 void enterLoginGate(false);
               }}
               onSignOut={() => {
-                clearImpersonatedPersonnel();
-                void signOutBureau();
+                void enterLoginGate(true);
               }}
             >
               {/* Roster Table (kept mounted for instant tab switching & preserved scroll/zoom) */}
