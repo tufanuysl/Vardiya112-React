@@ -442,8 +442,6 @@ if (typeof window !== 'undefined') {
   window.setTimeout(() => {
     void testConnection();
   }, 800);
-} else {
-  void testConnection();
 }
 
 /**

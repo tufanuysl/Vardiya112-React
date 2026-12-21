@@ -112,29 +112,15 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   const [locatingSun, setLocatingSun] = useState(false);
   const [showAdvancedReleaseOptions, setShowAdvancedReleaseOptions] = useState(false);
 
-  const initialPublishedCode = Number(
-    appUpdate?.cloudRelease?.versionCode || 0
-  );
-  const initialSuggested =
-    initialPublishedCode >= LOCAL_APP_VERSION_CODE && initialPublishedCode > 0
-      ? suggestNextApkVersion(appUpdate?.cloudRelease?.version, initialPublishedCode)
-      : {
-          version: LOCAL_APP_VERSION || 'v3.9.5',
-          versionName: (LOCAL_APP_VERSION || '3.9.5').replace(/^v/i, ''),
-          versionCode: LOCAL_APP_VERSION_CODE || 30905,
-        };
-
+  const initialSuggested = suggestNextApkVersion(LOCAL_APP_VERSION, Math.max(
+    LOCAL_APP_VERSION_CODE,
+    appUpdate?.cloudRelease?.versionCode || 0,
+    appUpdate?.serverManifest?.versionCode || 0
+  ));
   const [publishVersion, setPublishVersion] = useState(initialSuggested.version);
-  const [publishVersionCode, setPublishVersionCode] = useState<string>(
-    String(initialSuggested.versionCode)
-  );
+  const [confirmPublish, setConfirmPublish] = useState(false);
   const [versionTouchedByUser, setVersionTouchedByUser] = useState(false);
-  const [publishTitle, setPublishTitle] = useState(
-    () =>
-      appUpdate?.cloudRelease?.releaseTitle ||
-      appUpdate?.serverManifest?.releaseTitle ||
-      `${initialSuggested.version} Güncellemesi`
-  );
+  const [publishTitle, setPublishTitle] = useState('');
   const [publishNotes, setPublishNotes] = useState(
     () => appUpdate?.cloudRelease?.releaseNotes || appUpdate?.serverManifest?.releaseNotes || ''
   );
@@ -175,7 +161,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
 
   const isNativeApkRuntime = Boolean(appUpdate?.isNativeApk) || isCapacitorNative();
   const canPublishReleases = Boolean(isSuperAdmin) && !isNativeApkRuntime;
-  const canBuildLocalApk = appUpdate?.serverManifest?.capabilities?.canBuildLocalApk !== false;
+  const canBuildLocalApk = appUpdate?.serverManifest?.capabilities?.canBuildLocalApk === true;
   const canUploadToGcs = Boolean(appUpdate?.serverManifest?.capabilities?.canUploadToGcs);
   const isBusyReleaseAction =
     Boolean(buildingApkMode) || uploadingCloudStorageApk || downloadingAdminApk;
@@ -271,7 +257,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
           : appUpdate?.serverManifest?.version || LOCAL_APP_VERSION;
       const next = suggestNextApkVersion(baseVer, highestCode);
       setPublishVersion(next.version);
-      setPublishVersionCode(String(next.versionCode));
     }
   }, [
     appUpdate?.cloudRelease?.version,
@@ -340,7 +325,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     if (!activeApkSummary || !activeApkSummary.sha256 || activeApkSummary.sizeBytes <= 0) {
       onTriggerToast(
         'APK Paketi Bulunamadı',
-        'Önce "Yayın Durumunu Yenile" ile uygulamanın güncel sürümünü derleyip paketleyin.'
+        'Önce “Yayınlamadan Derle” ile bir APK hazırlayın.'
       );
       return;
     }
@@ -373,20 +358,20 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     }
   };
 
+  useEffect(() => {
+    setConfirmPublish(false);
+  }, [publishVersion, publishForce, publishNotes, publishTitle, publishMinVersionCode, publishIosStoreUrl, latestPublishedVersionCode, canBuildLocalApk, canPublishReleases]);
+
   const handleVersionInputChange = (rawVal: string) => {
     setVersionTouchedByUser(true);
     setPublishVersion(rawVal);
-    const derived = parseVersionCodeFromVersion(rawVal);
-    if (derived > 0) {
-      setPublishVersionCode(String(derived));
-    }
   };
 
-  const handleBuildApkFlow = async (
-    publishToDevices: boolean,
-    overrideTarget?: { version: string; versionCode: number }
-  ) => {
-    const cleanVer = (overrideTarget?.version || publishVersion.trim() || LOCAL_APP_VERSION).trim();
+  const handleBuildApkFlow = async (publishToDevices: boolean) => {
+    if (!canPublishReleases || !canBuildLocalApk || isBusyReleaseAction || appUpdate?.isChecking) return;
+    if (publishToDevices && !confirmPublish) return;
+    setConfirmPublish(false);
+    const cleanVer = publishVersion.trim();
     if (!isValidApkPatchableVersionName(cleanVer)) {
       onTriggerToast(
         'Geçersiz Sürüm Numarası',
@@ -395,10 +380,11 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       return;
     }
 
-    const parsedCode =
-      overrideTarget?.versionCode ||
-      Number.parseInt(publishVersionCode, 10) ||
-      parseVersionCodeFromVersion(cleanVer);
+    const parsedCode = parseVersionCodeFromVersion(cleanVer);
+    if (publishToDevices && parsedCode <= latestPublishedVersionCode) {
+      onTriggerToast('Sürümü kontrol edin', 'Yayın için mevcut sürümden daha yüksek bir sürüm girin.');
+      return;
+    }
 
     setBuildingApkMode(publishToDevices ? 'build_and_publish' : 'build');
     setBuildStepProgress(8);
@@ -474,8 +460,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         const nextSuggested = suggestNextApkVersion(res.version, res.versionCode);
         setVersionTouchedByUser(false);
         setPublishVersion(nextSuggested.version);
-        setPublishVersionCode(String(nextSuggested.versionCode));
-        setPublishTitle(`${nextSuggested.version} Güncellemesi`);
+        setPublishTitle('');
       }
 
       await appUpdate?.checkForUpdates({ manual: false });
@@ -501,44 +486,9 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   };
 
   const handleRefreshReleaseStatus = async () => {
-    if (!appUpdate || isBusyReleaseAction) return;
+    if (!appUpdate || appUpdate.isChecking || isBusyReleaseAction) return;
 
-    // On web Super Admin with local APK build capability, refreshing release status
-    // automatically converts the latest updated app into a signed APK and publishes it.
-    if (canPublishReleases && canBuildLocalApk) {
-      setBuildStepMessage('Yayın durumu kontrol ediliyor...');
-      const checked = await appUpdate.checkForUpdates({ manual: true });
-      const checkedCode = checked.latestVersion
-        ? parseVersionCodeFromVersion(checked.latestVersion)
-        : 0;
-      const highestExistingCode = Math.max(
-        Number(appUpdate.cloudRelease?.versionCode || 0),
-        Number(appUpdate.serverManifest?.versionCode || 0),
-        checkedCode,
-        LOCAL_APP_VERSION_CODE || 0
-      );
-
-      let targetVersion = publishVersion.trim() || LOCAL_APP_VERSION;
-      let targetCode =
-        Number.parseInt(publishVersionCode, 10) || parseVersionCodeFromVersion(targetVersion);
-
-      if (!versionTouchedByUser || targetCode <= highestExistingCode) {
-        const baseLabel =
-          checked.latestVersion ||
-          appUpdate.cloudRelease?.version ||
-          appUpdate.serverManifest?.version ||
-          LOCAL_APP_VERSION;
-        const next = suggestNextApkVersion(baseLabel, highestExistingCode);
-        targetVersion = next.version;
-        targetCode = next.versionCode;
-        setPublishVersion(targetVersion);
-        setPublishVersionCode(String(targetCode));
-      }
-
-      await handleBuildApkFlow(true, { version: targetVersion, versionCode: targetCode });
-      return;
-    }
-
+    setConfirmPublish(false);
     const res = await appUpdate.checkForUpdates({ manual: true });
     if (res.error) {
       onTriggerToast('Yayın Durumu Alınamadı', res.error);
@@ -558,6 +508,10 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     apkFile?: File;
     useServerLocalApk?: boolean;
   }) => {
+    setConfirmPublish(false);
+    if (!canPublishReleases || isBusyReleaseAction) return;
+    const packageName = params.apkFile?.name || 'Sunucudaki APK';
+    if (!window.confirm(`${packageName} tüm cihazlara yayınlansın mı?`)) return;
     setUploadingCloudStorageApk(true);
     try {
       const res = await uploadAndPublishAndroidApkRelease({
@@ -571,7 +525,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       });
 
       setPublishVersion(res.version);
-      setPublishVersionCode(String(res.versionCode));
       setLastUploadedApk({
         appId: ANDROID_APPLICATION_ID,
         version: res.version,
@@ -932,7 +885,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               </div>
               <p className={`text-[11px] sm:text-xs mt-0.5 ${mutedText}`}>
                 {canPublishReleases && canBuildLocalApk
-                  ? 'Yayın durumunu yenilediğinizde uygulamanın güncel hali canlı güncelleme paketi ve imzalı Android APK olarak derlenip buluta yüklenir ve tüm cihazlara gönderilir.'
+                  ? 'Yenileme yalnızca sürümü kontrol eder. Paketi test etmek için yayınlamadan derleyin.'
                   : 'Sunucuya bağlı cihazlara gönderilen aktif sürüm ve indirilebilir paket durumunu kontrol edin.'}
               </p>
             </div>
@@ -984,22 +937,18 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 disabled={appUpdate.isChecking || isBusyReleaseAction}
                 onClick={() => void handleRefreshReleaseStatus()}
                 className={`flex-1 sm:flex-initial min-h-[40px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-                  canPublishReleases && canBuildLocalApk
-                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs'
-                    : isLight
+                  isLight
                     ? 'bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800'
                     : 'bg-[#090D16] hover:bg-slate-800 border border-slate-700 text-slate-200'
                 }`}
               >
-                {buildingApkMode === 'build_and_publish' || appUpdate.isChecking ? (
+                {appUpdate.isChecking ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>
-                  {buildingApkMode === 'build_and_publish'
-                    ? 'Derleniyor ve Yayınlanıyor...'
-                    : appUpdate.isChecking
+                  {appUpdate.isChecking
                     ? 'Yenileniyor...'
                     : 'Yayın Durumunu Yenile'}
                 </span>
@@ -1143,6 +1092,35 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 </button>
               </div>
 
+              {canBuildLocalApk && (
+                <div className="space-y-2">
+                  {confirmPublish && (
+                    <p role="alert" className="text-xs font-semibold leading-relaxed">
+                      {publishVersion} sürümü tüm cihazlara {publishForce ? 'zorunlu' : 'isteğe bağlı'} güncelleme olarak gönderilecek. Onaylıyor musunuz?
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusyReleaseAction || appUpdate.isChecking}
+                      onClick={() => confirmPublish ? setConfirmPublish(false) : void handleBuildApkFlow(false)}
+                      className={`min-h-11 flex-1 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50 ${borderHairline}`}
+                    >
+                      {!confirmPublish && <Hammer className="w-4 h-4" />}
+                      {confirmPublish ? 'Vazgeç' : buildingApkMode === 'build' ? 'Derleniyor…' : 'Yayınlamadan Derle'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusyReleaseAction || appUpdate.isChecking}
+                      onClick={() => confirmPublish ? void handleBuildApkFlow(true) : setConfirmPublish(true)}
+                      className="min-h-11 flex-1 px-3 rounded-xl bg-rose-700 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {buildingApkMode === 'build_and_publish' ? 'Yayınlanıyor…' : confirmPublish ? 'Yayını Onayla' : 'Derle ve Yayınla'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Collapsed Advanced Options & Technical Details */}
               {showAdvancedReleaseOptions && (
                 <div className={`pt-2.5 border-t space-y-3 ${borderHairline}`}>
@@ -1211,26 +1189,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                   )}
 
                   <div className="flex items-center gap-2 flex-wrap">
-                    {canBuildLocalApk && (
-                      <button
-                        type="button"
-                        disabled={isBusyReleaseAction}
-                        onClick={() => void handleBuildApkFlow(false)}
-                        className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                          isLight
-                            ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                            : 'bg-[#0F172A] hover:bg-slate-800 border-slate-700 text-slate-200'
-                        }`}
-                      >
-                        {buildingApkMode === 'build' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Hammer className="w-3.5 h-3.5" />
-                        )}
-                        <span>{buildingApkMode === 'build' ? 'Derleniyor...' : 'Yayınlamadan Derle'}</span>
-                      </button>
-                    )}
-
                     <label
                       className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                         isLight
@@ -1243,7 +1201,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                       ) : (
                         <CloudUpload className="w-3.5 h-3.5 text-emerald-500" />
                       )}
-                      <span>{uploadingCloudStorageApk ? 'Yükleniyor...' : 'Harici .apk Yükle'}</span>
+                      <span>{uploadingCloudStorageApk ? 'Yükleniyor...' : 'Harici APK Yükle ve Yayınla'}</span>
                       <input
                         type="file"
                         accept=".apk,application/vnd.android.package-archive"
@@ -1273,7 +1231,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                         }`}
                       >
                         <CloudUpload className="w-3.5 h-3.5" />
-                        <span>GCS&apos;ye Aktar</span>
+                        <span>Sunucudaki APK’yı Yayınla</span>
                       </button>
                     )}
                   </div>

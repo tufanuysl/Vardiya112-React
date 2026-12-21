@@ -455,6 +455,7 @@ async function main() {
   const rootDir = process.cwd();
   const realApkPath = path.join(rootDir, 'apk-release', 'Vardiya112.apk');
   assert.ok(fs.existsSync(realApkPath), 'apk-release/Vardiya112.apk mevcut olmalı');
+  const release = JSON.parse(fs.readFileSync(path.join(rootDir, 'apk-release', 'Vardiya112.release.json'), 'utf8'));
   const realApkBuf = fs.readFileSync(realApkPath);
   const realApkEntries = readZipEntriesForTest(realApkBuf);
   const realInspected = inspectApkBuffer(realApkBuf, { expectedAppId: ANDROID_APPLICATION_ID });
@@ -906,7 +907,7 @@ async function main() {
     const { adminDb, docs } = createInMemoryFirestoreMock();
     const gcs = createSharedGcsStorageMock();
 
-    // Seed older release versionCode=30900 so uploading real Vardiya112.apk (versionCode=30905) succeeds!
+    // Seed older release versionCode=30900 so uploading real Vardiya112.apk succeeds!
     docs.set('appMeta/release', {
       schemaVersion: 2,
       platform: 'android',
@@ -1002,14 +1003,14 @@ async function main() {
       });
       assert.equal(wrongCertResp.status, 409, 'Farklı imza sertifikalı APK yüklemesi reddedilmeli');
 
-      // 13d: Valid signed Vardiya112.apk (30905 > 30900) succeeds (200) & stores in shared GCS + Firestore
+      // 13d: Valid signed Vardiya112.apk above the seeded version succeeds (200) & stores in shared GCS + Firestore
       const uploadResp = await fetch(`${baseUrlA}/api/app-releases/android/upload`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${superToken}`,
           'X-Requested-With': 'Vardiya112Client',
           'Content-Type': ANDROID_APK_MIME_TYPE,
-          'X-Release-Title': encodeURIComponent('Test 3.9.5 Yayını'),
+          'X-Release-Title': encodeURIComponent(`Test ${release.version} Yayını`),
           'X-Release-Notes': encodeURIComponent('Cloud Run GCS Çoklu Instance Testi'),
           'X-Release-Meta-Encoding': 'uri',
           'X-Force-Update': 'true',
@@ -1021,12 +1022,12 @@ async function main() {
       assert.equal(uploadResp.status, 200, `Geçerli APK yüklemesi 200 dönmeli (aldı: ${uploadResp.status})`);
       const uploadJson = (await uploadResp.json()) as any;
       assert.equal(uploadJson.ok, true);
-      assert.equal(uploadJson.versionCode, 30905);
+      assert.equal(uploadJson.versionCode, release.versionCode);
       assert.equal(uploadJson.apk.sha256, realInspected.sha256);
       assert.equal(uploadJson.apk.sizeBytes, realInspected.sizeBytes);
       assert.ok(gcs.objects.has(uploadJson.objectPath), 'APK nesnesi Cloud Storage içinde bulunmalı');
 
-      // 13e: Re-uploading equal versionCode (30905 <= 30905) blocked 409
+      // 13e: Re-uploading equal versionCode blocked 409
       const dupResp = await fetch(`${baseUrlA}/api/app-releases/android/upload`, {
         method: 'POST',
         headers: {
@@ -1042,7 +1043,7 @@ async function main() {
       const manifestResp = await fetch(`${baseUrlA}/api/app-version?platform=android`);
       assert.equal(manifestResp.status, 200);
       const manifest = (await manifestResp.json()) as ServerAppVersionManifest;
-      assert.equal(manifest.versionCode, 30905);
+      assert.equal(manifest.versionCode, release.versionCode);
       assert.equal(manifest.minSupportedVersionCode, 30902);
       assert.equal(manifest.apk.available, true);
       assert.equal(manifest.apk.sha256, realInspected.sha256);
@@ -1180,9 +1181,9 @@ async function main() {
     assert.equal(parsed.versionName5, '3.9.5');
     const releaseMeta = createApkReleaseMetadata({
       apkBuffer: realApkBuf,
-      meta: { version: 'v3.9.5', buildId: 'test-b1', builtAt: '2026-12-09T12:00:00Z' },
-      versionCode: 30905,
-      versionName: '3.9.5',
+      meta: { version: release.version, buildId: 'test-b1', builtAt: '2026-12-09T12:00:00Z' },
+      versionCode: release.versionCode,
+      versionName: release.versionName,
       certSha256Fingerprint: 'CE:D5:1E:CA:DE:42:59:32:C0:21:0E:32:8D:92:24:D0:81:65:56:CA:95:8B:1E:9C:53:84:95:8F:A3:D5:0A:E2',
     });
     assert.equal(releaseMeta.sha256, realInspected.sha256);
@@ -1192,12 +1193,18 @@ async function main() {
     const storageRules = fs.readFileSync(path.join(rootDir, 'storage.rules'), 'utf8');
     assert.ok(storageRules.includes('match /appReleases/{allPaths=**}'));
     const firestoreRules = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf8');
-    assert.ok(firestoreRules.includes("incoming().versionCode >= existing().get('versionCode', 0)"));
+    const releaseRules = firestoreRules.split('match /appMeta/{docId}')[1].split('allow delete:')[0];
+    assert.match(releaseRules, /request\.resource\.data\.versionCode\s*>=\s*resource\.data\.get\('versionCode',\s*0\)/);
+    assert.match(releaseRules, /request\.resource\.data\.versionCode\s*>\s*resource\.data\.get\('versionCode',\s*0\)/);
 
     // Android manifest / file_paths / MainActivity / build.gradle invariants
     const buildGradle = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
     assert.ok(buildGradle.includes('applicationId "com.tufanuysal.vardiya112"'));
-    assert.ok(buildGradle.includes('versionCode 30905'));
+    const nativeCode = Number(buildGradle.match(/^\s*versionCode\s+(\d+)\s*$/m)?.[1]);
+    const nativeName = buildGradle.match(/^\s*versionName\s+"([^"]+)"/m)?.[1];
+    assert.ok(nativeName && nativeCode > 0);
+    assert.equal(nativeCode, parseVersionCodeFromVersion(nativeName));
+    assert.ok(nativeCode >= release.versionCode, 'Gradle varsayılanı mevcut APK sürümünden eski olmamalı');
 
     const androidManifest = fs.readFileSync(path.join(rootDir, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
     assert.ok(androidManifest.includes('android.permission.REQUEST_INSTALL_PACKAGES'));
@@ -1224,7 +1231,13 @@ async function main() {
     assert.ok(manifestEntry);
     const parsed = parseBinaryAndroidManifest(manifestEntry.data);
     assert.equal(parsed.appId, ANDROID_APPLICATION_ID);
-    assert.equal(parsed.versionCode, 30905);
+    assert.equal(parsed.versionCode, release.versionCode);
+    assert.equal(parsed.versionName, release.versionName);
+    assert.equal(release.version, 'v' + parsed.versionName);
+    assert.equal(release.appId, ANDROID_APPLICATION_ID);
+    assert.equal(release.sizeBytes, realApkBuf.length);
+    assert.equal(release.sha256, realInspected.sha256);
+    assert.equal(release.signingCertSha256, EXPECTED_APK_SIGNING_CERT_SHA256);
   });
 
   // Scenario 17: Crash / app-kill / device-reboot recovery & Gradle release signing / ProGuard hygiene
@@ -1371,7 +1384,12 @@ async function main() {
       'utf8'
     );
     assert.ok(adminSectionSrc.includes('Yayın Durumunu Yenile'));
-    assert.ok(adminSectionSrc.includes('Sadece APK Oluştur'));
+    assert.ok(adminSectionSrc.includes('Yayınlamadan Derle'));
+    assert.ok(adminSectionSrc.includes('handleBuildApkFlow(false)'));
+    assert.ok(adminSectionSrc.includes('handleBuildApkFlow(true)'));
+    const refresh = adminSectionSrc.split('const handleRefreshReleaseStatus =')[1].split('const handleUploadAndPublishApk =')[0];
+    assert.ok(refresh.includes('appUpdate.checkForUpdates'));
+    assert.doesNotMatch(refresh, /handleBuildApkFlow|buildAndOptionallyPublishAndroidApk|pushUpdateToRegisteredDevices/);
     assert.ok(adminSectionSrc.includes('APK İndir'));
     assert.ok(adminSectionSrc.includes('buildAndOptionallyPublishAndroidApk'));
 
@@ -1413,7 +1431,7 @@ async function main() {
       appReleaseStorageAdapter: gcs.adapter,
       runLocalApkBuilder: async () => ({
         apkBuf: realApkBuf,
-        buildId: 'build-30905-oneclick',
+        buildId: 'build-' + release.versionCode + '-oneclick',
         builtAt: '2026-12-10T00:00:00.000Z',
       }),
       verifyIdToken: async (tok) => {
@@ -1452,7 +1470,7 @@ async function main() {
           'Content-Type': 'application/json',
           'X-Requested-With': 'Vardiya112Client',
         },
-        body: JSON.stringify({ version: 'v3.9.5', publish: false }),
+        body: JSON.stringify({ version: release.version, publish: false }),
       });
       assert.equal(forbidResp.status, 403);
 
@@ -1477,7 +1495,7 @@ async function main() {
           'X-Requested-With': 'Vardiya112Client',
         },
         body: JSON.stringify({
-          version: 'v3.9.5',
+          version: release.version,
           releaseTitle: 'Sadece Paket Testi',
           publish: false,
         }),
@@ -1485,6 +1503,10 @@ async function main() {
       assert.equal(buildOnlyResp.status, 200);
       const buildOnlyJson = (await buildOnlyResp.json()) as any;
       assert.equal(buildOnlyJson.ok, true);
+      assert.equal(buildOnlyJson.versionCode, release.versionCode);
+      assert.equal(buildOnlyJson.version, release.version);
+      assert.equal(docs.get('appMeta/release')?.versionCode, 30900);
+      assert.equal(gcs.objects.size, 0);
       assert.equal(buildOnlyJson.publishedToCloud, false);
       assert.equal(buildOnlyJson.distributionMode, 'server-direct');
       assert.equal(buildOnlyJson.apk.sha256, realInspected.sha256);
@@ -1499,7 +1521,7 @@ async function main() {
           'X-Requested-With': 'Vardiya112Client',
         },
         body: JSON.stringify({
-          version: 'v3.9.5',
+          version: release.version,
           releaseTitle: 'Tek Tık Yayın Testi',
           releaseNotes: 'Otomatik derleme ve yayın',
           forceUpdate: false,
@@ -1513,7 +1535,7 @@ async function main() {
       assert.equal(buildPubJson.distributionMode, 'gcs');
       assert.ok(gcs.objects.has(buildPubJson.objectPath));
       const updatedDoc = docs.get('appMeta/release') as any;
-      assert.equal(updatedDoc.versionCode, 30905);
+      assert.equal(updatedDoc.versionCode, release.versionCode);
       assert.equal(updatedDoc.platform, 'all');
       assert.equal(updatedDoc.releaseTitle, 'Tek Tık Yayın Testi');
 
