@@ -203,12 +203,9 @@ function deriveWorkerDisplayNameFromUser(user: User, fallbackName?: string): str
 
 function getMaskedAccountLabel(user: User): string {
   const email = (user.email || '').trim();
-  if (!email) return user.displayName || 'Doğrulanmış Hesap';
   const [local, domain] = email.split('@');
-  if (!domain) return email;
-  if (domain === 'vardiya112.app') {
-    return `@${local}`;
-  }
+  if (!local || !domain) return 'Hesap bağlı';
+  if (domain === 'vardiya112.app') return `@${local.slice(0, 1)}•••`;
   const visible = local.length <= 3 ? local.slice(0, 1) : local.slice(0, 3);
   return `${visible}***@${domain}`;
 }
@@ -273,6 +270,23 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [fullNameInput, setFullNameInput] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
+
+  const clearCredentials = () => {
+    setIdentifierInput('');
+    setFullNameInput('');
+    setPasswordInput('');
+    setShowPassword(false);
+  };
+
+  useEffect(() => {
+    const hidePassword = () => setShowPassword(false);
+    document.addEventListener('visibilitychange', hidePassword);
+    window.addEventListener('pagehide', hidePassword);
+    return () => {
+      document.removeEventListener('visibilitychange', hidePassword);
+      window.removeEventListener('pagehide', hidePassword);
+    };
+  }, []);
 
   // Theme & visuals
   const [showThemeMenu, setShowThemeMenu] = useState<boolean>(false);
@@ -738,13 +752,16 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
   const handleSignOutAccount = async () => {
     pendingAutoEnterRef.current = null;
-    setAuthBusy(false);
+    clearCredentials();
+    setAuthBusy(true);
     setErrorMsg('');
     setInfoMsg('');
     try {
       await signOutBureau();
     } catch {
-      // ignore
+      setErrorMsg('Oturum kapatılamadı. Lütfen tekrar çıkış yapın.');
+    } finally {
+      setAuthBusy(false);
     }
   };
 
@@ -917,18 +934,22 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           >
             <div
               className={`pointer-events-none absolute top-1.5 bottom-1.5 w-[calc(50%-6px)] rounded-[14px] bg-gradient-to-b from-[#e42431] to-[#b5121d] shadow-[0_4px_16px_rgba(220,38,38,0.35)] transition-transform duration-200 ease-out ${
-                selectedRole === 'admin' ? 'translate-x-[calc(100%+4px)]' : 'translate-x-0'
+                selectedRole === 'admin' ? 'translate-x-full' : 'translate-x-0'
               }`}
               style={{ left: '6px' }}
             />
             <button
               type="button"
+              aria-pressed={selectedRole === 'personnel'}
+              disabled={authBusy}
               onClick={() => {
+                if (selectedRole === 'personnel') return;
+                clearCredentials();
                 setSelectedRole('personnel');
                 setErrorMsg('');
                 setInfoMsg('');
               }}
-              className={`relative z-10 h-10 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              className={`relative z-10 min-h-11 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 selectedRole === 'personnel'
                   ? 'text-white'
                   : isLight
@@ -941,13 +962,17 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
             </button>
             <button
               type="button"
+              aria-pressed={selectedRole === 'admin'}
+              disabled={authBusy}
               onClick={() => {
+                if (selectedRole === 'admin') return;
+                clearCredentials();
                 setSelectedRole('admin');
                 setCredentialsSubMode('login');
                 setErrorMsg('');
                 setInfoMsg('');
               }}
-              className={`relative z-10 h-10 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+              className={`relative z-10 min-h-11 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 selectedRole === 'admin'
                   ? 'text-white'
                   : isLight
@@ -963,15 +988,15 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           <div className="p-5 sm:p-6 space-y-4">
             {/* Compact Heading + Auth Method Selector */}
             <div className="space-y-3">
-              <div className="text-center">
+              <div key={selectedRole} className="text-center motion-safe:animate-[fadeIn_180ms_ease-out]">
                 <h1
                   className={`text-[15px] sm:text-base font-black tracking-tight ${
                     isLight ? 'text-zinc-900' : 'text-white'
                   }`}
                 >
                   {selectedRole === 'personnel'
-                    ? '112 AÇM Personel Girişi'
-                    : '112 AÇM Yönetici Girişi'}
+                    ? 'Personel hesabı'
+                    : 'Yönetici hesabı'}
                 </h1>
                 <p
                   className={`mt-0.5 text-[11.5px] leading-relaxed ${
@@ -979,12 +1004,12 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   }`}
                 >
                   {selectedRole === 'personnel'
-                    ? 'Hesabınızla tek dokunuşta giriş yapın; birim ve nöbet grubunuz otomatik tanımlanır.'
-                    : 'Yalnızca yetkili birim yöneticileri kendi sorumlu olduğu kategorilere erişebilir.'}
+                    ? 'Nöbet çizelgenizi görmek için giriş yapın.'
+                    : 'Yetkili olduğunuz birimleri yönetmek için giriş yapın.'}
                 </p>
               </div>
 
-              {/* Auth Method Toggle: Google | Kullanıcı Adı / Şifre */}
+              {/* Auth Method Toggle: Google | Şifre ile giriş */}
               <div
                 className={`grid grid-cols-2 p-1 rounded-xl border ${
                   isLight
@@ -994,12 +1019,16 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               >
                 <button
                   type="button"
+                  aria-pressed={authMethod === 'google'}
+                  disabled={authBusy}
                   onClick={() => {
+                    if (authMethod === 'google') return;
+                    clearCredentials();
                     setAuthMethod('google');
                     setErrorMsg('');
                     setInfoMsg('');
                   }}
-                  className={`h-9 rounded-lg text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  className={`min-h-11 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     authMethod === 'google'
                       ? isLight
                         ? 'bg-white text-zinc-900 shadow-sm'
@@ -1014,7 +1043,11 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={authMethod === 'credentials'}
+                  disabled={authBusy}
                   onClick={() => {
+                    if (authMethod === 'credentials') return;
+                    clearCredentials();
                     setAuthMethod('credentials');
                     if (selectedRole === 'admin') {
                       setCredentialsSubMode('login');
@@ -1022,7 +1055,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                     setErrorMsg('');
                     setInfoMsg('');
                   }}
-                  className={`h-9 rounded-lg text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  className={`min-h-11 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                     authMethod === 'credentials'
                       ? isLight
                         ? 'bg-white text-zinc-900 shadow-sm'
@@ -1033,7 +1066,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   }`}
                 >
                   <KeyRound className="w-3.5 h-3.5 shrink-0 text-red-500" />
-                  <span>Kullanıcı Adı / Şifre</span>
+                  <span>Şifre ile giriş</span>
                 </button>
               </div>
             </div>
@@ -1051,7 +1084,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
                   <div className="min-w-0">
                     <div className="font-bold truncate text-[12px]">
-                      {activeUser.displayName || 'Aktif Oturum'}
+                      Aktif oturum
                     </div>
                     <div className="text-[10.5px] opacity-70 truncate">
                       {getMaskedAccountLabel(activeUser)}
@@ -1060,6 +1093,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 </div>
                 <button
                   type="button"
+                  disabled={authBusy}
                   onClick={() => void handleSignOutAccount()}
                   className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 transition cursor-pointer ${
                     isLight
@@ -1140,7 +1174,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
             )}
 
             {infoMsg && (
-              <div
+              <div role="status"
                 className={`px-3 py-2.5 rounded-xl border text-[11.5px] font-semibold flex items-start gap-2 leading-relaxed ${
                   isLight
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
@@ -1154,7 +1188,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
             {/* AUTH METHOD 1: SINGLE-BUTTON GOOGLE SIGN-IN */}
             {authMethod === 'google' ? (
-              <div className="space-y-3.5 pt-1">
+              <div className="space-y-3.5 pt-1 motion-safe:animate-[fadeIn_180ms_ease-out]">
                 {selectedRole === 'personnel' && (
                   <div className="flex items-start gap-2.5">
                     <button
@@ -1220,12 +1254,16 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               </div>
             ) : (
               /* AUTH METHOD 2: USERNAME & PASSWORD */
-              <form onSubmit={(e) => void handleCredentialsSubmit(e)} className="space-y-3">
+              <form onSubmit={(e) => void handleCredentialsSubmit(e)} className="space-y-3 motion-safe:animate-[fadeIn_180ms_ease-out]">
                 {selectedRole === 'personnel' && (
                   <div className="flex items-center justify-center gap-4 pb-0.5">
                     <button
                       type="button"
+                      aria-pressed={credentialsSubMode === 'login'}
+                      disabled={authBusy}
                       onClick={() => {
+                        if (credentialsSubMode === 'login') return;
+                        clearCredentials();
                         setCredentialsSubMode('login');
                         setErrorMsg('');
                         setInfoMsg('');
@@ -1242,7 +1280,11 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                     </button>
                     <button
                       type="button"
+                      aria-pressed={credentialsSubMode === 'register'}
+                      disabled={authBusy}
                       onClick={() => {
+                        if (credentialsSubMode === 'register') return;
+                        clearCredentials();
                         setCredentialsSubMode('register');
                         setErrorMsg('');
                         setInfoMsg('');
@@ -1263,13 +1305,13 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
                 {selectedRole === 'personnel' && credentialsSubMode === 'register' && (
                   <div>
-                    <label className={labelTextClass}>
+                    <label htmlFor="login-name" className={labelTextClass}>
                       <UserIcon className="w-3.5 h-3.5 text-red-500 shrink-0" />
                       <span>Ad Soyad</span>
                     </label>
                     <div className={`h-11 px-3 rounded-xl border flex items-center ${inputBoxClass}`}>
                       <input
-                        type="text"
+                        id="login-name" type="text"
                         autoComplete="name"
                         value={fullNameInput}
                         onChange={(e) => setFullNameInput(e.target.value)}
@@ -1281,7 +1323,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 )}
 
                 <div>
-                  <label className={labelTextClass}>
+                  <label htmlFor="login-identifier" className={labelTextClass}>
                     <UserIcon className="w-3.5 h-3.5 text-red-500 shrink-0" />
                     <span>
                       {selectedRole === 'admin'
@@ -1291,7 +1333,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   </label>
                   <div className={`h-11 px-3 rounded-xl border flex items-center ${inputBoxClass}`}>
                     <input
-                      type={selectedRole === 'admin' ? 'email' : 'text'}
+                      id="login-identifier" type={selectedRole === 'admin' ? 'email' : 'text'}
                       autoComplete="username"
                       value={identifierInput}
                       onChange={(e) => setIdentifierInput(e.target.value)}
@@ -1307,7 +1349,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-inherit opacity-85">
+                    <label htmlFor="login-password" className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-inherit opacity-85">
                       <Lock className="w-3.5 h-3.5 text-red-500 shrink-0" />
                       <span>Şifre</span>
                     </label>
@@ -1325,7 +1367,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                     className={`h-11 px-3 rounded-xl border flex items-center gap-2 ${inputBoxClass}`}
                   >
                     <input
-                      type={showPassword ? 'text' : 'password'}
+                      id="login-password" type={showPassword ? 'text' : 'password'}
                       autoComplete={
                         credentialsSubMode === 'register' ? 'new-password' : 'current-password'
                       }
@@ -1338,7 +1380,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                       type="button"
                       onClick={() => setShowPassword((prev) => !prev)}
                       aria-label={showPassword ? 'Şifreyi Gizle' : 'Şifreyi Göster'}
-                      className="opacity-65 hover:opacity-100 cursor-pointer shrink-0"
+                      className="-mr-3 grid size-11 place-items-center opacity-75 hover:opacity-100 cursor-pointer shrink-0"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
