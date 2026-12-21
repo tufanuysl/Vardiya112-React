@@ -395,79 +395,27 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     cloud?.releaseTitle ||
     server?.releaseTitle ||
     `${effectiveVersionLabel} Güncellemesi Hazır`;
-  const releaseNotes =
-    (useCloudAsPrimary ? cloud?.releaseNotes : server?.releaseNotes) ||
-    cloud?.releaseNotes ||
-    server?.releaseNotes ||
-    '';
+  const releaseNotes = (useCloudAsPrimary ? cloud?.releaseNotes : server?.releaseNotes) || '';
 
-  const apkDownloadUrl =
-    (useCloudAsPrimary ? cloud?.apkDownloadUrl : server?.apk?.downloadUrl) ||
-    server?.apk?.downloadUrl ||
-    cloud?.apkDownloadUrl ||
-    '';
-  const apkObjectPath =
-    (useCloudAsPrimary ? cloud?.apkObjectPath : server?.apk?.objectPath) ||
-    server?.apk?.objectPath ||
-    cloud?.apkObjectPath ||
-    '';
-  const apkPackageId = String(
-    (useCloudAsPrimary ? cloud?.apkPackageId : server?.apk?.packageId) ||
-      cloud?.apkPackageId ||
-      server?.apk?.packageId ||
-      ''
-  ).trim();
-  const apkSizeBytes =
-    Number(
-      (useCloudAsPrimary && cloud?.apkSizeBytes ? cloud.apkSizeBytes : server?.apk?.sizeBytes) ??
-        server?.apk?.sizeBytes ??
-        cloud?.apkSizeBytes ??
-        0
-    ) || 0;
-  const apkSha256 =
-    normalizeSha256Hex(
-      (useCloudAsPrimary && cloud?.apkSha256 ? cloud.apkSha256 : server?.apk?.sha256) ||
-        server?.apk?.sha256 ||
-        cloud?.apkSha256
-    ) || '';
-  const apkSha256Short =
-    apkSha256.slice(0, 12) ||
-    server?.apk?.sha256Short ||
-    cloud?.apkSha256Short ||
-    '';
-  const remoteCert =
-    normalizeSigningCertSha256(
-      (useCloudAsPrimary && cloud?.signingCertSha256
-        ? cloud.signingCertSha256
-        : server?.apk?.signingCertSha256) ||
-        server?.apk?.signingCertSha256 ||
-        cloud?.signingCertSha256
-    ) || '';
-
-  const otaPackageId = String(
-    (useCloudAsPrimary ? cloud?.otaPackageId : server?.ota?.packageId) ||
-      cloud?.otaPackageId ||
-      server?.ota?.packageId ||
-      ''
-  ).trim();
-  const otaDownloadUrl = String(
-    server?.ota?.available && server?.ota?.downloadUrl ? server.ota.downloadUrl : ''
-  ).trim();
-  const otaSizeBytes =
-    Number(
-      (useCloudAsPrimary && cloud?.otaSizeBytes ? cloud.otaSizeBytes : server?.ota?.sizeBytes) ??
-        cloud?.otaSizeBytes ??
-        server?.ota?.sizeBytes ??
-        0
-    ) || 0;
-  const otaSha256 =
-    normalizeSha256Hex(
-      (useCloudAsPrimary && cloud?.otaSha256 ? cloud.otaSha256 : server?.ota?.sha256) ||
-        cloud?.otaSha256 ||
-        server?.ota?.sha256
-    ) || '';
-
-  const hasOtaPackage = Boolean((otaPackageId || otaDownloadUrl) && otaSizeBytes > 0 && otaSha256);
+  // Package identifiers, hashes and sizes must all belong to the selected release.
+  const sameRelease = Boolean(cloud && server && cloudCode === serverCode &&
+    cloud.releaseId && cloud.releaseId === server.releaseId && cloud.buildId === server.buildId);
+  const cloudFiles = useCloudAsPrimary || sameRelease ? cloud : null;
+  const serverFiles = !useCloudAsPrimary || sameRelease ? server : null;
+  const apkDownloadUrl = cloudFiles?.apkDownloadUrl || serverFiles?.apk?.downloadUrl || '';
+  const apkObjectPath = cloudFiles?.apkObjectPath || serverFiles?.apk?.objectPath || '';
+  const apkPackageId = (cloudFiles?.apkPackageId || serverFiles?.apk?.packageId || '').trim();
+  const apkSizeBytes = Number(cloudFiles?.apkSizeBytes || serverFiles?.apk?.sizeBytes || 0);
+  const apkSha256 = normalizeSha256Hex(cloudFiles?.apkSha256 || serverFiles?.apk?.sha256) || '';
+  const apkSha256Short = apkSha256.slice(0, 12);
+  const remoteCert = normalizeSigningCertSha256(cloudFiles?.signingCertSha256 || serverFiles?.apk?.signingCertSha256) || '';
+  const otaPackageId = (cloudFiles?.otaPackageId || serverFiles?.ota?.packageId || '').trim();
+  const otaDownloadUrl = !otaPackageId && serverFiles?.ota?.available ? serverFiles.ota.downloadUrl || '' : '';
+  const otaSizeBytes = Number(cloudFiles?.otaSizeBytes || serverFiles?.ota?.sizeBytes || 0);
+  const otaSha256 = normalizeSha256Hex(cloudFiles?.otaSha256 || serverFiles?.ota?.sha256) || '';
+  const githubOta = effectiveBuildId.startsWith('gh-');
+  const hasOtaPackage = Boolean((otaPackageId || otaDownloadUrl) && otaSizeBytes > 0 && otaSha256 &&
+    !(githubOta && input.runtimePlatform === 'ios'));
   const hasTrustedApkUrl = Boolean(
     apkDownloadUrl &&
       isTrustedApkDownloadUrl(apkDownloadUrl, {
@@ -521,6 +469,9 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     key: `${localVersionLabel}:${input.installedBuildId}`,
   });
 
+  if (githubOta && input.runtimePlatform === 'ios') return baseEmpty();
+  if (githubOta && (!hasOtaPackage || effectiveVersionCode <= localVersionCode)) return baseEmpty();
+
   // Check native Android strictly by versionCode + real package & cryptographic invariants
   if (input.runtimePlatform === 'android') {
     if (serverCode <= localVersionCode && cloudCode <= localVersionCode) {
@@ -544,8 +495,7 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     const requiresMin = minSupportedVersionCode > 0 && localVersionCode < minSupportedVersionCode;
     const force =
       requiresMin ||
-      Boolean(useCloudAsPrimary ? cloud?.forceUpdate : server?.forceUpdate) ||
-      Boolean(cloud?.forceUpdate || server?.forceUpdate);
+      Boolean(useCloudAsPrimary ? cloud?.forceUpdate : server?.forceUpdate);
 
     const reason: UpdateEvaluationSource = useCloudAsPrimary ? 'cloud_release' : 'server_build';
 
@@ -630,7 +580,7 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
   const appliedWebSignature = String(input.appliedWebSignature || '').trim();
 
   const candidateReleaseIds = new Set<string>(
-    [effectiveReleaseId, server?.releaseId || '', cloud?.releaseId || '']
+    [effectiveReleaseId]
       .map((id) => String(id || '').trim())
       .filter(Boolean)
   );
@@ -639,10 +589,10 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     effectiveBuildId,
     effectiveReleaseId
   );
-  const serverWebSig = server
+  const serverWebSig = serverFiles && server
     ? buildWebUpdateSignature(serverCode, server.buildId, server.releaseId)
     : '';
-  const cloudWebSig = cloud
+  const cloudWebSig = cloudFiles && cloud
     ? buildWebUpdateSignature(cloudCode, cloud.buildId, cloud.releaseId)
     : '';
 
@@ -702,7 +652,7 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
   const force =
     hasUpdate &&
     (requiresMin ||
-      Boolean((cloudBroadcastUnapplied && cloud?.forceUpdate) || (serverUpdateUnapplied && server?.forceUpdate)));
+      Boolean(useCloudAsPrimary ? cloud?.forceUpdate : server?.forceUpdate));
 
   return {
     hasUpdate,

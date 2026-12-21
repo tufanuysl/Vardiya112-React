@@ -30,3 +30,6 @@ public/assets/aistudio/
 .aistudio/
 
 
+
+dist-ota/
+ota-out/

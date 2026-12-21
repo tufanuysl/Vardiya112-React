@@ -3698,10 +3698,8 @@ async function resolveEffectiveServerVersionManifest(
   const baseCode = baseManifest.versionCode;
   const localApkCode = localApk?.inspected.valid ? localApk.inspected.versionCode : 0;
 
-  // Authoritative Firestore `appMeta/release` is the single source of truth for ALL connected devices
-  // (Web, PWA, Android, iOS) whenever it exists and no newer local APK overrides it.
-  const hasNewerLocalApk = Boolean(localApk?.inspected.valid && localApkCode > cloudCode);
-  const useCloudDoc = Boolean(cloudDoc && cloudCode > 0 && !hasNewerLocalApk);
+  // A local APK prepared for testing must not supersede an approved Firebase release.
+  const useCloudDoc = Boolean(cloudDoc && cloudCode > 0);
 
   const version = useCloudDoc
     ? formatVersionLabel(cloudDoc!.versionName || cloudDoc!.version)

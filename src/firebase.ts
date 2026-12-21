@@ -95,19 +95,20 @@ export function getLastAppCheckError(): string | null {
   return lastAppCheckError;
 }
 
-async function loadCapacitorFirebaseAppCheck(): Promise<{
+// Wrap Capacitor proxies so Promise resolution never calls a native "then" method.
+async function loadCapacitorFirebaseAppCheck(): Promise<{ plugin: {
   initialize?: (opts?: { debug?: boolean; isTokenAutoRefreshEnabled?: boolean }) => Promise<void>;
   setTokenAutoRefreshEnabled?: (opts: { enabled: boolean }) => Promise<void>;
   getToken?: (opts?: { forceRefresh?: boolean }) => Promise<{ token?: string }>;
-} | null> {
+} } | null> {
   const injected = getCapacitorPlugins() as Record<string, any> | null;
   if (injected?.FirebaseAppCheck) {
-    return injected.FirebaseAppCheck;
+    return { plugin: injected.FirebaseAppCheck };
   }
   if (!isCapacitorNative()) return null;
   try {
     const mod = await import('@capacitor-firebase/app-check');
-    return (mod?.FirebaseAppCheck as any) || null;
+    return mod?.FirebaseAppCheck ? { plugin: mod.FirebaseAppCheck as any } : null;
   } catch (err) {
     lastAppCheckError =
       err instanceof Error ? err.message : 'Native FirebaseAppCheck eklentisi yüklenemedi.';
@@ -115,22 +116,22 @@ async function loadCapacitorFirebaseAppCheck(): Promise<{
   }
 }
 
-async function loadCapacitorFirebaseAuth(): Promise<{
+async function loadCapacitorFirebaseAuth(): Promise<{ plugin: {
   signInWithGoogle?: (opts?: {
     skipNativeAuth?: boolean;
     scopes?: string[];
   }) => Promise<{ credential?: { idToken?: string } }>;
   getIdToken?: (opts?: { forceRefresh?: boolean }) => Promise<{ token?: string }>;
   signOut?: () => Promise<void>;
-} | null> {
+} } | null> {
   const injected = getCapacitorPlugins() as Record<string, any> | null;
   if (injected?.FirebaseAuthentication) {
-    return injected.FirebaseAuthentication;
+    return { plugin: injected.FirebaseAuthentication };
   }
   if (!isCapacitorNative()) return null;
   try {
     const mod = await import('@capacitor-firebase/authentication');
-    return (mod?.FirebaseAuthentication as any) || null;
+    return mod?.FirebaseAuthentication ? { plugin: mod.FirebaseAuthentication as any } : null;
   } catch {
     return null;
   }
@@ -146,7 +147,7 @@ export async function ensureNativeAppCheckInitialized(): Promise<boolean> {
   if (!nativeAppCheckInitPromise) {
     nativeAppCheckInitPromise = (async () => {
       try {
-        const plugin = await loadCapacitorFirebaseAppCheck();
+        const plugin = (await loadCapacitorFirebaseAppCheck())?.plugin;
         if (!plugin) {
           lastAppCheckError =
             'Native FirebaseAppCheck eklentisi bu derlemede etkin değil (Play Integrity / App Attest).';
@@ -470,7 +471,7 @@ export async function signInBureauWithGoogle(): Promise<UserCredential | null> {
     const plugins = getCapacitorPlugins();
 
     // Option A: @capacitor-firebase/authentication (Android Credential Manager / iOS GoogleSignIn)
-    const firebaseAuthPlugin = await loadCapacitorFirebaseAuth();
+    const firebaseAuthPlugin = (await loadCapacitorFirebaseAuth())?.plugin;
     if (firebaseAuthPlugin && typeof firebaseAuthPlugin.signInWithGoogle === 'function') {
       try {
         // Basic identity claims (email, profile) are already embedded in Credential Manager / GIDSignIn ID tokens;
@@ -765,7 +766,7 @@ export async function signOutBureau() {
   }
   if (isCapacitorNative()) {
     try {
-      const nativeAuthPlugin = await loadCapacitorFirebaseAuth();
+      const nativeAuthPlugin = (await loadCapacitorFirebaseAuth())?.plugin;
       if (nativeAuthPlugin && typeof nativeAuthPlugin.signOut === 'function') {
         await nativeAuthPlugin.signOut();
       }
@@ -780,7 +781,7 @@ async function resolveClientAppCheckToken(): Promise<string | null> {
   try {
     if (isCapacitorNative()) {
       await ensureNativeAppCheckInitialized();
-      const plugin = await loadCapacitorFirebaseAppCheck();
+      const plugin = (await loadCapacitorFirebaseAppCheck())?.plugin;
       if (plugin && typeof plugin.getToken === 'function') {
         const res = await plugin.getToken({ forceRefresh: false });
         if (res?.token) {

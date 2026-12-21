@@ -100,7 +100,8 @@ async function writeInstalledOtaBundle(record: InstalledOtaBundleRecord): Promis
       const tx = db.transaction(OTA_STORE_NAME, 'readwrite');
       const store = tx.objectStore(OTA_STORE_NAME);
       const req = store.put(record);
-      req.onsuccess = () => resolve();
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error || new Error('Güncelleme kaydedilemedi. Cihazda boş alanı kontrol edin.'));
       req.onerror = () => reject(req.error || new Error('OTA paketi kaydedilemedi.'));
     });
   } finally {
@@ -245,7 +246,6 @@ export async function installVerifiedOtaArchive(
 
   if (
     expectedMeta.expectedBuildId &&
-    parsed.buildId &&
     expectedMeta.expectedBuildId !== parsed.buildId
   ) {
     throw new Error('Güncelleme paketi derleme kimliği uyuşmuyor.');

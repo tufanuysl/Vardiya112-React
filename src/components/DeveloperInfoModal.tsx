@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import { AppSettings } from '../types';
 import { getActiveOtaRuntime } from '../services/otaUpdateService';
 
-export const APP_VERSION_LABEL = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v3.9.6';
+export const APP_VERSION_LABEL = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v3.9.7';
 
 export interface AppReleaseBullet {
   lead?: string;
@@ -19,9 +19,16 @@ export interface AppReleaseNote {
 
 export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
   {
+    version: 'v3.9.7',
+    title: 'Firebase ile uygulama içi güncelleme',
+    isLatest: true,
+    items: [
+      { text: 'Uyumlu cihazlarda yayınlanan ekran ve işlev değişikliklerini uygulamayı kaldırmadan alabilirsiniz.' },
+    ],
+  },
+  {
     version: 'v3.9.6',
     title: 'Oturum gizliliği ve güncelleme yönetimi',
-    isLatest: true,
     items: [
       { text: 'Giriş yöntemi veya rol değiştiğinde şifre alanı temizlenir. Uygulama arka plana geçtiğinde şifre gizlenir.' },
       { text: 'Ana yönetici yayın durumunu kontrol edebilir, paketi ayrı olarak derleyebilir ve onay verdikten sonra güncellemeyi yayınlayabilir.' },

@@ -504,7 +504,7 @@ export function useAppUpdate(): AppUpdateState {
           latestVersion: reEvaluated.latestVersionLabel,
           error:
             reEvaluated.blockedReason ||
-            (!manifest && options?.manual ? 'Sunucu sürüm bilgisine şu an ulaşılamadı.' : undefined),
+            (!manifest && !cloudReleaseRef.current && options?.manual ? 'Sunucu sürüm bilgisine şu an ulaşılamadı.' : undefined),
         };
       } finally {
         checkingRef.current = false;
@@ -663,7 +663,7 @@ export function useAppUpdate(): AppUpdateState {
       const shouldPreferNativeApkInstall =
         isNativeAndroid && hasNativeAndroidUpdaterPlugin() && Boolean(verifiedApkPathRef.current);
 
-      if (currentEval.hasOtaPackage && !shouldPreferNativeApkInstall) {
+      if (currentEval.hasOtaPackage && (!shouldPreferNativeApkInstall || !currentEval.hasApkPackage)) {
         const controller = new AbortController();
         downloadAbortControllerRef.current = controller;
         setProgressPercent(0);
@@ -698,20 +698,7 @@ export function useAppUpdate(): AppUpdateState {
           setProgressPercent(100);
           setSwNeedRefresh(false);
 
-          // Purge stale non-font browser caches before booting the newly installed OTA bundle
-          if (typeof window !== 'undefined' && 'caches' in window) {
-            try {
-              const keys = await window.caches.keys();
-              await Promise.all(
-                keys
-                  .filter((k) => !k.includes('google-fonts'))
-                  .map((k) => window.caches.delete(k))
-              );
-            } catch {
-              // ignore cache API restrictions
-            }
-          }
-
+          // Keep the cached host shell available for offline boot and rollback.
           if (typeof window !== 'undefined') {
             const url = new URL(window.location.href);
             url.searchParams.set('_upd', String(Date.now()));
@@ -998,7 +985,7 @@ export function useAppUpdate(): AppUpdateState {
     isStandalonePwa,
     serverManifest,
     cloudRelease,
-    updateAvailable: evalResult.hasUpdate || phaseOverride === 'completed',
+    updateAvailable: (evalResult.hasUpdate && (!evalResult.otaPackageId || Boolean(signedInUid))) || phaseOverride === 'completed',
     updateBlockedReason: evalResult.blockedReason,
     updateReason: evalResult.reason,
     updatePhase: computedPhase,
