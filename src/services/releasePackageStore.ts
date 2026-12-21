@@ -86,13 +86,17 @@ async function cleanupOldReleasePackages(kind: 'ota' | 'apk', keepPackageId: str
       })
       .sort((a, b) => b.createdMs - a.createdMs);
 
+    const active = (await getDocFromServer(doc(db,'appMeta','release'))).data();
+    const activeId = kind === 'ota' ? active?.otaPackageId : active?.apkPackageId;
     const toKeep = new Set<string>([keepPackageId]);
+    if (activeId) toKeep.add(activeId);
     for (const item of docs) {
       if (toKeep.size < 2) toKeep.add(item.id);
     }
 
     for (const item of docs) {
-      if (toKeep.has(item.id)) continue;
+      // Never delete a package that may still be uploading in another session.
+      if (toKeep.has(item.id) || !item.createdMs || Date.now() - item.createdMs < 86400000) continue;
       for (let idx = 0; idx < item.chunkCount; idx += 1) {
         await deleteDoc(doc(db, 'appReleasePackages', item.id, 'chunks', makeChunkDocId(idx))).catch(
           () => {}
@@ -250,7 +254,9 @@ export async function downloadReleasePackageFromFirestore(params: {
   const meta = metaSnap.data() as AppReleasePackageDoc;
   const totalBytes = Number(meta.sizeBytes || params.expectedSizeBytes || 0);
   const chunkCount = Number(meta.chunkCount || 0);
-  if (totalBytes <= 0 || chunkCount < 1 || chunkCount > MAX_CHUNKS) {
+  if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0 || totalBytes > CHUNK_SIZE_BYTES * MAX_CHUNKS ||
+      (params.expectedSizeBytes && params.expectedSizeBytes !== totalBytes) ||
+      chunkCount !== Math.ceil(totalBytes / CHUNK_SIZE_BYTES)) {
     throw new Error('Bulut paket üst verisi geçersiz.');
   }
 
