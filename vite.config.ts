@@ -4,8 +4,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-const DEFAULT_APP_VERSION_LABEL = 'v3.9.5'
-const DEFAULT_APP_RELEASE_TITLE = 'Personel Bazlı Ana Sayfa Kartları ve Dünya Nöbet İyileştirmesi'
+const DEFAULT_APP_VERSION_LABEL = 'v3.9.6'
+const DEFAULT_APP_RELEASE_TITLE = 'Oturum gizliliği ve güncelleme yönetimi'
 
 function resolveBuildVersionConfig(): {
   versionLabel: string
