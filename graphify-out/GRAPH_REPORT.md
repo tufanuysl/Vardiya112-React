@@ -1,7 +1,7 @@
 # Graph Report - Vardiya112-React  (2026-12-22)
 
 ## Corpus Check
-- 164 files · ~464,004 words
+- 164 files · ~464,483 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 37 file(s) not represented in the graph (top: (none) 12, .xml 3, .rules 3)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `0f54237d`
+- Built from commit: `e01b0ce9`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -21,13 +21,13 @@
 - Android Native APK Updater Plugin
 - Package Dependencies
 - Express Backend Server Core
-- Stage 4 Admin UI Tests
+- AdminSecurityDataSection.tsx
 - App Update & Device Registry
 - APK Signing & Update Tests
 - Stage 5 Backup Unit Service
 - Stage 5 Migration & Privacy Dry Run
-- Admin Portal Overview & Dialogs
-- Admin App Settings & Release Control
+- react
+- AdminAppSettingsSection.tsx
 - Server Admin Permission Tests
 - Architecture Docs & Runbooks
 - SignaturePadBox.tsx
@@ -36,9 +36,9 @@
 - iOS Native App & App Check
 - Stage 5 Backup Firebase Config
 - Admin Live Status & Home Tab
-- AuthorizedAdminDoc
+- components/QuickNoteModal.tsx
 - Stage 5 Backup Type Definitions
-- BureauAdminModal.tsx
+- BureauAdminModal
 - Developer Feedback & API Client
 - Stage 5 Backup App Shell
 - Roster Table & Structure Studio
@@ -46,14 +46,14 @@
 - Stage 5 Backup Roster Modals
 - Android APK Build & Signing Script
 - Native File & Share Services
-- Official Paper Print & Signatures
+- trDateFormatter
 - Roster Canvas Export & Preview
 - Stage 5 Backup Roster Table
-- approvalWorkflow.ts
+- RosterReferenceAndPickerModals.tsx
 - GitHub OTA Release Panel
 - Security Shift Schedule & Holidays
 - Firebase Client & Native App Check
-- AdminWorkspaceShell.tsx
+- InstitutionUnitDoc
 - Settings Backup & Voice Input
 - Core TypeScript Domain Types
 - DocumentViewerModal.tsx
@@ -66,44 +66,44 @@
 - Stage 5 Backup Admin & Notifications
 - Stage 5 Backup Cloud Queries
 - Dev & Capacitor CLI Dependencies
-- Server APK & OTA Release Endpoints
+- resolveEffectiveServerVersionManifest
 - TypeScript App Compiler Config
 - Stage 3 Service Integration Tests
 - Server Invitations & Distributed Locks
-- test-stage4-ui.ts
+- AdminHierarchyAssignmentPanel.tsx
 - TypeScript Node Compiler Config
 - isCapacitorNative
 - useShare.ts
 - 3D Interactive Earth Globe
 - platformService.ts
-- OTA Workflow Build Steps
-- Profile Manager Modal
+- with
+- ProfileManagerModal
 - Client OTA Bundle Installer
-- GitHub Actions OTA Workflow
+- index.ts
 - PWA Web App Manifest
 - Roster Customization & Viewport Zoom
 - Stage 5 Backup Leave & Notes Cloud
 - Staging Smoke Test Script
 - test-firestore-emulator.ts
 - RosterBulkActionBar.tsx
-- test-stage63-authorized-admins.ts
-- SettingsTab.tsx
+- deviceRegistryService.ts
+- weather.ts
 - Stage 5 Backup Unit State Sync
 - OTA Bundle Build Script
 - privateAttachmentService.ts
 - Native APK Update Plugin Interface
 - wrapNativeSpeechPlugin
-- react
-- formatFriendlyError
-- DeveloperInfoModal.tsx
+- isSamePersonNameTR
+- AdminHierarchyAssignmentPanel
+- BureauAdminModal.tsx
 - In-Memory Firestore Test Mock
-- PermissibleAuthUser
-- BuiltInTestModal.tsx
+- verifyFirebaseIdToken
+- resolveAuthoritativeAdminFirestore
 - Stage 5 Backup Operation Types
 - Stage 5 Backup Admin Auth Helpers
 - NPM Package Scripts
-- Shift Statistics Tab
-- ToastNotification.tsx
+- themes.ts
+- ToastNotification
 - Firestore Operation Types
 - Large Export Storage Adapter
 - Swipe Tabs Navigation Hook
@@ -115,8 +115,8 @@
 - Resilient Gemini AI Client
 - Server Invitation Controller
 - Stage 5 Backup Profile Locks
-- OTA Workflow Package Job
-- OTA Workflow Triggers
+- SwipeableTimedTopPill
+- ensureSigningCredentials
 - Official 112 Emergency Badge Asset
 - OTA Runtime Entrypoint
 - Stage 5 Backup Quick Note Modal
@@ -135,19 +135,19 @@
 7. `querySingleDayForGroup()` - 53 edges
 8. `isSamePersonNameTR()` - 51 edges
 9. `AppSettings` - 49 edges
-10. `isCapacitorNative()` - 46 edges
+10. `AuthorizedAdminDoc` - 46 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `handleSaveTableEntry()` --indirect_call--> `trDateFormatter()`  [INFERRED]
   backups/stage5/ShiftRosterTableModal.tsx → src/shiftEngine.ts
 - `handleSave()` --indirect_call--> `trDateFormatter()`  [INFERRED]
   backups/stage5/QuickNoteModal.tsx → src/shiftEngine.ts
-- `runStage5MigrationDryRun()` --calls--> `buildPersonLockKey()`  [EXTRACTED]
-  scripts/stage5-migration-dry-run.ts → src/services/institutionUnitService.ts
-- `runStage5MigrationDryRun()` --calls--> `hasSensitiveRosterNoteContent()`  [EXTRACTED]
-  scripts/stage5-migration-dry-run.ts → src/services/institutionUnitService.ts
-- `runStage5MigrationDryRun()` --calls--> `sanitizePublicRosterNoteDesc()`  [EXTRACTED]
-  scripts/stage5-migration-dry-run.ts → src/services/institutionUnitService.ts
+- `ServerAdminTestOverrides` --references--> `AuthorizedAdminDoc`  [EXTRACTED]
+  server.ts → src/types.ts
+- `ServerAdminVerificationResult` --references--> `AuthorizedAdminDoc`  [EXTRACTED]
+  server.ts → src/types.ts
+- `ServerAdminTestOverrides` --references--> `InstitutionUnitDoc`  [EXTRACTED]
+  server.ts → src/types.ts
 
 ## Import Cycles
 - None detected.
@@ -179,7 +179,7 @@ Nodes (62): dependencies, @capacitor/app@^8.1.2, @capacitor/browser@^8.0.5, @cap
 Cohesion: 0.03
 Nodes (77): aiRateLimiter, ALLOWED_AUDIO_MIMES, ALLOWED_SCHEDULE_MIMES, apkUploadJsonParser, apkUploadRawParser, broadcastAppReleaseToConnectedClients(), buildPublicHttpsUrlForRequest(), canRunLocalApkBuild() (+69 more)
 
-### Community 5 - "Stage 4 Admin UI Tests"
+### Community 5 - "AdminSecurityDataSection.tsx"
 Cohesion: 0.07
 Nodes (47): AdminDashboardCategoryMeta, AdminHierarchyAssignmentPanel(), applyRolePresetPermissions(), handleRemoveSingleAssignment(), handleRoleChange(), handleSaveAssignment(), handleTierChange(), loadAssignmentIntoForm() (+39 more)
 
@@ -199,11 +199,11 @@ Nodes (31): AddAuthorizedAdminInput, AdminMutationRuntimeOptions, AdminPermissio
 Cohesion: 0.08
 Nodes (39): firebase, main(), makeAdminDoc(), makeUnitDoc(), makeUserProfile(), results, runCase(), seedBaseline() (+31 more)
 
-### Community 10 - "Admin Portal Overview & Dialogs"
+### Community 10 - "react"
 Cohesion: 0.16
 Nodes (35): AdminDashboardCategoryKey, AdminHierarchyAssignmentPanelProps, AdminHierarchyScopeBannerProps, AdminLiveStatusPanelProps, AdminOverviewSectionProps, getInitials(), LiveDutySummary, OverviewTargetSection (+27 more)
 
-### Community 11 - "Admin App Settings & Release Control"
+### Community 11 - "AdminAppSettingsSection.tsx"
 Cohesion: 0.08
 Nodes (43): AdminAppSettingsSection(), handleBuildApkFlow(), handlePushUpdateToDevices(), handleUploadAndPublishApk(), handleVerifiedAdminApkDownload(), AdminAppSettingsSectionProps, formatRelativeSeenTr(), getPlatformBadgeTr() (+35 more)
 
@@ -239,7 +239,7 @@ Nodes (32): app, auth, clearDriveAccessToken(), connectGoogleDriveWithOAuth(), d
 Cohesion: 0.11
 Nodes (48): AdminLiveStatusPanel(), sanitizeNonSecurityUnit(), unitNotesCache, handleOpenUnitSupervisorModal(), handleTransferMemberGroup(), CalendarTab(), clearLongPressTimer(), handleCopyMonthText() (+40 more)
 
-### Community 20 - "AuthorizedAdminDoc"
+### Community 20 - "components/QuickNoteModal.tsx"
 Cohesion: 0.14
 Nodes (22): cleanLeaveDetailText(), downloadOfficialPaperPng(), LeaveCategoryKey, LeaveDocumentTemplate, OfficialLeaveFormData, OfficialLeavePetitionPaperProps, OfficialShiftSwapPaperProps, OfficialSwapFormData (+14 more)
 
@@ -247,7 +247,7 @@ Nodes (22): cleanLeaveDetailText(), downloadOfficialPaperPng(), LeaveCategoryKey
 Cohesion: 0.06
 Nodes (35): AdminAuthorityRole, AdminHierarchyTier, AdminPermissionKey, AdminScopedAssignment, AppRoleMode, AppSettings, AppThemeId, AuthorizedAdminDoc (+27 more)
 
-### Community 22 - "BureauAdminModal.tsx"
+### Community 22 - "BureauAdminModal"
 Cohesion: 0.07
 Nodes (42): AdminConfirmDialog(), AdminOverviewSection(), BureauAdminModal(), findLinkedGroupSupervisorAdmin(), getAdminDraftPaperMeta(), handleAdminDraftPaperAction(), handleAutoSuggestIdentity(), handleMoveGroupOrder() (+34 more)
 
@@ -279,7 +279,7 @@ Nodes (30): APK_DIR, APK_PATH, APK_SIG_BLOCK_MAGIC, buildV1SignatureFiles(), bui
 Cohesion: 0.10
 Nodes (32): handleOpenOrDownloadAttachment(), formatFileSize(), NativeApkFileSheet(), handleClose(), handleCopyContent(), handleDirectDownload(), handleDirectShare(), handleOpenExternalAction() (+24 more)
 
-### Community 30 - "Official Paper Print & Signatures"
+### Community 30 - "trDateFormatter"
 Cohesion: 0.20
 Nodes (30): handleAddOfficialRosterRecord(), OfficialLeavePetitionPaper, OfficialShiftSwapPaper, printOfficialPaperElement(), renderSignatureVisual(), LEAVE_SUB_TYPES, LeaveSubType, QuickNoteModal() (+22 more)
 
@@ -291,7 +291,7 @@ Nodes (28): RosterExportPreviewModal(), FOOTER_BG_PRESETS, buildRowRuns(), Canva
 Cohesion: 0.10
 Nodes (16): ShiftRosterTableModal(), buildRosterCanvasAsync(), clearBulkSelection(), handleBulkCellsAction(), handleCommitInlineRename(), handleExportTablePdf(), handleExportTablePng(), handleInlineMoveMember() (+8 more)
 
-### Community 33 - "approvalWorkflow.ts"
+### Community 33 - "RosterReferenceAndPickerModals.tsx"
 Cohesion: 0.14
 Nodes (27): PersonalInboxAnnouncementsModal(), getSavedSignatureFromStorage(), ToastMessage, usePersonalInbox(), clearUnitAnnouncementSummaryInCloud(), parseAnnouncementMeta(), doTokenListsStrictlyMatch(), foldTurkishToAsciiLower() (+19 more)
 
@@ -307,7 +307,7 @@ Nodes (47): ReferenceModalPreviewRow, RosterReferenceAndPickerModals(), isGeneri
 Cohesion: 0.10
 Nodes (23): handleDirectGoogleLogin(), AndroidChromeAuthBridgeOverlay(), AndroidChromeAuthBridgeOverlayProps, VardiyaGoogleAuthCard(), formatFriendlyAuthError(), handlePopupLogin(), reportError(), VardiyaGoogleAuthCardProps (+15 more)
 
-### Community 37 - "AdminWorkspaceShell.tsx"
+### Community 37 - "InstitutionUnitDoc"
 Cohesion: 0.22
 Nodes (8): AdminWorkspaceShell(), AdminWorkspaceShellProps, AdminWorkspaceView, getDisplayInitials(), mapAdminSectionToWorkspaceView(), NAV_GROUP_LABELS, NavGroupKey, VIEW_LABELS
 
@@ -359,7 +359,7 @@ Nodes (20): clearUnitAnnouncementSummaryInCloud(), deleteUnitAnnouncementFromClo
 Cohesion: 0.10
 Nodes (20): devDependencies, @capacitor/android@^8.6.3, @capacitor/cli@^8.6.3, @capacitor/ios@^8.6.3, @firebase/rules-unit-testing@^6.0.0, tailwindcss@^4.0.0, @types/dom-to-image@^2.6.7, @types/react@^19.0.8 (+12 more)
 
-### Community 50 - "Server APK & OTA Release Endpoints"
+### Community 50 - "resolveEffectiveServerVersionManifest"
 Cohesion: 0.31
 Nodes (14): getExtraAllowedApkHostsFromEnvAndRequest(), handleOtaBundleDownload(), inspectLocalOtaIfPresent(), readLocalReleaseMetadataCompanion(), readServerAppVersionManifest(), resolveEffectiveServerVersionManifest(), sanitizePlainText(), publishCloudAppRelease() (+6 more)
 
@@ -375,7 +375,7 @@ Nodes (17): activateCallerContext(), expectServiceRejection(), getAuthenticatedD
 Cohesion: 0.18
 Nodes (14): buildPersonLockKey(), clampServerText(), createServerInvitationControllerInstance(), checkDistributedRateLimit(), claimDistributedReplayNonce(), runFirestoreTxWithContentionRetry(), evictBoundedTtlMap(), generateSecureInvitationToken() (+6 more)
 
-### Community 54 - "test-stage4-ui.ts"
+### Community 54 - "AdminHierarchyAssignmentPanel.tsx"
 Cohesion: 0.12
 Nodes (18): allUnits, ankaraAdmin, groupAdminGroup0, groupAdminGroup1, institutionAdminKutahya, main(), multiAssignmentAdmin, provinceAdminKutahya (+10 more)
 
@@ -399,11 +399,11 @@ Nodes (18): configureSeamlessTexture(), createPinLabelTexture(), disposeEarthTex
 Cohesion: 0.13
 Nodes (14): OfflineIndicator(), PWAInstallButton(), PWAInstallButtonProps, useAppLifecycle(), useOnlineStatus(), BeforeInstallPromptEvent, usePWAInstall(), CapacitorPluginHandle (+6 more)
 
-### Community 60 - "OTA Workflow Build Steps"
+### Community 60 - "with"
 Cohesion: 0.16
 Nodes (14): steps, steps, name, run, uses, with, cache, if-no-files-found (+6 more)
 
-### Community 61 - "Profile Manager Modal"
+### Community 61 - "ProfileManagerModal"
 Cohesion: 0.18
 Nodes (10): AVATAR_BG_CLASSES, ProfileManagerModal(), buildRefHistoryForGroup(), handleConfirmAndSaveProfile(), handleQuickApproveExistingProfileMatch(), AVATAR_COLORS, ensureMemberInGroupList(), findMatchingGroupByName() (+2 more)
 
@@ -411,7 +411,7 @@ Nodes (10): AVATAR_BG_CLASSES, ProfileManagerModal(), buildRefHistoryForGroup(),
 Cohesion: 0.16
 Nodes (20): @fontsource/jetbrains-mono@^5.3.1, @fontsource/outfit@^5.3.1, @fontsource/plus-jakarta-sans@^5.3.1, @fontsource/jetbrains-mono, @fontsource/outfit, @fontsource/plus-jakarta-sans, bootstrapApplication(), ActiveOtaRuntimeMeta (+12 more)
 
-### Community 63 - "GitHub Actions OTA Workflow"
+### Community 63 - "index.ts"
 Cohesion: 0.17
 Nodes (12): concurrency, cancel-in-progress, group, jobs, stage, name, permissions, contents (+4 more)
 
@@ -439,11 +439,11 @@ Nodes (7): DIRTY_DOZEN_TESTS, DirtyDozenTestCase, HIERARCHICAL_SECURITY_RULE_TES
 Cohesion: 0.28
 Nodes (8): BulkCellActionType, QuickCellActionType, RosterBulkActionBar(), RosterBulkActionBarProps, RosterDaySummary, RosterExportPreviewModalProps, EntryRoleMode, RosterRow
 
-### Community 70 - "test-stage63-authorized-admins.ts"
+### Community 70 - "deviceRegistryService.ts"
 Cohesion: 0.29
 Nodes (6): ALL_52_PERMS, makeAssignment(), runStage63Tests(), ScenarioResult, VALID_30_PERMS, ALL_VALID_PERMISSION_KEYS
 
-### Community 71 - "SettingsTab.tsx"
+### Community 71 - "weather.ts"
 Cohesion: 0.09
 Nodes (28): isLeaveSelectionType(), isMultiDayNoteType(), LEAVE_SUB_TYPES, LeaveSubType, NOTE_TYPES, PERSONNEL_ROLE_PRESETS, PROFILE_AVATAR_BG, REST_PRESETS (+20 more)
 
@@ -459,15 +459,15 @@ Nodes (9): body, builtAt, bytes, chunks, css, identity, js, manifest (+1 more)
 Cohesion: 0.29
 Nodes (7): storage, ALLOWED_PRIVATE_ATTACHMENT_TYPES, buildPrivateAttachmentStoragePath(), deletePrivateAttachmentFromStorage(), isAllowedPrivateAttachmentMime(), MAX_PRIVATE_ATTACHMENT_BYTES, sanitizeStorageFileName()
 
-### Community 77 - "react"
+### Community 77 - "isSamePersonNameTR"
 Cohesion: 0.29
 Nodes (5): lucide-react, react, MainAppSkeletonProps, RosterTableSkeleton(), RosterStructureStudioModal()
 
-### Community 78 - "formatFriendlyError"
+### Community 78 - "AdminHierarchyAssignmentPanel"
 Cohesion: 0.29
 Nodes (7): formatFriendlyError(), handleAddAuthorizedAdmin(), handleClearUnitSupervisor(), handleConfirmAssignGroupSupervisor(), handleConfirmUnitSupervisor(), handleDeleteAnnouncementFromCloud(), handleRemoveAuthorizedAdmin()
 
-### Community 79 - "DeveloperInfoModal.tsx"
+### Community 79 - "BureauAdminModal.tsx"
 Cohesion: 0.33
 Nodes (5): APP_RELEASE_HISTORY, APP_VERSION_LABEL, AppReleaseBullet, AppReleaseNote, DeveloperInfoModalProps
 
@@ -475,11 +475,11 @@ Nodes (5): APP_RELEASE_HISTORY, APP_VERSION_LABEL, AppReleaseBullet, AppReleaseN
 Cohesion: 0.36
 Nodes (3): createInMemoryFirestoreMock(), cloneDoc(), makeDocRef()
 
-### Community 81 - "PermissibleAuthUser"
+### Community 81 - "verifyFirebaseIdToken"
 Cohesion: 0.40
 Nodes (5): BackupServiceContextOptions, AdminMutationRuntimeOptions, RemoveAdminAssignmentOptions, ValidateUnitGroupOperationInput, PermissibleAuthUser
 
-### Community 82 - "BuiltInTestModal.tsx"
+### Community 82 - "resolveAuthoritativeAdminFirestore"
 Cohesion: 0.50
 Nodes (3): BuiltInTestModal(), handleRerun(), BuiltInTestModalProps
 
@@ -495,11 +495,11 @@ Nodes (7): canAccessAdminPortal(), canAdminCreateInstitutionCategory(), canManag
 Cohesion: 0.29
 Nodes (7): scripts, build, build:apk, cap:sync, dev, lint, start
 
-### Community 87 - "Shift Statistics Tab"
+### Community 87 - "themes.ts"
 Cohesion: 0.33
 Nodes (4): MONTH_NAMES_TR, StatsTab(), WEEKDAYS_LONG, formatTimeHHMM()
 
-### Community 88 - "ToastNotification.tsx"
+### Community 88 - "ToastNotification"
 Cohesion: 0.13
 Nodes (6): requestSystemNotificationPermission(), SwipeableTimedTopPill(), SwipeableTimedTopPillProps, ToastNotification(), ToastNotificationProps, triggerSystemNotification()
 
@@ -535,11 +535,11 @@ Nodes (4): GeminiApiHttpError, generateGeminiContentResilient(), invokeOnce(), g
 Cohesion: 0.67
 Nodes (4): buildPersonLockKey(), claimUnitProfileLockInCloud(), findProfileLockForPerson(), isPersonLockedByAnotherUser()
 
-### Community 103 - "OTA Workflow Package Job"
+### Community 103 - "SwipeableTimedTopPill"
 Cohesion: 0.50
 Nodes (4): package, if, runs-on, timeout-minutes
 
-### Community 104 - "OTA Workflow Triggers"
+### Community 104 - "ensureSigningCredentials"
 Cohesion: 0.50
 Nodes (4): on, push, workflow_dispatch, branches
 
@@ -556,24 +556,24 @@ Cohesion: 1.00
 Nodes (3): QuickNoteModal(), buildLocalNoteRange(), handleSave()
 
 ## Knowledge Gaps
-- **30 isolated node(s):** `CREATE`, `UPDATE`, `DELETE`, `LIST`, `GET` (+25 more)
+- **30 isolated node(s):** `RFC-4648`, `RFC-4648`, `PackageDescription`, `FirebaseAppCheck`, `FirebaseCore` (+25 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 821 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **21 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `firebase` connect `Stage 5 Migration & Privacy Dry Run` to `Firestore Security Rules & Tests`, `Institution Unit Cloud Service`, `Package Dependencies`, `Express Backend Server Core`, `App Update & Device Registry`, `Stage 5 Backup Unit Service`, `Admin App Settings & Release Control`, `Main App & Workspace Shell`, `Stage 5 Backup Firebase Config`, `BureauAdminModal.tsx`, `Stage 5 Backup App Shell`, `Roster Bulk Action Controls`, `Stage 5 Backup Roster Modals`, `Official Paper Print & Signatures`, `approvalWorkflow.ts`, `GitHub OTA Release Panel`, `Firebase Client & Native App Check`, `First Launch Auth Screen`, `test-stage65-integrity-shifts-backend.ts`, `Stage 3 Service Integration Tests`, `Profile Manager Modal`, `test-firestore-emulator.ts`, `test-stage63-authorized-admins.ts`, `SettingsTab.tsx`, `privateAttachmentService.ts`?**
-  _High betweenness centrality (0.193) - this node is a cross-community bridge._
-- **What connects `CREATE`, `UPDATE`, `DELETE` to the rest of the system?**
+- **Why does `firebase` connect `Stage 5 Migration & Privacy Dry Run` to `Firestore Security Rules & Tests`, `Institution Unit Cloud Service`, `Package Dependencies`, `Express Backend Server Core`, `App Update & Device Registry`, `Stage 5 Backup Unit Service`, `AdminAppSettingsSection.tsx`, `Main App & Workspace Shell`, `Stage 5 Backup Firebase Config`, `BureauAdminModal`, `Stage 5 Backup App Shell`, `Roster Bulk Action Controls`, `Stage 5 Backup Roster Modals`, `trDateFormatter`, `RosterReferenceAndPickerModals.tsx`, `GitHub OTA Release Panel`, `Firebase Client & Native App Check`, `First Launch Auth Screen`, `test-stage65-integrity-shifts-backend.ts`, `Stage 3 Service Integration Tests`, `ProfileManagerModal`, `test-firestore-emulator.ts`, `deviceRegistryService.ts`, `weather.ts`, `privateAttachmentService.ts`?**
+  _High betweenness centrality (0.201) - this node is a cross-community bridge._
+- **What connects `RFC-4648`, `RFC-4648`, `PackageDescription` to the rest of the system?**
   _30 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Firestore Security Rules & Tests` be split into smaller, more focused modules?**
   _Cohesion score 0.07936507936507936 - nodes in this community are weakly interconnected._
-- **Why does `react` connect `react` to `Package Dependencies`, `Stage 4 Admin UI Tests`, `App Update & Device Registry`, `Stage 5 Migration & Privacy Dry Run`, `Admin Portal Overview & Dialogs`, `Admin App Settings & Release Control`, `SignaturePadBox.tsx`, `Main App & Workspace Shell`, `Admin Live Status & Home Tab`, `AuthorizedAdminDoc`, `BureauAdminModal.tsx`, `Developer Feedback & API Client`, `Stage 5 Backup App Shell`, `Roster Bulk Action Controls`, `Stage 5 Backup Roster Modals`, `Native File & Share Services`, `Official Paper Print & Signatures`, `Roster Canvas Export & Preview`, `approvalWorkflow.ts`, `GitHub OTA Release Panel`, `Security Shift Schedule & Holidays`, `Firebase Client & Native App Check`, `AdminWorkspaceShell.tsx`, `DocumentViewerModal.tsx`, `First Launch Auth Screen`, `useShare.ts`, `3D Interactive Earth Globe`, `platformService.ts`, `Profile Manager Modal`, `Roster Customization & Viewport Zoom`, `RosterBulkActionBar.tsx`, `SettingsTab.tsx`, `DeveloperInfoModal.tsx`, `BuiltInTestModal.tsx`, `Shift Statistics Tab`, `ToastNotification.tsx`, `Swipe Tabs Navigation Hook`, `OTA Runtime Entrypoint`?**
-  _High betweenness centrality (0.058) - this node is a cross-community bridge._
+- **Why does `ShiftRosterTableModal()` connect `Stage 5 Backup Roster Table` to `Stage 5 Backup Roster Modals`?**
+  _High betweenness centrality (0.045) - this node is a cross-community bridge._
 - **Should `Institution Unit Cloud Service` be split into smaller, more focused modules?**
   _Cohesion score 0.0686641697877653 - nodes in this community are weakly interconnected._
-- **Why does `lucide-react` connect `react` to `Package Dependencies`, `Stage 4 Admin UI Tests`, `Stage 5 Migration & Privacy Dry Run`, `Admin Portal Overview & Dialogs`, `Admin App Settings & Release Control`, `SignaturePadBox.tsx`, `Main App & Workspace Shell`, `Admin Live Status & Home Tab`, `AuthorizedAdminDoc`, `BureauAdminModal.tsx`, `Developer Feedback & API Client`, `Stage 5 Backup App Shell`, `Roster Bulk Action Controls`, `Stage 5 Backup Roster Modals`, `Native File & Share Services`, `Official Paper Print & Signatures`, `Roster Canvas Export & Preview`, `approvalWorkflow.ts`, `GitHub OTA Release Panel`, `Security Shift Schedule & Holidays`, `Firebase Client & Native App Check`, `AdminWorkspaceShell.tsx`, `DocumentViewerModal.tsx`, `First Launch Auth Screen`, `platformService.ts`, `Profile Manager Modal`, `Roster Customization & Viewport Zoom`, `RosterBulkActionBar.tsx`, `SettingsTab.tsx`, `DeveloperInfoModal.tsx`, `BuiltInTestModal.tsx`, `Shift Statistics Tab`, `ToastNotification.tsx`?**
-  _High betweenness centrality (0.039) - this node is a cross-community bridge._
+- **Why does `react` connect `isSamePersonNameTR` to `Package Dependencies`, `AdminSecurityDataSection.tsx`, `App Update & Device Registry`, `Stage 5 Migration & Privacy Dry Run`, `react`, `AdminAppSettingsSection.tsx`, `SignaturePadBox.tsx`, `Main App & Workspace Shell`, `Admin Live Status & Home Tab`, `components/QuickNoteModal.tsx`, `BureauAdminModal`, `Developer Feedback & API Client`, `Stage 5 Backup App Shell`, `Roster Bulk Action Controls`, `Stage 5 Backup Roster Modals`, `Native File & Share Services`, `trDateFormatter`, `Roster Canvas Export & Preview`, `RosterReferenceAndPickerModals.tsx`, `GitHub OTA Release Panel`, `Security Shift Schedule & Holidays`, `Firebase Client & Native App Check`, `InstitutionUnitDoc`, `DocumentViewerModal.tsx`, `First Launch Auth Screen`, `useShare.ts`, `3D Interactive Earth Globe`, `platformService.ts`, `ProfileManagerModal`, `Roster Customization & Viewport Zoom`, `RosterBulkActionBar.tsx`, `weather.ts`, `BureauAdminModal.tsx`, `resolveAuthoritativeAdminFirestore`, `themes.ts`, `ToastNotification`, `Swipe Tabs Navigation Hook`, `OTA Runtime Entrypoint`?**
+  _High betweenness centrality (0.042) - this node is a cross-community bridge._
 - **Should `Android Native APK Updater Plugin` be split into smaller, more focused modules?**
   _Cohesion score 0.05311871227364185 - nodes in this community are weakly interconnected._

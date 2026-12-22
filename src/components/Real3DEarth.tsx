@@ -46,6 +46,8 @@ const textureLoader = new THREE.TextureLoader();
 let cachedDayTexture: THREE.Texture | null = null;
 let cachedNightTexture: THREE.Texture | null = null;
 let cachedCloudTexture: THREE.Texture | null = null;
+let cachedBumpTexture: THREE.Texture | null = null;
+let cachedWaterTexture: THREE.Texture | null = null;
 
 function configureSeamlessTexture(tex: THREE.Texture, isColorMap: boolean): THREE.Texture {
   if (isColorMap) {
@@ -78,10 +80,24 @@ function getEarthTextures() {
       true
     );
   }
+  if (!cachedBumpTexture) {
+    cachedBumpTexture = configureSeamlessTexture(
+      textureLoader.load('/textures/earth-bump.png'),
+      false
+    );
+  }
+  if (!cachedWaterTexture) {
+    cachedWaterTexture = configureSeamlessTexture(
+      textureLoader.load('/textures/earth-water.png'),
+      false
+    );
+  }
   return {
     dayTexture: cachedDayTexture,
     nightTexture: cachedNightTexture,
     cloudTexture: cachedCloudTexture,
+    bumpTexture: cachedBumpTexture,
+    waterTexture: cachedWaterTexture,
   };
 }
 
@@ -97,6 +113,14 @@ function disposeEarthTextures() {
   if (cachedCloudTexture) {
     cachedCloudTexture.dispose();
     cachedCloudTexture = null;
+  }
+  if (cachedBumpTexture) {
+    cachedBumpTexture.dispose();
+    cachedBumpTexture = null;
+  }
+  if (cachedWaterTexture) {
+    cachedWaterTexture.dispose();
+    cachedWaterTexture = null;
   }
 }
 
@@ -843,50 +867,92 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     scene.environment = envTarget.texture;
     pmremGenerator.dispose();
 
-    const { dayTexture, nightTexture, cloudTexture } = getEarthTextures();
+    const { dayTexture, nightTexture, cloudTexture, bumpTexture, waterTexture } = getEarthTextures();
     const maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
     dayTexture.anisotropy = maxAnisotropy;
     nightTexture.anisotropy = maxAnisotropy;
     cloudTexture.anisotropy = maxAnisotropy;
+    bumpTexture.anisotropy = maxAnisotropy;
+    waterTexture.anisotropy = maxAnisotropy;
 
-    // Clean Neutral Lighting Rig (no colored wash or specular glare on the Earth)
-    const ambientLight = new THREE.AmbientLight(0xffffff, isDarkTheme ? 1.05 : 1.15);
+    // Cinematic orbital lighting rig tuned for night city-lights depth and sunlit daytime realism
+    const ambientLight = new THREE.AmbientLight(
+      isDarkTheme ? 0x93c5fd : 0xffffff,
+      isDarkTheme ? 0.55 : 0.92
+    );
     scene.add(ambientLight);
 
-    const sunLight = new THREE.DirectionalLight(0xffffff, isDarkTheme ? 1.55 : 2.15);
-    sunLight.position.set(isDarkTheme ? 2.5 : -2.5, 1.8, 2.8);
+    const hemiLight = new THREE.HemisphereLight(
+      isDarkTheme ? 0x60a5fa : 0xe0f2fe,
+      isDarkTheme ? 0x020617 : 0x1e3a5f,
+      isDarkTheme ? 0.42 : 0.45
+    );
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(
+      isDarkTheme ? 0xdbeafe : 0xfffbeb,
+      isDarkTheme ? 1.45 : 2.15
+    );
+    sunLight.position.set(isDarkTheme ? 2.4 : -2.2, 2.0, 2.9);
     scene.add(sunLight);
 
-    // Pure Natural Earth Surface (no tint, no emissive wash, no specular/atmosphere coating)
+    // Subtle cool rim directional light from behind-top to sculpt the space horizon
+    const rimLight = new THREE.DirectionalLight(
+      isDarkTheme ? 0x38bdf8 : 0xbae6fd,
+      isDarkTheme ? 0.85 : 0.4
+    );
+    rimLight.position.set(-2.2, 2.6, -1.8);
+    scene.add(rimLight);
+
+    // Photorealistic Earth Surface (64x64 high-res sphere, relief bump, ocean specular, glowing night city lights)
     const earthRadius = 0.99;
-    const earthGeometry = new THREE.SphereGeometry(earthRadius, 36, 36);
-    const globeBaseMap = isDarkTheme ? nightTexture : dayTexture;
+    const sphereSegments = isLowEnd || compact ? 44 : 64;
+    const earthGeometry = new THREE.SphereGeometry(earthRadius, sphereSegments, sphereSegments);
 
     const initialProvince = getProvinceByName(cityNameRef.current);
     const initialRotY = -((90 + initialProvince.lng) * Math.PI) / 180;
+    const initialRotX = 0.22;
 
-    const earthMaterial = new THREE.MeshLambertMaterial({
-      map: globeBaseMap,
-      color: 0xffffff,
-    });
+    const earthMaterial = isDarkTheme
+      ? new THREE.MeshPhongMaterial({
+          map: dayTexture,
+          color: new THREE.Color(0x475569),
+          emissiveMap: nightTexture,
+          emissive: new THREE.Color(0xffd699),
+          emissiveIntensity: 1.55,
+          bumpMap: bumpTexture,
+          bumpScale: 0.022,
+          specularMap: waterTexture,
+          specular: new THREE.Color(0x38bdf8),
+          shininess: 22,
+        })
+      : new THREE.MeshPhongMaterial({
+          map: dayTexture,
+          color: 0xffffff,
+          bumpMap: bumpTexture,
+          bumpScale: 0.026,
+          specularMap: waterTexture,
+          specular: new THREE.Color(0x7dd3fc),
+          shininess: 26,
+        });
     const earthMesh = new THREE.Mesh(earthGeometry, earthMaterial);
     earthMesh.rotation.y = initialRotY;
-    earthMesh.rotation.x = 0.18;
+    earthMesh.rotation.x = initialRotX;
     scene.add(earthMesh);
 
-    // Pure Natural Clouds Only (AdditiveBlending on MeshBasicMaterial: black = 100% transparent, white = crisp clouds)
-    const cloudGeometry = new THREE.SphereGeometry(earthRadius * 1.012, 36, 36);
+    // Crisp Natural Clouds (AdditiveBlending: black = 100% transparent, white = delicate wispy clouds)
+    const cloudGeometry = new THREE.SphereGeometry(earthRadius * 1.011, sphereSegments, sphereSegments);
     const cloudMaterial = new THREE.MeshBasicMaterial({
       map: cloudTexture,
-      color: 0xffffff,
+      color: isDarkTheme ? 0xcbd5e1 : 0xffffff,
       transparent: true,
-      opacity: isDarkTheme ? 0.26 : 0.42,
+      opacity: isDarkTheme ? 0.17 : 0.44,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const cloudMesh = new THREE.Mesh(cloudGeometry, cloudMaterial);
     cloudMesh.rotation.y = initialRotY;
-    cloudMesh.rotation.x = 0.18;
+    cloudMesh.rotation.x = initialRotX;
     scene.add(cloudMesh);
 
     // =========================================================================
@@ -905,6 +971,93 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       disposableMaterials.push(m);
       return m;
     };
+
+    // =========================================================================
+    // 2A. DUAL-LAYER FRESNEL ATMOSPHERIC SCATTERING (Inner Limb + Outer Space Halo)
+    // =========================================================================
+    const atmoInnerColor = new THREE.Color(isDarkTheme ? 0x60a5fa : 0x7dd3fc);
+    const atmoOuterColor = new THREE.Color(isDarkTheme ? 0x2563eb : 0x38bdf8);
+
+    const innerAtmosphereMat = registerMat(
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: atmoInnerColor },
+          uIntensity: { value: isDarkTheme ? 0.95 : 0.62 },
+          uPower: { value: isDarkTheme ? 3.2 : 3.6 },
+        },
+        vertexShader: `
+          varying vec3 vNormal;
+          varying vec3 vViewDir;
+          void main() {
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            vNormal = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPosition.xyz);
+            gl_Position = projectionMatrix * mvPosition;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uIntensity;
+          uniform float uPower;
+          varying vec3 vNormal;
+          varying vec3 vViewDir;
+          void main() {
+            float ndotv = clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
+            float fresnel = pow(1.0 - ndotv, uPower);
+            float topBoost = 0.72 + 0.35 * clamp(vNormal.y * 0.5 + 0.5, 0.0, 1.0);
+            gl_FragColor = vec4(uColor, fresnel * uIntensity * topBoost);
+          }
+        `,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      })
+    );
+    const innerAtmosphereMesh = new THREE.Mesh(
+      registerGeo(new THREE.SphereGeometry(earthRadius * 1.017, sphereSegments, sphereSegments)),
+      innerAtmosphereMat
+    );
+    scene.add(innerAtmosphereMesh);
+
+    const outerHaloMat = registerMat(
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: atmoOuterColor },
+          uIntensity: { value: isDarkTheme ? 0.68 : 0.34 },
+        },
+        vertexShader: `
+          varying vec3 vNormal;
+          varying vec3 vViewDir;
+          void main() {
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            vNormal = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPosition.xyz);
+            gl_Position = projectionMatrix * mvPosition;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uIntensity;
+          varying vec3 vNormal;
+          varying vec3 vViewDir;
+          void main() {
+            float rim = clamp(0.68 - dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
+            float glow = pow(rim, 2.8) * uIntensity;
+            gl_FragColor = vec4(uColor, glow);
+          }
+        `,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.BackSide,
+      })
+    );
+    const outerHaloMesh = new THREE.Mesh(
+      registerGeo(new THREE.SphereGeometry(earthRadius * 1.085, sphereSegments, sphereSegments)),
+      outerHaloMat
+    );
+    scene.add(outerHaloMesh);
 
     // =========================================================================
     // 2B. TURKEY PROVINCE 3D LOCATION PIN & READABLE LABEL ("<İl> 112 AÇM")
