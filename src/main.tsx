@@ -19,22 +19,49 @@ const HOST_VERSION_CODE =
 const HOST_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' && __APP_BUILD_ID__ ? __APP_BUILD_ID__ : 'dev-live';
 
+async function unregisterDevServiceWorkers(): Promise<void> {
+  if (!import.meta.env.DEV || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return;
+  }
+  try {
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(registrations.map((reg) => reg.unregister().catch(() => false)));
+    if (typeof caches !== 'undefined') {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+    }
+  } catch {
+    // Ignore SW cleanup errors in restricted iframes
+  }
+}
+
+async function importWithRetry<T>(loader: () => Promise<T>): Promise<T> {
+  try {
+    return await loader();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    return loader();
+  }
+}
+
 async function bootstrapApplication(): Promise<void> {
+  await unregisterDevServiceWorkers();
+
   if (
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('desktop_auth_window') === '1'
   ) {
-    await import('./mountDesktopAuth');
+    await importWithRetry(() => import('./mountDesktopAuth'));
     return;
   }
   if (import.meta.env.DEV) {
     await clearInstalledOtaBundle();
-    await import('./mountApp');
+    await importWithRetry(() => import('./mountApp'));
     return;
   }
   const otaBooted = await tryBootInstalledOtaBundle(HOST_VERSION_CODE, HOST_BUILD_ID);
   if (!otaBooted) {
-    await import('./mountApp');
+    await importWithRetry(() => import('./mountApp'));
   }
 }
 
