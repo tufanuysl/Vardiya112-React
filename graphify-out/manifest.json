@@ -540,10 +540,10 @@
     "semantic_hash": "6ec2f45756562352c83957d2619b9417"
   },
   "src/components/Real3DEarth.tsx": {
-    "mtime": 1797914178.4454663,
-    "seen": 1797914674.1910071,
-    "ast_hash": "4357ca42335a2c20146187410966b082",
-    "semantic_hash": "4357ca42335a2c20146187410966b082"
+    "mtime": 1797921315.1856616,
+    "seen": 1797921418.0102518,
+    "ast_hash": "63eff71597e4a9287bd45e905b611e2b",
+    "semantic_hash": ""
   },
   "src/components/ReportPhotoUploadBox.tsx": {
     "mtime": 1797914178.4454663,
@@ -660,8 +660,8 @@
     "semantic_hash": "b3f27ed5ab6163ebcdaf09ad6a36aff4"
   },
   "src/firebase.ts": {
-    "mtime": 1797917562.0451522,
-    "seen": 1797917651.4036384,
+    "mtime": 1797918076.869049,
+    "seen": 1797921418.0103056,
     "ast_hash": "79681f69807e7427d0580776d1bea07d",
     "semantic_hash": ""
   },
@@ -708,8 +708,8 @@
     "semantic_hash": "58981400a5e809c94ff743e1465ec4b6"
   },
   "src/index.css": {
-    "mtime": 1797914178.459282,
-    "seen": 1797914674.1910617,
+    "mtime": 1797919902.0686219,
+    "seen": 1797921418.010329,
     "ast_hash": "bd17c8904a6d25a658707a4d3f369bfb",
     "semantic_hash": "bd17c8904a6d25a658707a4d3f369bfb"
   },
@@ -834,8 +834,8 @@
     "semantic_hash": "fea0f03156e647216387f352d54d4da6"
   },
   "src/themes.ts": {
-    "mtime": 1797914178.4654684,
-    "seen": 1797914674.191101,
+    "mtime": 1797919902.0686219,
+    "seen": 1797921418.0103831,
     "ast_hash": "7851cccef2f6f7f4f4a791b9a521d2f4",
     "semantic_hash": "7851cccef2f6f7f4f4a791b9a521d2f4"
   },
