@@ -237,7 +237,10 @@ export function DelegationBar({
             {person || target?.label} • {unit?.name}
           </p>
           <p className="rounded-lg p-3 bg-orange-50 text-orange-900">
-            İşlemler kendi hesabınızla kaydedilir. Adına işlem yapılan kişiye bildirim gider.
+            İşlemler kendi hesabınızla kaydedilir.{' '}
+            {mode && !mode.targetUid
+              ? 'Bu personelin bağlı hesabı yok. Yalnızca yıllık izin talebi ve kendisine yöneltilen nöbet değişimi işlemleri yapılabilir. Bildirim gönderilemez.'
+              : 'Bağlı hesabı olan kişiye bildirim gider.'}
             Başkasının imzası kullanılmaz.
           </p>
           {!mode ? (

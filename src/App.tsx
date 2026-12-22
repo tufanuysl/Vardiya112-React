@@ -3071,6 +3071,7 @@ export const App: React.FC = () => {
     handlePublishAdminAnnouncement,
     handleDeleteAdminAnnouncement,
   } = usePersonalInbox({
+    preview: isImpersonatingPersonnel ? impersonatedPersonnel : null,
     activeUnit,
     activeUnitRef,
     settings,
@@ -3782,12 +3783,12 @@ export const App: React.FC = () => {
                       : `Onayınızı Bekleyen ${personnelActionableRequests.length} Form Talebi Var`}
                   </div>
                   <div className="text-[10px] font-semibold opacity-90 truncate">
-                    {personnelActionableRequests[0].personName} · {personnelActionableRequests[0].type} — Bildirim kutusundan hemen onaylayın
+                    {personnelActionableRequests[0].personName} · {personnelActionableRequests[0].type} — {isImpersonatingPersonnel ? 'Önizleme' : 'Bildirim kutusundan hemen onaylayın'}
                   </div>
                 </div>
               </div>
               <span className="px-2.5 py-1 rounded-xl bg-white text-emerald-800 text-[10.5px] font-black shrink-0">
-                Onayla →
+                {isImpersonatingPersonnel ? "İncele" : "Onayla"} →
               </span>
             </button>
           )}
@@ -4216,6 +4217,7 @@ export const App: React.FC = () => {
 
       {/* GENERAL ANNOUNCEMENTS MODAL (Personnel Reader + Admin Direct Publisher & Manager) */}
       <PersonalInboxAnnouncementsModal
+        preview={isImpersonatingPersonnel}
         isOpen={showAnnouncementModal}
         onClose={() => setShowAnnouncementModal(false)}
         isLight={isLight}

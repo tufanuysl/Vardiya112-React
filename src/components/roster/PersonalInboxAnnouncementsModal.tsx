@@ -27,6 +27,7 @@ import { PreviewDocumentItem } from '../DocumentViewerModal';
 import { canUserSignCurrentStage, getRequestStageMeta } from '../../utils/approvalWorkflow';
 
 export interface PersonalInboxAnnouncementsModalProps {
+  preview?: boolean;
   isOpen: boolean;
   onClose: () => void;
   isLight: boolean;
@@ -76,6 +77,7 @@ export interface PersonalInboxAnnouncementsModalProps {
 }
 
 export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncementsModalProps> = ({
+  preview,
   isOpen,
   onClose,
   isLight,
@@ -611,12 +613,13 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                               <span
                                 className={`px-2 py-0.5 rounded-md border text-[10px] font-bold shrink-0 ${stageInfo.colorClass}`}
                               >
-                                {perm.personalActionRole === 'GS'
+                                {req.status !== 'PENDING_PARTNER'
                                   ? '👑 GS Onayı Bekliyor'
                                   : stageInfo.label}
                               </span>
                             </div>
 
+                            {preview ? <p className="text-xs font-semibold">Salt okunur önizleme. Yetkili işlemler vekâlet ekranındadır.</p> : <>
                             {isRejectingThis && (
                               <div className="space-y-2 pt-1">
                                 <input
@@ -710,6 +713,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                                 </span>
                               </button>
                             </div>
+                            </>}
                           </div>
                         );
                       })}

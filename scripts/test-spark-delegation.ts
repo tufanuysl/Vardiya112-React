@@ -114,7 +114,7 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
         open,
       ),
     );
-    await assert.rejects(call({ ...open, person: 'Ali Can' }));
+    await assert.rejects(call({ ...open, person: 'Çizelgede Yok' }));
     await assert.rejects(call({ ...openAdmin, assignmentId: 'unknown' }));
   });
   const m = await call(open);
@@ -257,6 +257,60 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
     await call({ action: 'close', session: office.session });
     await assert.rejects(call(edit));
   });
+  await t.test(
+    'Bağlı hesabı olmayan kişi için izin ve yalnızca ona yöneltilen değişim',
+    async () => {
+      const person = 'Işıl Çelik';
+      await ref.update({ groupMembers: ['Ali Can', 'Ayşe Kaya, Işıl Çelik'] });
+      const rosterSession = await call({ ...open, person });
+      assert.ok('session' in rosterSession && rosterSession.targetUid === '');
+      const before = (await db.collection('delegationNotices').get()).size;
+      const job = { ...input, session: rosterSession.session };
+      const leaveJob = {
+        ...job,
+        action: 'leave',
+        record: 'unlinked',
+        start: '2027-07-01',
+        end: '2027-07-02',
+      };
+      await call(leaveJob);
+      const row = (await ref.collection('leaveRequests').doc('unlinked').get()).data()!;
+      assert.equal(row.requesterUid, '');
+      assert.equal(row.approvals.applicant.signerUid, actor.uid);
+      const { partnerUid, ...without } = swap;
+      const other = ref.collection('leaveRequests').doc('partnerOnly');
+      await other.set({ ...without, swapWithPerson: person, partnerGroupIdx: 1, partnerUid });
+      await assert.rejects(call({ ...job, record: other.id }));
+      await other.set({ ...without, swapWithPerson: person, partnerGroupIdx: 1 });
+      await call({ ...job, record: other.id });
+      assert.equal((await other.get()).get('status'), 'PENDING_GS');
+      const denied = ref.collection('leaveRequests').doc('partnerDeclined');
+      await denied.set({ ...without, swapWithPerson: person, partnerGroupIdx: 1 });
+      await call({ ...job, action: 'reject', record: denied.id });
+      assert.equal((await denied.get()).get('status'), 'REJECTED');
+      assert.equal(
+        (await db.collection('delegationHistory').where('rosterOnly', '==', true).get()).size,
+        3,
+      );
+      await assert.rejects(call({ ...job, record: other.id, status: 'PENDING_GS' }));
+      assert.equal((await db.collection('delegationNotices').get()).size, before);
+      const lock = ref.collection('profileLocks').doc('isil_celik');
+      await lock.set({
+        unitId,
+        personName: person,
+        verificationStatus: 'UNVERIFIED',
+        groupIdx: 1,
+        ownerUid: 'someone',
+      });
+      await assert.rejects(call({ ...leaveJob, record: 'blocked' }));
+      await assert.rejects(call({ ...open, person }));
+      await lock.delete();
+      await ref.update({ groupMembers: unit.groupMembers });
+      await assertFails(
+        client.doc('sparkSessions/chief').set((await db.doc('sparkSessions/chief').get()).data()!),
+      );
+    },
+  );
   await t.test('bildirimler kişiye özel, olay kayıtları istemciye kapalı', async () => {
     const notice = (await db.collection('delegationNotices').where('uid', '==', 'ayse').get())
       .docs[0].ref.path;

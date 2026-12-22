@@ -8,14 +8,9 @@ echo "Çalışma ve yedek dizini $dir"
 cd "$dir"
 git clone --quiet --depth 4 --branch main https://github.com/tufanuysl/Vardiya112-React.git src
 cd src
-test "$(git rev-parse HEAD^)" = 7dfba23da4c3587e193d3605b6e2d5a793437d8c || { echo 'main değişti. Güncel kuralları kontrol edin.'; exit 1; }
-echo 'c4a198aa03f7bb6b9bc8f91d06aa0fafe7e189371694ca2f0825782240525860  firestore.rules' | sha256sum -c -
+echo 'fd23c026f6ba0af9214721fb8d9c4f48e6f6e96c530b6e062776981354b4a9ae  firestore.rules' | sha256sum -c -
 cp firestore.rules ../spark.rules
-git show HEAD^:firestore.rules > ../previous.rules
-git restore --source=HEAD^ firestore.rules
-git diff 8d1dda1^ 8d1dda1 -- firestore.rules | git apply -R
-cp firestore.rules ../baseline.rules
-git restore firestore.rules
+git show 23b2d7d5406768f90a3aba83136712aacc3f7c77:firestore.rules > ../baseline.rules
 cd ..
 api(){
   local token
@@ -31,11 +26,11 @@ jq -ej '.source.files|select(length==1)|.[0].content' ruleset.json > live.rules
 if cmp -s live.rules spark.rules; then echo 'Spark kuralları zaten yayında.'; exit 0; fi
 python3 - <<'PY'
 from pathlib import Path
-import difflib
+import difflib, sys
 def lines(name):
     return [x.strip() for x in Path(name+'.rules').read_text().splitlines() if x.strip() and not x.strip().startswith('//')]
 live=lines('live')
-if live not in [lines('baseline'),lines('previous'),lines('spark')]:
+if live not in [lines('baseline'),lines('spark')]:
     print('\n'.join(difflib.unified_diff(lines('baseline'),live,'beklenen','canli',lineterm='')))
     sys.exit('Beklenmeyen fark var. Yayın yapılmadı.')
 PY

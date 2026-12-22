@@ -12,6 +12,7 @@ export interface Mandate {
   session: string;
   expires: number;
   targetUid: string;
+  rosterGroup?: number;
   name: string;
   email: string;
   assignmentId: string;
@@ -75,12 +76,20 @@ export function decision(
     if (
       !swap ||
       !m.personnel ||
-      r.partnerUid !== m.targetUid ||
+      (r.partnerUid || '') !== m.targetUid ||
+      (!m.targetUid &&
+        (m.rosterGroup == null ||
+          m.rosterGroup < 0 ||
+          r.personName === m.name ||
+          (r.partnerGroupIdx != null &&
+            r.partnerGroupIdx >= 0 &&
+            r.partnerGroupIdx !== m.rosterGroup))) ||
       r.swapWithPerson !== m.name ||
       a.partner?.approved
     )
       return null;
   } else {
+    if (!m.targetUid) return null;
     if (swap && !a.partner?.approved) return null;
     if (r.status === 'PENDING_GS') {
       if (a.gs?.approved || !entitled(m, unit, r.groupIdx, 'leave.approve_gs')) return null;

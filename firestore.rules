@@ -82,6 +82,19 @@ service cloud.firestore {
       return lock.ownerUid == s.targetUid && lock.verificationStatus == 'VERIFIED' &&
         lock.unitId == s.unitId && lock.personName == s.person && lock.groupIdx == s.group;
     }
+    function rosterOnlyStaff(s) {
+      let u = get(/databases/$(database)/documents/units/$(s.unitId)).data;
+      let names = u.groupMembers[s.group].trim();
+      let key = s.person.replace('[Çç]','c').replace('[Ğğ]','g').replace('[Iıİ]','i').replace('[Öö]','o').replace('[Şş]','s').replace('[Üü]','u').lower().replace('[^a-z0-9]+','_').replace('^_+|_+$','');
+      return s.email == '' && s.assignmentId == '' && s.person != '' &&
+        s.group is int && s.group >= 0 && s.group < u.numGroups && key == s.personKey &&
+        !exists(/databases/$(database)/documents/units/$(s.unitId)/profileLocks/$(s.personKey)) &&
+        (names == '' ? u.groupNames[s.group].trim() == s.person :
+          s.person in names.split('\\s*[,;\\n]\\s*'));
+    }
+    function staffInScope(s) {
+      return s.targetUid == '' ? rosterOnlyStaff(s) : verifiedStaff(s);
+    }
     function boundManager(s) {
       return s.email != '' && !isRootSuperAdminEmail(s.email) &&
         get(/databases/$(database)/documents/delegationAccounts/$(s.email)).data.uid == s.targetUid;
@@ -98,8 +111,8 @@ service cloud.firestore {
       function validSession(s) {
         return freshDelegate(s,90) && isValidId(s.session) && isValidId(s.unitId) &&
           s.keys().hasOnly(['session','unitId','person','group','personKey','targetUid','email','assignmentId','authTime','expires']) &&
-          isValidId(s.targetUid) && s.targetUid != request.auth.uid &&
-          (s.person != '' ? (isValidPersonKey(s.personKey) && verifiedStaff(s) && s.assignmentId == '' &&
+          (isValidId(s.targetUid) || (s.targetUid == '' && s.person != '')) && s.targetUid != request.auth.uid &&
+          (s.person != '' ? (isValidPersonKey(s.personKey) && staffInScope(s) && s.assignmentId == '' &&
             (s.email == '' || boundManager(s))) : (boundManager(s) && s.assignmentId != ''));
       }
     }
@@ -144,10 +157,11 @@ service cloud.firestore {
       return e.before == b.status && b.type in ['Nöbet Değişimi','İzin / Rapor'] &&
         !(b.requesterUid in [s.targetUid,request.auth.uid]) &&
         r.diff(b).affectedKeys().hasOnly(['status','updatedAt','delegationId','approvals','rejectionReason','rejectedBy']) &&
-        !(s.targetUid in [a.get('applicant',{}).get('signerUid',''),a.get('partner',{}).get('signerUid',''),
-          a.get('gs',{}).get('signerUid',''),a.get('bureau',{}).get('signerUid',''),a.get('quality',{}).get('signerUid','')]) &&
+        (s.targetUid == '' || !(s.targetUid in [a.get('applicant',{}).get('signerUid',''),a.get('partner',{}).get('signerUid',''),
+          a.get('gs',{}).get('signerUid',''),a.get('bureau',{}).get('signerUid',''),a.get('quality',{}).get('signerUid','')])) &&
         (b.status == 'PENDING_PARTNER' ?
-          (swap && s.person != '' && b.partnerUid == s.targetUid && b.swapWithPerson == s.person &&
+          (swap && s.person != '' && b.get('partnerUid','') == s.targetUid && b.swapWithPerson == s.person &&
+           (s.targetUid != '' || (b.personName != s.person && b.get('partnerGroupIdx',-1) in [-1,s.group])) &&
            nextReview(e,r,a,'partner','PENDING_GS')) :
           ((!swap || a.partner.approved) && (
             b.status == 'PENDING_GS' ? (taskGrants(s,e,'leave.approve_gs') && nextReview(e,r,a,'gs','PENDING_BUREAU')) :
@@ -179,13 +193,17 @@ service cloud.firestore {
       allow create: if sparkRoot() && isValidId(id) && validEvent(request.resource.data);
       function validEvent(e) {
         let s = get(/databases/$(database)/documents/sparkSessions/$(request.auth.uid)).data;
-        let n = getAfter(/databases/$(database)/documents/delegationNotices/$(id)).data;
+        let notice = /databases/$(database)/documents/delegationNotices/$(id);
+        let n = s.targetUid == '' ? {} : getAfter(notice).data;
         return freshDelegate(s,600) && e.session == s.session && e.actorUid == request.auth.uid &&
           e.actor == request.auth.token.email && e.targetUid == s.targetUid && e.target == s.email &&
           e.unitId == s.unitId && e.assignmentId == s.assignmentId && isValidId(e.record) &&
           e.at == request.time && e.reason is string && e.reason.matches('(?s).*[^\\s].*') && e.reason.size() >= 5 && e.reason.size() <= 250 &&
-          n.uid == s.targetUid && n.at == request.time && n.actor == e.actor && n.record == e.record &&
-          n.label == e.label && n.unitId == e.unitId && (s.person == '' || verifiedStaff(s)) &&
+          (s.targetUid == '' ? (e.rosterOnly == true && e.name == s.person && e.personGroup == s.group &&
+            e.personKey == s.personKey && !existsAfter(notice) && (e.action == 'leave' ||
+            (e.action in ['approve','reject'] && e.before == 'PENDING_PARTNER'))) :
+           (e.get('rosterOnly',false) == false && n.uid == s.targetUid && n.at == request.time && n.actor == e.actor && n.record == e.record &&
+          n.label == e.label && n.unitId == e.unitId)) && (s.person == '' || staffInScope(s)) &&
           (e.action == 'shift' ? validShiftEvent(s,e,id) : validLeaveEvent(s,e,id));
       }
     }

@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
-import { auth } from '../firebase';
+import { auth, db } from '../firebase';
+import {collection,doc,onSnapshot,query,where} from 'firebase/firestore';
+import {buildPersonLockKey} from '../utils/rosterIdentity';
+import {addressedTo,inboxAction,inboxGroups,uniqueGroup,type InboxOwner} from '../utils/personalInboxPolicy';
 import {
   AppSettings,
   AuthorizedAdminDoc,
@@ -26,11 +29,12 @@ import {
 import { getSavedSignatureFromStorage } from '../components/SignaturePadBox';
 import {
   canUserSignCurrentStage,
-  getUserSupervisedGroupIndices,
+
   isLeaveRequestPendingStatus,
 } from '../utils/approvalWorkflow';
 
 export interface UsePersonalInboxOptions {
+  preview: {unitId:string;groupIdx:number;personName:string}|null;
   activeUnit: InstitutionUnitDoc | null;
   activeUnitRef: React.MutableRefObject<InstitutionUnitDoc | null>;
   settings: AppSettings;
@@ -54,6 +58,7 @@ export interface UsePersonalInboxOptions {
 }
 
 export function usePersonalInbox({
+  preview,
   activeUnit,
   activeUnitRef,
   settings,
@@ -70,17 +75,19 @@ export function usePersonalInbox({
   activeUnitAnnouncements,
   announcementsLoadedUnitId,
   activeUnitLeaveRequests,
-  cloudUserProfile,
+  cloudUserProfile: signedInProfile,
   cloudUserProfileResolved,
   setShowAnnouncementModal,
   triggerShiftToast,
 }: UsePersonalInboxOptions) {
+  const cloudUserProfile=preview?null:signedInProfile;
   const cleanedStaleAnnouncementUnitsRef = useRef<Set<string>>(new Set());
 
   // General Announcement Notification State for Personnel (Server-persisted + Dismissible once read)
   const activeUnitKeyForAnnouncement = activeUnit?.id || settings.activeUnitId || 'default';
 
   const activePersonnelIdentity = useMemo(() => {
+    if(preview)return preview.unitId===activeUnit?.id ? preview.personName : "";
     const w = (
       effectiveWorkerName ||
       settings.activeWorkerName ||
@@ -93,7 +100,7 @@ export function usePersonalInbox({
     }
     return '';
   }, [
-    effectiveWorkerName,
+    preview,activeUnit?.id,effectiveWorkerName,
     settings.activeWorkerName,
     settings.personnelWorkerName,
     activeProfile?.name,
@@ -144,7 +151,7 @@ export function usePersonalInbox({
         if (activePersonnelIdentity) {
           return isSamePersonNameTR(meta.targetPersonName, activePersonnelIdentity);
         }
-        return isSuperAdmin || isAuthorizedAdmin;
+        return false;
       }
       return true;
     });
@@ -162,13 +169,13 @@ export function usePersonalInbox({
       .toLocaleLowerCase('tr-TR')
       .replace(/\s+/g, '_');
     const personPart = normalizedPerson || activeProfile?.id || 'default_user';
-    return `${activeUnitKeyForAnnouncement}__${personPart}`;
-  }, [activeUnitKeyForAnnouncement, activePersonnelIdentity, activeProfile?.id]);
+    return `${preview?"preview_":""}${activeUnitKeyForAnnouncement}__${personPart}`;
+  }, [preview,activeUnitKeyForAnnouncement, activePersonnelIdentity, activeProfile?.id]);
 
   const personalInboxUidKey = useMemo(() => {
-    if (!currentUser?.uid || activeUnitKeyForAnnouncement === 'default') return '';
+    if (preview || !currentUser?.uid || activeUnitKeyForAnnouncement === 'default') return '';
     return `${activeUnitKeyForAnnouncement}__uid_${currentUser.uid}`;
-  }, [activeUnitKeyForAnnouncement, currentUser?.uid]);
+  }, [preview,activeUnitKeyForAnnouncement, currentUser?.uid]);
 
   const readMergedStoredIdList = useCallback((keys: string[]): string[] => {
     const merged = new Set<string>();
@@ -205,9 +212,9 @@ export function usePersonalInbox({
   }, []);
 
   const personalInboxGlobalUidKey = useMemo(() => {
-    if (!currentUser?.uid) return '';
+    if (preview || !currentUser?.uid) return '';
     return `uid_${currentUser.uid}`;
-  }, [currentUser?.uid]);
+  }, [preview,currentUser?.uid]);
 
   const dismissedAnnStorageKeys = useMemo(
     () =>
@@ -375,7 +382,7 @@ export function usePersonalInbox({
 
   // Mirror cloud-saved inbox deletions into localStorage and backfill any local-only deletions once to Firestore
   useEffect(() => {
-    if (!currentUser?.uid || !cloudUserProfileResolved) return;
+    if (preview || !currentUser?.uid || !cloudUserProfileResolved) return;
 
     const missingLocalAnns = cloudDeletedPersonalAnnIds.filter(
       (id) => !localDeletedPersonalAnnIds.includes(id)
@@ -419,7 +426,7 @@ export function usePersonalInbox({
       // Non-blocking background sync
     });
   }, [
-    currentUser?.uid,
+    preview,currentUser?.uid,
     cloudUserProfileResolved,
     cloudDeletedPersonalAnnIds,
     cloudDeletedPersonalRejectedReqIds,
@@ -451,7 +458,7 @@ export function usePersonalInbox({
       const deduped = Array.from(new Set(nextIds));
       writeStoredIdListToKeys(deletedAnnStorageKeys, deduped);
       setInboxStorageRevision((v) => v + 1);
-      if (!skipCloudSync && auth.currentUser) {
+      if (!preview && !skipCloudSync && auth.currentUser) {
         void saveUserInboxDeletionsToCloud({
           deletedAnnouncementIds: deduped,
           deletedRejectedReqIds: deletedPersonalRejectedReqIds,
@@ -465,7 +472,7 @@ export function usePersonalInbox({
       deletedAnnStorageKeys,
       writeStoredIdListToKeys,
       deletedPersonalRejectedReqIds,
-      buildInboxCloudFallbackProfile,
+      preview,buildInboxCloudFallbackProfile,
     ]
   );
 
@@ -489,7 +496,7 @@ export function usePersonalInbox({
       const deduped = Array.from(new Set(nextIds));
       writeStoredIdListToKeys(deletedRejectedStorageKeys, deduped);
       setInboxStorageRevision((v) => v + 1);
-      if (!skipCloudSync && auth.currentUser) {
+      if (!preview && !skipCloudSync && auth.currentUser) {
         void saveUserInboxDeletionsToCloud({
           deletedAnnouncementIds: deletedPersonalAnnIds,
           deletedRejectedReqIds: deduped,
@@ -503,7 +510,7 @@ export function usePersonalInbox({
       deletedRejectedStorageKeys,
       writeStoredIdListToKeys,
       deletedPersonalAnnIds,
-      buildInboxCloudFallbackProfile,
+      preview,buildInboxCloudFallbackProfile,
     ]
   );
 
@@ -527,7 +534,7 @@ export function usePersonalInbox({
   );
 
   // Targeted group-change notifications addressed to the logged-in personnel
-  // (Also visible to authorized admins/super admins testing in Personnel mode or when no specific worker name is locked yet)
+  // A personal preview must never inherit the inspecting account's full unit feed.
   const personnelGroupChangeNotifications = useMemo<UnitAnnouncementDoc[]>(() => {
     if (isAdminBureauMode || !isSessionVerifiedForMainUI || !isInboxCloudReady) {
       return [];
@@ -539,8 +546,8 @@ export function usePersonalInbox({
       if (deletedPersonalAnnIds.includes(ann.id)) {
         return false;
       }
-      if (!activePersonnelIdentity || isSuperAdmin || isAuthorizedAdmin) {
-        return true;
+      if (!activePersonnelIdentity) {
+        return false;
       }
       return isSamePersonNameTR(ann.attachmentName, activePersonnelIdentity);
     });
@@ -555,6 +562,106 @@ export function usePersonalInbox({
     deletedPersonalAnnIds,
   ]);
 
+  // Never resolve a preview using the inspecting administrator's UID or permissions.
+  const previewKey = preview
+    ? JSON.stringify([currentUser?.uid, preview.unitId, preview.personName, preview.groupIdx])
+    : '';
+  const [linked, setLinked] = useState<{
+    key: string;
+    uid: string;
+    admin: AuthorizedAdminDoc | null;
+  } | null>(null);
+  useEffect(() => {
+    setLinked(null);
+    if (!preview || !isSuperAdmin || activeUnit?.id !== preview.unitId) return;
+    let stopAccount = () => {},
+      stopAdmin = () => {};
+    const reset = () => {
+      stopAccount();
+      stopAdmin();
+      setLinked(null);
+    };
+    const key = buildPersonLockKey(preview.personName);
+    if (!key) return;
+    const stop = onSnapshot(
+      doc(db, 'units', preview.unitId, 'profileLocks', key),
+      (snap) => {
+        reset();
+        const data = snap.data();
+        if (
+          data &&
+          (data.verificationStatus !== 'VERIFIED' ||
+            data.unitId !== preview.unitId ||
+            data.groupIdx !== preview.groupIdx ||
+            data.personName !== preview.personName ||
+            !data.ownerUid)
+        )
+          return;
+        const uid: string = data?.ownerUid ?? '';
+        const base = { key: previewKey, uid, admin: null };
+        setLinked(base);
+        if (!uid) return;
+        stopAccount = onSnapshot(
+          query(collection(db, 'delegationAccounts'), where('uid', '==', uid)),
+          (bindings) => {
+            stopAdmin();
+            setLinked(base);
+            if (bindings.size !== 1) return;
+            stopAdmin = onSnapshot(
+              doc(db, 'authorizedAdmins', bindings.docs[0].id),
+              (account) => {
+                setLinked({
+                  ...base,
+                  admin: (account.data() as AuthorizedAdminDoc | undefined) ?? null,
+                });
+              },
+              () => setLinked(base),
+            );
+          },
+          () => {
+            stopAdmin();
+            setLinked(base);
+          },
+        );
+      },
+      reset,
+    );
+    return () => {
+      stop();
+      stopAccount();
+      stopAdmin();
+    };
+  }, [preview, previewKey, activeUnit?.id, isSuperAdmin]);
+  const owner = useMemo<InboxOwner | null>(() => {
+    if (!activeUnit || !activePersonnelIdentity || !currentUser?.emailVerified) return null;
+    const group = uniqueGroup(activeUnit, activePersonnelIdentity);
+    if (preview && (!isSuperAdmin || linked?.key !== previewKey || group !== preview.groupIdx))
+      return null;
+    const admin = preview
+      ? (linked?.admin ?? null)
+      : myAdminDoc?.email.toLowerCase() === currentUser.email?.toLowerCase()
+        ? myAdminDoc
+        : null;
+    return {
+      name: activePersonnelIdentity,
+      uid: preview ? linked!.uid : currentUser.uid,
+      group,
+      unitId: activeUnit.id,
+      preview: !!preview,
+      supervised: inboxGroups(activeUnit, activePersonnelIdentity, admin),
+    };
+  }, [
+    activeUnit,
+    activePersonnelIdentity,
+    currentUser,
+    preview,
+    isSuperAdmin,
+    linked,
+    previewKey,
+    myAdminDoc,
+  ]);
+  const userSupervisedGroups = useMemo(() => owner?.supervised ?? [], [owner]);
+
   const personnelVisibleRejectedRequests = useMemo(() => {
     if (
       isAdminBureauMode ||
@@ -567,8 +674,8 @@ export function usePersonalInbox({
     return activeUnitLeaveRequests.filter(
       (req) =>
         req.status === 'REJECTED' &&
-        isSamePersonNameTR(req.personName, activePersonnelIdentity) &&
-        !deletedPersonalRejectedReqIds.includes(req.id)
+        addressedTo(owner, req) &&
+        !deletedPersonalRejectedReqIds.includes(req.id),
     );
   }, [
     isAdminBureauMode,
@@ -576,76 +683,55 @@ export function usePersonalInbox({
     activePersonnelIdentity,
     isInboxCloudReady,
     activeUnitLeaveRequests,
+    owner,
     deletedPersonalRejectedReqIds,
   ]);
 
   const unreadAnnouncements = useMemo(
     () => personnelVisibleAnnouncements.filter((a) => !dismissedAnnouncementIds.includes(a.id)),
-    [personnelVisibleAnnouncements, dismissedAnnouncementIds]
+    [personnelVisibleAnnouncements, dismissedAnnouncementIds],
   );
 
   const unreadGroupChangeNotifications = useMemo(
-    () =>
-      personnelGroupChangeNotifications.filter(
-        (a) => !dismissedAnnouncementIds.includes(a.id)
-      ),
-    [personnelGroupChangeNotifications, dismissedAnnouncementIds]
+    () => personnelGroupChangeNotifications.filter((a) => !dismissedAnnouncementIds.includes(a.id)),
+    [personnelGroupChangeNotifications, dismissedAnnouncementIds],
   );
 
   const unreadRejectedLeaveRequests = useMemo(
     () =>
-      personnelVisibleRejectedRequests.filter(
-        (req) => !dismissedRejectedReqIds.includes(req.id)
-      ),
-    [personnelVisibleRejectedRequests, dismissedRejectedReqIds]
+      personnelVisibleRejectedRequests.filter((req) => !dismissedRejectedReqIds.includes(req.id)),
+    [personnelVisibleRejectedRequests, dismissedRejectedReqIds],
   );
 
-  const userSupervisedGroups = useMemo(() => {
-    const signerIdentity = activePersonnelIdentity || myAdminDoc?.name || '';
-    return getUserSupervisedGroupIndices(
-      signerIdentity,
-      myAdminDoc,
-      activeUnit,
-      settings.groupMembers,
-      settings.groupNames
-    );
-  }, [
-    activePersonnelIdentity,
-    myAdminDoc,
-    activeUnit,
-    settings.groupMembers,
-    settings.groupNames,
-  ]);
-
-  // Requests awaiting THIS personnel's signature (STRICTLY Swap Partner on PENDING_PARTNER or GS on PENDING_GS)
   const personnelActionableRequests = useMemo(() => {
-    if (isAdminBureauMode || !isSessionVerifiedForMainUI) return [];
-    const signerIdentity = activePersonnelIdentity || myAdminDoc?.name || '';
-    if (!signerIdentity && !myAdminDoc) return [];
+    if (isAdminBureauMode || !isSessionVerifiedForMainUI || !isInboxCloudReady || !owner) return [];
     return activeUnitLeaveRequests.filter((req) => {
-      if (req.status !== 'PENDING_PARTNER' && req.status !== 'PENDING_GS' && req.status !== 'PENDING') {
-        return false;
-      }
+      if (!inboxAction(owner, req)) return false;
+      if (preview) return true;
       const perm = canUserSignCurrentStage({
         req,
-        workerName: signerIdentity,
+        workerName: owner.name,
         myAdminDoc,
-        isSuperAdmin,
-        isAuthorizedAdmin,
+        isSuperAdmin: false,
+        isAuthorizedAdmin: !!myAdminDoc,
         isAdminPortal: false,
         unit: activeUnit,
+        authUser: currentUser,
         fallbackGroupMembers: settings.groupMembers,
         fallbackGroupNames: settings.groupNames,
       });
-      return perm.canSign && (perm.personalActionRole === 'PARTNER' || perm.personalActionRole === 'GS');
+      return (
+        perm.canSign && (perm.personalActionRole === 'PARTNER' || perm.personalActionRole === 'GS')
+      );
     });
   }, [
     isAdminBureauMode,
     isSessionVerifiedForMainUI,
-    activePersonnelIdentity,
+    isInboxCloudReady,
+    owner,
+    preview,
+    currentUser,
     myAdminDoc,
-    isSuperAdmin,
-    isAuthorizedAdmin,
     activeUnit,
     settings.groupMembers,
     settings.groupNames,
@@ -665,11 +751,7 @@ export function usePersonalInbox({
       .filter(
         (req) =>
           (req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi') &&
-          (!activeUnit?.id || !req.unitId || req.unitId === activeUnit.id) &&
-          (isSamePersonNameTR(req.personName, activePersonnelIdentity) ||
-            (req.type === 'Nöbet Değişimi' &&
-              Boolean(req.swapWithPerson) &&
-              isSamePersonNameTR(req.swapWithPerson || '', activePersonnelIdentity)))
+          (addressedTo(owner,req)||addressedTo(owner,req,true))
       )
       .sort((a, b) => {
         const toMs = (v: unknown): number =>
@@ -684,7 +766,7 @@ export function usePersonalInbox({
   }, [
     isSessionVerifiedForMainUI,
     activePersonnelIdentity,
-    activeUnit?.id,
+    activeUnit?.id,owner,
     activeUnitLeaveRequests,
   ]);
 
@@ -803,7 +885,7 @@ export function usePersonalInbox({
         Array.from(new Set([...dismissedRejectedReqIds, ...nextReqIds]))
       );
     }
-    if (auth.currentUser) {
+    if (!preview && auth.currentUser) {
       void saveUserInboxDeletionsToCloud({
         deletedAnnouncementIds: nextAnnIds,
         deletedRejectedReqIds: nextReqIds,
@@ -862,14 +944,16 @@ export function usePersonalInbox({
 
   const handleQuickApproveFromPersonalInbox = useCallback(
     async (req: UnitLeaveRequestDoc) => {
+      if(preview || !personnelActionableRequests.includes(req))return;
       const signerIdentity =
         activePersonnelIdentity || myAdminDoc?.name || currentUser?.displayName || 'Yetkili';
       const perm = canUserSignCurrentStage({
         req,
         workerName: signerIdentity,
         myAdminDoc,
-        isSuperAdmin,
-        isAuthorizedAdmin,
+        isSuperAdmin:false,
+        isAuthorizedAdmin:!!myAdminDoc,
+        authUser:currentUser,
         isAdminPortal: false,
         unit: activeUnit,
         fallbackGroupMembers: settings.groupMembers,
@@ -924,9 +1008,9 @@ export function usePersonalInbox({
       }
     },
     [
-      activePersonnelIdentity,
+      preview,personnelActionableRequests,activePersonnelIdentity,
       myAdminDoc,
-      currentUser?.displayName,
+      currentUser,
       isSuperAdmin,
       isAuthorizedAdmin,
       activeUnit,
@@ -938,6 +1022,7 @@ export function usePersonalInbox({
 
   const handleQuickRejectFromPersonalInbox = useCallback(
     async (req: UnitLeaveRequestDoc) => {
+      if(preview || !personnelActionableRequests.includes(req))return;
       const signerIdentity =
         activePersonnelIdentity || myAdminDoc?.name || currentUser?.displayName || 'Grup Sorumlusu';
       setBusyInboxApprovalId(req.id);
@@ -967,7 +1052,7 @@ export function usePersonalInbox({
       }
     },
     [
-      activePersonnelIdentity,
+      preview,personnelActionableRequests,activePersonnelIdentity,
       myAdminDoc?.name,
       currentUser?.displayName,
       inboxRejectReason,
@@ -1010,7 +1095,7 @@ export function usePersonalInbox({
 
   // Trigger instant in-app notification whenever a new GS / Partner approval request arrives in the user's personal inbox
   useEffect(() => {
-    if (isAdminBureauMode || personnelActionableRequests.length === 0) return;
+    if (preview || isAdminBureauMode || personnelActionableRequests.length === 0) return;
     const newlyArrived = personnelActionableRequests.filter((req) => {
       const token = `act:${req.id}:${req.status}`;
       return !toastedActionableReqIdsRef.current.has(token) && !hasToastedInboxKey(token);
@@ -1031,6 +1116,7 @@ export function usePersonalInbox({
       'custom'
     );
   }, [
+    preview,
     isAdminBureauMode,
     personnelActionableRequests,
     userSupervisedGroups,
@@ -1041,7 +1127,7 @@ export function usePersonalInbox({
 
   // Trigger instant in-app notification whenever the admin changes this worker's shift group
   useEffect(() => {
-    if (isAdminBureauMode || unreadGroupChangeNotifications.length === 0) return;
+    if (preview || isAdminBureauMode || unreadGroupChangeNotifications.length === 0) return;
     const newlyChanged = unreadGroupChangeNotifications.filter((ann) => {
       const token = `grp:${ann.id}`;
       return !toastedGroupChangeIdsRef.current.has(token) && !hasToastedInboxKey(token);
@@ -1057,6 +1143,7 @@ export function usePersonalInbox({
       'custom'
     );
   }, [
+    preview,
     isAdminBureauMode,
     unreadGroupChangeNotifications,
     triggerShiftToast,
@@ -1066,7 +1153,7 @@ export function usePersonalInbox({
 
   // Trigger instant in-app + OS notification & tone whenever a new rejection arrives for this worker
   useEffect(() => {
-    if (unreadRejectedLeaveRequests.length === 0) return;
+    if (preview || unreadRejectedLeaveRequests.length === 0) return;
     const newlyRejected = unreadRejectedLeaveRequests.filter((req) => {
       const token = `rej:${req.id}`;
       return !toastedRejectedReqIdsRef.current.has(token) && !hasToastedInboxKey(token);
@@ -1092,6 +1179,7 @@ export function usePersonalInbox({
       'rejected'
     );
   }, [
+    preview,
     unreadRejectedLeaveRequests,
     triggerShiftToast,
     hasToastedInboxKey,

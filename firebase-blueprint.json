@@ -116,12 +116,13 @@
     },
     "DelegationHistory": {
       "title": "DelegationHistory",
-      "description": "Spark üzerinde doğrulanmış işlem ve bildirimle birlikte oluşturulan değiştirilemez vekâlet geçmişi.",
+      "description": "Spark üzerinde işlem ve varsa bildirimle birlikte oluşturulan değiştirilemez vekâlet geçmişi.",
       "type": "object",
       "properties": {
         "actor": { "type": "string", "minLength": 5, "maxLength": 120 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rosterOnly": {"type":"boolean"}, "personGroup":{"type":"integer"}, "personKey":{"type":"string"},
+        "targetUid": { "type": "string", "minLength": 0, "maxLength": 128 },
         "action": { "type": "string" }, "session": { "type": "string" }, "index": { "type": "integer" }, "groupIdx": { "type": "integer" },
         "target": { "type": "string", "minLength": 0, "maxLength": 120 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },

@@ -79,30 +79,47 @@ export async function delegateSpark(
     let group = -1;
     let user;
     if (personnel) {
-      const matches = members.filter((p) => p.name === person);
-      check(matches.length === 1, 'Personel çizelgede tek bir gruba bağlı olmalıdır.');
+      const matches = members.filter(
+        (p) => buildPersonLockKey(p.name) === buildPersonLockKey(person),
+      );
+      check(
+        matches.length === 1 && matches[0].name === person,
+        'Personel çizelgede tek bir gruba bağlı olmalıdır.',
+      );
       group = matches[0].groupIdx;
       const lock = (
         await tx.get(doc(unitRef, 'profileLocks', id(buildPersonLockKey(person))))
       ).data();
-      check(
-        lock?.verificationStatus === 'VERIFIED' &&
-          lock.personName === person &&
-          lock.groupIdx === group &&
-          lock.unitId === unitId &&
-          lock.ownerUid,
-        'Doğrulanmış personel bağlantısı bulunamadı.',
-      );
-      // Only verified managers publish a UID binding. Ordinary staff use their profile lock.
-      const bindings = opening
-        ? await getDocsFromServer(
-            query(collection(db, 'delegationAccounts'), where('uid', '==', lock.ownerUid)),
-          )
-        : null;
-      user = {
-        uid: lock.ownerUid as string,
-        email: bindings ? (bindings.size === 1 ? bindings.docs[0].id : '') : (old!.email as string),
-      };
+      if (!lock) {
+        check(
+          opening || (old!.targetUid === '' && old!.group === group),
+          'Personel bağlantısı veya grubu değişti. Önizlemeyi yeniden açın.',
+        );
+        user = { uid: '', email: '' };
+      } else {
+        check(
+          lock?.verificationStatus === 'VERIFIED' &&
+            lock.personName === person &&
+            lock.groupIdx === group &&
+            lock.unitId === unitId &&
+            lock.ownerUid,
+          'Doğrulanmış personel bağlantısı bulunamadı.',
+        );
+        // Only verified managers publish a UID binding. Ordinary staff use their profile lock.
+        const bindings = opening
+          ? await getDocsFromServer(
+              query(collection(db, 'delegationAccounts'), where('uid', '==', lock.ownerUid)),
+            )
+          : null;
+        user = {
+          uid: lock.ownerUid as string,
+          email: bindings
+            ? bindings.size === 1
+              ? bindings.docs[0].id
+              : ''
+            : (old!.email as string),
+        };
+      }
     } else {
       check(typeof target.email === 'string' && target.email.includes('@'));
       const email = target.email.toLowerCase();
@@ -140,6 +157,7 @@ export async function delegateSpark(
     const name = person || admin!.name;
     const m: Mandate = {
       session,
+      rosterGroup: group,
       expires: expiry,
       targetUid: user.uid,
       name,
@@ -358,6 +376,9 @@ export async function delegateSpark(
       : -1;
     check(!permission || index >= 0, 'Bu kurum ve grup için açık bir görev ataması gerekli.');
     tx.set(event, {
+      ...(user.uid
+        ? {}
+        : { rosterOnly: true, personKey: buildPersonLockKey(person), personGroup: group }),
       session,
       index,
       groupIdx,
@@ -377,14 +398,15 @@ export async function delegateSpark(
       after,
       at: nowStamp(),
     });
-    tx.set(doc(db, 'delegationNotices', event.id), {
-      uid: user.uid,
-      label,
-      actor: actor.email,
-      unitId,
-      record,
-      at: nowStamp(),
-    });
+    if (user.uid)
+      tx.set(doc(db, 'delegationNotices', event.id), {
+        uid: user.uid,
+        label,
+        actor: actor.email,
+        unitId,
+        record,
+        at: nowStamp(),
+      });
     return { label };
   });
 }
