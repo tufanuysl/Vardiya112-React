@@ -390,10 +390,10 @@
     "semantic_hash": "fff05311841d74aa3d6cf6aecbacff34"
   },
   "src/App.tsx": {
-    "mtime": 1797914178.4294646,
-    "seen": 1797914674.1909184,
-    "ast_hash": "f8bee25ef3812ce2f29508d4c5002f0e",
-    "semantic_hash": "f8bee25ef3812ce2f29508d4c5002f0e"
+    "mtime": 1797917552.8004727,
+    "seen": 1797917651.4035378,
+    "ast_hash": "7c03de329b200bd49578104ce01f0193",
+    "semantic_hash": ""
   },
   "src/components/AdminAppSettingsSection.tsx": {
     "mtime": 1797914178.4294646,
@@ -408,10 +408,10 @@
     "semantic_hash": "f362421969a67dbffcf5d2048a70c699"
   },
   "src/components/AdminHierarchyAssignmentPanel.tsx": {
-    "mtime": 1797914178.4346533,
-    "seen": 1797914674.190924,
-    "ast_hash": "6908298f1b249696ab90b17a6bcd71cd",
-    "semantic_hash": "6908298f1b249696ab90b17a6bcd71cd"
+    "mtime": 1797917552.8004727,
+    "seen": 1797917651.4035454,
+    "ast_hash": "369e623b70ea6613f29f10aaa32ed712",
+    "semantic_hash": ""
   },
   "src/components/AdminLiveStatusPanel.tsx": {
     "mtime": 1797914178.4346533,
@@ -432,10 +432,10 @@
     "semantic_hash": "9078153a9a8803e79aaab5959914ae72"
   },
   "src/components/AdminWorkspaceShell.tsx": {
-    "mtime": 1797914178.4346533,
-    "seen": 1797914674.1909318,
-    "ast_hash": "a2e60857686dd271c2a05d3a380af302",
-    "semantic_hash": "a2e60857686dd271c2a05d3a380af302"
+    "mtime": 1797917552.8004727,
+    "seen": 1797917651.403554,
+    "ast_hash": "cb40cd2b353c5d7540d8cc6e7c96dfb3",
+    "semantic_hash": ""
   },
   "src/components/AppSkeletonScreen.tsx": {
     "mtime": 1797914178.4346533,
@@ -456,10 +456,10 @@
     "semantic_hash": "5acfad4fcc1bde15dae2651ea4c05649"
   },
   "src/components/BureauAdminModal.tsx": {
-    "mtime": 1797914178.4374654,
-    "seen": 1797914674.1909392,
-    "ast_hash": "4492a5984064b587fa6f035a3f699452",
-    "semantic_hash": "4492a5984064b587fa6f035a3f699452"
+    "mtime": 1797917552.8044732,
+    "seen": 1797917651.4035628,
+    "ast_hash": "1501f65a0ad5bc230c21142121425490",
+    "semantic_hash": ""
   },
   "src/components/CalendarTab.tsx": {
     "mtime": 1797914178.4374654,
@@ -522,10 +522,10 @@
     "semantic_hash": "43d91763773e4bce07c81c452791fbff"
   },
   "src/components/PersonnelPanelPickerModal.tsx": {
-    "mtime": 1797914178.4414659,
-    "seen": 1797914674.1910017,
-    "ast_hash": "6447ce33c6d521bf162fce325ebc60ec",
-    "semantic_hash": "6447ce33c6d521bf162fce325ebc60ec"
+    "mtime": 1797917552.8044732,
+    "seen": 1797917651.4035885,
+    "ast_hash": "8c0e8e0e703335e287703f46428178ca",
+    "semantic_hash": ""
   },
   "src/components/ProfileManagerModal.tsx": {
     "mtime": 1797914178.4414659,
@@ -564,10 +564,10 @@
     "semantic_hash": "4ab113922bc6cbd5b1acb0872c8d8948"
   },
   "src/components/ShiftRosterTableModal.tsx": {
-    "mtime": 1797914178.4494667,
-    "seen": 1797914674.1910152,
-    "ast_hash": "71df27b39bddae3b0d048cd23e9e81b1",
-    "semantic_hash": "71df27b39bddae3b0d048cd23e9e81b1"
+    "mtime": 1797917552.8044732,
+    "seen": 1797917651.4036038,
+    "ast_hash": "ff978e094a887b7c515a2e2810658c27",
+    "semantic_hash": ""
   },
   "src/components/ShiftScheduleImporter.tsx": {
     "mtime": 1797914178.4494667,
@@ -606,16 +606,16 @@
     "semantic_hash": "633a95718d96821c7dbff10ccd5779cb"
   },
   "src/components/roster/PersonalInboxAnnouncementsModal.tsx": {
-    "mtime": 1797914178.4558792,
-    "seen": 1797914674.191029,
-    "ast_hash": "bffcdef6a9727204e22d613f3d84b346",
-    "semantic_hash": "bffcdef6a9727204e22d613f3d84b346"
+    "mtime": 1797917552.8044732,
+    "seen": 1797917651.4036188,
+    "ast_hash": "99ee178240109d765817d40735b57f82",
+    "semantic_hash": ""
   },
   "src/components/roster/RosterBulkActionBar.tsx": {
-    "mtime": 1797914178.4558792,
-    "seen": 1797914674.191031,
-    "ast_hash": "6c4774fe816b9d4aacbe88ab087e9aa7",
-    "semantic_hash": "6c4774fe816b9d4aacbe88ab087e9aa7"
+    "mtime": 1797917552.8044732,
+    "seen": 1797917651.403621,
+    "ast_hash": "58e8932bb935fabd13ea4fba1f6b6336",
+    "semantic_hash": ""
   },
   "src/components/roster/RosterEntryModal.tsx": {
     "mtime": 1797914178.4558792,
@@ -660,10 +660,10 @@
     "semantic_hash": "b3f27ed5ab6163ebcdaf09ad6a36aff4"
   },
   "src/firebase.ts": {
-    "mtime": 1797914178.4558792,
-    "seen": 1797914674.1910467,
-    "ast_hash": "2377c67d24fdade9c4ae1fd9d4901bfd",
-    "semantic_hash": "2377c67d24fdade9c4ae1fd9d4901bfd"
+    "mtime": 1797917562.0451522,
+    "seen": 1797917651.4036384,
+    "ast_hash": "79681f69807e7427d0580776d1bea07d",
+    "semantic_hash": ""
   },
   "src/hooks/useAppLifecycle.ts": {
     "mtime": 1797914178.4558792,
@@ -714,10 +714,10 @@
     "semantic_hash": "bd17c8904a6d25a658707a4d3f369bfb"
   },
   "src/main.tsx": {
-    "mtime": 1797914178.459282,
-    "seen": 1797914674.1910636,
-    "ast_hash": "ff2905234b719f02dba5b4dfcfde68dc",
-    "semantic_hash": "ff2905234b719f02dba5b4dfcfde68dc"
+    "mtime": 1797917552.8044732,
+    "seen": 1797917651.4036572,
+    "ast_hash": "26c706514f07db9e27e9051ca1770ed4",
+    "semantic_hash": ""
   },
   "src/mountApp.tsx": {
     "mtime": 1797914178.459282,
@@ -744,10 +744,10 @@
     "semantic_hash": "9d1d8e37a22cfdb0df9754d44f9d420c"
   },
   "src/services/audio/voiceInputService.ts": {
-    "mtime": 1797914178.4610922,
-    "seen": 1797914674.191074,
-    "ast_hash": "78cdf0d01560b135bbf9d428d29b686c",
-    "semantic_hash": "78cdf0d01560b135bbf9d428d29b686c"
+    "mtime": 1797917552.8044732,
+    "seen": 1797917651.403668,
+    "ast_hash": "c7ef9eb9bf75c55cc60826bbc225a6d4",
+    "semantic_hash": ""
   },
   "src/services/deviceRegistryService.ts": {
     "mtime": 1797914178.4610922,
@@ -756,10 +756,10 @@
     "semantic_hash": "faa92c0fe3ceb247327815d967ee38f6"
   },
   "src/services/files/fileService.ts": {
-    "mtime": 1797914178.4610922,
-    "seen": 1797914674.1910775,
-    "ast_hash": "2a1c3115219d8799d0fd4735010d710b",
-    "semantic_hash": "2a1c3115219d8799d0fd4735010d710b"
+    "mtime": 1797917552.8084733,
+    "seen": 1797917651.4036734,
+    "ast_hash": "5117449f48fb1505d5e727ec41e50a0f",
+    "semantic_hash": ""
   },
   "src/services/firestoreMigrationService.ts": {
     "mtime": 1797914178.4610922,
@@ -774,10 +774,10 @@
     "semantic_hash": "fd13c67f7d98aa81066de55ac37fd218"
   },
   "src/services/institutionUnitService.ts": {
-    "mtime": 1797914178.461468,
-    "seen": 1797914674.1910827,
-    "ast_hash": "77670cc695ceaa55af143623c33c696c",
-    "semantic_hash": "77670cc695ceaa55af143623c33c696c"
+    "mtime": 1797917552.8084733,
+    "seen": 1797917651.4036815,
+    "ast_hash": "5f34ba7d7dfea6fb4e42b290e61fc68d",
+    "semantic_hash": ""
   },
   "src/services/notifications/shiftAlarmService.ts": {
     "mtime": 1797914178.461468,
@@ -786,10 +786,10 @@
     "semantic_hash": "566f2430c390f3a54c3509943c17c149"
   },
   "src/services/otaUpdateService.ts": {
-    "mtime": 1797914178.461468,
-    "seen": 1797914674.1910863,
-    "ast_hash": "d49382f898745a534c383bef3f9e2f38",
-    "semantic_hash": "d49382f898745a534c383bef3f9e2f38"
+    "mtime": 1797917552.8084733,
+    "seen": 1797917651.4036856,
+    "ast_hash": "c85c75f86257f6aa21a54361361f720d",
+    "semantic_hash": ""
   },
   "src/services/permissions/permissionService.ts": {
     "mtime": 1797914178.461468,
@@ -798,10 +798,10 @@
     "semantic_hash": "078d02b2c70f99dedbfe342e1acf75ba"
   },
   "src/services/platform/platformService.ts": {
-    "mtime": 1797914178.461468,
-    "seen": 1797914674.1910896,
-    "ast_hash": "792e3d418dc799f2154fa07325e9b2c7",
-    "semantic_hash": "792e3d418dc799f2154fa07325e9b2c7"
+    "mtime": 1797917552.8084733,
+    "seen": 1797917651.4036896,
+    "ast_hash": "f3f0ca8833e53191820f92394019aca1",
+    "semantic_hash": ""
   },
   "src/services/privateAttachmentService.ts": {
     "mtime": 1797914178.461468,
@@ -822,10 +822,10 @@
     "semantic_hash": "c3b891d7ef6922557ae0214d37159864"
   },
   "src/shiftEngine.ts": {
-    "mtime": 1797914178.461468,
-    "seen": 1797914674.1910973,
-    "ast_hash": "8068c0cafb160cc79e15910cee60af4c",
-    "semantic_hash": "8068c0cafb160cc79e15910cee60af4c"
+    "mtime": 1797917552.8084733,
+    "seen": 1797917651.4036982,
+    "ast_hash": "4002adbc25e58838f167aa4e80574fb8",
+    "semantic_hash": ""
   },
   "src/storage.ts": {
     "mtime": 1797914178.4654684,
@@ -840,10 +840,10 @@
     "semantic_hash": "7851cccef2f6f7f4f4a791b9a521d2f4"
   },
   "src/types.ts": {
-    "mtime": 1797914178.4654684,
-    "seen": 1797914674.1911032,
-    "ast_hash": "021d44d0abe2c7f7eecec512ad9ae556",
-    "semantic_hash": "021d44d0abe2c7f7eecec512ad9ae556"
+    "mtime": 1797917552.8084733,
+    "seen": 1797917651.4037046,
+    "ast_hash": "999fe27b72b4ccf9b22606f982757a77",
+    "semantic_hash": ""
   },
   "src/utils/adminPermissions.ts": {
     "mtime": 1797914178.4654684,
@@ -864,10 +864,10 @@
     "semantic_hash": "a10bb1e1478f99c6f8462d31a458e793"
   },
   "src/utils/approvalWorkflow.ts": {
-    "mtime": 1797914178.4707963,
-    "seen": 1797914674.191111,
-    "ast_hash": "49db7848ca43dee24b3d27ac90811aa4",
-    "semantic_hash": "49db7848ca43dee24b3d27ac90811aa4"
+    "mtime": 1797917552.8084733,
+    "seen": 1797917651.403713,
+    "ast_hash": "13de82cf29005540750d113e4e2f87ef",
+    "semantic_hash": ""
   },
   "src/utils/nativeBridge.ts": {
     "mtime": 1797914178.4707963,
@@ -1012,5 +1012,11 @@
     "seen": 1797914674.1911576,
     "ast_hash": "925ab761cd0b5568ae03fb01227a3af3",
     "semantic_hash": "925ab761cd0b5568ae03fb01227a3af3"
+  },
+  "package-lock.json": {
+    "mtime": 1797914178.358366,
+    "seen": 1797917651.4038405,
+    "ast_hash": "217cce97356a4cdc9b24efbed954bd8b",
+    "semantic_hash": ""
   }
 }

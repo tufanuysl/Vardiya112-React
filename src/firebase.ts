@@ -38,7 +38,7 @@ import {
 } from 'firebase/app-check';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import defaultFirebaseConfig from '../firebase-applet-config.json';
-import { getCapacitorPlugins, getPlatformInfo, isCapacitorNative } from './utils/nativeBridge';
+import { getCapacitorPlugins, getPlatformInfo, isCapacitorNative } from './services/platform/platformService';
 
 function envStr(key: string): string {
   const envObj = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
