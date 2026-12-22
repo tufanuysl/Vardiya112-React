@@ -1,0 +1,109 @@
+import type { UnitLeaveRequestDoc, InstitutionUnitDoc, AuthorizedAdminDoc } from '../types';
+import { hasAdminPermission } from './adminPermissions';
+import { resolveSlotPersonnelList } from './rosterIdentity';
+
+export interface DelegateTarget {
+  unitId: string;
+  person?: string;
+  email?: string;
+  assignmentId?: string;
+}
+export interface Mandate {
+  session: string;
+  expires: number;
+  targetUid: string;
+  name: string;
+  email: string;
+  assignmentId: string;
+  personnel: boolean;
+  admin: AuthorizedAdminDoc | null;
+}
+export const steps = {
+  PENDING_PARTNER: ['partner', 'PENDING_GS', 'Karşı personel'],
+  PENDING_GS: ['gs', 'PENDING_BUREAU', 'Grup sorumlusu'],
+  PENDING_BUREAU: ['bureau', 'PENDING_DIRECTOR', 'İdari büro'],
+  PENDING_DIRECTOR: ['director', 'APPROVED', 'Müdür'],
+} as const;
+export function roster(unit: InstitutionUnitDoc) {
+  return Array.from({ length: unit.numGroups }, (_, groupIdx) =>
+    resolveSlotPersonnelList(unit.groupNames?.[groupIdx], unit.groupMembers?.[groupIdx]).map(
+      (name) => ({ name, groupIdx }),
+    ),
+  ).flat();
+}
+export function entitled(
+  m: Mandate,
+  unit: InstitutionUnitDoc,
+  groupIdx: number,
+  permission: string,
+) {
+  return Boolean(
+    m.admin &&
+      hasAdminPermission({
+        user: { uid: m.targetUid, email: m.email, emailVerified: true },
+        adminDoc: m.admin,
+        activeAssignmentId: m.assignmentId || null,
+        targetUnit: unit,
+        targetGroupIdx: groupIdx,
+        permission,
+        knownUnits: [unit],
+        isSuperAdmin: false,
+      }),
+  );
+}
+export function decision(
+  m: Mandate,
+  unit: InstitutionUnitDoc,
+  r: UnitLeaveRequestDoc,
+  actor: string,
+) {
+  if (
+    r.unitId !== unit.id ||
+    !r.requesterUid ||
+    [actor, m.targetUid].includes(r.requesterUid) ||
+    !['Nöbet Değişimi', 'İzin / Rapor'].includes(r.type) ||
+    !Number.isInteger(r.groupIdx) ||
+    r.groupIdx < 0 ||
+    r.groupIdx >= unit.numGroups
+  )
+    return null;
+  const swap = r.type === 'Nöbet Değişimi';
+  const a = r.approvals ?? {};
+  if (Object.values(a).some((s) => s?.approved && [actor, m.targetUid].includes(s.signerUid)))
+    return null;
+  if (r.status === 'PENDING_PARTNER') {
+    if (
+      !swap ||
+      !m.personnel ||
+      r.partnerUid !== m.targetUid ||
+      r.swapWithPerson !== m.name ||
+      a.partner?.approved
+    )
+      return null;
+  } else {
+    if (swap && !a.partner?.approved) return null;
+    if (r.status === 'PENDING_GS') {
+      if (a.gs?.approved || !entitled(m, unit, r.groupIdx, 'leave.approve_gs')) return null;
+    } else if (r.status === 'PENDING_BUREAU') {
+      if (
+        m.personnel ||
+        !a.gs?.approved ||
+        a.quality?.approved ||
+        a.bureau?.approved ||
+        !entitled(m, unit, r.groupIdx, 'leave.approve_bureau')
+      )
+        return null;
+    } else if (r.status === 'PENDING_DIRECTOR') {
+      if (
+        m.personnel ||
+        !a.gs?.approved ||
+        !(swap ? a.bureau : a.quality)?.approved ||
+        a.director?.approved ||
+        !entitled(m, unit, r.groupIdx, 'leave.approve_director')
+      )
+        return null;
+    } else return null;
+  }
+  const [key, next, label] = steps[r.status];
+  return { key: key === 'bureau' && !swap ? 'quality' : key, next, label };
+}

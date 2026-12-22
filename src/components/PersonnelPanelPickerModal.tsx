@@ -468,7 +468,8 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
           (item.effectiveRole === 'GROUP_SUPERVISOR' &&
             item.normalized.resolvedTier !== 'PROVINCE_ADMIN' &&
             item.normalized.resolvedTier !== 'INSTITUTION_ADMIN');
-        if (isGroupSupervisorOnly) return false;
+        if (isGroupSupervisorOnly || !item.normalized.effectiveAssignments.some(a =>
+          a.tier !== 'GROUP_ADMIN' && a.permissions.includes('admin.panel.access'))) return false;
         return !q ? true : item.searchIndex.includes(q);
       })
       .sort((a, b) => (a.doc.name || a.doc.email).localeCompare(b.doc.name || b.doc.email, 'tr'));
@@ -553,51 +554,11 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
     }
 
     const baseDoc = item.doc;
-    const baseAssignments =
-      item.normalized.effectiveAssignments.length > 0
-        ? item.normalized.effectiveAssignments.map((a) => ({
-            ...a,
-            permissions: Array.from(
-              new Set<AdminPermissionKey>([
-                'admin.panel.access',
-                ...a.permissions,
-              ])
-            ),
-          }))
-        : [
-            {
-              id: `preview_reg_${baseDoc.email}`,
-              tier:
-                item.normalized.resolvedTier === 'SUPER_ADMIN' ||
-                item.normalized.resolvedTier === 'PERSONNEL'
-                  ? ('INSTITUTION_ADMIN' as const)
-                  : item.normalized.resolvedTier,
-              adminRole: item.effectiveRole,
-              city: item.normalized.resolvedCity || baseDoc.city || item.matchedUnit?.city || '',
-              unitId: item.normalized.resolvedUnitId || item.matchedUnit?.id || '',
-              unitCode: item.normalized.resolvedUnitCode || baseDoc.unitCode || item.matchedUnit?.unitCode || '',
-              institutionType: baseDoc.institutionType || item.matchedUnit?.institutionType || 'ALL',
-              groupIdx:
-                item.normalized.resolvedTier === 'GROUP_ADMIN'
-                  ? Math.max(0, item.normalized.resolvedGroupIdx ?? baseDoc.assignedGroupIdx ?? 0)
-                  : -1,
-              permissions: Array.from(
-                new Set<AdminPermissionKey>([
-                  'admin.panel.access',
-                  ...getConservativeLegacyPermissionsForRole(item.effectiveRole),
-                ])
-              ),
-              assignedByEmail: baseDoc.addedByEmail || ROOT_SUPER_ADMIN_EMAIL,
-            },
-          ];
-
-    const previewDoc: AuthorizedAdminDoc = {
-      ...baseDoc,
-      needsReview: false,
-      hierarchyTier: baseAssignments[0].tier,
-      permissions: baseAssignments[0].permissions,
-      assignments: baseAssignments,
-    };
+    const baseAssignments = item.normalized.effectiveAssignments.filter(a =>
+      a.tier !== 'GROUP_ADMIN' && a.permissions.includes('admin.panel.access'));
+    if (!baseAssignments.length) return;
+    const previewDoc = {...baseDoc, assignments:baseAssignments,
+      hierarchyTier:baseAssignments[0].tier, permissions:baseAssignments[0].permissions};
 
     onSelectAdminPreview({
       key: `registered:${baseDoc.email.trim().toLowerCase()}`,

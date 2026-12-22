@@ -37,6 +37,7 @@ RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
 COPY server.ts ./server.ts
+COPY delegation.ts ./delegation.ts
 COPY tsconfig.json ./tsconfig.json
 COPY src/types.ts ./src/types.ts
 COPY src/utils ./src/utils

@@ -1,3 +1,5 @@
+import { DelegationBar, DelegationInbox } from './components/DelegationBar';
+import { setPreviewReadOnly } from './services/institutionUnitService';
 import { activeAdminView } from './utils/adminPermissions';
 import { getAdminRoleMeta } from './utils/approvalWorkflow';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
@@ -1817,6 +1819,12 @@ export const App: React.FC = () => {
   const isTestAdminUser = isTestAdminRole(isSuperAdmin, myAdminDoc);
   const canInspectPersonnelPanels = Boolean(isSuperAdmin || isTestAdminUser);
   const isImpersonatingPersonnel = Boolean(impersonatedPersonnel && canInspectPersonnelPanels);
+  const previewOnly = isImpersonatingPersonnel || isPreviewingAdminPanel;
+  React.useLayoutEffect(() => {
+    setPreviewReadOnly(previewOnly);
+    return () => setPreviewReadOnly(false);
+  }, [previewOnly]);
+
   const canBypassPersonnelRosterCheck = isSuperAdmin || isImpersonatingPersonnel;
 
   useEffect(() => {
@@ -3091,6 +3099,18 @@ export const App: React.FC = () => {
         isPersonnelHomeSkyVisible ? '' : 'safe-pt'
       } transition-colors duration-200 overflow-hidden flex flex-col justify-between bg-[var(--bg)] text-[var(--text)]`}
     >
+      {currentUser && !previewOnly && <DelegationInbox key={currentUser.uid} uid={currentUser.uid} root={isSuperAdmin} />}
+      {previewOnly && (
+        <DelegationBar
+          key={JSON.stringify([currentUser?.uid, activeUnit?.id, previewAdminSession?.key, impersonatedPersonnel?.personName])}
+          actor={isSuperAdmin ? currentUser : null}
+          unit={activeUnit}
+          person={isImpersonatingPersonnel && impersonatedPersonnel?.unitId===activeUnit?.id ? impersonatedPersonnel?.personName : undefined}
+          target={isPreviewingAdminPanel && previewAdminSession?.mode==='registered_admin' ? previewAdminSession : null}
+          requests={activeUnitLeaveRequests}
+          exit={()=>isPreviewingAdminPanel ? handleExitAdminPreview() : handleSwitchPortalRole('admin')}
+        />
+      )}
       {/* Offline Connection Indicator (Web/PWA & Mobile) */}
       <OfflineIndicator lastUpdatedAt={lastSyncAt} />
 

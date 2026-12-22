@@ -1,3 +1,4 @@
+import {delegate, DelegationError} from './delegation.ts';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import crypto from 'crypto';
 import { execFile } from 'child_process';
@@ -6463,6 +6464,32 @@ app.get('/api/app-releases/ota-bundle', exportRateLimiter, handleOtaBundleDownlo
 // ============================================================================
 // ADMIN PERMISSION VERIFICATION ENDPOINT (Server-Side Central Engine Check)
 // ============================================================================
+app.post('/api/admin/delegate', exportRateLimiter, requireFirebaseAuth, async (req:Request,res:Response)=>{
+  res.set('Cache-Control','no-store');
+  const caller=res.locals.firebaseUser as VerifiedFirebaseTokenUser;
+  if (!isVerifiedSuperAdminUser(caller)) {
+    res.status(403).json({error:'Bu işlem yalnızca doğrulanmış süper yöneticiye açıktır.'}); return;
+  }
+  const adminApp=resolveAuthoritativeAdminApp();
+  const database=resolveAuthoritativeAdminFirestore();
+  if(!adminApp || !database) {
+    res.status(503).json({error:'Güvenilir Firebase Admin sunucusu gerekli. Önizleme salt okunur kaldı.'}); return;
+  }
+  try {
+    const auth=getAdminAuth(adminApp);
+    const verified=await auth.verifyIdToken(caller.rawToken,true);
+    if(!verified.email_verified || !verified.email || verified.uid!==caller.uid ||
+        !isVerifiedSuperAdminUser({uid:verified.uid,email:verified.email,emailVerified:true})) {
+      res.status(403).json({error:'Yönetici kimliği doğrulanamadı.'}); return;
+    }
+    const result=await delegate(database,auth,{uid:verified.uid,email:verified.email,authTime:verified.auth_time},req.body ?? {});
+    res.json(result);
+  } catch(e) {
+    if(e instanceof DelegationError) res.status(403).json({error:e.message});
+    else res.status(409).json({error:'Hesap veya işlem doğrulanamadı. Bağlantıyı, görev kapsamını ve talebi kontrol edin.'});
+  }
+});
+
 app.post('/api/admin/verify-permission', exportRateLimiter, async (req: Request, res: Response) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
     string,

@@ -66,6 +66,14 @@ service cloud.firestore {
     // Unit-scoped RBAC helpers live inside match /units/{unitId} to keep database scope minimal.
 
     // 7. Collection: /authorizedAdmins/{adminEmail}
+    // The trusted server creates these documents. Clients can never modify them.
+    match /delegationHistory/{eventId} {
+      allow read: if isVerifiedUser() && isRootSuperAdminEmail(request.auth.token.email);
+    }
+    match /delegationNotices/{noticeId} {
+      allow read: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+    }
+
     match /adminEvents/{eventId} {
       function matchesMutation(event) {
         let path = /databases/$(database)/documents/authorizedAdmins/$(event.target);
@@ -855,6 +863,19 @@ service cloud.firestore {
           ) &&
           isValidUnitLeaveRequest(request.resource.data, unitId);
 
+        function independentReviewer() {
+          let prior = resource.data.get('approvals', {});
+          let uid = request.auth.uid;
+          return request.resource.data.status == resource.data.status || (
+            prior.get('applicant',{}).get('signerUid','') != uid &&
+            prior.get('partner',{}).get('signerUid','') != uid &&
+            prior.get('gs',{}).get('signerUid','') != uid &&
+            prior.get('partnerGs',{}).get('signerUid','') != uid &&
+            prior.get('bureau',{}).get('signerUid','') != uid &&
+            prior.get('quality',{}).get('signerUid','') != uid &&
+            prior.get('director',{}).get('signerUid','') != uid
+          );
+        }
         // Tiered Multi-Stage Update Rules (ZERO !hasAuthorizedAdminDoc fallback):
         // 0) Strictly authenticated (`(request.auth != null)`).
         // 1) Super Admin can advance, approve, reject, or transfer groupIdx.
@@ -865,7 +886,7 @@ service cloud.firestore {
         //    - PENDING_GS -> PENDING_BUREAU | REJECTED: strictly requires leave.approve_gs / bureau / director for resource.data.groupIdx.
         //    - PENDING_BUREAU -> PENDING_DIRECTOR | REJECTED: strictly requires leave.approve_bureau / director.
         //    - PENDING_DIRECTOR -> APPROVED: strictly requires leave.approve_director.
-        allow update: if (request.auth != null) &&
+        allow update: if (request.auth != null) && independentReviewer() &&
           isValidId(unitId) && isValidId(reqId) &&
           request.resource.data.status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
           (!('desc' in request.resource.data) || (request.resource.data.desc is string && request.resource.data.desc.size() <= 500)) &&

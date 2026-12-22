@@ -159,7 +159,7 @@ function renderSignatureVisual(
             letterSpacing: '0.03em',
           }}
         >
-          ✓ E-PARAF ONAYLI
+          {stamp.roleLabel?.startsWith('Vekâleten') ? 'VEKÂLETEN • İMZASIZ' : '✓ E-PARAF ONAYLI'}
         </div>
       )}
       <div

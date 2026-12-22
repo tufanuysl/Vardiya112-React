@@ -1,7 +1,9 @@
+import { isGenericGroupLabel, resolveSlotPersonnelList, buildPersonLockKey } from '../utils/rosterIdentity';
+export { isGenericGroupLabel, resolveSlotPersonnelList, buildPersonLockKey };
 import {
   orderBy, limit, type Transaction,
   collection,
-  deleteDoc,
+  deleteDoc as clouddeleteDoc,
   doc,
   Firestore,
   getDoc,
@@ -9,12 +11,12 @@ import {
   getDocsFromServer,
   onSnapshot,
   query,
-  runTransaction,
+  runTransaction as cloudrunTransaction,
   serverTimestamp,
-  setDoc,
-  updateDoc,
+  setDoc as cloudsetDoc,
+  updateDoc as cloudupdateDoc,
   where,
-  writeBatch,
+  writeBatch as cloudwriteBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
@@ -193,6 +195,24 @@ export function isUserSuperAdmin(email?: string | null): boolean {
 // ============================================================================
 let cachedLoadedUnits: InstitutionUnitDoc[] = [];
 let activeAdminAssignmentIdCache: string | null = null;
+// Preview traffic is read-only. Delegated writes use the authenticated server endpoint.
+let previewLocked = false;
+export function setPreviewReadOnly(value: boolean) { previewLocked = value; }
+function assertPreviewWritable() {
+    if (previewLocked) throw new Error('Önizleme salt okunur. İşlem için vekâlet ekranını kullanın.');
+}
+function guardPreview<T extends (...args: any[])=>any>(write:T):T {
+  return ((...args:Parameters<T>)=>{
+    assertPreviewWritable();
+    return write(...args);
+  }) as T;
+}
+const runTransaction=guardPreview(cloudrunTransaction);
+const writeBatch=guardPreview(cloudwriteBatch);
+const setDoc=guardPreview(cloudsetDoc);
+const deleteDoc=guardPreview(clouddeleteDoc);
+const updateDoc=guardPreview(cloudupdateDoc);
+
 let runtimeTestDbOverride: Firestore | null = null;
 let runtimeTestUserOverride: (PermissibleAuthUser & { displayName?: string | null }) | null | undefined = undefined;
 
@@ -986,25 +1006,7 @@ function ensureISODate(val: string | undefined, fallback: string): string {
  * Checks whether a group/slot label is a generic group/shift title (e.g. "1. Grup", "Grup 2", "3. Vardiya", "A Grubu")
  * versus a real personnel name written directly into the slot when 1 shift = 1 person.
  */
-export function isGenericGroupLabel(label?: string | null): boolean {
-  const raw = (label || '').trim();
-  if (!raw) return true;
-  const norm = raw
-    .toLocaleLowerCase('tr-TR')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (
-    /^(\d+\s*\.?\s*(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|bölük|boluk|posta)|(grup|gr|vardiya|ekip|küme|kume|tim|nöbet|nobet|posta)\s*\d+|[a-zçğıöşü]\s*(grubu|grup|vardiyası|vardiyasi|ekibi))$/i.test(
-      norm
-    )
-  ) {
-    return true;
-  }
-  if (/^\d+\s*\.?$/.test(norm)) {
-    return true;
-  }
-  return false;
-}
+
 
 /**
  * Resolves the personnel list for a group/shift slot across any institution.
@@ -1013,23 +1015,7 @@ export function isGenericGroupLabel(label?: string | null): boolean {
  *   returns `[groupName.trim()]` so 1-person-per-shift institutions work seamlessly whether the user writes
  *   the personnel name in the group title or in the member field.
  */
-export function resolveSlotPersonnelList(
-  groupName?: string | null,
-  groupMembersRaw?: string | null
-): string[] {
-  const explicitMembers = (groupMembersRaw || '')
-    .split(/[,;\n]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (explicitMembers.length > 0) {
-    return explicitMembers;
-  }
-  const cleanGroupName = (groupName || '').trim();
-  if (cleanGroupName && !isGenericGroupLabel(cleanGroupName)) {
-    return [cleanGroupName];
-  }
-  return [];
-}
+
 
 export const KUTAHYA_SECURITY_DEFAULT_GUARDS: readonly string[] = [] as const;
 
@@ -3819,6 +3805,7 @@ export async function addUnitRosterNoteToCloud(params: {
   unit?: InstitutionUnitDoc | null;
   user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
 }): Promise<string> {
+  assertPreviewWritable();
   const activeDb = getActiveDb();
   const user = getActiveCloudAuthUser(params.user);
   if (!user) {
@@ -4560,6 +4547,7 @@ export async function submitUnitLeaveRequestToCloud(params: {
   attachmentDataUrl?: string;
   user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
 }): Promise<string> {
+  assertPreviewWritable();
   const activeDb = getActiveDb();
   const activeUser = getActiveCloudAuthUser(params.user);
   if (!activeUser || !activeUser.uid) {
@@ -4962,6 +4950,9 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         throw new Error(
           'Bu onay aşaması için yetkiniz bulunmuyor: doğrulanmış karşı personel (partnerUid) uyuşmuyor.'
         );
+      }
+      if (Object.values(sourceData.approvals || {}).some(stamp => stamp.approved && stamp.signerUid === user.uid)) {
+        throw new Error('Aynı kişi bağımsız onay aşamalarını tamamlayamaz.');
       }
       if (sourceData.approvals?.[targetKey]?.approved === true) {
         throw new Error('Bu onay aşaması zaten tamamlanmış; çift onay engellendi.');
@@ -6096,34 +6087,7 @@ export async function removeAdminScopedAssignmentFromCloud(
 /**
  * Generates an ASCII-safe deterministic document key for a personnel name (matches `^[a-z0-9_\-]+$`, 2..80 chars).
  */
-export function buildPersonLockKey(personName: string): string {
-  const trMap: Record<string, string> = {
-    ç: 'c',
-    Ç: 'c',
-    ğ: 'g',
-    Ğ: 'g',
-    ı: 'i',
-    İ: 'i',
-    I: 'i',
-    ö: 'o',
-    Ö: 'o',
-    ş: 's',
-    Ş: 's',
-    ü: 'u',
-    Ü: 'u',
-  };
-  const replaced = (personName || '')
-    .trim()
-    .split('')
-    .map((ch) => trMap[ch] || ch)
-    .join('')
-    .toLowerCase();
-  const slug = replaced
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 80);
-  return slug;
-}
+
 
 /**
  * Finds the active UnitProfileLockDoc matching a given personnel name.
