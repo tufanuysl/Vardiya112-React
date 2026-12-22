@@ -5664,7 +5664,6 @@ export async function addAuthorizedAdminToCloud(
 
   const cleanName = clampString(params.name, 100, cleanEmail.split('@')[0]);
   const safeName = cleanName.length >= 2 ? cleanName : 'Kurum İdari Büro Sorumlusu';
-  const path = `authorizedAdmins/${cleanEmail}`;
   const adminRef = doc(activeDb, 'authorizedAdmins', cleanEmail);
 
   try {
@@ -5857,17 +5856,15 @@ export async function addAuthorizedAdminToCloud(
 
     });
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes('atama sınırına ulaşıldı') ||
-        error.message.includes('tek atama kuralı') ||
-        error.message.includes('mükerrer atama') ||
-        error.message.includes('yetkiniz bulunmuyor') ||
-        error.message.includes('değiştirilemez'))
-    ) {
-      throw error;
+    const code = (error as {code?: string} | null)?.code;
+    if (code === 'permission-denied') {
+      throw new Error('Firebase kaydı reddetti. Atama yetkinizi ve bu projede authorizedAdmins ile adminEvents kurallarının yayımlandığını kontrol edin.');
     }
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    if (code === 'unavailable' || code === 'deadline-exceeded') {
+      throw new Error('Firebase bağlantısı kurulamadı. Bağlantınızı ve yönetici listesini kontrol edip tekrar deneyin.');
+    }
+    if (error instanceof Error && !code) throw error;
+    throw new Error('Yönetici ataması kaydedilemedi.' + (code ? ' Firebase (' + code + ')' : ''));
   }
 }
 

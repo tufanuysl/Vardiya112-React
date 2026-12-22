@@ -1172,9 +1172,23 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
     allUnits,
   ]);
 
-  const handleSaveAssignment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (step < 4) { setStep(step+1); return; }
+  // Embedded previews may disable native form submission and modal dialogs.
+  // The explicit save button on the summary is the final confirmation.
+  const advanceAssignment = (container: HTMLElement) => {
+    if (isSubmitting || step >= 4) return;
+    const fields = container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+      'fieldset:not([hidden]) input, fieldset:not([hidden]) select'
+    );
+    for (const field of fields) {
+      if (!field.reportValidity()) return;
+    }
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setStep(step + 1);
+  };
+
+  const handleSaveAssignment = async () => {
+    if (isSubmitting || step !== 4) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -1206,14 +1220,6 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
     }
 
     // Check 5-assignment limit before calling cloud
-    const summary = [
-      cleanTargetName + ' • ' + cleanTargetEmail,
-      getAdminRoleMeta(selectedRole).label + ' • ' + selectedCity + ' ' + (targetUnit?.unitCode || ''),
-      'Eklenecek izinler • ' + (added.map(p=>PERMISSION_KEY_LABELS_TR[p]).join(', ') || 'Yok'),
-      'Kaldırılacak izinler • ' + (removed.map(p=>PERMISSION_KEY_LABELS_TR[p]).join(', ') || 'Yok'),
-      'Atama kaydedilsin mi?'
-    ];
-    if (!window.confirm(summary.join('\n'))) return;
     const existingAdmin = authorizedAdmins.find(
       (a) => a.email.trim().toLowerCase() === cleanTargetEmail
     );
@@ -1276,7 +1282,9 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
       }
       resetForm();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Yönetici ataması kaydedilemedi.');
+      const message = err instanceof Error ? err.message : 'Yönetici ataması kaydedilemedi.';
+      setErrorMsg(message);
+      onShowToast?.(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -1439,7 +1447,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
         isLight={isLight}
       />
 
-      {errorMsg && (
+      {errorMsg && step !== 4 && (
         <div
           role="alert"
           className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3 ${
@@ -1515,9 +1523,16 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
             </div>
           ) : (
             <>
-              {(isSuperAdmin || uiContext.effectivePermissions.includes(editingAssignmentId ? 'admin.edit' : 'admin.create')) && <form
+              {(isSuperAdmin || uiContext.effectivePermissions.includes(editingAssignmentId ? 'admin.edit' : 'admin.create')) && <div
+                role="group"
+                aria-label="Yönetici ataması"
                 id="admin-assignment-form"
-                onSubmit={handleSaveAssignment}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    advanceAssignment(event.currentTarget);
+                  }
+                }}
                 className={`rounded-2xl border p-4 sm:p-5 space-y-5 ${cardSurface}`}
               >
                 <div
@@ -1566,7 +1581,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
 
                 <nav aria-label="Atama adımları" className="flex flex-wrap gap-2">
                   {['Kişi','Kapsam','Görev','İzinler','Özet'].map((label,i)=>
-                    <button type="button" key={label} disabled={i>step} aria-current={i===step?'step':undefined}
+                    <button type="button" key={label} disabled={isSubmitting || i>step} aria-current={i===step?'step':undefined}
                       className={i===step?'rounded-lg bg-sky-700 p-2 text-white':'p-2 disabled:opacity-50'}
                       onClick={()=>setStep(i)}>{i+1}. {label}</button>)}
                 </nav>
@@ -2010,10 +2025,14 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                 </section>}
                 <div className="flex justify-between">
                   <button type="button" disabled={step===0 || isSubmitting} onClick={()=>setStep(step-1)}>Geri</button>
-                  {step<4 && <button type="submit" className="rounded-lg bg-sky-700 px-5 py-2 text-white"
+                  {step<4 && <button type="button" onClick={event => {
+                    const container = event.currentTarget.closest<HTMLElement>('#admin-assignment-form');
+                    if (container) advanceAssignment(container);
+                  }} className="rounded-lg bg-sky-700 px-5 py-2 text-white"
                     disabled={(step===1 && (selectedCity.trim().length < 2 || (selectedTier!=='PROVINCE_ADMIN' && !resolvedSelectedUnit))) || (step===0 && targetName.trim().length<2) || (step===2 && !availableRolesForTier.includes(selectedRole)) || (step===3 && !selectedPermissions.length)}>İleri</button>}
                 </div>
                 {step===4 && <>
+                {errorMsg && <p role="alert" className="rounded-lg border border-rose-500 p-3 text-sm">{errorMsg}</p>}
                 <div
                   className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t ${dividerBorder}`}
                 >
@@ -2041,7 +2060,8 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                     )}
                   </div>
                   <button
-                    type="submit"
+                    type="button"
+                    onClick={handleSaveAssignment}
                     disabled={isSubmitting || !liveDelegationPreview.allowed}
                     className="min-h-[44px] px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
                   >
@@ -2053,7 +2073,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   </button>
                 </div>
                 </>}
-              </form>}
+              </div>}
 
               {/* Assigned Administrators & Multi-Assignments List */}
               <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardSurface}`}>
