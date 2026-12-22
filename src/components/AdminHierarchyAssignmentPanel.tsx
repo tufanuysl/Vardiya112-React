@@ -1028,18 +1028,13 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
           ]
         : tier === 'GROUP_ADMIN'
         ? [
-            'admin.panel.access',
-            'group.view',
-            'group.edit',
-            'personnel.view',
-            'personnel.edit',
             'leave.view',
             'leave.approve_gs',
             'shift.view',
           ]
         : [];
-    const combined = Array.from(new Set([...baseDefaults, ...extraForTier])).filter((p) =>
-      delegableSet.has(p)
+    const combined = Array.from(new Set([...baseDefaults, ...extraForTier])).filter(
+      (p) => delegableSet.has(p) && (tier !== 'GROUP_ADMIN' || p !== 'admin.panel.access')
     );
     setSelectedPermissions(combined);
   };
@@ -1245,7 +1240,10 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
               ? selectedInstitutionType
               : targetUnit?.institutionType || uiContext.activeInstitutionType || 'CAGRI_ALICI',
           assignedGroupIdx: selectedTier === 'GROUP_ADMIN' ? selectedGroupIdx : -1,
-          permissions: selectedPermissions,
+          permissions:
+            selectedTier === 'GROUP_ADMIN'
+              ? selectedPermissions.filter((p) => p !== 'admin.panel.access')
+              : selectedPermissions,
           assignmentId: editingAssignmentId || undefined,
         },
         myAdminDoc,
@@ -1810,7 +1808,9 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                         onClick={() =>
                           setSelectedPermissions(
                             uiContext.delegablePermissions.filter(
-                              (p) => p.endsWith('.view') || p === 'admin.panel.access'
+                              (p) =>
+                                (p.endsWith('.view') || p === 'admin.panel.access') &&
+                                (selectedTier !== 'GROUP_ADMIN' || p !== 'admin.panel.access')
                             )
                           )
                         }
@@ -1824,7 +1824,13 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                       </button>
                       <button
                         type="button"
-                        onClick={() => setSelectedPermissions([...uiContext.delegablePermissions])}
+                        onClick={() =>
+                          setSelectedPermissions(
+                            uiContext.delegablePermissions.filter(
+                              (p) => selectedTier !== 'GROUP_ADMIN' || p !== 'admin.panel.access'
+                            )
+                          )
+                        }
                         className={`min-h-[34px] px-3 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
                           isLight
                             ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
@@ -1845,6 +1851,12 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                     >
                       Özel Panel ve İzin Onay Aşaması Yetkileri
                     </div>
+                    {selectedTier === 'GROUP_ADMIN' && (
+                      <p className={`text-[11px] ${mutedText}`}>
+                        Grup sorumlularına yönetici paneli açılmaz; tüm grup onay işlemlerini kendi
+                        bireysel personel sayfalarından yaparlar.
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       {(
                         [
@@ -1854,7 +1866,11 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                           'leave.approve_director',
                         ] as AdminPermissionKey[]
                       )
-                        .filter((k) => uiContext.delegablePermissions.includes(k))
+                        .filter(
+                          (k) =>
+                            uiContext.delegablePermissions.includes(k) &&
+                            (selectedTier !== 'GROUP_ADMIN' || k !== 'admin.panel.access')
+                        )
                         .map((permKey) => {
                           const checked = selectedPermissions.includes(permKey);
                           return (

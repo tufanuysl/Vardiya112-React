@@ -312,6 +312,12 @@ export async function tryBootInstalledOtaBundle(
     hostBuildId !== 'dev-live' &&
     installed.buildId === hostBuildId;
 
+  // In live Vite dev mode, always prefer live dev source over stale cached OTA blobs.
+  if (import.meta.env.DEV || hostBuildId === 'dev-live') {
+    await clearInstalledOtaBundle();
+    return false;
+  }
+
   if (hostIsNewer || hostIsIdentical) {
     await clearInstalledOtaBundle();
     return false;

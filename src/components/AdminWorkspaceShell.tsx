@@ -61,6 +61,7 @@ interface AdminWorkspaceShellProps {
   userEmail?: string | null;
   userUid?: string | null;
   activeAssignmentId?: string | null;
+  canPreviewAdminPanels?: boolean;
   onOpenPersonnelPanelPicker?: () => void;
   onSwitchToPersonnelMode?: () => void;
   onOpenFirstLaunchScreen?: () => void;
@@ -140,6 +141,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   userEmail = null,
   userUid = null,
   activeAssignmentId = null,
+  canPreviewAdminPanels = false,
   onOpenPersonnelPanelPicker,
   onSwitchToPersonnelMode,
   onSignOut,
@@ -641,6 +643,37 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
               <Download className="w-3.5 h-3.5 shrink-0" />
               {!sidebarCollapsed && <span>Android APK İndir</span>}
             </a>
+          )}
+
+          {onOpenPersonnelPanelPicker && (
+            <button
+              type="button"
+              onClick={onOpenPersonnelPanelPicker}
+              title={
+                canPreviewAdminPanels
+                  ? 'Yönetici ve Personel Panellerini Önizle'
+                  : 'Personel Panellerini Görüntüle'
+              }
+              aria-label={
+                canPreviewAdminPanels ? 'Panel Önizle' : 'Personel Panellerini Görüntüle'
+              }
+              className={`min-h-[40px] rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                sidebarCollapsed ? 'w-10 px-0' : 'w-full px-3'
+              } ${
+                canPreviewAdminPanels
+                  ? isLight
+                    ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300'
+                  : isLight
+                  ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                  : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/35 text-sky-300'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {!sidebarCollapsed && (
+                <span>{canPreviewAdminPanels ? 'Panel Önizle' : 'Personel Panelleri'}</span>
+              )}
+            </button>
           )}
 
           {onSwitchToPersonnelMode && (
@@ -1225,13 +1258,21 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                       onOpenPersonnelPanelPicker();
                     }}
                     className={`w-full min-h-[44px] px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                      isLight
+                      canPreviewAdminPanels
+                        ? isLight
+                          ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                          : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300'
+                        : isLight
                         ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
                         : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/35 text-sky-300'
                     }`}
                   >
                     <Eye className="w-4 h-4 shrink-0" />
-                    <span>Personel Panellerini Görüntüle</span>
+                    <span>
+                      {canPreviewAdminPanels
+                        ? 'Yönetici & Personel Panellerini Önizle'
+                        : 'Personel Panellerini Görüntüle'}
+                    </span>
                   </button>
                 )}
 

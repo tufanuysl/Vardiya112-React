@@ -367,6 +367,9 @@ service cloud.firestore {
       function doesAdminRecordGrantAnyPermission(d, uId, unitData, reqPerms, gIdx) {
         let uCity = unitData.city.upper();
         let uCode = unitData.unitCode.upper();
+        let isPersonBased = unitData.get('institutionType', '') in ['TEKNIK', 'GUVENLIK'] ||
+          unitData.get('groupCycleMode', '') in ['TECHNICAL_5_2', 'SECURITY_NWH'];
+        let effectiveGIdx = isPersonBased && gIdx >= 0 ? -2 : gIdx;
         let a = d.get('assignments', []);
         let n = a.size();
         let role = d.get('adminRole', 'ADMIN');
@@ -376,11 +379,11 @@ service cloud.firestore {
         return uCity != 'ALL' && (
           n > 0
             ? (
-              matchAssign(a[0], uId, uCity, uCode, gIdx, reqPerms) ||
-              (n > 1 && matchAssign(a[1], uId, uCity, uCode, gIdx, reqPerms)) ||
-              (n > 2 && matchAssign(a[2], uId, uCity, uCode, gIdx, reqPerms)) ||
-              (n > 3 && matchAssign(a[3], uId, uCity, uCode, gIdx, reqPerms)) ||
-              (n > 4 && matchAssign(a[4], uId, uCity, uCode, gIdx, reqPerms))
+              matchAssign(a[0], uId, uCity, uCode, effectiveGIdx, reqPerms) ||
+              (n > 1 && matchAssign(a[1], uId, uCity, uCode, effectiveGIdx, reqPerms)) ||
+              (n > 2 && matchAssign(a[2], uId, uCity, uCode, effectiveGIdx, reqPerms)) ||
+              (n > 3 && matchAssign(a[3], uId, uCity, uCode, effectiveGIdx, reqPerms)) ||
+              (n > 4 && matchAssign(a[4], uId, uCity, uCode, effectiveGIdx, reqPerms))
             )
             : (
               (
@@ -390,7 +393,7 @@ service cloud.firestore {
                     (aCode == '' && aCity == uCity && d.get('institutionType', 'ALL') != 'ALL' && d.get('institutionType', '').upper() == unitData.institutionType.upper())
                   ) && (
                     (tier == 'GROUP_ADMIN' || role == 'GROUP_SUPERVISOR')
-                      ? (gIdx == -2 || (gIdx >= 0 && d.get('assignedGroupIdx', -1) == gIdx))
+                      ? (effectiveGIdx == -2 || (effectiveGIdx >= 0 && d.get('assignedGroupIdx', -1) == effectiveGIdx))
                       : true
                   )
                 )
@@ -466,12 +469,13 @@ service cloud.firestore {
       }
 
       function isValidInstitutionUnit(data) {
-        return data.size() == 27 &&
+        return data.size() >= 27 && data.size() <= 28 &&
           data.keys().hasOnly([
             'name', 'institutionType', 'city', 'unitCode', 'ownerUid', 'ownerName', 'adminUids',
             'numGroups', 'is24HourSystem', 'dayStart', 'dayEnd', 'nightStart', 'nightEnd', 'shift24Start',
             'restHours', 'dayRestHours', 'nightRestHours', 'shiftTransition', 'groupCycleMode',
-            'groupNames', 'groupMembers', 'refDate', 'refGroupIdx', 'refType', 'announcement', 'createdAt', 'updatedAt'
+            'groupNames', 'groupMembers', 'refDate', 'refGroupIdx', 'refType', 'announcement',
+            'unitSupervisorName', 'createdAt', 'updatedAt'
           ]) &&
           data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
           data.institutionType is string && data.institutionType.size() >= 2 && data.institutionType.size() <= 40 &&
@@ -490,6 +494,7 @@ service cloud.firestore {
           data.refGroupIdx is int && data.refGroupIdx >= 0 && data.refGroupIdx < data.numGroups &&
           data.refType in ['GUNDUZ', 'AKSAM'] &&
           data.announcement is string && data.announcement.size() <= 400 &&
+          (!('unitSupervisorName' in data) || (data.unitSupervisorName is string && data.unitSupervisorName.size() <= 100)) &&
           data.createdAt is timestamp && data.updatedAt is timestamp;
       }
 

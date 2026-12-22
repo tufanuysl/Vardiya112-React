@@ -9,6 +9,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { InstitutionUnitDoc } from '../../types';
+import { isPersonBasedInstitutionUnit } from '../../shiftEngine';
 import {
   MONTH_NAMES_TR,
   type CellState,
@@ -328,7 +329,9 @@ export const RosterBulkActionBar: React.FC<RosterBulkActionBarProps> = ({
               {selectedDetail.day.dayNum} {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear} ·{' '}
               {selectedDetail.day.weekdayUpper}
               {rosterMode === 'personnel' && selectedDetail.row.roleColor === 'leader'
-                ? ' · Grup Sorumlusu'
+                ? isPersonBasedInstitutionUnit(activeUnit)
+                  ? ' · Birim Sorumlusu'
+                  : ' · Grup Sorumlusu'
                 : rosterMode === 'personnel' && selectedDetail.row.roleColor === 'deputy'
                 ? ' · Sorumlu Yrd.'
                 : ''}

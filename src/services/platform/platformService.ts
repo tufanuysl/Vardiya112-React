@@ -34,6 +34,7 @@ export function getCapacitorPlugins(): Record<string, any> | null {
 }
 
 export function getNativePlugin<T = Record<string, any>>(pluginName: string): T | null {
+  if (!isCapacitorNative()) return null;
   const plugins = getCapacitorPlugins();
   if (!plugins) return null;
   return (plugins[pluginName] as T | undefined) || null;

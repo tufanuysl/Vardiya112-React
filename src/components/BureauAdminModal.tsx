@@ -73,6 +73,7 @@ import {
   subscribeToAllAuthorizedAdmins,
   subscribeToMyAdminDoc,
   updateUnitRosterStructureInCloud,
+  updateUnitSupervisorInCloud,
   validateUnitGroupOperation,
 } from '../services/institutionUnitService';
 import {
@@ -89,6 +90,7 @@ import {
   getShiftDurations,
   getTechnicalShiftGroupCount,
   groupConsecutiveRecords,
+  isPersonBasedInstitutionUnit,
   isSamePersonNameTR,
   querySingleDayForGroup,
   resolveSecurityDaySchedule,
@@ -128,6 +130,7 @@ import {
   ChevronDown,
   ClipboardList,
   Clock,
+  Crown,
   Download,
   Eye,
   FileSpreadsheet,
@@ -192,6 +195,12 @@ interface BureauAdminModalProps {
     groupIdx: number;
     personName: string;
   }) => void;
+  canPreviewAdminPanels?: boolean;
+  previewAdminOverride?: {
+    adminDoc: AuthorizedAdminDoc;
+    email: string;
+    displayName: string;
+  } | null;
   onSwitchToPersonnelMode?: () => void;
   onOpenFirstLaunchScreen?: () => void;
   onSwitchAssignment?: (assignmentId: string) => void;
@@ -335,6 +344,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   onTriggerToast,
   onOpenPersonnelPanelPicker,
   onInspectPersonnelPanel,
+  canPreviewAdminPanels = false,
+  previewAdminOverride = null,
   onSwitchToPersonnelMode,
   onOpenFirstLaunchScreen,
   onSwitchAssignment,
@@ -356,7 +367,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   };
 
   // Role & Authorization state
-  const [myAdminDoc, setMyAdminDoc] = useState<AuthorizedAdminDoc | null>(null);
+  const [ownAdminDoc, setOwnAdminDoc] = useState<AuthorizedAdminDoc | null>(null);
   const [allAuthorizedAdmins, setAllAuthorizedAdmins] = useState<AuthorizedAdminDoc[]>([]);
   const [newAdminEmail, setNewAdminEmail] = useState<string>('');
   const [newAdminName, setNewAdminName] = useState<string>('');
@@ -407,6 +418,28 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [personnelGroupFilter, setPersonnelGroupFilter] = useState<number | 'ALL'>('ALL');
   const [editingMemberKey, setEditingMemberKey] = useState<string | null>(null);
   const [editingMemberDraft, setEditingMemberDraft] = useState<string>('');
+  const [gsAssignModal, setGsAssignModal] = useState<{
+    gIdx: number;
+    mIdx: number;
+    personName: string;
+    email: string;
+    alsoGrantAdminAuth: boolean;
+    saving: boolean;
+    error: string;
+  } | null>(null);
+  const [unitSupervisorName, setUnitSupervisorName] = useState<string>(
+    activeUnit?.unitSupervisorName || ''
+  );
+  const [unitSupervisorModal, setUnitSupervisorModal] = useState<{
+    mode: 'shift_member' | 'external';
+    selectedMemberName: string;
+    externalName: string;
+    email: string;
+    alsoGrantAdminAuth: boolean;
+    saving: boolean;
+    error: string;
+  } | null>(null);
+  const [clearingUnitSupervisor, setClearingUnitSupervisor] = useState<boolean>(false);
 
   const navigateToSection = (sec: AdminSection, subTab?: string) => {
     const route = resolveAdminRoute(sec, subTab);
@@ -563,6 +596,18 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     [unitType, groupCycleMode, unitName, unitCode]
   );
 
+  const isPersonBasedUnit = useMemo<boolean>(
+    () =>
+      isSecurityUnit ||
+      isPersonBasedInstitutionUnit({
+        institutionType: unitType,
+        groupCycleMode,
+        name: unitName,
+        unitCode,
+      }),
+    [isSecurityUnit, unitType, groupCycleMode, unitName, unitCode]
+  );
+
   useEffect(() => {
     if (isSecurityUnit && shiftsSubTab === 'reference') {
       setShiftsSubTab('rules');
@@ -598,14 +643,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     return () => unsub();
   }, []);
 
-  const isSuperAdmin = useMemo(
+  const realIsSuperAdmin = useMemo(
     () => Boolean(currentUser?.emailVerified) && isUserSuperAdmin(currentUser?.email),
     [currentUser?.email, currentUser?.emailVerified]
   );
 
   useEffect(() => {
     const unsub = subscribeToMyAdminDoc(currentUser?.email, (docData) => {
-      setMyAdminDoc(docData);
+      setOwnAdminDoc(docData);
     });
     return () => unsub();
   }, [currentUser?.email]);
@@ -613,6 +658,17 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const [activeAssignmentIdState, setActiveAssignmentIdState] = useState<string | null>(() =>
     getActiveAdminAssignmentId()
   );
+
+  const isPreviewingAdmin = Boolean(realIsSuperAdmin && previewAdminOverride);
+  const isSuperAdmin = isPreviewingAdmin ? false : realIsSuperAdmin;
+  const myAdminDoc = isPreviewingAdmin ? previewAdminOverride!.adminDoc : ownAdminDoc;
+  const effectiveAdminEmail = isPreviewingAdmin
+    ? previewAdminOverride!.email
+    : currentUser?.email;
+  const effectiveAdminUid = isPreviewingAdmin ? null : currentUser?.uid;
+  const effectiveActiveAssignmentId = isPreviewingAdmin
+    ? previewAdminOverride!.adminDoc.assignments?.[0]?.id || null
+    : activeAssignmentIdState;
 
   const handleAssignmentSwitch = (assignmentId: string) => {
     setActiveAdminAssignmentId(assignmentId);
@@ -624,22 +680,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     () =>
       resolveAdminUiContext({
         isSuperAdmin,
-        userEmail: currentUser?.email,
-        userUid: currentUser?.uid,
+        userEmail: effectiveAdminEmail,
+        userUid: effectiveAdminUid,
         myAdminDoc,
         activeUnit: editingUnitDoc || activeUnit,
         allUnits,
-        activeAssignmentId: activeAssignmentIdState,
+        activeAssignmentId: effectiveActiveAssignmentId,
       }),
     [
       isSuperAdmin,
-      currentUser?.email,
-      currentUser?.uid,
+      effectiveAdminEmail,
+      effectiveAdminUid,
       myAdminDoc,
       editingUnitDoc,
       activeUnit,
       allUnits,
-      activeAssignmentIdState,
+      effectiveActiveAssignmentId,
     ]
   );
 
@@ -651,7 +707,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   }, [uiContext.lockedGroupIdx]);
 
   const isAuthorizedAdmin = canAccessAdminPortal(isSuperAdmin, myAdminDoc, {
-    activeAssignmentId: activeAssignmentIdState,
+    activeAssignmentId: effectiveActiveAssignmentId,
     knownUnits: allUnits,
   });
 
@@ -689,7 +745,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const isTestAdmin = isTestAdminRole(isSuperAdmin, myAdminDoc);
   const canManageAdmins = canManageSubordinateAdmins(isSuperAdmin, myAdminDoc, {
-    activeAssignmentId: activeAssignmentIdState,
+    activeAssignmentId: effectiveActiveAssignmentId,
     knownUnits: allUnits,
   });
 
@@ -754,6 +810,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     setGroupCycleMode(editingUnitDoc.groupCycleMode);
     setGroupNames(editingUnitDoc.groupNames);
     setGroupMembers(editingUnitDoc.groupMembers);
+    setUnitSupervisorName(editingUnitDoc.unitSupervisorName || '');
     setRefDate(editingUnitDoc.refDate);
     setRefGroupIdx(editingUnitDoc.refGroupIdx);
     setRefType(editingUnitDoc.refType);
@@ -1052,6 +1109,325 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     currentList[memberIdx] = currentList[targetIdx];
     currentList[targetIdx] = temp;
     updateGroupMemberArray(gIdx, currentList);
+  };
+
+  const findLinkedGroupSupervisorAdmin = (
+    gIdx: number,
+    personName: string
+  ): AuthorizedAdminDoc | null => {
+    const targetUnit = editingUnitDoc || activeUnit;
+    const targetCode = sanitizeUnitCode(targetUnit?.unitCode || unitCode || '');
+    const exactMatch = allAuthorizedAdmins.find((a) => {
+      const isGs =
+        a.adminRole === 'GROUP_SUPERVISOR' ||
+        a.hierarchyTier === 'GROUP_ADMIN' ||
+        Boolean(
+          a.assignments?.some(
+            (asg) => asg.tier === 'GROUP_ADMIN' || asg.adminRole === 'GROUP_SUPERVISOR'
+          )
+        );
+      if (!isGs) return false;
+      const unitMatches =
+        !targetCode ||
+        sanitizeUnitCode(a.unitCode || '') === targetCode ||
+        Boolean(
+          a.assignments?.some(
+            (asg) =>
+              (targetUnit?.id && asg.unitId === targetUnit.id) ||
+              sanitizeUnitCode(asg.unitCode || '') === targetCode
+          )
+        );
+      if (!unitMatches) return false;
+      const groupMatches =
+        a.assignedGroupIdx === gIdx ||
+        Boolean(a.assignments?.some((asg) => asg.groupIdx === gIdx));
+      return groupMatches && isSamePersonNameTR(a.name || '', personName);
+    });
+    if (exactMatch) return exactMatch;
+    return allAuthorizedAdmins.find((a) => isSamePersonNameTR(a.name || '', personName)) || null;
+  };
+
+  const handleOpenAssignGroupSupervisor = (gIdx: number, mIdx: number, personName: string) => {
+    const existingAdmin = findLinkedGroupSupervisorAdmin(gIdx, personName);
+    setGsAssignModal({
+      gIdx,
+      mIdx,
+      personName,
+      email: existingAdmin?.email || '',
+      alsoGrantAdminAuth: Boolean(canManageAdmins && (mIdx === 0 || existingAdmin?.email)),
+      saving: false,
+      error: '',
+    });
+  };
+
+  const handleConfirmAssignGroupSupervisor = async () => {
+    if (!gsAssignModal) return;
+    const { gIdx, mIdx, personName, email, alsoGrantAdminAuth } = gsAssignModal;
+    const cleanEmail = email.trim().toLowerCase();
+    const shouldGrantAuth = Boolean(alsoGrantAdminAuth && canManageAdmins && cleanEmail);
+
+    if (alsoGrantAdminAuth && canManageAdmins && cleanEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setGsAssignModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: 'Lütfen geçerli bir Google e-posta adresi girin (ör. ad.soyad@gmail.com).',
+              }
+            : null
+        );
+        return;
+      }
+    } else if (alsoGrantAdminAuth && canManageAdmins && !cleanEmail && mIdx === 0) {
+      setGsAssignModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              error: 'GS onay yetkisi tanımlamak için Google e-posta adresi girin.',
+            }
+          : null
+      );
+      return;
+    }
+
+    setGsAssignModal((prev) => (prev ? { ...prev, saving: true, error: '' } : null));
+
+    try {
+      const targetUnit = editingUnitDoc || activeUnit;
+      const groupLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
+
+      // 1) Promote person to index 0 (1. Sıra — Grup Sorumlusu) in the group's personnel list
+      if (mIdx > 0) {
+        const currentList = [...(allPersonnelByGroup[gIdx] || [])];
+        if (mIdx < currentList.length) {
+          const [picked] = currentList.splice(mIdx, 1);
+          if (picked) {
+            const reorderedList = [picked, ...currentList];
+            const totalLen = Math.max(gIdx + 1, numGroups);
+            const nextGroupMembers = Array.from({ length: totalLen }, (_, g) =>
+              g === gIdx ? reorderedList.join(', ') : (allPersonnelByGroup[g] || []).join(', ')
+            );
+            const nextGroupNames = Array.from({ length: totalLen }, (_, g) => {
+              const currentName = (groupNames[g] || `${g + 1}. Grup`).trim() || `${g + 1}. Grup`;
+              const slotList = g === gIdx ? reorderedList : allPersonnelByGroup[g] || [];
+              if (!isGenericGroupLabel(currentName)) {
+                return slotList.length === 1 ? slotList[0] : `${g + 1}. Grup`;
+              }
+              return currentName;
+            });
+
+            setGroupMembers(nextGroupMembers);
+            setGroupNames(nextGroupNames);
+
+            if (targetUnit && !isCreatingNewDraft && canEditSelectedUnit) {
+              await updateUnitRosterStructureInCloud({
+                unit: targetUnit,
+                groupNames: nextGroupNames,
+                groupMembers: nextGroupMembers,
+              });
+            }
+          }
+        }
+      }
+
+      // 2) Optionally grant/sync GROUP_SUPERVISOR (GROUP_ADMIN) account authority in cloud
+      if (shouldGrantAuth) {
+        await addAuthorizedAdminToCloud(
+          {
+            email: cleanEmail,
+            name: personName,
+            institutionType: (targetUnit?.institutionType || unitType || 'ALL') as
+              | InstitutionType
+              | 'ALL',
+            unitCode: targetUnit?.unitCode || unitCode,
+            unitId: targetUnit?.id,
+            city: targetUnit?.city || unitCity,
+            adminRole: 'GROUP_SUPERVISOR',
+            hierarchyTier: 'GROUP_ADMIN',
+            assignedGroupIdx: gIdx,
+          },
+          myAdminDoc
+        );
+      }
+
+      if (mIdx > 0 && shouldGrantAuth) {
+        onTriggerToast(
+          'Grup Sorumlusu Atandı',
+          `${personName}, ${groupLabel} Grup Sorumlusu (1. sıra) olarak atandı ve ${cleanEmail} hesabına GS onay yetkisi tanımlandı.`
+        );
+      } else if (mIdx > 0) {
+        onTriggerToast(
+          'Grup Sorumlusu Atandı',
+          `${personName}, ${groupLabel} Grup Sorumlusu olarak 1. sıraya atandı.`
+        );
+      } else if (shouldGrantAuth) {
+        onTriggerToast(
+          'Grup Sorumlusu Yetkisi Tanımlandı',
+          `${personName} (${groupLabel}) için ${cleanEmail} hesabına GS onay yetkisi kaydedildi.`
+        );
+      }
+
+      setGsAssignModal(null);
+    } catch (err) {
+      setGsAssignModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              error: formatFriendlyError(err, 'Grup sorumlusu atanırken bir hata oluştu.'),
+            }
+          : null
+      );
+    }
+  };
+
+  const handleOpenUnitSupervisorModal = (prefillPersonName?: string) => {
+    const shiftNames = flatPersonnelList.map((p) => p.name);
+    const currentSup = (prefillPersonName ?? unitSupervisorName ?? '').trim();
+    const matchedShift = currentSup
+      ? shiftNames.find((n) => isSamePersonNameTR(n, currentSup)) || ''
+      : '';
+    const defaultMode: 'shift_member' | 'external' = prefillPersonName
+      ? matchedShift
+        ? 'shift_member'
+        : 'external'
+      : currentSup
+      ? matchedShift
+        ? 'shift_member'
+        : 'external'
+      : shiftNames.length > 0
+      ? 'shift_member'
+      : 'external';
+    const existingAdmin = currentSup
+      ? allAuthorizedAdmins.find((a) => isSamePersonNameTR(a.name || '', currentSup)) || null
+      : null;
+
+    setUnitSupervisorModal({
+      mode: defaultMode,
+      selectedMemberName: matchedShift || shiftNames[0] || '',
+      externalName: defaultMode === 'external' ? currentSup : '',
+      email: existingAdmin?.email || '',
+      alsoGrantAdminAuth: Boolean(canManageAdmins && existingAdmin?.email),
+      saving: false,
+      error: '',
+    });
+  };
+
+  const handleConfirmUnitSupervisor = async () => {
+    if (!unitSupervisorModal) return;
+    const rawName =
+      unitSupervisorModal.mode === 'shift_member'
+        ? unitSupervisorModal.selectedMemberName.trim()
+        : unitSupervisorModal.externalName.trim();
+    if (!rawName) {
+      setUnitSupervisorModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              error:
+                prev.mode === 'shift_member'
+                  ? 'Lütfen vardiyalı personellerden bir kişi seçin.'
+                  : 'Lütfen Birim Sorumlusu olarak atanacak personelin adını soyadını yazın.',
+            }
+          : null
+      );
+      return;
+    }
+
+    const formattedName = formatTitleCaseTR(rawName);
+    const cleanEmail = unitSupervisorModal.email.trim().toLowerCase();
+    const shouldGrantAuth = Boolean(
+      unitSupervisorModal.alsoGrantAdminAuth && canManageAdmins && cleanEmail
+    );
+
+    if (unitSupervisorModal.alsoGrantAdminAuth && canManageAdmins && cleanEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setUnitSupervisorModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: 'Lütfen geçerli bir Google e-posta adresi girin (ör. ad.soyad@gmail.com).',
+              }
+            : null
+        );
+        return;
+      }
+    }
+
+    setUnitSupervisorModal((prev) => (prev ? { ...prev, saving: true, error: '' } : null));
+
+    try {
+      const targetUnit = editingUnitDoc || activeUnit;
+      setUnitSupervisorName(formattedName);
+
+      if (targetUnit && !isCreatingNewDraft && canEditSelectedUnit) {
+        await updateUnitSupervisorInCloud({
+          unit: targetUnit,
+          unitSupervisorName: formattedName,
+        });
+      }
+
+      if (shouldGrantAuth) {
+        await addAuthorizedAdminToCloud(
+          {
+            email: cleanEmail,
+            name: formattedName,
+            institutionType: (targetUnit?.institutionType || unitType || 'ALL') as
+              | InstitutionType
+              | 'ALL',
+            unitCode: targetUnit?.unitCode || unitCode,
+            unitId: targetUnit?.id,
+            city: targetUnit?.city || unitCity,
+            adminRole: 'GROUP_SUPERVISOR',
+            hierarchyTier: 'GROUP_ADMIN',
+            assignedGroupIdx: 0,
+          },
+          myAdminDoc
+        );
+      }
+
+      const modeDesc =
+        unitSupervisorModal.mode === 'external' ? 'vardiya dışı Birim Sorumlusu' : 'Birim Sorumlusu';
+      onTriggerToast(
+        'Birim Sorumlusu Atandı',
+        shouldGrantAuth
+          ? `${formattedName} ${modeDesc} olarak kaydedildi ve ${cleanEmail} hesabına onay yetkisi tanımlandı.`
+          : `${formattedName} bu birimin tek ${modeDesc} olarak kaydedildi.`
+      );
+      setUnitSupervisorModal(null);
+    } catch (err) {
+      setUnitSupervisorModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              error: formatFriendlyError(err, 'Birim sorumlusu kaydedilirken bir hata oluştu.'),
+            }
+          : null
+      );
+    }
+  };
+
+  const handleClearUnitSupervisor = async () => {
+    const targetUnit = editingUnitDoc || activeUnit;
+    setClearingUnitSupervisor(true);
+    try {
+      setUnitSupervisorName('');
+      if (targetUnit && !isCreatingNewDraft && canEditSelectedUnit) {
+        await updateUnitSupervisorInCloud({
+          unit: targetUnit,
+          unitSupervisorName: '',
+        });
+      }
+      onTriggerToast(
+        'Birim Sorumlusu Kaldırıldı',
+        'Bu birimdeki Birim Sorumlusu ataması temizlendi.'
+      );
+    } catch (err) {
+      setAuthError(formatFriendlyError(err, 'Birim sorumlusu kaldırılırken hata oluştu.'));
+    } finally {
+      setClearingUnitSupervisor(false);
+    }
   };
 
   const handleTransferMemberGroup = (fromGIdx: number, memberIdx: number, toGIdx: number) => {
@@ -1714,6 +2090,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         refGroupIdx,
         refType,
         announcement: latestGeneralAnn,
+        unitSupervisorName: isPersonBasedUnit ? unitSupervisorName.trim() : '',
         explicitGroupChanges: explicitChanges,
       });
       pendingGroupChangesRef.current = [];
@@ -1746,6 +2123,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         groupCycleMode,
         groupNames: draftSettings.groupNames,
         groupMembers: draftSettings.groupMembers,
+        unitSupervisorName: isPersonBasedUnit ? unitSupervisorName.trim() : '',
         refDate,
         refGroupIdx,
         refType,
@@ -2855,7 +3233,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
       <div className={`p-3 border-t space-y-2 shrink-0 ${borderHairline}`}>
         <div className="px-1 min-w-0">
           <div className="text-xs font-bold truncate">
-            {currentUser?.displayName || 'Yetkili Yönetici'}
+            {isPreviewingAdmin
+              ? previewAdminOverride?.displayName || 'Yönetici Önizleme'
+              : currentUser?.displayName || 'Yetkili Yönetici'}
           </div>
           <div className={`text-[10px] truncate ${mutedText}`}>
             {isSuperAdmin
@@ -2870,14 +3250,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
             type="button"
             onClick={onOpenPersonnelPanelPicker}
             className={`w-full h-9 px-2.5 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-              isLight
+              canPreviewAdminPanels
+                ? isLight
+                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                  : 'bg-amber-950/45 hover:bg-amber-900/55 border-amber-500/35 text-amber-300'
+                : isLight
                 ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
                 : 'bg-indigo-950/45 hover:bg-indigo-900/55 border-indigo-500/35 text-indigo-300'
             }`}
-            title="Kayıtlı Personel Bireysel Paneline Gir"
+            title={
+              canPreviewAdminPanels
+                ? 'Yönetici ve Personel Panellerini Önizle'
+                : 'Kayıtlı Personel Bireysel Paneline Gir'
+            }
           >
             <Eye className="w-3.5 h-3.5 shrink-0" />
-            <span>Personel Paneline Gir</span>
+            <span>{canPreviewAdminPanels ? 'Panel Önizle' : 'Personel Paneline Gir'}</span>
           </button>
         )}
         {onSwitchToPersonnelMode && (
@@ -3194,15 +3582,25 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     type="button"
                     onClick={onOpenPersonnelPanelPicker}
                     className={`w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-                      isLight
+                      canPreviewAdminPanels
+                        ? isLight
+                          ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                          : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300'
+                        : isLight
                         ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
                         : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/35 text-sky-300'
                     }`}
-                    title="Kayıtlı Personel Bireysel Paneline Gir"
-                    aria-label="Personel Paneline Gir"
+                    title={
+                      canPreviewAdminPanels
+                        ? 'Yönetici ve Personel Panellerini Önizle'
+                        : 'Kayıtlı Personel Bireysel Paneline Gir'
+                    }
+                    aria-label={canPreviewAdminPanels ? 'Panel Önizle' : 'Personel Paneline Gir'}
                   >
                     <Eye className="w-4 h-4 shrink-0" />
-                    <span className="hidden sm:inline">Paneller</span>
+                    <span className="hidden sm:inline">
+                      {canPreviewAdminPanels ? 'Önizle' : 'Paneller'}
+                    </span>
                   </button>
                 )}
 
@@ -6046,7 +6444,18 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           Personel Listesi
                         </h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
-                          1. isim <strong>Grup Sorumlusu</strong>, 2. isim <strong>Sorumlu Yardımcısı</strong> olarak çizelgeye otomatik işlenir.
+                          {isPersonBasedUnit ? (
+                            <>
+                              Bu birim personel bazlı çalışır. Tüm birim için tek bir{' '}
+                              <strong>Birim Sorumlusu</strong> atanır (vardiyalı personelden 1
+                              kişi veya vardiya dışı başka bir personel).
+                            </>
+                          ) : (
+                            <>
+                              1. isim <strong>Grup Sorumlusu</strong>, 2. isim{' '}
+                              <strong>Sorumlu Yardımcısı</strong> olarak çizelgeye otomatik işlenir.
+                            </>
+                          )}
                         </p>
                       </div>
 
@@ -6077,6 +6486,134 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {isPersonBasedUnit && (
+                      <div
+                        className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          isLight
+                            ? 'bg-amber-50/75 border-amber-200/90'
+                            : 'bg-amber-950/20 border-amber-500/30'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                              isLight
+                                ? 'bg-amber-100 text-amber-700 border border-amber-200'
+                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                            }`}
+                          >
+                            <Crown className="w-5 h-5" aria-hidden="true" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h4 className="font-['Outfit',sans-serif] text-sm font-extrabold tracking-tight">
+                                Birim Sorumlusu
+                              </h4>
+                              {unitSupervisorName.trim() ? (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                    flatPersonnelList.some((p) =>
+                                      isSamePersonNameTR(p.name, unitSupervisorName)
+                                    )
+                                      ? isLight
+                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                        : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                      : isLight
+                                      ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                                      : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
+                                  }`}
+                                >
+                                  {flatPersonnelList.some((p) =>
+                                    isSamePersonNameTR(p.name, unitSupervisorName)
+                                  )
+                                    ? 'Vardiyalı Personel'
+                                    : 'Vardiya Dışı Personel'}
+                                </span>
+                              ) : (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                    isLight
+                                      ? 'bg-slate-100 border-slate-200 text-slate-600'
+                                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                                  }`}
+                                >
+                                  Atanmadı
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs sm:text-sm font-bold mt-0.5 truncate">
+                              {unitSupervisorName.trim() ||
+                                'Henüz Birim Sorumlusu belirlenmedi'}
+                            </p>
+                            <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                              Vardiyalı personellerden birini seçebilir veya vardiyasız çalışan başka
+                              bir personeli (ör. gündüz teknik sorumlusu) atayabilirsiniz.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap shrink-0 self-start sm:self-center">
+                          {unitSupervisorName.trim() &&
+                            onInspectPersonnelPanel &&
+                            editingUnitDoc &&
+                            (isSuperAdmin || isTestAdmin) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const matchedShift = flatPersonnelList.find((p) =>
+                                    isSamePersonNameTR(p.name, unitSupervisorName)
+                                  );
+                                  onInspectPersonnelPanel({
+                                    unit: {
+                                      ...editingUnitDoc,
+                                      unitSupervisorName: unitSupervisorName.trim(),
+                                    },
+                                    groupIdx: matchedShift ? matchedShift.groupIdx : 0,
+                                    personName: unitSupervisorName.trim(),
+                                  });
+                                }}
+                                title="Birim Sorumlusunun Bireysel Paneline Gir"
+                                className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                                  isLight
+                                    ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                                    : 'bg-sky-950/45 hover:bg-sky-900/60 border-sky-500/40 text-sky-300'
+                                }`}
+                              >
+                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Paneline Gir</span>
+                              </button>
+                            )}
+                          {canEditSelectedUnit && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenUnitSupervisorModal()}
+                              className="h-9 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                            >
+                              <Crown className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                {unitSupervisorName.trim() ? 'Değiştir' : 'Birim Sorumlusu Ata'}
+                              </span>
+                            </button>
+                          )}
+                          {canEditSelectedUnit && unitSupervisorName.trim() && (
+                            <button
+                              type="button"
+                              disabled={clearingUnitSupervisor}
+                              onClick={() => void handleClearUnitSupervisor()}
+                              className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-45 ${
+                                isLight
+                                  ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
+                                  : 'bg-rose-950/30 hover:bg-rose-950/60 border-rose-500/35 text-rose-300'
+                              }`}
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Kaldır</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     {uiContext.lockedGroupIdx !== null && (
                       <div
@@ -6319,22 +6856,33 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 {indexedMembers.map(({ person, mIdx }) => {
                                   const rowKey = `${gIdx}-${mIdx}`;
                                   const isEditingThis = editingMemberKey === rowKey;
-                                  const roleTag =
-                                    mIdx === 0
-                                      ? 'Grup Sorumlusu'
-                                      : mIdx === 1
-                                      ? 'Sorumlu Yrd.'
-                                      : 'Personel';
-                                  const roleColorClass =
-                                    mIdx === 0
-                                      ? isLight
-                                        ? 'text-rose-600 font-bold'
-                                        : 'text-rose-400 font-bold'
-                                      : mIdx === 1
-                                      ? isLight
-                                        ? 'text-sky-700 font-bold'
-                                        : 'text-sky-400 font-bold'
-                                      : mutedText;
+                                  const isUnitSupPerson = Boolean(
+                                    isPersonBasedUnit &&
+                                      unitSupervisorName.trim() &&
+                                      isSamePersonNameTR(person, unitSupervisorName)
+                                  );
+                                  const isHighlightedLeader = isPersonBasedUnit
+                                    ? isUnitSupPerson
+                                    : mIdx === 0;
+                                  const isHighlightedDeputy = !isPersonBasedUnit && mIdx === 1;
+                                  const roleTag = isPersonBasedUnit
+                                    ? isUnitSupPerson
+                                      ? 'Birim Sorumlusu'
+                                      : 'Personel'
+                                    : mIdx === 0
+                                    ? 'Grup Sorumlusu'
+                                    : mIdx === 1
+                                    ? 'Sorumlu Yrd.'
+                                    : 'Personel';
+                                  const roleColorClass = isHighlightedLeader
+                                    ? isLight
+                                      ? 'text-rose-600 font-bold'
+                                      : 'text-rose-400 font-bold'
+                                    : isHighlightedDeputy
+                                    ? isLight
+                                      ? 'text-sky-700 font-bold'
+                                      : 'text-sky-400 font-bold'
+                                    : mutedText;
 
                                   return (
                                     <div
@@ -6344,11 +6892,11 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                         <span
                                           className={`w-6 h-6 rounded-md text-[11px] font-mono font-bold flex items-center justify-center shrink-0 tabular-nums ${
-                                            mIdx === 0
+                                            isHighlightedLeader
                                               ? isLight
                                                 ? 'bg-rose-100 text-rose-700'
                                                 : 'bg-rose-500/20 text-rose-400'
-                                              : mIdx === 1
+                                              : isHighlightedDeputy
                                               ? isLight
                                                 ? 'bg-sky-100 text-sky-700'
                                                 : 'bg-sky-500/20 text-sky-400'
@@ -6443,7 +6991,59 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                       </div>
 
                                       {!isEditingThis && (
-                                        <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                                        <div className="flex items-center gap-1.5 flex-wrap justify-end self-end sm:self-auto shrink-0">
+                                          {canEditSelectedUnit && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                isPersonBasedUnit
+                                                  ? handleOpenUnitSupervisorModal(person)
+                                                  : handleOpenAssignGroupSupervisor(
+                                                      gIdx,
+                                                      mIdx,
+                                                      person
+                                                    )
+                                              }
+                                              title={
+                                                isPersonBasedUnit
+                                                  ? isUnitSupPerson
+                                                    ? 'Aktif Birim Sorumlusu (Düzenle)'
+                                                    : 'Birim Sorumlusu Olarak Ata'
+                                                  : mIdx === 0
+                                                  ? 'Aktif Grup Sorumlusu (GS Hesabı / Yetki Tanımla)'
+                                                  : 'Grup Sorumlusu Olarak Ata'
+                                              }
+                                              aria-label={
+                                                isPersonBasedUnit
+                                                  ? isUnitSupPerson
+                                                    ? `${person} birim sorumlusu ayarını düzenle`
+                                                    : `${person} personelini birim sorumlusu ata`
+                                                  : mIdx === 0
+                                                  ? `${person} grup sorumlusu yetkisini düzenle`
+                                                  : `${person} personelini grup sorumlusu ata`
+                                              }
+                                              className={`h-9 px-2 sm:px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
+                                                isHighlightedLeader
+                                                  ? isLight
+                                                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                                                    : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300'
+                                                  : isLight
+                                                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                                                  : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300'
+                                              }`}
+                                            >
+                                              <Crown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                              <span className="hidden sm:inline">
+                                                {isPersonBasedUnit
+                                                  ? isUnitSupPerson
+                                                    ? 'BS'
+                                                    : 'BS Ata'
+                                                  : mIdx === 0
+                                                  ? 'GS'
+                                                  : 'GS Ata'}
+                                              </span>
+                                            </button>
+                                          )}
                                           {onInspectPersonnelPanel &&
                                             editingUnitDoc &&
                                             (isSuperAdmin || isTestAdmin) && (
@@ -8022,6 +8622,487 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         busy={confirmBusy}
         onClose={() => setConfirmDialog(null)}
       />
+
+      {/* GRUP SORUMLUSU ATAMA MODALI */}
+      {gsAssignModal && (
+        <div
+          onClick={() => {
+            if (!gsAssignModal.saving) setGsAssignModal(null);
+          }}
+          className="fixed inset-0 z-[75] bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in cursor-pointer"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Grup Sorumlusu Atama"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden cursor-default ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900'
+                : 'bg-[#0D1322] border-slate-800 text-slate-100'
+            }`}
+          >
+            <div
+              className={`px-4 py-3.5 border-b flex items-center justify-between gap-3 ${borderHairline}`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    isLight
+                      ? 'bg-amber-100 text-amber-700'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                  }`}
+                >
+                  <Crown className="w-4 h-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm font-extrabold truncate">
+                    {gsAssignModal.mIdx === 0
+                      ? 'Grup Sorumlusu Yetkisi'
+                      : 'Grup Sorumlusu Olarak Ata'}
+                  </h3>
+                  <p className={`text-[11px] truncate ${mutedText}`}>
+                    {groupNames[gsAssignModal.gIdx] || `${gsAssignModal.gIdx + 1}. Grup`} ·{' '}
+                    {gsAssignModal.personName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={gsAssignModal.saving}
+                onClick={() => setGsAssignModal(null)}
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer disabled:opacity-40 ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+                aria-label="Kapat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5">
+              <div
+                className={`p-3 rounded-xl border text-xs leading-relaxed ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-200 text-slate-700'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-300'
+                }`}
+              >
+                {gsAssignModal.mIdx > 0 ? (
+                  <>
+                    <strong className={isLight ? 'text-slate-900' : 'text-white'}>
+                      {gsAssignModal.personName}
+                    </strong>{' '}
+                    personeli{' '}
+                    <strong>
+                      {groupNames[gsAssignModal.gIdx] || `${gsAssignModal.gIdx + 1}. Grup`}
+                    </strong>{' '}
+                    listesinde <strong>1. sıraya (Grup Sorumlusu)</strong> alınacaktır. Çizelgede ve
+                    izin onay zincirinde grup sorumlusu olarak görünür.
+                  </>
+                ) : (
+                  <>
+                    <strong className={isLight ? 'text-slate-900' : 'text-white'}>
+                      {gsAssignModal.personName}
+                    </strong>{' '}
+                    şu anda{' '}
+                    <strong>
+                      {groupNames[gsAssignModal.gIdx] || `${gsAssignModal.gIdx + 1}. Grup`}
+                    </strong>{' '}
+                    için 1. sırada (Grup Sorumlusu) olarak kayıtlıdır.
+                  </>
+                )}
+              </div>
+
+              {canManageAdmins && (
+                <div
+                  className={`p-3 rounded-xl border space-y-2.5 ${
+                    isLight
+                      ? 'bg-amber-50/60 border-amber-200/80'
+                      : 'bg-amber-950/20 border-amber-500/30'
+                  }`}
+                >
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={gsAssignModal.alsoGrantAdminAuth}
+                      onChange={(e) =>
+                        setGsAssignModal((prev) =>
+                          prev
+                            ? { ...prev, alsoGrantAdminAuth: e.target.checked, error: '' }
+                            : null
+                        )
+                      }
+                      className="mt-0.5 w-4 h-4 rounded accent-amber-600 cursor-pointer"
+                    />
+                    <span className="text-xs leading-snug">
+                      <span className="font-bold block">
+                        Google hesabına GS onay yetkisi tanımla (isteğe bağlı)
+                      </span>
+                      <span className={`text-[11px] ${mutedText}`}>
+                        Grup sorumlularına yönetici paneli açılmaz; e-postası tanımlandığında kendi
+                        bireysel personel sayfasından grup içi izin/becayiş onaylarını yapar.
+                      </span>
+                    </span>
+                  </label>
+
+                  {gsAssignModal.alsoGrantAdminAuth && (
+                    <div className="space-y-1 pt-0.5">
+                      <label className={`block text-[11px] font-semibold ${mutedText}`}>
+                        Personelin Google E-posta Adresi
+                      </label>
+                      <input
+                        type="email"
+                        value={gsAssignModal.email}
+                        onChange={(e) =>
+                          setGsAssignModal((prev) =>
+                            prev ? { ...prev, email: e.target.value, error: '' } : null
+                          )
+                        }
+                        placeholder="ornek.personel@gmail.com"
+                        className={`w-full h-10 px-3 rounded-xl border text-xs font-medium outline-none ${
+                          isLight
+                            ? 'bg-white border-slate-300 text-slate-900 focus:border-amber-500'
+                            : 'bg-[#090D16] border-slate-700 text-slate-100 focus:border-amber-400'
+                        }`}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {gsAssignModal.error && (
+                <div
+                  className={`px-3 py-2 rounded-xl border text-xs font-semibold ${
+                    isLight
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                  }`}
+                >
+                  {gsAssignModal.error}
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`px-4 py-3 border-t flex items-center justify-end gap-2 ${borderHairline}`}
+            >
+              <button
+                type="button"
+                disabled={gsAssignModal.saving}
+                onClick={() => setGsAssignModal(null)}
+                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-40 ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                disabled={
+                  gsAssignModal.saving ||
+                  (gsAssignModal.mIdx === 0 && (!canManageAdmins || !gsAssignModal.alsoGrantAdminAuth))
+                }
+                onClick={() => void handleConfirmAssignGroupSupervisor()}
+                className="h-9 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <Crown className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {gsAssignModal.saving
+                    ? 'Kaydediliyor...'
+                    : gsAssignModal.mIdx === 0
+                    ? 'Yetkiyi Kaydet'
+                    : 'Grup Sorumlusu Ata'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BİRİM SORUMLUSU ATAMA MODALI (TEKNİK & GÜVENLİK GİBİ PERSONEL BAZLI BİRİMLER) */}
+      {unitSupervisorModal && (
+        <div
+          onClick={() => {
+            if (!unitSupervisorModal.saving) setUnitSupervisorModal(null);
+          }}
+          className="fixed inset-0 z-[75] bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in cursor-pointer"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Birim Sorumlusu Atama"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden cursor-default ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900'
+                : 'bg-[#0D1322] border-slate-800 text-slate-100'
+            }`}
+          >
+            <div
+              className={`px-4 py-3.5 border-b flex items-center justify-between gap-3 ${borderHairline}`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    isLight
+                      ? 'bg-amber-100 text-amber-700'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                  }`}
+                >
+                  <Crown className="w-4 h-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm font-extrabold truncate">
+                    Birim Sorumlusu Belirle
+                  </h3>
+                  <p className={`text-[11px] truncate ${mutedText}`}>
+                    {unitName || 'Personel Bazlı Birim'} · Tek Birim Sorumlusu
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={unitSupervisorModal.saving}
+                onClick={() => setUnitSupervisorModal(null)}
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer disabled:opacity-40 ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+                aria-label="Kapat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5">
+              {/* Mod Seçici: Vardiyalı Personel vs Vardiya Dışı Personel */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setUnitSupervisorModal((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mode: 'shift_member',
+                            selectedMemberName:
+                              prev.selectedMemberName || flatPersonnelList[0]?.name || '',
+                            error: '',
+                          }
+                        : null
+                    )
+                  }
+                  className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer text-center ${
+                    unitSupervisorModal.mode === 'shift_member'
+                      ? 'bg-amber-600 border-amber-500 text-white shadow-xs'
+                      : isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  Vardiyalı Personelden
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setUnitSupervisorModal((prev) =>
+                      prev ? { ...prev, mode: 'external', error: '' } : null
+                    )
+                  }
+                  className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer text-center ${
+                    unitSupervisorModal.mode === 'external'
+                      ? 'bg-amber-600 border-amber-500 text-white shadow-xs'
+                      : isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  Vardiya Dışı Personel
+                </button>
+              </div>
+
+              {unitSupervisorModal.mode === 'shift_member' ? (
+                <div className="space-y-1.5">
+                  <label className={`block text-[11px] font-semibold ${mutedText}`}>
+                    Vardiyalı Personel Seçin
+                  </label>
+                  {flatPersonnelList.length === 0 ? (
+                    <div
+                      className={`p-3 rounded-xl border text-xs ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-200 text-slate-600'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Bu birimde henüz vardiyalı personel eklenmemiş. Vardiya Dışı Personel
+                      seçeneğini kullanabilirsiniz.
+                    </div>
+                  ) : (
+                    <select
+                      value={unitSupervisorModal.selectedMemberName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const linked = allAuthorizedAdmins.find((a) =>
+                          isSamePersonNameTR(a.name || '', val)
+                        );
+                        setUnitSupervisorModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                selectedMemberName: val,
+                                email: linked?.email || prev.email,
+                                error: '',
+                              }
+                            : null
+                        );
+                      }}
+                      className={`w-full h-10 px-3 rounded-xl border text-xs font-semibold outline-none ${
+                        isLight
+                          ? 'bg-white border-slate-300 text-slate-900 focus:border-amber-500'
+                          : 'bg-[#090D16] border-slate-700 text-slate-100 focus:border-amber-400'
+                      }`}
+                    >
+                      {flatPersonnelList.map((p, idx) => (
+                        <option key={`${p.groupIdx}-${idx}-${p.name}`} value={p.name}>
+                          {p.name} ({p.groupName})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className={`block text-[11px] font-semibold ${mutedText}`}>
+                    Vardiya Dışı Birim Sorumlusu Adı Soyadı
+                  </label>
+                  <input
+                    type="text"
+                    value={unitSupervisorModal.externalName}
+                    onChange={(e) =>
+                      setUnitSupervisorModal((prev) =>
+                        prev ? { ...prev, externalName: e.target.value, error: '' } : null
+                      )
+                    }
+                    placeholder="Örn: Mehmet Yılmaz (Gündüz Teknik Personel)"
+                    className={`w-full h-10 px-3 rounded-xl border text-xs font-semibold outline-none ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-900 focus:border-amber-500'
+                        : 'bg-[#090D16] border-slate-700 text-slate-100 focus:border-amber-400'
+                    }`}
+                  />
+                  <p className={`text-[11px] ${mutedText}`}>
+                    Bu kişi vardiya çizelgesinde nöbet tutmaz; yalnızca birimin Birim Sorumlusu
+                    olarak izin ve nöbet değişimi onaylarını kendi bireysel sayfasından yürütür.
+                  </p>
+                </div>
+              )}
+
+              {canManageAdmins && (
+                <div
+                  className={`p-3 rounded-xl border space-y-2.5 ${
+                    isLight
+                      ? 'bg-amber-50/60 border-amber-200/80'
+                      : 'bg-amber-950/20 border-amber-500/30'
+                  }`}
+                >
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={unitSupervisorModal.alsoGrantAdminAuth}
+                      onChange={(e) =>
+                        setUnitSupervisorModal((prev) =>
+                          prev
+                            ? { ...prev, alsoGrantAdminAuth: e.target.checked, error: '' }
+                            : null
+                        )
+                      }
+                      className="mt-0.5 w-4 h-4 rounded accent-amber-600 cursor-pointer"
+                    />
+                    <span className="text-xs leading-snug">
+                      <span className="font-bold block">
+                        Google hesabına Birim Sorumlusu onay yetkisi tanımla (isteğe bağlı)
+                      </span>
+                      <span className={`text-[11px] ${mutedText}`}>
+                        Yönetici paneli açılmaz; tanımlı Google hesabıyla bireysel personel
+                        sayfasından birim onaylarını yapar.
+                      </span>
+                    </span>
+                  </label>
+
+                  {unitSupervisorModal.alsoGrantAdminAuth && (
+                    <div className="space-y-1 pt-0.5">
+                      <label className={`block text-[11px] font-semibold ${mutedText}`}>
+                        Sorumlunun Google E-posta Adresi
+                      </label>
+                      <input
+                        type="email"
+                        value={unitSupervisorModal.email}
+                        onChange={(e) =>
+                          setUnitSupervisorModal((prev) =>
+                            prev ? { ...prev, email: e.target.value, error: '' } : null
+                          )
+                        }
+                        placeholder="ornek.sorumlu@gmail.com"
+                        className={`w-full h-10 px-3 rounded-xl border text-xs font-medium outline-none ${
+                          isLight
+                            ? 'bg-white border-slate-300 text-slate-900 focus:border-amber-500'
+                            : 'bg-[#090D16] border-slate-700 text-slate-100 focus:border-amber-400'
+                        }`}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {unitSupervisorModal.error && (
+                <div
+                  className={`px-3 py-2 rounded-xl border text-xs font-semibold ${
+                    isLight
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                  }`}
+                >
+                  {unitSupervisorModal.error}
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`px-4 py-3 border-t flex items-center justify-end gap-2 ${borderHairline}`}
+            >
+              <button
+                type="button"
+                disabled={unitSupervisorModal.saving}
+                onClick={() => setUnitSupervisorModal(null)}
+                className={`h-9 px-3.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-40 ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                disabled={unitSupervisorModal.saving}
+                onClick={() => void handleConfirmUnitSupervisor()}
+                className="h-9 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <Crown className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {unitSupervisorModal.saving ? 'Kaydediliyor...' : 'Birim Sorumlusu Kaydet'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

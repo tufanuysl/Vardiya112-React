@@ -10,7 +10,11 @@ import {
   UnitTableMetaDoc,
 } from '../types';
 import { auth } from '../firebase';
-import { isSamePersonNameTR, verifyGoogleAccountMatchesPerson } from '../shiftEngine';
+import {
+  isPersonBasedInstitutionUnit,
+  isSamePersonNameTR,
+  verifyGoogleAccountMatchesPerson,
+} from '../shiftEngine';
 import {
   hasAdminPermission,
   normalizeAuthorizedAdminDoc,
@@ -430,6 +434,9 @@ export function getGroupLeaderNameForIndex(
   fallbackGroupNames?: string[] | null
 ): string {
   if (groupIdx < 0) return '';
+  if (isPersonBasedInstitutionUnit(unit)) {
+    return (unit?.unitSupervisorName || '').trim();
+  }
   const unitMembers = parseGroupMembersList(unit?.groupMembers?.[groupIdx]);
   if (unitMembers.length > 0) return unitMembers[0];
   const localMembers = parseGroupMembersList(fallbackGroupMembers?.[groupIdx]);
@@ -502,6 +509,14 @@ export function resolveUnitOfficials(
 
   const getGroupSupervisorName = (groupIdx: number): string => {
     if (groupIdx < 0) return '';
+    if (isPersonBasedInstitutionUnit(unit)) {
+      const explicitUnitSup = (unit?.unitSupervisorName || '').trim();
+      if (explicitUnitSup) return explicitUnitSup;
+      const adminUnitSup = unitAdmins.find(
+        (a) => a.adminRole === 'UNIT_SUPERVISOR' || a.adminRole === 'GROUP_SUPERVISOR'
+      );
+      return (adminUnitSup?.name || '').trim();
+    }
     const explicitGs = unitAdmins.find(
       (a) => a.adminRole === 'GROUP_SUPERVISOR' && a.assignedGroupIdx === groupIdx
     );
@@ -659,6 +674,21 @@ export function getUserSupervisedGroupIndices(
         ) {
           result.add(assign.groupIdx);
         }
+      }
+    }
+  }
+
+  if (isPersonBasedInstitutionUnit(unit) && unit?.unitSupervisorName?.trim()) {
+    const designatedSup = unit.unitSupervisorName.trim();
+    const matchesByWorker = Boolean(cleanWorker && isSamePersonNameTR(cleanWorker, designatedSup));
+    const matchesByAccount = Boolean(
+      !cleanWorker &&
+        effectiveUser &&
+        verifyGoogleAccountMatchesPerson(designatedSup, effectiveUser as any).matched
+    );
+    if (matchesByWorker || matchesByAccount) {
+      for (let gIdx = 0; gIdx < numGroups; gIdx++) {
+        result.add(gIdx);
       }
     }
   }
@@ -904,6 +934,19 @@ export function canUserSignCurrentStage(params: {
     partnerRosterGroups.some((g) => checkStagePermission('leave.approve_gs', g));
   const hasEngineGsPermission = hasEngineGsForApplicant || hasEngineGsForPartner;
 
+  const isPersonBasedUnit = isPersonBasedInstitutionUnit(unit);
+  const designatedUnitSupervisorName = isPersonBasedUnit
+    ? (unit?.unitSupervisorName || '').trim()
+    : '';
+  const isDesignatedUnitSupervisor = Boolean(
+    designatedUnitSupervisorName &&
+      ((cleanWorker && isSamePersonNameTR(cleanWorker, designatedUnitSupervisorName)) ||
+        (!cleanWorker &&
+          effectiveAuthUser &&
+          verifyGoogleAccountMatchesPerson(designatedUnitSupervisorName, effectiveAuthUser as any)
+            .matched))
+  );
+
   const isGsForApplicant =
     supervisedGroups.includes(req.groupIdx) ||
     applicantRosterGroups.some((g) => supervisedGroups.includes(g));
@@ -912,7 +955,8 @@ export function canUserSignCurrentStage(params: {
       req.partnerGroupIdx >= 0 &&
       supervisedGroups.includes(req.partnerGroupIdx)) ||
     partnerRosterGroups.some((g) => supervisedGroups.includes(g));
-  const isGsForThisRequest = hasEngineGsPermission;
+  const isGsForThisRequest =
+    hasEngineGsPermission || isDesignatedUnitSupervisor || (isPersonBasedUnit && (isGsForApplicant || isGsForPartner));
 
   const applicantGroupLeader = getGroupLeaderNameForIndex(
     effectiveApplicantGroupIdx,
@@ -952,7 +996,9 @@ export function canUserSignCurrentStage(params: {
         personalActionRole: 'PARTNER',
         personalNextStatus: 'PENDING_GS',
         personalApprovalKey: 'partner',
-        personalButtonLabel: "Karşı Personel Olarak Onayla (GS'ye İlet)",
+        personalButtonLabel: isPersonBasedUnit
+          ? 'Karşı Personel Olarak Onayla (Birim Sorumlusuna İlet)'
+          : "Karşı Personel Olarak Onayla (GS'ye İlet)",
       };
     }
 
@@ -974,18 +1020,23 @@ export function canUserSignCurrentStage(params: {
       return {
         canSign: true,
         canDirectFinalApprove: false,
-        reasonLabel: 'Grup Sorumlusu (GS) onayınız bekleniyor (Doğrulanmış GS Yetkiniz)',
+        reasonLabel: isPersonBasedUnit
+          ? 'Birim Sorumlusu onayınız bekleniyor (Doğrulanmış Birim Sorumlusu Yetkiniz)'
+          : 'Grup Sorumlusu (GS) onayınız bekleniyor (Doğrulanmış GS Yetkiniz)',
         personalActionRole: 'GS',
         personalNextStatus: 'PENDING_BUREAU',
         personalApprovalKey: 'gs',
-        personalButtonLabel:
-          req.type === 'Nöbet Değişimi'
-            ? 'GS Olarak Onayla (İdari Büroya İlet)'
-            : 'GS Olarak Onayla (Kalite / Büroya İlet)',
+        personalButtonLabel: isPersonBasedUnit
+          ? req.type === 'Nöbet Değişimi'
+            ? 'Birim Sorumlusu Olarak Onayla (İdari Büroya İlet)'
+            : 'Birim Sorumlusu Olarak Onayla (Kalite / Büroya İlet)'
+          : req.type === 'Nöbet Değişimi'
+          ? 'GS Olarak Onayla (İdari Büroya İlet)'
+          : 'GS Olarak Onayla (Kalite / Büroya İlet)',
       };
     }
 
-    // Edge-case fallback ONLY if the applicant IS the Group Supervisor and there is no other GS in the unit
+    // Edge-case fallback ONLY if the applicant IS the Group/Unit Supervisor and there is no other GS in the unit
     const numGroups = Math.max(unit?.numGroups || 0, unit?.groupMembers?.length || 0, 1);
     let hasAnotherDistinctGs = false;
     for (let g = 0; g < numGroups; g++) {
@@ -1005,30 +1056,44 @@ export function canUserSignCurrentStage(params: {
       return {
         canSign: true,
         canDirectFinalApprove: false,
-        reasonLabel: 'Talep sahibi tek Grup Sorumlusu olduğu için İdari Büro aşamaya devam edebilir',
+        reasonLabel: isPersonBasedUnit
+          ? 'Talep sahibi tek Birim Sorumlusu olduğu için İdari Büro aşamaya devam edebilir'
+          : 'Talep sahibi tek Grup Sorumlusu olduğu için İdari Büro aşamaya devam edebilir',
         personalActionRole: 'GS',
         personalNextStatus: 'PENDING_BUREAU',
         personalApprovalKey: 'gs',
-        personalButtonLabel:
-          req.type === 'Nöbet Değişimi'
-            ? 'GS Aşamasını Onayla (İdari Büroya İlet)'
-            : 'GS Aşamasını Onayla (Kalite / Büroya İlet)',
+        personalButtonLabel: isPersonBasedUnit
+          ? req.type === 'Nöbet Değişimi'
+            ? 'Birim Sorumlusu Aşamasını Onayla (İdari Büroya İlet)'
+            : 'Birim Sorumlusu Aşamasını Onayla (Kalite / Büroya İlet)'
+          : req.type === 'Nöbet Değişimi'
+          ? 'GS Aşamasını Onayla (İdari Büroya İlet)'
+          : 'GS Aşamasını Onayla (Kalite / Büroya İlet)',
       };
     }
 
-    const expectedGsLabel =
-      applicantGroupLeader && !isApplicantThemselvesGs
-        ? `${effectiveApplicantGroupIdx + 1}. Grup Sorumlusu (${applicantGroupLeader})`
-        : isApplicantThemselvesGs
-        ? 'Diğer Grup Sorumlusu (GS)'
-        : `${effectiveApplicantGroupIdx + 1}. Grup Sorumlusu (GS)`;
+    const expectedGsLabel = isPersonBasedUnit
+      ? applicantGroupLeader && !isApplicantThemselvesGs
+        ? `Birim Sorumlusu (${applicantGroupLeader})`
+        : 'Birim Sorumlusu'
+      : applicantGroupLeader && !isApplicantThemselvesGs
+      ? `${effectiveApplicantGroupIdx + 1}. Grup Sorumlusu (${applicantGroupLeader})`
+      : isApplicantThemselvesGs
+      ? 'Diğer Grup Sorumlusu (GS)'
+      : `${effectiveApplicantGroupIdx + 1}. Grup Sorumlusu (GS)`;
 
     return {
       canSign: false,
       canDirectFinalApprove: false,
-      waitingForLabel: `${expectedGsLabel} Yetkili GS Hesabından Onaylamalı`,
+      waitingForLabel: isPersonBasedUnit
+        ? `${expectedGsLabel} Kendi Hesabından Onaylamalı`
+        : `${expectedGsLabel} Yetkili GS Hesabından Onaylamalı`,
       reasonLabel: isAdminPortal
-        ? `GS onayı yönetici sisteminden verilemez; yalnızca bu grup için leave.approve_gs yetkisine sahip ${expectedGsLabel} tarafından onaylanabilir.`
+        ? isPersonBasedUnit
+          ? `Birim Sorumlusu onayı yönetici sisteminden verilemez; yalnızca ${expectedGsLabel} tarafından kendi kişisel sayfasından onaylanabilir.`
+          : `GS onayı yönetici sisteminden verilemez; yalnızca bu grup için leave.approve_gs yetkisine sahip ${expectedGsLabel} tarafından onaylanabilir.`
+        : isPersonBasedUnit
+        ? `Birim Sorumlusu onayı yalnızca bu birimin yetkili ${expectedGsLabel} tarafından yapılabilir.`
         : `GS onayı yalnızca bu grup için doğrulanmış leave.approve_gs yetkisine sahip ${expectedGsLabel} tarafından yapılabilir.`,
     };
   }

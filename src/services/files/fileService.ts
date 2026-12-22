@@ -130,6 +130,9 @@ async function resolveCapacitorFilePlugins(): Promise<{
   FileOpener: any | null;
   Share: any | null;
 }> {
+  if (!isCapacitorNative()) {
+    return { Filesystem: null, FileOpener: null, Share: null };
+  }
   let Filesystem = getNativePlugin('Filesystem');
   if (!Filesystem) {
     try {

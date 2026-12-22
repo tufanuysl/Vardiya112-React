@@ -12,6 +12,32 @@ export const isTechnicalTeamMode = (settings: AppSettings): boolean =>
   settings.groupCycleMode === 'TECHNICAL_5_2';
 
 /**
+ * Teknik (TEKNIK / TECHNICAL_5_2) ve Güvenlik (GUVENLIK / SECURITY_NWH) gibi
+ * her vardiya sırasında tek personelin yer aldığı personel bazlı birimleri tespit eder.
+ * Bu birimlerde her sıradaki personel "Grup Sorumlusu" sayılmaz; birim genelinde
+ * tek bir "Birim Sorumlusu" (vardiyalı personelden biri veya vardiya dışı başka bir personel) atanır.
+ */
+export const isPersonBasedInstitutionUnit = (
+  unitOrSettings?: {
+    institutionType?: string | null;
+    groupCycleMode?: string | null;
+    name?: string | null;
+    unitCode?: string | null;
+  } | null
+): boolean => {
+  if (!unitOrSettings) return false;
+  if (
+    unitOrSettings.groupCycleMode === 'SECURITY_NWH' ||
+    unitOrSettings.groupCycleMode === 'TECHNICAL_5_2' ||
+    unitOrSettings.institutionType === 'GUVENLIK' ||
+    unitOrSettings.institutionType === 'TEKNIK'
+  ) {
+    return true;
+  }
+  return false;
+};
+
+/**
  * Teknik Ekip (TECHNICAL_5_2) düzeni 5 kişilik dönüşümlü 10/14 vardiya sistemidir.
  * 5 kişilik vardiya sıralaması kronolojik olarak 4 → 3 → 1 → 5 → 2 şeklinde döner
  * (0-tabanlı indeksler: [3, 2, 0, 4, 1]).

@@ -18,17 +18,43 @@ export interface VoiceInputCapabilities {
   unsupportedReason?: string;
 }
 
-export function getNativeSpeechRecognitionPlugin(): any | null {
-  return getNativePlugin('SpeechRecognition');
+export interface NativeSpeechRecognitionHandle {
+  start: (...args: any[]) => any;
+  stop: (...args: any[]) => any;
+  available: (...args: any[]) => any;
+  requestPermissions: (...args: any[]) => any;
+  checkPermissions: (...args: any[]) => any;
+  addListener: (...args: any[]) => any;
+  removeAllListeners: (...args: any[]) => any;
 }
 
-export async function ensureNativeSpeechRecognitionPlugin(): Promise<any | null> {
+// Wrap Capacitor plugin Proxy in a plain object so returning it from an async
+// function never triggers JS Promise thenable resolution (`plugin.then`).
+function wrapNativeSpeechPlugin(raw: any): NativeSpeechRecognitionHandle | null {
+  if (!raw) return null;
+  return {
+    start: (...args: any[]) => raw.start?.(...args),
+    stop: (...args: any[]) => raw.stop?.(...args),
+    available: (...args: any[]) => raw.available?.(...args),
+    requestPermissions: (...args: any[]) => raw.requestPermissions?.(...args),
+    checkPermissions: (...args: any[]) => raw.checkPermissions?.(...args),
+    addListener: (...args: any[]) => raw.addListener?.(...args),
+    removeAllListeners: (...args: any[]) => raw.removeAllListeners?.(...args),
+  };
+}
+
+export function getNativeSpeechRecognitionPlugin(): NativeSpeechRecognitionHandle | null {
+  if (!isCapacitorNative()) return null;
+  return wrapNativeSpeechPlugin(getNativePlugin('SpeechRecognition'));
+}
+
+export async function ensureNativeSpeechRecognitionPlugin(): Promise<NativeSpeechRecognitionHandle | null> {
+  if (!isCapacitorNative()) return null;
   const existing = getNativeSpeechRecognitionPlugin();
   if (existing) return existing;
-  if (!isCapacitorNative()) return null;
   try {
     const mod = await import('@capacitor-community/speech-recognition');
-    return (mod?.SpeechRecognition as any) || null;
+    return wrapNativeSpeechPlugin(mod?.SpeechRecognition);
   } catch {
     return null;
   }

@@ -88,6 +88,7 @@ import {
   getSecurityCycleOrder,
   getTechnicalCycleOrder,
   getTechnicalShiftGroupCount,
+  isPersonBasedInstitutionUnit,
   isSamePersonNameTR,
   verifyGoogleAccountMatchesPerson,
 } from '../shiftEngine';
@@ -170,6 +171,8 @@ export function normalizeInstitutionUnitDoc(
       data.institutionType,
       numGroups
     ),
+    unitSupervisorName:
+      typeof data.unitSupervisorName === 'string' ? data.unitSupervisorName.trim() : '',
   };
 }
 
@@ -377,22 +380,31 @@ export function canAccessAdminPortal(
   });
 
   if (primaryRes.isSuperAdmin) return true;
-  if (primaryRes.canAccessAdminPanel && primaryRes.effectivePermissions.includes('admin.panel.access')) {
+  if (
+    primaryRes.hierarchyTier !== 'GROUP_ADMIN' &&
+    primaryRes.canAccessAdminPanel &&
+    primaryRes.effectivePermissions.includes('admin.panel.access')
+  ) {
     return true;
   }
 
-  // If no explicit activeAssignmentId was forced, check if ANY valid assignment on a multi-assignment doc grants admin.panel.access
+  // If no explicit activeAssignmentId was forced, check if ANY non-GROUP_ADMIN valid assignment on a multi-assignment doc grants admin.panel.access
   if (!options?.activeAssignmentId && myAdminDoc) {
     const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
     if (!normalized.needsReview && normalized.assignments.length > 1) {
       for (const assign of normalized.assignments) {
+        if (assign.tier === 'GROUP_ADMIN') continue;
         const res = resolveEffectivePermissions({
           user,
           adminDoc: myAdminDoc,
           activeAssignmentId: assign.id,
           knownUnits,
         });
-        if (res.canAccessAdminPanel && res.effectivePermissions.includes('admin.panel.access')) {
+        if (
+          res.hierarchyTier !== 'GROUP_ADMIN' &&
+          res.canAccessAdminPanel &&
+          res.effectivePermissions.includes('admin.panel.access')
+        ) {
           return true;
         }
       }
@@ -425,7 +437,11 @@ export function canAccessAdminPortal(
       adminDoc: myAdminDoc,
       knownUnits: [virtualUnit],
     });
-    return virtualRes.canAccessAdminPanel && virtualRes.effectivePermissions.includes('admin.panel.access');
+    return (
+      virtualRes.hierarchyTier !== 'GROUP_ADMIN' &&
+      virtualRes.canAccessAdminPanel &&
+      virtualRes.effectivePermissions.includes('admin.panel.access')
+    );
   }
 
   return false;
@@ -2821,6 +2837,7 @@ export async function saveInstitutionUnitToCloud(params: {
   refGroupIdx: number;
   refType: 'GUNDUZ' | 'AKSAM';
   announcement: string;
+  unitSupervisorName?: string;
   explicitGroupChanges?: PersonnelGroupChangeItem[];
   callerAdminDoc?: AuthorizedAdminDoc | null;
   user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
@@ -2997,6 +3014,11 @@ export async function saveInstitutionUnitToCloud(params: {
       refGroupIdx: safeRefGroupIdx,
       refType: params.refType === 'AKSAM' ? ('AKSAM' as const) : ('GUNDUZ' as const),
       announcement: clampString(params.announcement, 400, ''),
+      ...(params.unitSupervisorName !== undefined
+        ? { unitSupervisorName: clampString(params.unitSupervisorName, 100, '') }
+        : existingDocData.unitSupervisorName !== undefined
+        ? { unitSupervisorName: clampString(existingDocData.unitSupervisorName, 100, '') }
+        : {}),
       updatedAt: serverTimestamp(),
     };
 
@@ -3089,6 +3111,9 @@ export async function saveInstitutionUnitToCloud(params: {
       refGroupIdx: safeRefGroupIdx,
       refType: params.refType === 'AKSAM' ? ('AKSAM' as const) : ('GUNDUZ' as const),
       announcement: clampString(params.announcement, 400, ''),
+      ...(params.unitSupervisorName !== undefined && params.unitSupervisorName.trim().length > 0
+        ? { unitSupervisorName: clampString(params.unitSupervisorName, 100, '') }
+        : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -3173,6 +3198,48 @@ export async function updateUnitRosterStructureInCloud(params: {
         activeAssignmentId: params.activeAssignmentId,
       });
     }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Updates the designated Birim Sorumlusu (unitSupervisorName) on a person-based unit (Teknik / Güvenlik).
+ * Supports both an active shift personnel member or an external/non-shift personnel name.
+ */
+export async function updateUnitSupervisorInCloud(params: {
+  unit: InstitutionUnitDoc;
+  unitSupervisorName: string;
+  callerAdminDoc?: AuthorizedAdminDoc | null;
+  user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+  activeAssignmentId?: string | null;
+}): Promise<void> {
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(params.user);
+  if (!user || user.emailVerified === false) {
+    throw new Error('Birim sorumlusu atamak için doğrulanmış yönetici girişi yapmalısınız.');
+  }
+
+  const isSuper = isVerifiedSuperAdminUser(user);
+  if (!isSuper) {
+    const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.callerAdminDoc);
+    const canEdit = canAdminManageUnit(params.unit, callerAdminDoc, false, {
+      user,
+      activeAssignmentId: params.activeAssignmentId,
+      requiredPermission: ['institution.edit', 'personnel.edit', 'group.edit', 'settings.edit'],
+    });
+    if (!canEdit) {
+      throw new Error('Bu birimde birim sorumlusu atama yetkiniz bulunmuyor.');
+    }
+  }
+
+  const cleanSupervisor = clampString(params.unitSupervisorName, 100, '');
+  const path = `units/${params.unit.id}`;
+  try {
+    await updateDoc(doc(activeDb, 'units', params.unit.id), {
+      unitSupervisorName: cleanSupervisor,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -4811,11 +4878,12 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
           );
         }
       } else if (reqDoc.status === 'PENDING_GS' || reqDoc.status === 'PENDING') {
+        const isPersonBasedTarget = isPersonBasedInstitutionUnit(targetUnit);
         const canGsPrimary = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
           user,
           activeAssignmentId: params.activeAssignmentId,
           requiredPermission: ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'],
-          targetGroupIdx: reqDoc.groupIdx,
+          targetGroupIdx: isPersonBasedTarget ? 0 : reqDoc.groupIdx,
         });
         const canGsPartner =
           reqDoc.type === 'Nöbet Değişimi' &&
@@ -4825,11 +4893,13 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
             user,
             activeAssignmentId: params.activeAssignmentId,
             requiredPermission: ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'],
-            targetGroupIdx: reqDoc.partnerGroupIdx,
+            targetGroupIdx: isPersonBasedTarget ? 0 : reqDoc.partnerGroupIdx,
           });
         if (!canGsPrimary && !canGsPartner) {
           throw new Error(
-            'Bu onay aşaması için yetkiniz bulunmuyor: ilgili nöbet grubu için Grup Sorumlusu (leave.approve_gs) yetkiniz bulunmamaktadır.'
+            isPersonBasedTarget
+              ? 'Bu onay aşaması için yetkiniz bulunmuyor: ilgili birim için Birim Sorumlusu (leave.approve_gs) yetkiniz bulunmamaktadır.'
+              : 'Bu onay aşaması için yetkiniz bulunmuyor: ilgili nöbet grubu için Grup Sorumlusu (leave.approve_gs) yetkiniz bulunmamaktadır.'
           );
         }
       }
@@ -4840,6 +4910,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
   const stampCode = generateVerificationCode(
     `${reqDoc.id}:${targetKey}:${signerUid || cleanSigner}`
   );
+  const isPersonBasedStampUnit = isPersonBasedInstitutionUnit(params.unit);
   const stamp = sanitizeApprovalStamp({
     signedBy: cleanSigner || user?.displayName || user?.email || 'Yetkili',
     signerUid,
@@ -4848,7 +4919,9 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
       (targetKey === 'director'
         ? 'Onaylayan · Kurum Müdürü'
         : targetKey === 'gs'
-          ? 'Grup Sorumlusu (GS)'
+          ? isPersonBasedStampUnit
+            ? 'Birim Sorumlusu'
+            : 'Grup Sorumlusu (GS)'
           : targetKey === 'partner'
             ? 'Nöbet Değişen Karşı Personel'
             : stageMeta.signerRoleLabel),
@@ -5561,6 +5634,11 @@ export async function addAuthorizedAdminToCloud(
     } else {
       effectiveAssignPerms = defaultRolePerms;
     }
+  }
+
+  // Grup Sorumluları yönetici paneli kullanmaz; kendi bireysel sayfalarından işlem yapar.
+  if (targetTier === 'GROUP_ADMIN') {
+    effectiveAssignPerms = effectiveAssignPerms.filter((p) => p !== 'admin.panel.access');
   }
 
   const hasStructuredScope = Boolean(
@@ -7960,6 +8038,17 @@ export function findMemberInUnit(
           return { groupIdx: g, memberName: m, matchedBy: 'google' };
         }
       }
+    }
+  }
+
+  // 3. Non-shift / external Birim Sorumlusu (unitSupervisorName) on person-based units (e.g. daytime Teknik / Güvenlik supervisor)
+  const cleanUnitSupervisor = (unit.unitSupervisorName || '').trim();
+  if (cleanUnitSupervisor) {
+    if (cleanNames.some((cand) => isSamePersonNameTR(cleanUnitSupervisor, cand))) {
+      return { groupIdx: 0, memberName: cleanUnitSupervisor, matchedBy: 'name' };
+    }
+    if (currentUser && verifyGoogleAccountMatchesPerson(cleanUnitSupervisor, currentUser).matched) {
+      return { groupIdx: 0, memberName: cleanUnitSupervisor, matchedBy: 'google' };
     }
   }
 

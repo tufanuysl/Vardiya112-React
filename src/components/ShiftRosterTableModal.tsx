@@ -28,6 +28,7 @@ import {
   getShiftDurations,
   groupConsecutiveRecords,
   isSecurityNwhMode,
+  isPersonBasedInstitutionUnit,
   resolveSecurityDaySchedule,
   findSecurityConcurrentLeaveConflict,
   expandDateRangeISO,
@@ -1129,9 +1130,15 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     return allTablePersonnel.find((p) => isSamePersonTR(p.name, cleanActiveProfile)) || null;
   }, [allTablePersonnel, cleanActiveProfile]);
 
+  const isPersonBasedUnit = useMemo<boolean>(
+    () => isPersonBasedInstitutionUnit(activeUnit || settings),
+    [activeUnit, settings]
+  );
+
   // True only when the active institution actually operates with multi-person shift groups.
-  // For 1-person-per-shift units (e.g. Güvenlik or individual-slot rosters), group/personnel toggle is hidden.
+  // For 1-person-per-shift units (e.g. Güvenlik, Teknik or individual-slot rosters), group/personnel toggle is hidden.
   const isMultiPersonGroupBasedUnit = useMemo(() => {
+    if (isPersonBasedUnit) return false;
     if (isSecurityNwhMode(settings)) return false;
     if (activeUnit?.institutionType === 'GUVENLIK') return false;
     for (let g = 0; g < settings.numGroups; g++) {
@@ -1141,7 +1148,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       }
     }
     return false;
-  }, [settings, activeUnit?.institutionType]);
+  }, [isPersonBasedUnit, settings, activeUnit?.institutionType]);
 
   useEffect(() => {
     if (!isMultiPersonGroupBasedUnit && rosterMode !== 'personnel') {
@@ -1153,6 +1160,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const rows = useMemo<RosterRow[]>(() => {
     const result: RosterRow[] = [];
     let sira = 1;
+    const unitSupervisorName = (activeUnit?.unitSupervisorName || '').trim();
 
     for (let g = 0; g < settings.numGroups; g++) {
       const groupTag = formatGroupTag(settings.groupNames[g], g);
@@ -1167,6 +1175,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           : targetMatchName
           ? isSamePersonTR(person, targetMatchName)
           : g === myGroupIdx;
+        const isUnitSup = Boolean(
+          isPersonBasedUnit && unitSupervisorName && isSamePersonTR(person, unitSupervisorName)
+        );
         result.push({
           rowKey: rosterMode === 'groups' ? `group-${g}` : `g${g}-m0`,
           siraNo: sira++,
@@ -1177,7 +1188,13 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           personName: person,
           displayLabel: `(${groupTag}) ${person.toLocaleUpperCase('tr-TR')}`,
           tableNameLabel: person.toLocaleUpperCase('tr-TR'),
-          roleColor: !isAdminBureauMode && g === myGroupIdx ? 'deputy' : 'leader',
+          roleColor: isPersonBasedUnit
+            ? isUnitSup
+              ? 'leader'
+              : 'member'
+            : !isAdminBureauMode && g === myGroupIdx
+            ? 'deputy'
+            : 'leader',
           isFirstInGroup: true,
           groupRowSpan: 1,
           isLastInGroup: true,
@@ -1198,7 +1215,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           personName: '',
           displayLabel: `(${groupTag}) ${fallbackLabel.toLocaleUpperCase('tr-TR')}`,
           tableNameLabel: fallbackLabel.toLocaleUpperCase('tr-TR'),
-          roleColor: !isAdminBureauMode && g === myGroupIdx ? 'deputy' : 'leader',
+          roleColor: isPersonBasedUnit
+            ? 'member'
+            : !isAdminBureauMode && g === myGroupIdx
+            ? 'deputy'
+            : 'leader',
           isFirstInGroup: true,
           groupRowSpan: 1,
           isLastInGroup: true,
@@ -1212,6 +1233,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             : targetMatchName
             ? isSamePersonTR(person, targetMatchName)
             : g === myGroupIdx && memberIdx === 0;
+          const isUnitSup = Boolean(
+            isPersonBasedUnit && unitSupervisorName && isSamePersonTR(person, unitSupervisorName)
+          );
           result.push({
             rowKey: `g${g}-m${memberIdx}`,
             siraNo: sira++,
@@ -1222,7 +1246,15 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             personName: person,
             displayLabel: `(${groupTag}) ${person.toLocaleUpperCase('tr-TR')}`,
             tableNameLabel: person.toLocaleUpperCase('tr-TR'),
-            roleColor: memberIdx === 0 ? 'leader' : memberIdx === 1 ? 'deputy' : 'member',
+            roleColor: isPersonBasedUnit
+              ? isUnitSup
+                ? 'leader'
+                : 'member'
+              : memberIdx === 0
+              ? 'leader'
+              : memberIdx === 1
+              ? 'deputy'
+              : 'member',
             isFirstInGroup: memberIdx === 0,
             groupRowSpan: memberIdx === 0 ? rawMembers.length : 0,
             isLastInGroup: memberIdx === rawMembers.length - 1,
@@ -1286,6 +1318,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     isAdminBureauMode,
     officialDocMeta.customRowOrder,
     draftRowOrder,
+    isPersonBasedUnit,
+    activeUnit?.unitSupervisorName,
   ]);
 
   // Keep entryPersonName initialized (preferring the active profile's personnel record)
@@ -4143,7 +4177,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       : settings.groupCycleMode === 'SECURITY_NWH'
       ? `Hafta İçi Gece (${settings.nightStart}-${settings.nightEnd}) · HS/Tatil S(${settings.dayStart}-${settings.dayEnd}) / A(${settings.nightStart}-${settings.nightEnd})`
       : `S: ${settings.dayStart}-${settings.dayEnd} · A: ${settings.nightStart}-${settings.nightEnd}`;
-    const legendText = `Kırmızı: Grup Sorumlusu · Mavi: Grup Sorumlusu Yardımcısı · S: Sabah (${settings.dayStart}-${settings.dayEnd}) · A: Akşam (${settings.nightStart}-${settings.nightEnd}) · Sarı (S/A): İcap Nöbeti · Mavi Dolgu: Nöbet Değişimi · Mor: İzinli`;
+    const legendText = isPersonBasedUnit
+      ? `Kırmızı: Birim Sorumlusu · S: Sabah (${settings.dayStart}-${settings.dayEnd}) · A: Akşam (${settings.nightStart}-${settings.nightEnd}) · Sarı (S/A): İcap Nöbeti · Mavi Dolgu: Nöbet Değişimi · Mor: İzinli`
+      : `Kırmızı: Grup Sorumlusu · Mavi: Grup Sorumlusu Yardımcısı · S: Sabah (${settings.dayStart}-${settings.dayEnd}) · A: Akşam (${settings.nightStart}-${settings.nightEnd}) · Sarı (S/A): İcap Nöbeti · Mavi Dolgu: Nöbet Değişimi · Mor: İzinli`;
 
     const resolvedProvince =
       docMeta.provinceName.trim() ||
@@ -6596,14 +6632,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                     <span
                       className={`font-semibold ${isDarkSheet ? 'text-rose-300' : 'text-[#b91c1c]'}`}
                     >
-                      Kırmızı: Grup Sorumlusu
+                      {isPersonBasedUnit ? 'Kırmızı: Birim Sorumlusu' : 'Kırmızı: Grup Sorumlusu'}
                     </span>
-                    <span className="opacity-40" aria-hidden="true">·</span>
-                    <span
-                      className={`font-semibold ${isDarkSheet ? 'text-sky-300' : 'text-[#1d4ed8]'}`}
-                    >
-                      Mavi: Sorumlu Yrd.
-                    </span>
+                    {!isPersonBasedUnit && (
+                      <>
+                        <span className="opacity-40" aria-hidden="true">·</span>
+                        <span
+                          className={`font-semibold ${isDarkSheet ? 'text-sky-300' : 'text-[#1d4ed8]'}`}
+                        >
+                          Mavi: Sorumlu Yrd.
+                        </span>
+                      </>
+                    )}
                     <span className="opacity-40" aria-hidden="true">·</span>
                     <span className="tabular-nums">
                       <strong className={isDarkSheet ? 'text-white' : 'text-slate-900'}>S</strong>:

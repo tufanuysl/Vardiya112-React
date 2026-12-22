@@ -21,7 +21,7 @@ import {
   UnitAnnouncementDoc,
   UnitLeaveRequestDoc,
 } from '../../types';
-import { countInclusiveDays, trDateFormatter } from '../../shiftEngine';
+import { countInclusiveDays, isPersonBasedInstitutionUnit, trDateFormatter } from '../../shiftEngine';
 import { parseAnnouncementMeta } from '../../services/institutionUnitService';
 import { PreviewDocumentItem } from '../DocumentViewerModal';
 import { canUserSignCurrentStage, getRequestStageMeta } from '../../utils/approvalWorkflow';
@@ -495,14 +495,16 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-black">
-                      {userSupervisedGroups
-                        .map((g) => settings.groupNames[g] || `${g + 1}. Grup`)
-                        .join(', ')}{' '}
-                      Grup Sorumlusu (GS) Yetkiniz Aktif
+                      {isPersonBasedInstitutionUnit(activeUnit || settings)
+                        ? 'Birim Sorumlusu Yetkiniz Aktif'
+                        : `${userSupervisedGroups
+                            .map((g) => settings.groupNames[g] || `${g + 1}. Grup`)
+                            .join(', ')} Grup Sorumlusu (GS) Yetkiniz Aktif`}
                     </div>
                     <div className="text-[10.5px] opacity-80 leading-snug">
-                      Yönetici ekranına girmenize gerek kalmadan grubunuzun izin ve nöbet değişimi
-                      taleplerini doğrudan bu bildirim kutusundan onaylayabilirsiniz.
+                      {isPersonBasedInstitutionUnit(activeUnit || settings)
+                        ? 'Yönetici ekranına girmenize gerek kalmadan biriminizin izin ve nöbet değişimi taleplerini doğrudan bu bildirim kutusundan onaylayabilirsiniz.'
+                        : 'Yönetici ekranına girmenize gerek kalmadan grubunuzun izin ve nöbet değişimi taleplerini doğrudan bu bildirim kutusundan onaylayabilirsiniz.'}
                     </div>
                   </div>
                 </div>
@@ -525,7 +527,9 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                         <ShieldCheck className="w-3.5 h-3.5" />
                         <span>
                           {userSupervisedGroups.length > 0
-                            ? `Grup Sorumlusu (GS) & Değişim Onayınızı Bekleyen Talepler (${personnelActionableRequests.length})`
+                            ? isPersonBasedInstitutionUnit(activeUnit || settings)
+                              ? `Birim Sorumlusu & Değişim Onayınızı Bekleyen Talepler (${personnelActionableRequests.length})`
+                              : `Grup Sorumlusu (GS) & Değişim Onayınızı Bekleyen Talepler (${personnelActionableRequests.length})`
                             : `Onayınızı & İmzanızı Bekleyen Formlar (${personnelActionableRequests.length})`}
                         </span>
                       </div>

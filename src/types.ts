@@ -106,6 +106,7 @@ export interface InstitutionUnitDoc {
   refGroupIdx: number;
   refType: 'GUNDUZ' | 'AKSAM';
   announcement: string;
+  unitSupervisorName?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
