@@ -13,32 +13,90 @@ import { auth, getTurkishAuthErrorMessage, googleProvider } from './firebase';
 import './index.css';
 
 const NONCE_RE = /^[a-f0-9]{64}$/i;
-const DESKTOP_AUTH_CALLBACK_URL = '/__desktop-auth-callback';
+const DESKTOP_AUTH_CALLBACK_PATH = '/__desktop-auth-callback';
+const DESKTOP_AUTH_FORM_PATH = '/__desktop-auth-form';
+
+function parseCallbackPort(raw: string | null): number | null {
+  if (!raw) return null;
+  if (!/^\d{4,5}$/.test(raw.trim())) return null;
+  const port = Number(raw.trim());
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+  return port;
+}
+
+function buildLocalhostCallbackBase(cbPort: number | null): string {
+  if (cbPort) {
+    return `http://localhost:${cbPort}`;
+  }
+  return '';
+}
+
+function submitDesktopAuthFormFallback(
+  callbackBase: string,
+  fields: Record<string, string>
+): void {
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = `${callbackBase}${DESKTOP_AUTH_FORM_PATH}`;
+  form.style.display = 'none';
+  for (const [key, value] of Object.entries(fields)) {
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = key;
+    input.value = value;
+    form.appendChild(input);
+  }
+  document.body.appendChild(form);
+  form.submit();
+}
 
 async function postDesktopAuthResult(
-  payload: Record<string, unknown>
-): Promise<{ ok: boolean; error?: string }> {
-  const resp = await fetch(DESKTOP_AUTH_CALLBACK_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Vardiya-Desktop-Auth': '1',
-    },
-    body: JSON.stringify(payload),
-  });
-  const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-  return {
-    ok: resp.ok && data.ok === true,
-    error: data.error,
-  };
+  callbackBase: string,
+  payload: { nonce: string; idToken?: string; accessToken?: string; cancelled?: boolean }
+): Promise<{ ok: boolean; error?: string; usedFormFallback?: boolean }> {
+  try {
+    const resp = await fetch(`${callbackBase}${DESKTOP_AUTH_CALLBACK_PATH}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Vardiya-Desktop-Auth': '1',
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    return {
+      ok: resp.ok && data.ok === true,
+      error: data.error,
+    };
+  } catch {
+    // If browser Private Network Access / extensions block cross-origin fetch to localhost,
+    // use a top-level POST form submission so tokens never appear in URLs.
+    if (callbackBase) {
+      const formFields: Record<string, string> = { nonce: payload.nonce };
+      if (payload.idToken) formFields.idToken = payload.idToken;
+      if (payload.accessToken) formFields.accessToken = payload.accessToken;
+      if (payload.cancelled) formFields.cancelled = '1';
+      submitDesktopAuthFormFallback(callbackBase, formFields);
+      return { ok: true, usedFormFallback: true };
+    }
+    return {
+      ok: false,
+      error: 'Masaüstü uygulamasına ulaşılamadı. Uygulamanın açık olduğundan emin olun.',
+    };
+  }
 }
 
 const DesktopBrowserAuthPage: React.FC = () => {
-  const nonce = useMemo(() => {
-    if (typeof window === 'undefined') return '';
-    const raw = new URLSearchParams(window.location.search).get('nonce') || '';
-    const clean = raw.trim().toLowerCase();
-    return NONCE_RE.test(clean) ? clean : '';
+  const { nonce, callbackBase } = useMemo(() => {
+    if (typeof window === 'undefined') return { nonce: '', callbackBase: '' };
+    const params = new URLSearchParams(window.location.search);
+    const rawNonce = (params.get('nonce') || '').trim().toLowerCase();
+    const validNonce = NONCE_RE.test(rawNonce) ? rawNonce : '';
+    const cbPort = parseCallbackPort(params.get('cb_port'));
+    return {
+      nonce: validNonce,
+      callbackBase: buildLocalhostCallbackBase(cbPort),
+    };
   }, []);
 
   const [phase, setPhase] = useState<'ready' | 'busy' | 'done' | 'cancelled'>('ready');
@@ -46,15 +104,23 @@ const DesktopBrowserAuthPage: React.FC = () => {
     'Masaüstü uygulamasında güvenli yönetici girişi için aşağıdaki düğmeye tıklayarak Google hesabınızı seçin.'
   );
   const [errorText, setErrorText] = useState<string>(
-    nonce ? '' : 'Geçersiz veya süresi dolmuş oturum bağlantısı. Masaüstü uygulamasından tekrar deneyin.'
+    nonce
+      ? ''
+      : 'Geçersiz veya süresi dolmuş oturum bağlantısı. Masaüstü uygulamasından tekrar deneyin.'
   );
 
   const deliverCredentials = useCallback(
     async (idToken: string, accessToken: string) => {
       setStatusText('Kimlik doğrulandı, Vardiya 112 masaüstü uygulamasına aktarılıyor...');
-      const posted = await postDesktopAuthResult({ nonce, idToken, accessToken });
-      // Keep browser tab free of leftover Firebase sessions after handoff
-      await signOut(auth).catch(() => {});
+      if (!callbackBase) {
+        // Sign out temporary local session right after extracting tokens
+        await signOut(auth).catch(() => {});
+      }
+      const posted = await postDesktopAuthResult(callbackBase, { nonce, idToken, accessToken });
+
+      if (posted.usedFormFallback) {
+        return;
+      }
 
       if (!posted.ok) {
         setErrorText(
@@ -77,7 +143,7 @@ const DesktopBrowserAuthPage: React.FC = () => {
         }
       }, 900);
     },
-    [nonce]
+    [callbackBase, nonce]
   );
 
   // Recover seamlessly if the browser used redirect fallback
@@ -145,11 +211,13 @@ const DesktopBrowserAuthPage: React.FC = () => {
 
   const handleCancel = useCallback(async () => {
     if (nonce && phase !== 'done') {
-      await postDesktopAuthResult({ nonce, cancelled: true }).catch(() => {});
+      await postDesktopAuthResult(callbackBase, { nonce, cancelled: true }).catch(() => {});
     }
     setPhase('cancelled');
-    setStatusText('Giriş işlemi iptal edildi. Bu sekmeyi kapatıp masaüstü uygulamasına dönebilirsiniz.');
-  }, [nonce, phase]);
+    setStatusText(
+      'Giriş işlemi iptal edildi. Bu sekmeyi kapatıp masaüstü uygulamasına dönebilirsiniz.'
+    );
+  }, [callbackBase, nonce, phase]);
 
   return (
     <div className="min-h-screen bg-[#070709] text-zinc-100 flex items-center justify-center p-6">

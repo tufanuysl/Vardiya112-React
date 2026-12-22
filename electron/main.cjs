@@ -9,9 +9,22 @@ const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
 const APP_USER_MODEL_ID = 'com.tufanuysal.vardiya112.desktop';
 const PREFERRED_PORTS = [41720, 41721, 41722, 41723, 41724, 41725];
 const DESKTOP_AUTH_CALLBACK_PATH = '/__desktop-auth-callback';
+const DESKTOP_AUTH_FORM_PATH = '/__desktop-auth-form';
 const DESKTOP_AUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const DESKTOP_AUTH_MAX_BODY_BYTES = 32 * 1024;
 const NONCE_HEX_RE = /^[a-f0-9]{64}$/;
+const DEFAULT_AUTH_BRIDGE_ORIGIN =
+  'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
+
+const TRUSTED_AUTH_BRIDGE_ORIGINS = new Set([
+  'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
+  'https://ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
+  'https://ais-mob-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
+  'https://vardiya112-695298772500.europe-west1.run.app',
+  'https://vardiya112-210334845324.europe-west1.run.app',
+  'https://vardiya112.web.app',
+  'https://vardiya112.firebaseapp.com',
+]);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -35,6 +48,7 @@ const MIME_TYPES = {
 let mainWindow = null;
 let localServer = null;
 let activeAppOrigin = '';
+let activeLocalPort = 0;
 
 /** @type {{ nonce: string; resolve: (res: Record<string, unknown>) => void; timer: NodeJS.Timeout } | null} */
 let pendingBrowserAuth = null;
@@ -48,18 +62,51 @@ function isSafeExternalHttpsUrl(rawUrl) {
   }
 }
 
-function isLocalhostAppUrl(rawUrl) {
+function isTrustedAuthCallbackOrigin(rawOrigin) {
+  const origin = String(rawOrigin || '').trim();
+  if (!origin) return false;
+  if (activeAppOrigin && origin === activeAppOrigin) return true;
+  if (TRUSTED_AUTH_BRIDGE_ORIGINS.has(origin)) return true;
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:') return false;
     return (
-      parsed.protocol === 'http:' &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
-      Boolean(activeAppOrigin) &&
-      parsed.origin === activeAppOrigin
+      parsed.hostname.endsWith('.europe-west1.run.app') ||
+      parsed.hostname.endsWith('.firebaseapp.com') ||
+      parsed.hostname.endsWith('.web.app')
     );
   } catch {
     return false;
   }
+}
+
+function resolveAuthBridgeOrigin() {
+  const candidates = [];
+  try {
+    const cfgPath = path.join(__dirname, 'desktop-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (cfg && typeof cfg.authBridgeOrigin === 'string') {
+        candidates.push(cfg.authBridgeOrigin.trim());
+      }
+    }
+  } catch {
+    // Ignore malformed optional config
+  }
+  candidates.push(DEFAULT_AUTH_BRIDGE_ORIGIN);
+
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:' && isTrustedAuthCallbackOrigin(parsed.origin)) {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall through
+    }
+  }
+  return DEFAULT_AUTH_BRIDGE_ORIGIN;
 }
 
 function resolveDistDir() {
@@ -159,98 +206,186 @@ function constantTimeNonceMatch(expectedHex, providedHex) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function buildAuthCallbackCorsHeaders(originHeader) {
+  const headers = {
+    'Cache-Control': 'no-store',
+    Vary: 'Origin',
+  };
+  if (isTrustedAuthCallbackOrigin(originHeader)) {
+    headers['Access-Control-Allow-Origin'] = originHeader;
+    headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Vardiya-Desktop-Auth';
+    headers['Access-Control-Allow-Private-Network'] = 'true';
+    headers['Access-Control-Max-Age'] = '60';
+  }
+  return headers;
+}
+
+function readBoundedRequestBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        req.destroy();
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+
+    req.on('error', () => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('READ_ERROR'));
+    });
+  });
+}
+
+function processVerifiedAuthPayload(payload) {
+  if (!pendingBrowserAuth) {
+    return { status: 410, ok: false, error: 'Oturum açma isteğinin süresi doldu.' };
+  }
+
+  const providedNonce =
+    payload && typeof payload.nonce === 'string' ? payload.nonce.trim().toLowerCase() : '';
+  if (!constantTimeNonceMatch(pendingBrowserAuth.nonce, providedNonce)) {
+    return { status: 403, ok: false, error: 'Güvenlik kodu doğrulanamadı.' };
+  }
+
+  if (payload && (payload.cancelled === true || payload.cancelled === '1')) {
+    finishPendingBrowserAuth({ cancelled: true }, true);
+    return { status: 200, ok: true, state: 'cancelled' };
+  }
+
+  if (payload && typeof payload.error === 'string' && payload.error.trim()) {
+    finishPendingBrowserAuth({ error: payload.error.trim().slice(0, 240) }, true);
+    return { status: 200, ok: true, state: 'error' };
+  }
+
+  const idToken = payload && typeof payload.idToken === 'string' ? payload.idToken.trim() : '';
+  const accessToken =
+    payload && typeof payload.accessToken === 'string' ? payload.accessToken.trim() : '';
+
+  if ((!idToken && !accessToken) || idToken.length > 16384 || accessToken.length > 16384) {
+    return { status: 400, ok: false, error: 'Geçerli Google oturum bilgisi alınamadı.' };
+  }
+
+  finishPendingBrowserAuth({ idToken, accessToken }, true);
+  return { status: 200, ok: true, state: 'done' };
+}
+
+function handleDesktopAuthCallbackOptions(req, res) {
+  const originHeader = String(req.headers.origin || '').trim();
+  if (!isTrustedAuthCallbackOrigin(originHeader)) {
+    res.writeHead(403, { 'Cache-Control': 'no-store' });
+    res.end();
+    return;
+  }
+  res.writeHead(204, buildAuthCallbackCorsHeaders(originHeader));
+  res.end();
+}
+
 function handleDesktopAuthCallbackPost(req, res) {
   const originHeader = String(req.headers.origin || '').trim();
   const customHeader = String(req.headers['x-vardiya-desktop-auth'] || '').trim();
   const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  const corsHeaders = buildAuthCallbackCorsHeaders(originHeader);
 
   if (
     !pendingBrowserAuth ||
     customHeader !== '1' ||
-    !activeAppOrigin ||
-    originHeader !== activeAppOrigin ||
+    !isTrustedAuthCallbackOrigin(originHeader) ||
     !contentType.includes('application/json')
   ) {
-    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(403, {
+      ...corsHeaders,
+      'Content-Type': 'application/json; charset=utf-8',
+    });
     res.end(JSON.stringify({ ok: false, error: 'Geçersiz veya süresi dolmuş oturum isteği.' }));
     return;
   }
 
-  const chunks = [];
-  let totalBytes = 0;
-  let aborted = false;
+  void readBoundedRequestBody(req, DESKTOP_AUTH_MAX_BODY_BYTES)
+    .then((rawBody) => {
+      let payload;
+      try {
+        payload = JSON.parse(rawBody);
+      } catch {
+        res.writeHead(400, {
+          ...corsHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+        });
+        res.end(JSON.stringify({ ok: false, error: 'Geçersiz JSON verisi.' }));
+        return;
+      }
 
-  req.on('data', (chunk) => {
-    if (aborted) return;
-    totalBytes += chunk.length;
-    if (totalBytes > DESKTOP_AUTH_MAX_BODY_BYTES) {
-      aborted = true;
-      res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: false, error: 'İstek boyutu sınırı aşıldı.' }));
-      req.destroy();
-      return;
-    }
-    chunks.push(chunk);
-  });
+      const outcome = processVerifiedAuthPayload(payload);
+      res.writeHead(outcome.status, {
+        ...corsHeaders,
+        'Content-Type': 'application/json; charset=utf-8',
+      });
+      res.end(JSON.stringify({ ok: outcome.ok, error: outcome.error }));
+    })
+    .catch((err) => {
+      if (res.headersSent) return;
+      const status = err && err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+      res.writeHead(status, {
+        ...corsHeaders,
+        'Content-Type': 'application/json; charset=utf-8',
+      });
+      res.end(JSON.stringify({ ok: false, error: 'İstek işlenemedi.' }));
+    });
+}
 
-  req.on('end', () => {
-    if (aborted) return;
-    if (!pendingBrowserAuth) {
-      res.writeHead(410, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: false, error: 'Oturum açma isteğinin süresi doldu.' }));
-      return;
-    }
+const STATIC_FORM_DONE_HTML = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Vardiya 112 · Giriş Tamamlandı</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#070709;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:420px;width:100%;background:#111218;border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:28px;text-align:center}h1{margin:0 0 10px;font-size:19px;color:#34d399}p{margin:0;font-size:13px;line-height:1.6;color:#a1a1aa}</style></head><body><div class="card"><h1>Oturum Masaüstü Uygulamasına Aktarıldı</h1><p>Vardiya 112 masaüstü uygulamasına dönebilir ve bu tarayıcı sekmesini kapatabilirsiniz.</p></div><script>setTimeout(function(){try{window.close()}catch(e){}},800)</script></body></html>`;
+const STATIC_FORM_FAIL_HTML = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Vardiya 112 · Oturum Hatası</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#070709;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:420px;width:100%;background:#111218;border:1px solid rgba(239,68,68,.35);border-radius:20px;padding:28px;text-align:center}h1{margin:0 0 10px;font-size:18px;color:#f87171}p{margin:0;font-size:13px;line-height:1.6;color:#a1a1aa}</style></head><body><div class="card"><h1>Oturum İsteği Doğrulanamadı</h1><p>Bu sekmeyi kapatıp Vardiya 112 masaüstü uygulamasından yeniden giriş başlatabilirsiniz.</p></div></body></html>`;
 
-    let payload;
-    try {
-      payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    } catch {
-      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: false, error: 'Geçersiz JSON verisi.' }));
-      return;
-    }
+function handleDesktopAuthFormPost(req, res) {
+  const originHeader = String(req.headers.origin || '').trim();
+  if (!pendingBrowserAuth || !isTrustedAuthCallbackOrigin(originHeader)) {
+    res.writeHead(403, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(STATIC_FORM_FAIL_HTML);
+    return;
+  }
 
-    const providedNonce = payload && typeof payload.nonce === 'string' ? payload.nonce.trim().toLowerCase() : '';
-    if (!constantTimeNonceMatch(pendingBrowserAuth.nonce, providedNonce)) {
-      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: false, error: 'Güvenlik kodu doğrulanamadı.' }));
-      return;
-    }
-
-    if (payload && payload.cancelled === true) {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: true }));
-      finishPendingBrowserAuth({ cancelled: true }, true);
-      return;
-    }
-
-    if (payload && typeof payload.error === 'string' && payload.error.trim()) {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: true }));
-      finishPendingBrowserAuth({ error: payload.error.trim().slice(0, 240) }, true);
-      return;
-    }
-
-    const idToken = payload && typeof payload.idToken === 'string' ? payload.idToken.trim() : '';
-    const accessToken = payload && typeof payload.accessToken === 'string' ? payload.accessToken.trim() : '';
-
-    if ((!idToken && !accessToken) || idToken.length > 16384 || accessToken.length > 16384) {
-      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: false, error: 'Geçerli Google oturum bilgisi alınamadı.' }));
-      return;
-    }
-
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ ok: true }));
-    finishPendingBrowserAuth({ idToken, accessToken }, true);
-  });
-
-  req.on('error', () => {
-    if (!res.headersSent) {
-      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: false, error: 'Bağlantı hatası.' }));
-    }
-  });
+  void readBoundedRequestBody(req, DESKTOP_AUTH_MAX_BODY_BYTES)
+    .then((rawBody) => {
+      const params = new URLSearchParams(rawBody);
+      const outcome = processVerifiedAuthPayload({
+        nonce: params.get('nonce') || '',
+        idToken: params.get('idToken') || '',
+        accessToken: params.get('accessToken') || '',
+        cancelled: params.get('cancelled') || '',
+      });
+      res.writeHead(outcome.ok ? 200 : outcome.status, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(outcome.ok ? STATIC_FORM_DONE_HTML : STATIC_FORM_FAIL_HTML);
+    })
+    .catch(() => {
+      if (res.headersSent) return;
+      res.writeHead(400, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(STATIC_FORM_FAIL_HTML);
+    });
 }
 
 function createStaticAssetServer(distDir) {
@@ -267,8 +402,18 @@ function createStaticAssetServer(distDir) {
       return;
     }
 
+    if (method === 'OPTIONS' && rawPathname === DESKTOP_AUTH_CALLBACK_PATH) {
+      handleDesktopAuthCallbackOptions(req, res);
+      return;
+    }
+
     if (method === 'POST' && rawPathname === DESKTOP_AUTH_CALLBACK_PATH) {
       handleDesktopAuthCallbackPost(req, res);
+      return;
+    }
+
+    if (method === 'POST' && rawPathname === DESKTOP_AUTH_FORM_PATH) {
+      handleDesktopAuthFormPost(req, res);
       return;
     }
 
@@ -357,6 +502,7 @@ async function resolveStartUrl() {
         (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
       ) {
         activeAppOrigin = parsed.origin;
+        activeLocalPort = Number(parsed.port || 3000);
         return parsed.toString();
       }
     } catch {
@@ -367,12 +513,13 @@ async function resolveStartUrl() {
   const distDir = resolveDistDir();
   localServer = createStaticAssetServer(distDir);
   const port = await listenOnPreferredPort(localServer, PREFERRED_PORTS);
+  activeLocalPort = port;
   activeAppOrigin = `http://localhost:${port}`;
   return `${activeAppOrigin}/`;
 }
 
 async function startDesktopBrowserGoogleSignIn() {
-  if (!activeAppOrigin || !localServer) {
+  if (!activeAppOrigin || !localServer || !activeLocalPort) {
     return {
       error: 'Yerel oturum sunucusu hazır değil. Lütfen uygulamayı yeniden başlatın.',
     };
@@ -384,9 +531,10 @@ async function startDesktopBrowserGoogleSignIn() {
   }
 
   const nonce = crypto.randomBytes(32).toString('hex');
-  const browserAuthUrl = `${activeAppOrigin}/?desktop_auth_window=1&nonce=${nonce}`;
+  const authBridgeOrigin = resolveAuthBridgeOrigin();
+  const browserAuthUrl = `${authBridgeOrigin}/?desktop_auth_window=1&nonce=${nonce}&cb_port=${activeLocalPort}`;
 
-  if (!isLocalhostAppUrl(browserAuthUrl)) {
+  if (!isSafeExternalHttpsUrl(browserAuthUrl)) {
     return { error: 'Geçersiz oturum açma bağlantısı.' };
   }
 

@@ -5112,7 +5112,7 @@ function cleanupDesktopBuildTempDirs(): void {
 
 const STRICT_SAFE_HTTPS_ORIGIN_RE = /^https:\/\/[a-z0-9.-]+$/i;
 const DEFAULT_DESKTOP_LITE_ORIGIN =
-  'https://ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
+  'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
 
 function resolveTrustedDesktopLaunchOrigin(req?: Request): string {
   const candidates: string[] = [];
@@ -5138,13 +5138,6 @@ function resolveTrustedDesktopLaunchOrigin(req?: Request): string {
         STRICT_SAFE_HTTPS_ORIGIN_RE.test(parsed.origin) &&
         (STATIC_TRUSTED_ORIGINS.has(parsed.origin) || parsed.hostname.endsWith('.run.app'))
       ) {
-        // Prefer stable shared preview / production URL over ephemeral ais-dev when available
-        if (parsed.hostname.startsWith('ais-dev-')) {
-          const preOrigin = `https://${parsed.hostname.replace(/^ais-dev-/, 'ais-pre-')}`;
-          if (STATIC_TRUSTED_ORIGINS.has(preOrigin)) {
-            return preOrigin;
-          }
-        }
         return parsed.origin;
       }
     } catch {
@@ -5505,6 +5498,16 @@ async function runDesktopBuildInBackground(
   try {
     desktopBuildState.stage = 'Web arayüzü masaüstü paketi için derleniyor...';
     desktopBuildState.progressPercent = 20;
+
+    const safeBridgeOrigin = STRICT_SAFE_HTTPS_ORIGIN_RE.test(launchOrigin)
+      ? launchOrigin
+      : DEFAULT_DESKTOP_LITE_ORIGIN;
+    const electronConfigPath = path.resolve(__dirname, 'electron', 'desktop-config.json');
+    fs.writeFileSync(
+      electronConfigPath,
+      JSON.stringify({ authBridgeOrigin: safeBridgeOrigin }, null, 2) + '\n',
+      'utf8'
+    );
 
     await execFileAsync(process.execPath, [viteBin, 'build'], {
       cwd: __dirname,
