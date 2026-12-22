@@ -1,0 +1,88 @@
+appId: com.tufanuysal.vardiya112.desktop
+productName: Vardiya 112
+copyright: Copyright © 2026 Vardiya 112
+asar: true
+compression: normal
+npmRebuild: false
+nodeGypRebuild: false
+afterPack: electron/afterPack.cjs
+
+directories:
+  output: dist-desktop
+
+files:
+  - dist/**/*
+  - "!dist/textures/**/*"
+  - "!dist/assets/aistudio/**/*"
+  - "!dist/pdf.worker.min.mjs"
+  - "!dist/sw.js"
+  - "!dist/workbox-*.js"
+  - "!dist/assets/*.woff"
+  - "!dist/assets/*-cyrillic-*"
+  - "!dist/assets/*-greek-*"
+  - "!dist/assets/*-vietnamese-*"
+  - electron/**/*
+  - "!electron/afterPack.cjs"
+  - package.json
+  - "!node_modules/**/*"
+
+win:
+  icon: public/pwa-512x512.png
+  artifactName: Vardiya112-${version}-win-${arch}.${ext}
+  requestedExecutionLevel: asInvoker
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Vardiya 112
+  artifactName: Vardiya112-${version}-win-${arch}-setup.${ext}
+
+linux:
+  icon: public/pwa-512x512.png
+  maintainer: Vardiya 112 <noreply@vardiya112.app>
+  vendor: Vardiya 112
+  category: Office
+  syncDesktopName: true
+  synopsis: 112 Acil Çağrı Merkezi Yönetici Masaüstü Uygulaması
+  description: 112 Acil Çağrı Merkezi yöneticileri için canlı vardiya, nöbet çizelgesi ve izin onay masaüstü uygulaması.
+  desktop:
+    entry:
+      Name: Vardiya 112
+      GenericName: Nöbet ve Vardiya Yönetimi
+      Comment: 112 Acil Çağrı Merkezi Yönetici Masaüstü Uygulaması
+      StartupWMClass: Vardiya 112
+      Categories: Office;Utility;
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+
+appImage:
+  artifactName: Vardiya112-${version}-linux-${arch}.${ext}
+
+deb:
+  compression: xz
+  artifactName: Vardiya112-${version}-linux-${arch}.${ext}
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0

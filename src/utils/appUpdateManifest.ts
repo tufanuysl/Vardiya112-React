@@ -275,6 +275,7 @@ export function buildWebUpdateSignature(
 
 export interface ReleaseComparisonInput {
   runtimePlatform: 'android' | 'ios' | 'web';
+  isDesktopApp?: boolean;
   installedAppId: string;
   installedVersionName: string;
   installedVersionCode: number;
@@ -635,8 +636,16 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
 
   const serverUpdateUnapplied = !isAlreadyAppliedOnWeb && (serverVersionNewer || serverBuildNewer);
 
+  const isDesktopApp = Boolean(input.isDesktopApp);
+
   let reason: UpdateEvaluationSource = null;
-  if (input.hasSwRefresh) {
+  if (isDesktopApp) {
+    // Packaged Electron desktop serves static local files; only verified live OTA bundles
+    // can update the running desktop code in-place without reinstalling the full package.
+    if (hasOtaPackage && (cloudBroadcastUnapplied || (serverUpdateUnapplied && !isAlreadyAppliedOnWeb))) {
+      reason = cloudBroadcastUnapplied ? 'cloud_release' : 'server_build';
+    }
+  } else if (input.hasSwRefresh) {
     reason = 'sw';
   } else if (cloudBroadcastUnapplied && (hasOtaPackage || cloudCode >= serverCode)) {
     reason = 'cloud_release';
@@ -667,20 +676,20 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     releaseTitle,
     releaseNotes,
     minSupportedVersionCode,
-    apkDownloadUrl,
-    apkObjectPath,
-    apkPackageId,
-    apkSizeBytes,
-    apkSha256,
-    apkSha256Short,
-    signingCertSha256: remoteCert,
+    apkDownloadUrl: isDesktopApp ? '' : apkDownloadUrl,
+    apkObjectPath: isDesktopApp ? '' : apkObjectPath,
+    apkPackageId: isDesktopApp ? '' : apkPackageId,
+    apkSizeBytes: isDesktopApp ? 0 : apkSizeBytes,
+    apkSha256: isDesktopApp ? '' : apkSha256,
+    apkSha256Short: isDesktopApp ? '' : apkSha256Short,
+    signingCertSha256: isDesktopApp ? '' : remoteCert,
     otaPackageId,
     otaDownloadUrl,
     otaSizeBytes,
     otaSha256,
     hasOtaPackage,
-    hasApkPackage,
+    hasApkPackage: isDesktopApp ? false : hasApkPackage,
     iosStoreUrl,
-    key: `web:${effectiveVersionCode}:${effectiveBuildId}:${cloudBroadcastUnapplied ? effectiveReleaseId : ''}:${input.hasSwRefresh ? 'sw' : ''}`,
+    key: `${isDesktopApp ? 'desktop' : 'web'}:${effectiveVersionCode}:${effectiveBuildId}:${cloudBroadcastUnapplied ? effectiveReleaseId : ''}:${!isDesktopApp && input.hasSwRefresh ? 'sw' : ''}`,
   };
 }

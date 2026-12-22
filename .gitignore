@@ -42,6 +42,7 @@ public/assets/aistudio/
 .aistudio/
 
 dist-ota/
+dist-desktop/
 ota-out/
 
 # Graphify local cache, machine paths & generated graph outputs

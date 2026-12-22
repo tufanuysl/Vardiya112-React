@@ -77,6 +77,7 @@ export interface AppUpdateState {
   isNativeApk: boolean;
   isNativeAndroid: boolean;
   isNativeIos: boolean;
+  isDesktopApp: boolean;
   isStandalonePwa: boolean;
   serverManifest: ServerAppVersionManifest | null;
   cloudRelease: CloudAppReleaseDoc | null;
@@ -189,6 +190,7 @@ export function useAppUpdate(): AppUpdateState {
   const isNativeApk = platform.isNative;
   const isNativeAndroid = platform.isNative && platform.isAndroid;
   const isNativeIos = platform.isNative && platform.isIOS;
+  const isDesktopApp = platform.isDesktop;
   const isStandalonePwa = platform.isStandalonePWA;
 
   const activeOtaRuntime = useMemo(() => getActiveOtaRuntime(), []);
@@ -273,6 +275,7 @@ export function useAppUpdate(): AppUpdateState {
     () =>
       evaluateReleaseUpdate({
         runtimePlatform,
+        isDesktopApp,
         installedAppId: installedNativeInfo?.appId || 'com.tufanuysal.vardiya112',
         installedVersionName: effectiveLocalVersion,
         installedVersionCode: effectiveLocalVersionCode,
@@ -296,6 +299,7 @@ export function useAppUpdate(): AppUpdateState {
       effectiveLocalVersionCode,
       installedNativeInfo?.appId,
       installedNativeInfo?.signingCertSha256,
+      isDesktopApp,
       runtimePlatform,
       serverManifest,
       swNeedRefresh,
@@ -805,8 +809,8 @@ export function useAppUpdate(): AppUpdateState {
         return;
       }
 
-      // 4) Verified APK file download fallback when release has an APK package but no OTA package
-      if (currentEval.hasApkPackage) {
+      // 4) Verified APK file download fallback when release has an APK package but no OTA package (never on Desktop)
+      if (currentEval.hasApkPackage && !isDesktopApp) {
         const controller = new AbortController();
         downloadAbortControllerRef.current = controller;
         setProgressPercent(0);
@@ -851,7 +855,7 @@ export function useAppUpdate(): AppUpdateState {
     } finally {
       setIsApplying(false);
     }
-  }, [isApplying, isNativeAndroid, isNativeIos, syncInstalledAppAndPendingCompletion]);
+  }, [isApplying, isDesktopApp, isNativeAndroid, isNativeIos, syncInstalledAppAndPendingCompletion]);
 
   const downloadApkFile = useCallback(async () => {
     if (isApplying || isDownloadingApk) return;
@@ -982,6 +986,7 @@ export function useAppUpdate(): AppUpdateState {
     isNativeApk,
     isNativeAndroid,
     isNativeIos,
+    isDesktopApp,
     isStandalonePwa,
     serverManifest,
     cloudRelease,

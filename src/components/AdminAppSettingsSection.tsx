@@ -1,4 +1,5 @@
 import { GithubReleasePanel } from './GithubReleasePanel';
+import { DesktopBuildPanel } from './DesktopBuildPanel';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -45,7 +46,7 @@ import {
   parseVersionCodeFromVersion,
   suggestNextApkVersion,
 } from '../utils/appUpdateManifest';
-import { isCapacitorNative } from '../services/platform/platformService';
+import { isCapacitorNative, isDesktopAdminOnlyMode } from '../services/platform/platformService';
 import {
   fetchServerConnectedDevices,
   mergeRegisteredAndServerDevices,
@@ -914,26 +915,28 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 </button>
               )}
 
-              <button
-                type="button"
-                disabled={downloadingAdminApk || isBusyReleaseAction || !activeApkSummary}
-                onClick={() => void handleVerifiedAdminApkDownload()}
-                className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-55 ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-800'
-                    : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-100'
-                }`}
-                title="SHA-256 doğrulamalı imzalı APK dosyasını indir"
-              >
-                {downloadingAdminApk ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500 shrink-0" />
-                ) : (
-                  <Download className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                )}
-                <span>
-                  {downloadingAdminApk ? `İndiriliyor (%${downloadingAdminApkPercent})` : 'APK İndir'}
-                </span>
-              </button>
+              {!isDesktopAdminOnlyMode() && (
+                <button
+                  type="button"
+                  disabled={downloadingAdminApk || isBusyReleaseAction || !activeApkSummary}
+                  onClick={() => void handleVerifiedAdminApkDownload()}
+                  className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-55 ${
+                    isLight
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-800'
+                      : 'bg-[#090D16] hover:bg-slate-800 border-slate-700 text-slate-100'
+                  }`}
+                  title="SHA-256 doğrulamalı imzalı APK dosyasını indir"
+                >
+                  {downloadingAdminApk ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500 shrink-0" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  )}
+                  <span>
+                    {downloadingAdminApk ? `İndiriliyor (%${downloadingAdminApkPercent})` : 'APK İndir'}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1015,15 +1018,29 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                     : 'derlenip imzalandı.'}
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={downloadingAdminApk}
-                onClick={() => void handleVerifiedAdminApkDownload()}
-                className="text-[11px] font-bold underline shrink-0 cursor-pointer"
-              >
-                APK İndir
-              </button>
+              {!isDesktopAdminOnlyMode() && (
+                <button
+                  type="button"
+                  disabled={downloadingAdminApk}
+                  onClick={() => void handleVerifiedAdminApkDownload()}
+                  className="text-[11px] font-bold underline shrink-0 cursor-pointer"
+                >
+                  APK İndir
+                </button>
+              )}
             </div>
+          )}
+
+          {canPublishReleases && (
+            <DesktopBuildPanel
+              mode="card"
+              isLight={isLight}
+              onTriggerToast={onTriggerToast}
+              onLiveUpdatePublished={() => {
+                void appUpdate?.checkForUpdates({ manual: false });
+                void refreshServerDeviceList();
+              }}
+            />
           )}
 
           {canPublishReleases && (

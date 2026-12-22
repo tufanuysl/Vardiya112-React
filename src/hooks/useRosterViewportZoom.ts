@@ -19,6 +19,12 @@ export const PROPORTIONAL_ZOOM_STEPS = [1, 1.12, 1.25, 1.38, 1.5] as const;
 export const MIN_ZOOM_MULT = PROPORTIONAL_ZOOM_STEPS[0];
 export const MAX_ZOOM_MULT = 3.5;
 
+export function isDesktopWheelZoomDevice(desktopWorkspaceMode: boolean): boolean {
+  if (desktopWorkspaceMode) return true;
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+}
+
 export interface UseRosterViewportZoomOptions {
   zoom: ZoomLevel;
   setZoom: Dispatch<SetStateAction<ZoomLevel>>;
@@ -474,14 +480,45 @@ export function useRosterViewportZoom({
     };
 
     const handleWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      const isModifierZoom = e.ctrlKey || e.metaKey;
+      const isDesktopWheelZoom = isDesktopWheelZoomDevice(desktopWorkspaceMode);
+
+      if (!isModifierZoom) {
+        if (!isDesktopWheelZoom) return;
+        // Preserve Shift+Wheel for horizontal scrolling across days when zoomed
+        if (e.shiftKey) return;
+        // Preserve native horizontal trackpad scrolling
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        if (Math.abs(e.deltaY) < 0.5) return;
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl && targetEl.closest('input, textarea, select')) return;
+      }
+
       e.preventDefault();
 
-      const prevMult = pinchMultiplierRef.current;
-      const factor = Math.exp(-e.deltaY * 0.004);
+      // Normalize wheel delta across pixel (0), line (1 - Firefox mouse), and page (2) modes
+      const rawDeltaY =
+        e.deltaMode === 1
+          ? e.deltaY * 16
+          : e.deltaMode === 2
+          ? e.deltaY * 100
+          : e.deltaY;
+      const clampedDeltaY = Math.max(-140, Math.min(140, rawDeltaY));
+      const sensitivity = isModifierZoom ? 0.004 : 0.0018;
+
+      const prevMult = zoom === 'overview' ? pinchMultiplierRef.current : 1;
+      if (zoom !== 'overview') {
+        setZoom('overview');
+      }
+
+      const factor = Math.exp(-clampedDeltaY * sensitivity);
       const rawNext = prevMult * factor;
       const clamped = Math.max(MIN_ZOOM_MULT, Math.min(MAX_ZOOM_MULT, Number(rawNext.toFixed(3))));
-      const nextMult = Math.abs(clamped - 1) < 0.02 ? 1 : clamped;
+      const nextMult = clamped < 1.025 && clampedDeltaY > 0 ? MIN_ZOOM_MULT : clamped;
+
+      if (Math.abs(nextMult - prevMult) < 0.002 && zoom === 'overview') {
+        return;
+      }
 
       const rect = vp.getBoundingClientRect();
       const focalX = e.clientX - rect.left;
@@ -508,13 +545,59 @@ export function useRosterViewportZoom({
       setPinchMultiplier(nextMult);
     };
 
+    // Allow middle-button (mouse wheel click-and-drag) panning on desktop while zoomed in
+    let middlePanSession: {
+      startX: number;
+      startY: number;
+      startScrollLeft: number;
+      startScrollTop: number;
+      prevCursor: string;
+    } | null = null;
+
+    const endMiddlePan = () => {
+      if (!middlePanSession) return;
+      vp.style.cursor = middlePanSession.prevCursor;
+      middlePanSession = null;
+      window.removeEventListener('mousemove', handleMiddlePanMove);
+      window.removeEventListener('mouseup', endMiddlePan);
+    };
+
+    const handleMiddlePanMove = (e: MouseEvent) => {
+      if (!middlePanSession) return;
+      const dx = e.clientX - middlePanSession.startX;
+      const dy = e.clientY - middlePanSession.startY;
+      vp.scrollLeft = middlePanSession.startScrollLeft - dx;
+      vp.scrollTop = middlePanSession.startScrollTop - dy;
+    };
+
+    const handleMiddleMouseDown = (e: MouseEvent) => {
+      if (e.button !== 1) return;
+      if (!isDesktopWheelZoomDevice(desktopWorkspaceMode)) return;
+      const isScrollable =
+        vp.scrollWidth - vp.clientWidth > 4 || vp.scrollHeight - vp.clientHeight > 4;
+      if (!isScrollable && pinchMultiplierRef.current <= 1.01) return;
+      e.preventDefault();
+      middlePanSession = {
+        startX: e.clientX,
+        startY: e.clientY,
+        startScrollLeft: vp.scrollLeft,
+        startScrollTop: vp.scrollTop,
+        prevCursor: vp.style.cursor,
+      };
+      vp.style.cursor = 'grabbing';
+      window.addEventListener('mousemove', handleMiddlePanMove);
+      window.addEventListener('mouseup', endMiddlePan);
+    };
+
     vp.addEventListener('touchstart', handleTouchStart, { passive: true });
     vp.addEventListener('touchmove', handleTouchMove, { passive: false });
     vp.addEventListener('touchend', handleTouchEnd, { passive: true });
     vp.addEventListener('touchcancel', handleTouchEnd, { passive: true });
     vp.addEventListener('wheel', handleWheel, { passive: false });
+    vp.addEventListener('mousedown', handleMiddleMouseDown);
 
     return () => {
+      endMiddlePan();
       if (pinchReleaseTimerRef.current !== null) {
         window.clearTimeout(pinchReleaseTimerRef.current);
         pinchReleaseTimerRef.current = null;
@@ -524,8 +607,9 @@ export function useRosterViewportZoom({
       vp.removeEventListener('touchend', handleTouchEnd);
       vp.removeEventListener('touchcancel', handleTouchEnd);
       vp.removeEventListener('wheel', handleWheel);
+      vp.removeEventListener('mousedown', handleMiddleMouseDown);
     };
-  }, [zoom, getZoomSheetGeometry, showAdminWelcome, suppressNextClickRef]);
+  }, [zoom, setZoom, desktopWorkspaceMode, getZoomSheetGeometry, showAdminWelcome, suppressNextClickRef]);
 
   return {
     tableViewportRef,

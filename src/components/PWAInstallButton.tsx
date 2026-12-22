@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useAppLifecycle';
+import { isDesktopAdminOnlyMode } from '../services/platform/platformService';
 
 interface PWAInstallButtonProps {
   isLight?: boolean;
@@ -16,8 +17,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [showApkGuide, setShowApkGuide] = useState(false);
 
-  // Hide completely if already running inside the native Android/iOS APK/IPA
-  if (isNative) {
+  // Hide completely if already running inside the native Android/iOS APK/IPA or Electron Desktop app
+  if (isNative || isDesktopAdminOnlyMode()) {
     return null;
   }
 

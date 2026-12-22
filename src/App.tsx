@@ -71,7 +71,7 @@ import { MainAppSkeleton } from './components/AppSkeletonScreen';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { useAppUpdate } from './hooks/useAppUpdate';
 import { getThemePreset, normalizeThemeId, resolveEffectiveThemeId } from './themes';
-import { syncSystemChrome } from './services/platform/platformService';
+import { isDesktopAdminOnlyMode, syncSystemChrome } from './services/platform/platformService';
 import {
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
@@ -1841,9 +1841,17 @@ export const App: React.FC = () => {
   // Non-Super-Admin admins can switch to Personnel ONLY if they are registered in a unit's shift roster.
   // Ana Yönetici (isSuperAdmin) can enter and exit everywhere freely.
   const canSwitchToPersonnelPortal = Boolean(
-    isSuperAdmin || (isAuthorizedAdmin && isAdminRegisteredAsPersonnel)
+    !isDesktopAdminOnlyMode() &&
+      (isSuperAdmin || (isAuthorizedAdmin && isAdminRegisteredAsPersonnel))
   );
   const canSwitchToAdminPortal = Boolean(isSuperAdmin || isAuthorizedAdmin);
+
+  // Desktop app is strictly Admin-only: never stay in personnel mode
+  useEffect(() => {
+    if (isDesktopAdminOnlyMode() && !showFirstLaunchAuth && currentRoleMode !== 'admin') {
+      setShowFirstLaunchAuth(true);
+    }
+  }, [showFirstLaunchAuth, currentRoleMode]);
 
   const isAuthSessionChecking =
     !showFirstLaunchAuth &&
@@ -2112,6 +2120,15 @@ export const App: React.FC = () => {
         triggerShiftToast(
           'Oturum Gerekli',
           'Uygulamaya giriş yapabilmek için Google veya kullanıcı adı/şifre ile oturum açmalısınız.',
+          'custom'
+        );
+        return;
+      }
+
+      if (isDesktopAdminOnlyMode() && roleMode !== 'admin') {
+        triggerShiftToast(
+          'Yalnızca Yönetici Girişi',
+          'Masaüstü uygulaması yalnızca yetkili kurum yöneticileri içindir.',
           'custom'
         );
         return;

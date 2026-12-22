@@ -164,14 +164,16 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
       );
     }
     if (update.hasOtaPackage) {
+      const desktopLabel = compact
+        ? `Uygulamayı Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`
+        : `Masaüstü Uygulamasını Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`;
+      const defaultLabel = compact
+        ? `İndir ve Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`
+        : `Şimdi İndir ve Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`;
       return (
         <>
           <Download className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} shrink-0`} />
-          <span>
-            {compact
-              ? `İndir ve Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`
-              : `Şimdi İndir ve Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`}
-          </span>
+          <span>{update.isDesktopApp ? desktopLabel : defaultLabel}</span>
         </>
       );
     }
@@ -276,7 +278,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
               </button>
             )}
 
-            {!isDownloading && update.hasOtaPackage && update.hasApkPackage && (
+            {!isDownloading && update.hasOtaPackage && update.hasApkPackage && !update.isDesktopApp && (
               <button
                 type="button"
                 disabled={isBusy}

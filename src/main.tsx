@@ -20,6 +20,13 @@ const HOST_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' && __APP_BUILD_ID__ ? __APP_BUILD_ID__ : 'dev-live';
 
 async function bootstrapApplication(): Promise<void> {
+  if (
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('desktop_auth_window') === '1'
+  ) {
+    await import('./mountDesktopAuth');
+    return;
+  }
   if (import.meta.env.DEV) {
     await clearInstalledOtaBundle();
     await import('./mountApp');

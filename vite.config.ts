@@ -14,7 +14,7 @@ function resolveBuildVersionConfig(): {
   releaseTitle: string
 } {
   const rawVer = String(process.env.VARDIYA_BUILD_VERSION || '').trim()
-  const verMatch = rawVer.match(/^v?([1-9]\.\d\.\d)$/)
+  const verMatch = rawVer.match(/^v?([1-9]\d?\.\d{1,2}\.\d{1,2})$/)
   const versionName = verMatch ? verMatch[1] : DEFAULT_APP_VERSION_LABEL.replace(/^v/i, '')
   const versionLabel = `v${versionName}`
 

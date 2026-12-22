@@ -12,6 +12,7 @@ export const API_TIMEOUTS = {
   DEFAULT_MS: 15_000,
   UPLOAD_MS: 25_000,
   APK_BUILD_MS: 240_000,
+  DESKTOP_BUILD_MS: 360_000,
   AI_ANALYSIS_MS: 50_000,
   VOICE_TRANSCRIBE_MS: 30_000,
   WEATHER_MS: 8_000,
@@ -23,11 +24,16 @@ export const API_ENDPOINTS = {
   APP_UPDATES_STREAM: '/api/app-updates/stream',
   APK_DOWNLOAD: '/api/apk/download/Vardiya112.apk',
   APP_RELEASE_OTA_BUNDLE: '/api/app-releases/ota-bundle',
+  APP_RELEASE_OTA_BUILD: '/api/app-releases/ota/build',
   APP_RELEASE_BUILD: '/api/app-releases/android/build',
   APP_RELEASE_UPLOAD: '/api/app-releases/android/upload',
   APP_RELEASE_PUBLISH: '/api/app-releases/publish',
   APP_RELEASE_NOTIFY: '/api/app-releases/notify',
   APP_RELEASE_REFRESH_URL: '/api/app-releases/refresh-url',
+  DESKTOP_RELEASE_STATUS: '/api/app-releases/desktop/status',
+  DESKTOP_RELEASE_BUILD: '/api/app-releases/desktop/build',
+  DESKTOP_RELEASE_DOWNLOAD_TOKEN: '/api/app-releases/desktop/download-token',
+  DESKTOP_RELEASE_DOWNLOAD: '/api/app-releases/desktop/download',
   DEVICES_HEARTBEAT: '/api/devices/heartbeat',
   DEVICES_LIST: '/api/devices',
   DEVICES_PUSH_UPDATE: '/api/devices/push-update',
@@ -155,7 +161,12 @@ export function resolveApiBaseUrl(isNativePlatform: boolean): string {
   const envUrl = getEnvSpecificApiBaseUrl();
   if (envUrl) return envUrl;
 
-  if (isNativePlatform) {
+  const isElectronDesktopRuntime =
+    typeof window !== 'undefined' &&
+    (Boolean((window as unknown as { vardiyaDesktop?: { isDesktop?: boolean } }).vardiyaDesktop?.isDesktop) ||
+      (typeof navigator !== 'undefined' && /\bElectron\//i.test(navigator.userAgent || '')));
+
+  if (isNativePlatform || isElectronDesktopRuntime) {
     return DEFAULT_CLOUD_API_BASE;
   }
 

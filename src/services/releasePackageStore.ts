@@ -434,6 +434,7 @@ async function fetchVerifiedDirectBinary(params: {
 export async function downloadVerifiedBinaryWithFallback(params: {
   directUrl?: string;
   packageId?: string;
+  preferFirestore?: boolean;
   expectedSha256: string;
   expectedSizeBytes: number;
   signal?: AbortSignal;
@@ -442,6 +443,28 @@ export async function downloadVerifiedBinaryWithFallback(params: {
   const expectedSha = normalizeSha256Hex(params.expectedSha256);
   if (!expectedSha) {
     throw new Error('Güncelleme paketinin SHA-256 doğrulama özeti bulunamadı.');
+  }
+
+  // 0. When caller prefers Firestore directly (e.g., packaged Electron desktop apps
+  //    avoiding cookie/iframe-gated preview HTTP origins), download verified chunks from Firestore first.
+  if (params.preferFirestore && params.packageId) {
+    try {
+      const result = await downloadReleasePackageFromFirestore({
+        packageId: params.packageId,
+        expectedSha256: expectedSha,
+        expectedSizeBytes: params.expectedSizeBytes,
+        signal: params.signal,
+        onProgress: params.onProgress,
+      });
+      return result.bytes;
+    } catch (err) {
+      if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw err;
+      }
+      if (!params.directUrl) {
+        throw err;
+      }
+    }
   }
 
   // 1. Try direct HTTPS stream when available on the same origin or trusted CDN
@@ -465,7 +488,7 @@ export async function downloadVerifiedBinaryWithFallback(params: {
     }
   }
 
-  // 2. Reliable cross-device Firestore chunked package download (works on Web, PWA, Android Chrome & APK WebView)
+  // 2. Reliable cross-device Firestore chunked package download (works on Web, PWA, Desktop, Android Chrome & APK WebView)
   if (!params.packageId) {
     throw new Error('Bu sürüm için indirilebilir bulut güncelleme paketi bulunamadı.');
   }

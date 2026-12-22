@@ -57,7 +57,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { isCapacitorNative } from '../services/platform/platformService';
+import {
+  isCapacitorNative,
+  isDesktopAdminOnlyMode,
+  isElectronDesktop,
+} from '../services/platform/platformService';
 
 const LOGIN_COMPATIBLE_THEME_IDS: AppThemeId[] = ['dark', 'light'];
 
@@ -261,7 +265,11 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   onUpdateSettings,
   onCompleteLogin,
 }) => {
-  const [selectedRole, setSelectedRole] = useState<AppRoleMode>('personnel');
+  const isDesktopApp = isDesktopAdminOnlyMode();
+  const isElectronApp = isElectronDesktop();
+  const [selectedRole, setSelectedRole] = useState<AppRoleMode>(() =>
+    isDesktopApp ? 'admin' : 'personnel'
+  );
   const [authMethod, setAuthMethod] = useState<AuthMethodTab>('google');
   const [credentialsSubMode, setCredentialsSubMode] = useState<CredentialsSubMode>('login');
 
@@ -551,8 +559,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     const activeUser = currentUser || auth.currentUser;
     if (!activeUser) return;
 
-    // Expire stale pending requests older than 30 seconds
-    if (Date.now() - pending.armedAt > 30_000) {
+    // Expire stale pending requests older than 5 minutes (allows system-browser Google Sign-In)
+    if (Date.now() - pending.armedAt > 5 * 60_000) {
       pendingAutoEnterRef.current = null;
       setAuthBusy(false);
       return;
@@ -612,8 +620,13 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     }
 
     setAuthBusy(true);
+    if (isElectronApp) {
+      setInfoMsg(
+        'Varsayılan tarayıcınız açıldı. Açılan sekmede Google hesabınızı seçip girişi onaylayın.'
+      );
+    }
     pendingAutoEnterRef.current = {
-      role: selectedRole,
+      role: isDesktopApp ? 'admin' : selectedRole,
       armedAt: Date.now(),
     };
 
@@ -623,7 +636,10 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         // Redirect flow started on Capacitor Android WebView
         return;
       }
-      if (selectedRole === 'personnel') {
+      if (pendingAutoEnterRef.current) {
+        pendingAutoEnterRef.current.armedAt = Date.now();
+      }
+      if (!isDesktopApp && selectedRole === 'personnel') {
         pendingAutoEnterRef.current = null;
         await completePersonnelEntry(result.user);
       }
@@ -631,9 +647,24 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     } catch (err: unknown) {
       pendingAutoEnterRef.current = null;
       setAuthBusy(false);
+      setInfoMsg('');
       setCanRetryGoogle(true);
       setErrorMsg(getTurkishAuthErrorMessage(err));
     }
+  };
+
+  const handleCancelDesktopGoogleLogin = async () => {
+    const bridge = (
+      window as unknown as {
+        vardiyaDesktop?: { cancelGoogleSignIn?: () => Promise<boolean> };
+      }
+    ).vardiyaDesktop;
+    pendingAutoEnterRef.current = null;
+    setInfoMsg('');
+    if (bridge?.cancelGoogleSignIn) {
+      await bridge.cancelGoogleSignIn().catch(() => {});
+    }
+    setAuthBusy(false);
   };
 
   const handleCredentialsSubmit = async (e: React.FormEvent) => {
@@ -837,9 +868,9 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         />
       </div>
 
-      {/* Top-right compact controls (Theme + APK Download on web) */}
+      {/* Top-right compact controls (Theme + APK Download on web only) */}
       <div className="fixed top-3.5 right-3.5 sm:top-5 sm:right-5 z-40 flex items-center gap-2">
-        {!isCapacitorNative() && (
+        {!isCapacitorNative() && !isDesktopApp && (
           <a
             href="/api/apk/download"
             download="Vardiya112.apk"
@@ -926,64 +957,77 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               : 'bg-[#111218]/92 border-white/[0.10] shadow-[0_24px_65px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.06)]'
           }`}
         >
-          {/* Role Switcher Tabs: Personel Girişi | Yönetici Girişi */}
-          <div
-            className={`relative grid grid-cols-2 p-1.5 border-b ${
-              isLight ? 'bg-zinc-100/90 border-zinc-200' : 'bg-[#0b0c10]/90 border-white/[0.07]'
-            }`}
-          >
+          {/* Role Switcher Tabs (Web/Mobile) or Admin-Only Header (Desktop) */}
+          {isDesktopApp ? (
             <div
-              className={`pointer-events-none absolute top-1.5 bottom-1.5 w-[calc(50%-6px)] rounded-[14px] bg-gradient-to-b from-[#e42431] to-[#b5121d] shadow-[0_4px_16px_rgba(220,38,38,0.35)] transition-transform duration-200 ease-out ${
-                selectedRole === 'admin' ? 'translate-x-full' : 'translate-x-0'
-              }`}
-              style={{ left: '6px' }}
-            />
-            <button
-              type="button"
-              aria-pressed={selectedRole === 'personnel'}
-              disabled={authBusy}
-              onClick={() => {
-                if (selectedRole === 'personnel') return;
-                clearCredentials();
-                setSelectedRole('personnel');
-                setErrorMsg('');
-                setInfoMsg('');
-              }}
-              className={`relative z-10 min-h-11 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                selectedRole === 'personnel'
-                  ? 'text-white'
-                  : isLight
-                  ? 'text-zinc-600 hover:text-zinc-900'
-                  : 'text-zinc-400 hover:text-zinc-200'
+              className={`px-4 py-3 border-b flex items-center justify-center gap-2 ${
+                isLight ? 'bg-zinc-100/90 border-zinc-200' : 'bg-[#0b0c10]/90 border-white/[0.07]'
               }`}
             >
-              <Users className="w-3.5 h-3.5 shrink-0" />
-              <span>Personel Girişi</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={selectedRole === 'admin'}
-              disabled={authBusy}
-              onClick={() => {
-                if (selectedRole === 'admin') return;
-                clearCredentials();
-                setSelectedRole('admin');
-                setCredentialsSubMode('login');
-                setErrorMsg('');
-                setInfoMsg('');
-              }}
-              className={`relative z-10 min-h-11 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                selectedRole === 'admin'
-                  ? 'text-white'
-                  : isLight
-                  ? 'text-zinc-600 hover:text-zinc-900'
-                  : 'text-zinc-400 hover:text-zinc-200'
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-gradient-to-b from-[#e42431] to-[#b5121d] text-white text-xs sm:text-[13px] font-extrabold shadow-[0_4px_16px_rgba(220,38,38,0.35)]">
+                <Crown className="w-3.5 h-3.5 shrink-0" />
+                <span>Yönetici Girişi · Masaüstü</span>
+              </span>
+            </div>
+          ) : (
+            <div
+              className={`relative grid grid-cols-2 p-1.5 border-b ${
+                isLight ? 'bg-zinc-100/90 border-zinc-200' : 'bg-[#0b0c10]/90 border-white/[0.07]'
               }`}
             >
-              <Crown className="w-3.5 h-3.5 shrink-0" />
-              <span>Yönetici Girişi</span>
-            </button>
-          </div>
+              <div
+                className={`pointer-events-none absolute top-1.5 bottom-1.5 w-[calc(50%-6px)] rounded-[14px] bg-gradient-to-b from-[#e42431] to-[#b5121d] shadow-[0_4px_16px_rgba(220,38,38,0.35)] transition-transform duration-200 ease-out ${
+                  selectedRole === 'admin' ? 'translate-x-full' : 'translate-x-0'
+                }`}
+                style={{ left: '6px' }}
+              />
+              <button
+                type="button"
+                aria-pressed={selectedRole === 'personnel'}
+                disabled={authBusy}
+                onClick={() => {
+                  if (selectedRole === 'personnel') return;
+                  clearCredentials();
+                  setSelectedRole('personnel');
+                  setErrorMsg('');
+                  setInfoMsg('');
+                }}
+                className={`relative z-10 min-h-11 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  selectedRole === 'personnel'
+                    ? 'text-white'
+                    : isLight
+                    ? 'text-zinc-600 hover:text-zinc-900'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>Personel Girişi</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={selectedRole === 'admin'}
+                disabled={authBusy}
+                onClick={() => {
+                  if (selectedRole === 'admin') return;
+                  clearCredentials();
+                  setSelectedRole('admin');
+                  setCredentialsSubMode('login');
+                  setErrorMsg('');
+                  setInfoMsg('');
+                }}
+                className={`relative z-10 min-h-11 rounded-[14px] text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  selectedRole === 'admin'
+                    ? 'text-white'
+                    : isLight
+                    ? 'text-zinc-600 hover:text-zinc-900'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Crown className="w-3.5 h-3.5 shrink-0" />
+                <span>Yönetici Girişi</span>
+              </button>
+            </div>
+          )}
 
           <div className="p-5 sm:p-6 space-y-4">
             {/* Compact Heading + Auth Method Selector */}
@@ -1121,23 +1165,26 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   <div>
                     <div className="font-extrabold">Grup Sorumlusu (GS) Yetkisi</div>
                     <p className="mt-0.5 opacity-90 text-[11.5px]">
-                      Grup sorumluları için yönetici paneline giriş gerekmez. Onay işlemlerinizi
-                      doğrudan kendi personel sayfanızdan yapabilirsiniz.
+                      {isDesktopApp
+                        ? 'Masaüstü uygulaması yalnızca kurum yöneticileri içindir. Grup sorumluları onay işlemlerini mobil veya web personel ekranından yapabilir.'
+                        : 'Grup sorumluları için yönetici paneline giriş gerekmez. Onay işlemlerinizi doğrudan kendi personel sayfanızdan yapabilirsiniz.'}
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedRole('personnel');
-                    setKvkkAccepted(true);
-                    completePersonnelEntry(activeUser);
-                  }}
-                  className="w-full h-9 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                >
-                  <span>Personel Sayfama Geç</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                {!isDesktopApp && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedRole('personnel');
+                      setKvkkAccepted(true);
+                      completePersonnelEntry(activeUser);
+                    }}
+                    className="w-full h-9 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  >
+                    <span>Personel Sayfama Geç</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             )}
 
@@ -1244,13 +1291,29 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   </span>
                   <span>
                     {authBusy
-                      ? 'Giriş Yapılıyor...'
+                      ? isElectronApp
+                        ? 'Tarayıcıda Giriş Bekleniyor...'
+                        : 'Giriş Yapılıyor...'
                       : selectedRole === 'admin' && activeUser && canEnterPortalAsAdmin
                       ? 'Yönetici Paneline Gir'
                       : 'Google ile Giriş Yap'}
                   </span>
                   <ChevronRight className="w-4 h-4 absolute right-4 opacity-85 group-hover:translate-x-0.5 transition-transform" />
                 </button>
+
+                {isElectronApp && authBusy && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelDesktopGoogleLogin()}
+                    className={`w-full min-h-[38px] rounded-xl border text-xs font-bold transition cursor-pointer ${
+                      isLight
+                        ? 'bg-zinc-100 hover:bg-zinc-200 border-zinc-300 text-zinc-700'
+                        : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-zinc-300'
+                    }`}
+                  >
+                    Tarayıcı Girişini İptal Et
+                  </button>
+                )}
               </div>
             ) : (
               /* AUTH METHOD 2: USERNAME & PASSWORD */

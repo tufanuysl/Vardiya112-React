@@ -37,7 +37,12 @@ import {
   type AppCheck,
 } from 'firebase/app-check';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
-import { getCapacitorPlugins, getPlatformInfo, isCapacitorNative } from './services/platform/platformService';
+import {
+  getCapacitorPlugins,
+  getPlatformInfo,
+  isCapacitorNative,
+  isElectronDesktop,
+} from './services/platform/platformService';
 
 interface LocalFirebaseConfig {
   projectId?: string;
@@ -396,17 +401,24 @@ function saveLastGoogleIdToken(idToken?: string | null) {
   }
 }
 
-// Process any pending OAuth redirect result on startup (for Android WebView fallback)
-void getRedirectResult(auth, browserPopupRedirectResolver)
-  .then((res) => {
-    if (res) {
-      const cred = GoogleAuthProvider.credentialFromResult(res);
-      saveLastGoogleIdToken(cred?.idToken);
-    }
-  })
-  .catch(() => {
-    // ignore redirect check errors on normal boots
-  });
+// Process any pending OAuth redirect result on startup (for Android WebView fallback),
+// skipping when running inside the dedicated Electron desktop auth window which handles it explicitly.
+const isDesktopAuthBridgeWindow =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('desktop_auth_window') === '1';
+
+if (!isDesktopAuthBridgeWindow) {
+  void getRedirectResult(auth, browserPopupRedirectResolver)
+    .then((res) => {
+      if (res) {
+        const cred = GoogleAuthProvider.credentialFromResult(res);
+        saveLastGoogleIdToken(cred?.idToken);
+      }
+    })
+    .catch(() => {
+      // ignore redirect check errors on normal boots
+    });
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -567,6 +579,49 @@ export async function signInBureauWithGoogle(): Promise<UserCredential | null> {
     }
   }
 
+  if (isElectronDesktop()) {
+    const desktopBridge = (
+      window as unknown as {
+        vardiyaDesktop?: {
+          signInWithGoogle?: (
+            config: { authDomain: string; apiKey: string } | string
+          ) => Promise<{
+            idToken?: string;
+            accessToken?: string;
+            cancelled?: boolean;
+            error?: string;
+          }>;
+        };
+      }
+    ).vardiyaDesktop;
+
+    if (desktopBridge && typeof desktopBridge.signInWithGoogle === 'function') {
+      const authRes = await desktopBridge.signInWithGoogle({
+        authDomain: firebaseConfig.authDomain,
+        apiKey: firebaseConfig.apiKey,
+      });
+      if (authRes?.cancelled) {
+        const cancelErr = new Error('auth/popup-closed-by-user') as Error & { code?: string };
+        cancelErr.code = 'auth/popup-closed-by-user';
+        throw cancelErr;
+      }
+      if (authRes?.error) {
+        throw new Error(authRes.error);
+      }
+      if (authRes?.idToken || authRes?.accessToken) {
+        if (authRes.idToken) {
+          saveLastGoogleIdToken(authRes.idToken);
+        }
+        const credential = GoogleAuthProvider.credential(
+          authRes.idToken || null,
+          authRes.accessToken || undefined
+        );
+        return await signInWithCredential(auth, credential);
+      }
+      throw new Error('Google kimlik doğrulama bilgisi alınamadı. Lütfen tekrar deneyin.');
+    }
+  }
+
   try {
     const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     const cred = GoogleAuthProvider.credentialFromResult(result);
@@ -575,7 +630,7 @@ export async function signInBureauWithGoogle(): Promise<UserCredential | null> {
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
     if (
-      isCapacitorNative() &&
+      (isCapacitorNative() || isElectronDesktop()) &&
       (code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment' ||
         code === 'auth/cancelled-popup-request')
@@ -728,14 +783,19 @@ export function getTurkishAuthErrorMessage(err: unknown): string {
 
   if (
     code === 'auth/unauthorized-domain' ||
+    lowerMsg.includes('unauthorized-domain')
+  ) {
+    return 'Bu alan adı Firebase Google giriş listesinde yetkili değil. Lütfen güncel masaüstü sürümünü indirin veya yöneticiye bildirin.';
+  }
+
+  if (
     code === 'auth/operation-not-supported-in-this-environment' ||
     code === 'auth/access-denied' ||
     code === 'permission-denied' ||
     lowerMsg.includes('access_denied') ||
     lowerMsg.includes('access denied') ||
     lowerMsg.includes('permission_denied') ||
-    lowerMsg.includes('insufficient permissions') ||
-    lowerMsg.includes('unauthorized-domain')
+    lowerMsg.includes('insufficient permissions')
   ) {
     return 'Google giriş izni reddedildi. Açılan pencerede hesap erişimini onaylayıp tekrar deneyin.';
   }

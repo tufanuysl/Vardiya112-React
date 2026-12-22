@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   LogOut,
   Megaphone,
+  Monitor,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -25,8 +26,9 @@ import { AuthorizedAdminDoc, InstitutionUnitDoc } from '../types';
 import { AdminSection } from './BureauAdminModal';
 import { getInstitutionMeta } from '../services/institutionUnitService';
 import { trDateFormatter } from '../shiftEngine';
-import { isCapacitorNative } from '../services/platform/platformService';
+import { isCapacitorNative, isDesktopAdminOnlyMode } from '../services/platform/platformService';
 import { resolveAdminUiContext } from './AdminHierarchyAssignmentPanel';
+import { DesktopBuildPanel } from './DesktopBuildPanel';
 
 export type AdminWorkspaceView =
   | 'roster'
@@ -152,6 +154,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
     typeof window !== 'undefined' ? window.innerWidth < 1280 : false
   );
   const [mobileMoreOpen, setMobileMoreOpen] = useState<boolean>(false);
+  const [desktopBuildModalOpen, setDesktopBuildModalOpen] = useState<boolean>(false);
 
   // Keep sidebar ergonomic when rotating a tablet or crossing desktop threshold
   useEffect(() => {
@@ -627,7 +630,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
             </div>
           )}
 
-          {!isCapacitorNative() && (
+          {!isCapacitorNative() && !isDesktopAdminOnlyMode() && (
             <a
               href="/api/apk/download/Vardiya112.apk"
               download="Vardiya112.apk"
@@ -643,6 +646,25 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
               <Download className="w-3.5 h-3.5 shrink-0" />
               {!sidebarCollapsed && <span>Android APK İndir</span>}
             </a>
+          )}
+
+          {!isCapacitorNative() && uiContext.isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setDesktopBuildModalOpen(true)}
+              title="Windows ve Linux Masaüstü Uygulaması Çıktısı Al"
+              aria-label="Masaüstü Çıktı Al (Windows / Linux)"
+              className={`h-9 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                sidebarCollapsed ? 'w-10 px-0' : 'w-full px-3'
+              } ${
+                isLight
+                  ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                  : 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/35 text-indigo-300'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {!sidebarCollapsed && <span>Masaüstü Çıktı Al</span>}
+            </button>
           )}
 
           {onOpenPersonnelPanelPicker && (
@@ -1235,7 +1257,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
 
               {/* Action Buttons */}
               <div className="space-y-2.5">
-                {!isCapacitorNative() && (
+                {!isCapacitorNative() && !isDesktopAdminOnlyMode() && (
                   <a
                     href="/api/apk/download/Vardiya112.apk"
                     download="Vardiya112.apk"
@@ -1248,6 +1270,24 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
                     <Download className="w-4 h-4 shrink-0" />
                     <span>Android APK İndir</span>
                   </a>
+                )}
+
+                {!isCapacitorNative() && uiContext.isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      setDesktopBuildModalOpen(true);
+                    }}
+                    className={`w-full min-h-[46px] px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      isLight
+                        ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                        : 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/35 text-indigo-300'
+                    }`}
+                  >
+                    <Monitor className="w-4 h-4 shrink-0" />
+                    <span>Masaüstü Çıktı Al (Win / Linux)</span>
+                  </button>
                 )}
 
                 {onOpenPersonnelPanelPicker && (
@@ -1313,6 +1353,14 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {desktopBuildModalOpen && uiContext.isSuperAdmin && (
+        <DesktopBuildPanel
+          mode="modal"
+          isLight={isLight}
+          onClose={() => setDesktopBuildModalOpen(false)}
+        />
       )}
     </div>
   );

@@ -95,6 +95,16 @@ export function detectDeviceModelLabel(): string {
   const isAndroidUa = /Android/i.test(ua);
   const isIosUa = /iPhone|iPad|iPod/i.test(ua);
 
+  if (info.isDesktop) {
+    const desktopPlat =
+      typeof window !== 'undefined'
+        ? (window as unknown as { vardiyaDesktop?: { platform?: string } }).vardiyaDesktop?.platform || ''
+        : '';
+    if (desktopPlat === 'win32' || /Windows/i.test(ua)) return 'Windows Masaüstü Uygulaması';
+    if (desktopPlat === 'linux' || /Linux/i.test(ua)) return 'Linux Masaüstü Uygulaması';
+    if (desktopPlat === 'darwin' || /Mac OS X|Macintosh/i.test(ua)) return 'macOS Masaüstü Uygulaması';
+    return 'Masaüstü Uygulaması';
+  }
   if (info.isNative && info.isAndroid) {
     const modelMatch = ua.match(/Android\s[\d.]+;\s*([^;)]+?)(?:\sBuild\/|[;)])/i);
     const model = modelMatch?.[1]?.trim();

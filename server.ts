@@ -2,6 +2,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import crypto from 'crypto';
 import { execFile } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
@@ -167,6 +168,13 @@ const STATIC_TRUSTED_ORIGINS = new Set<string>([
   'https://localhost',
   'http://localhost:3000',
   'http://127.0.0.1:3000',
+  'http://localhost:41720',
+  'http://127.0.0.1:41720',
+  'http://localhost:41721',
+  'http://localhost:41722',
+  'http://localhost:41723',
+  'http://localhost:41724',
+  'http://localhost:41725',
 ]);
 
 // Allow optional comma-separated HTTPS origins from ALLOWED_CORS_ORIGINS env var (e.g. custom domain / staging)
@@ -422,6 +430,12 @@ const exportRateLimiter = createRateLimiter({
   windowMs: 60_000,
   maxRequests: 60,
   routeLabel: 'export-weather',
+});
+
+const desktopChunkRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 240,
+  routeLabel: 'desktop-chunk-download',
 });
 
 const feedbackRateLimiter = createRateLimiter({
@@ -4687,6 +4701,1196 @@ app.post(
     } finally {
       apkBuildInFlight = false;
     }
+  }
+);
+
+// =========================================================================
+// Fast Live In-App OTA Update Build Endpoint (Desktop + Mobile + Web)
+// Compiles only the self-contained single-bundle OTA package (~10-15s)
+// without requiring Android APK signing keys or full Electron re-packaging.
+// =========================================================================
+let otaBuildInFlight = false;
+
+app.post(
+  '/api/app-releases/ota/build',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      logSecurityEvent(
+        'BLOCK',
+        'UNAUTHORIZED_OTA_BUILD',
+        req,
+        `uid=${verifiedUser?.uid || 'none'} is not Super Admin`
+      );
+      res.status(403).json({
+        error: 'Yalnızca Ana Yönetici uygulama içi canlı güncelleme paketi derleyebilir.',
+      });
+      return;
+    }
+
+    if (otaBuildInFlight || apkBuildInFlight) {
+      res.status(409).json({
+        error: 'Başka bir uygulama güncelleme derlemesi şu anda devam ediyor. Lütfen tamamlanmasını bekleyin.',
+      });
+      return;
+    }
+
+    const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
+    if (!fs.existsSync(viteBin)) {
+      res.status(503).json({
+        error: 'Bu sunucu ortamında canlı güncelleme derleme araçları bulunmuyor.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawVersionInput = sanitizePlainText(String(body.version || ''), 24);
+    const localManifest = readServerAppVersionManifest();
+
+    let targetVersionName: string;
+    let targetVersionCode: number;
+
+    if (rawVersionInput) {
+      const normalized = normalizeVersionName(rawVersionInput);
+      if (!/^[1-9]\d?\.\d{1,2}\.\d{1,2}$/.test(normalized)) {
+        res.status(400).json({
+          error: 'Geçersiz sürüm biçimi. Örnek biçim: v3.9.8 veya v4.0.0.',
+        });
+        return;
+      }
+      targetVersionName = normalized;
+      const rawCodeInput = Number.parseInt(String(body.versionCode || ''), 10);
+      targetVersionCode =
+        Number.isInteger(rawCodeInput) && rawCodeInput >= 30905 && rawCodeInput <= 9999999
+          ? rawCodeInput
+          : parseVersionCodeFromVersion(targetVersionName);
+    } else {
+      const baseCode = Math.max(30905, Number(localManifest.versionCode || 0));
+      const suggested = suggestNextApkVersion(localManifest.version || 'v3.9.7', baseCode);
+      targetVersionName = suggested.versionName;
+      targetVersionCode = suggested.versionCode;
+    }
+
+    const targetVersion = formatVersionLabel(targetVersionName);
+    const releaseTitle =
+      sanitizePlainText(String(body.releaseTitle || ''), 140) || `${targetVersion} Canlı Güncellemesi`;
+
+    const now = new Date();
+    const builtAt = now.toISOString();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}-${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}${pad2(now.getUTCSeconds())}`;
+    const builtBuildId = `ota-${stamp}-${crypto.randomBytes(2).toString('hex')}`;
+    const releaseId = `rel_${targetVersionCode}_${Date.now().toString(36)}`;
+
+    otaBuildInFlight = true;
+    const distOtaDir = path.resolve(__dirname, 'dist-ota');
+    const otaBinPath = path.resolve(__dirname, 'apk-release', 'Vardiya112-ota.bin');
+    const otaMetaPath = path.resolve(__dirname, 'apk-release', 'Vardiya112-ota.json');
+
+    try {
+      const otaViteEnv: NodeJS.ProcessEnv = {
+        ...buildSanitizedDesktopSubprocessEnv(),
+        VARDIYA_OTA_SINGLE_BUNDLE: '1',
+        VARDIYA_BUILD_VERSION: targetVersion,
+        VARDIYA_BUILD_VERSION_CODE: String(targetVersionCode),
+        VARDIYA_BUILD_RELEASE_TITLE: releaseTitle,
+        VARDIYA_BUILD_ID: builtBuildId,
+        VARDIYA_BUILT_AT: builtAt,
+      };
+
+      await execFileAsync(process.execPath, [viteBin, 'build'], {
+        cwd: __dirname,
+        env: otaViteEnv,
+        timeout: 180_000,
+        maxBuffer: 12 * 1024 * 1024,
+      });
+
+      const otaJsPath = path.resolve(distOtaDir, 'ota-app.js');
+      const otaCssPath = path.resolve(distOtaDir, 'ota-app.css');
+      if (!fs.existsSync(otaJsPath)) {
+        throw new Error('Canlı güncelleme (OTA) uygulama paketi derlenemedi.');
+      }
+
+      const otaJs = fs.readFileSync(otaJsPath, 'utf-8');
+      const otaCss = fs.existsSync(otaCssPath) ? fs.readFileSync(otaCssPath, 'utf-8') : '';
+      const otaPayloadJson = JSON.stringify({
+        schemaVersion: 1,
+        version: targetVersion,
+        versionName: targetVersionName,
+        versionCode: targetVersionCode,
+        buildId: builtBuildId,
+        builtAt,
+        css: otaCss,
+        js: otaJs,
+      });
+
+      const otaGzipBuf = zlib.gzipSync(Buffer.from(otaPayloadJson, 'utf-8'), { level: 9 });
+      const otaSha256 = crypto.createHash('sha256').update(otaGzipBuf).digest('hex');
+      const otaSha256Short = otaSha256.slice(0, 12);
+
+      fs.mkdirSync(path.dirname(otaBinPath), { recursive: true });
+      fs.writeFileSync(otaBinPath, otaGzipBuf);
+      fs.writeFileSync(
+        otaMetaPath,
+        JSON.stringify(
+          {
+            version: targetVersion,
+            versionName: targetVersionName,
+            versionCode: targetVersionCode,
+            buildId: builtBuildId,
+            builtAt,
+            sizeBytes: otaGzipBuf.length,
+            sha256: otaSha256,
+            sha256Short: otaSha256Short,
+          },
+          null,
+          2
+        ),
+        'utf-8'
+      );
+
+      // Clean temporary dist-ota directory after packaging Vardiya112-ota.bin
+      try {
+        fs.rmSync(distOtaDir, { recursive: true, force: true });
+      } catch {
+        // non-fatal cleanup
+      }
+
+      console.info(
+        `[OtaBuild] Built version=${targetVersion} vc=${targetVersionCode} size=${otaGzipBuf.length} sha=${otaSha256Short} by uid=${verifiedUser.uid}`
+      );
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        releaseId,
+        version: targetVersion,
+        versionName: targetVersionName,
+        versionCode: targetVersionCode,
+        buildId: builtBuildId,
+        builtAt,
+        ota: {
+          available: true,
+          downloadUrl: `/api/app-releases/ota-bundle?v=${encodeURIComponent(otaSha256Short)}`,
+          sizeBytes: otaGzipBuf.length,
+          sha256: otaSha256,
+          sha256Short: otaSha256Short,
+        },
+      });
+    } catch (err: unknown) {
+      try {
+        fs.rmSync(distOtaDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+      const rawMsg = err instanceof Error ? err.message : 'Canlı güncelleme paketi derlenemedi.';
+      console.error('[OtaBuild] Failed:', rawMsg.slice(0, 400));
+      res.status(500).json({
+        error: 'Canlı güncelleme paketi derlenirken bir hata oluştu. Lütfen tekrar deneyin.',
+      });
+    } finally {
+      otaBuildInFlight = false;
+    }
+  }
+);
+
+// =========================================================================
+// Desktop App Build & Download Endpoints (Windows & Linux — Super Admin Only)
+// =========================================================================
+type DesktopBuildTarget =
+  | 'win-lite'
+  | 'linux-lite'
+  | 'win'
+  | 'linux-appimage'
+  | 'linux-deb'
+  | 'linux';
+
+interface DesktopReleaseArtifact {
+  filename: string;
+  platform: 'windows' | 'linux';
+  format: 'zip' | 'exe' | 'AppImage' | 'deb';
+  label: string;
+  sizeBytes: number;
+  updatedAt: string;
+}
+
+interface DesktopBuildState {
+  inFlight: boolean;
+  activeTarget: DesktopBuildTarget | null;
+  stage: string;
+  progressPercent: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  lastError: string | null;
+  lastBuiltFiles: string[];
+}
+
+const DESKTOP_RELEASE_DIR = path.resolve(os.tmpdir(), 'vardiya112-desktop-builds');
+const DESKTOP_ALLOWED_FILENAME_RE = /^[A-Za-z0-9._-]+\.(zip|exe|AppImage|deb)$/;
+const DESKTOP_ALLOWED_TARGETS = new Set<DesktopBuildTarget>([
+  'win-lite',
+  'linux-lite',
+  'win',
+  'linux-appimage',
+  'linux-deb',
+  'linux',
+]);
+const DESKTOP_DOWNLOAD_TOKEN_TTL_MS = 15 * 60 * 1000;
+const DESKTOP_DOWNLOAD_TOKEN_MAX_ENTRIES = 200;
+const DESKTOP_DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB (safely under Cloud Run's 32 MiB HTTP/1.1 limit)
+const DESKTOP_MAX_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MiB hard ceiling per response
+
+const desktopDownloadTokens = new Map<
+  string,
+  { filename: string; expiresAt: number; uid: string }
+>();
+
+const desktopBuildState: DesktopBuildState = {
+  inFlight: false,
+  activeTarget: null,
+  stage: '',
+  progressPercent: 0,
+  startedAt: null,
+  finishedAt: null,
+  lastError: null,
+  lastBuiltFiles: [],
+};
+
+function pruneExpiredDesktopDownloadTokens(): void {
+  const now = Date.now();
+  for (const [token, entry] of desktopDownloadTokens.entries()) {
+    if (entry.expiresAt <= now) {
+      desktopDownloadTokens.delete(token);
+    }
+  }
+  while (desktopDownloadTokens.size > DESKTOP_DOWNLOAD_TOKEN_MAX_ENTRIES) {
+    const oldestKey = desktopDownloadTokens.keys().next().value;
+    if (!oldestKey) break;
+    desktopDownloadTokens.delete(oldestKey);
+  }
+}
+
+function canRunLocalDesktopBuild(): boolean {
+  const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
+  const electronBuilderBin = path.resolve(
+    __dirname,
+    'node_modules',
+    'electron-builder',
+    'cli.js'
+  );
+  const electronMain = path.resolve(__dirname, 'electron', 'main.cjs');
+  const builderConfig = path.resolve(__dirname, 'electron-builder.yml');
+  return (
+    fs.existsSync(viteBin) &&
+    fs.existsSync(electronBuilderBin) &&
+    fs.existsSync(electronMain) &&
+    fs.existsSync(builderConfig)
+  );
+}
+
+function resolveConfinedDesktopArtifactPath(filename: string): string | null {
+  if (!DESKTOP_ALLOWED_FILENAME_RE.test(filename)) return null;
+  const resolved = path.resolve(DESKTOP_RELEASE_DIR, filename);
+  if (!resolved.startsWith(DESKTOP_RELEASE_DIR + path.sep)) return null;
+  if (!fs.existsSync(resolved)) return null;
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return null;
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+function describeDesktopArtifact(filename: string, sizeBytes: number, updatedAt: string): DesktopReleaseArtifact | null {
+  if (!DESKTOP_ALLOWED_FILENAME_RE.test(filename)) return null;
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.zip')) {
+    const isLite = lower.includes('hafif');
+    const isLinuxZip = lower.includes('linux');
+    return {
+      filename,
+      platform: isLinuxZip ? 'linux' : 'windows',
+      format: 'zip',
+      label: isLite
+        ? isLinuxZip
+          ? 'Linux Hafif Masaüstü (Önerilen · Chrome/Edge)'
+          : 'Windows Hafif Masaüstü (Önerilen · Edge/Chrome)'
+        : 'Windows Tam Paket (Bağımsız Electron · ZIP)',
+      sizeBytes,
+      updatedAt,
+    };
+  }
+  if (lower.endsWith('.exe')) {
+    const isPortable = lower.includes('portable');
+    return {
+      filename,
+      platform: 'windows',
+      format: 'exe',
+      label: isPortable ? 'Windows (64-bit Taşınabilir · EXE)' : 'Windows (64-bit Kurulum · EXE)',
+      sizeBytes,
+      updatedAt,
+    };
+  }
+  if (filename.endsWith('.AppImage')) {
+    return {
+      filename,
+      platform: 'linux',
+      format: 'AppImage',
+      label: 'Linux (64-bit Taşınabilir · AppImage)',
+      sizeBytes,
+      updatedAt,
+    };
+  }
+  if (lower.endsWith('.deb')) {
+    return {
+      filename,
+      platform: 'linux',
+      format: 'deb',
+      label: 'Linux / Pardus / Ubuntu (64-bit · DEB)',
+      sizeBytes,
+      updatedAt,
+    };
+  }
+  return null;
+}
+
+function listDesktopReleaseArtifacts(): DesktopReleaseArtifact[] {
+  if (!fs.existsSync(DESKTOP_RELEASE_DIR)) return [];
+  try {
+    const entries = fs.readdirSync(DESKTOP_RELEASE_DIR, { withFileTypes: true });
+    const artifacts: DesktopReleaseArtifact[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (!DESKTOP_ALLOWED_FILENAME_RE.test(entry.name)) continue;
+      const fullPath = path.resolve(DESKTOP_RELEASE_DIR, entry.name);
+      if (!fullPath.startsWith(DESKTOP_RELEASE_DIR + path.sep)) continue;
+      const stat = fs.statSync(fullPath);
+      const item = describeDesktopArtifact(entry.name, stat.size, stat.mtime.toISOString());
+      if (item) artifacts.push(item);
+    }
+    return artifacts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  } catch {
+    return [];
+  }
+}
+
+function buildSanitizedDesktopSubprocessEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const sensitiveKeys = [
+    'GEMINI_API_KEY',
+    'RESEND_API_KEY',
+    'SMTP_PASS',
+    'SMTP_USER',
+    'APK_SIGNING_KEY_PEM',
+    'APK_SIGNING_CERT_PEM',
+    'FIREBASE_SERVICE_ACCOUNT_JSON',
+    'GITHUB_TOKEN',
+    'GH_TOKEN',
+  ];
+  for (const key of sensitiveKeys) {
+    delete env[key];
+  }
+  return env;
+}
+
+function cleanupDesktopBuildTempDirs(): void {
+  const tempNames = ['win-unpacked', 'linux-unpacked', 'builder-debug.yml'];
+  for (const name of tempNames) {
+    const target = path.resolve(DESKTOP_RELEASE_DIR, name);
+    if (!target.startsWith(DESKTOP_RELEASE_DIR + path.sep)) continue;
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors on temp directories
+    }
+  }
+}
+
+const STRICT_SAFE_HTTPS_ORIGIN_RE = /^https:\/\/[a-z0-9.-]+$/i;
+const DEFAULT_DESKTOP_LITE_ORIGIN =
+  'https://ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
+
+function resolveTrustedDesktopLaunchOrigin(req?: Request): string {
+  const candidates: string[] = [];
+  if (req) {
+    const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (reqOrigin) candidates.push(reqOrigin);
+    const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    if (forwardedHost && !forwardedHost.startsWith('localhost') && !forwardedHost.startsWith('127.0.0.1')) {
+      candidates.push(`https://${forwardedHost}`);
+    }
+  }
+  const envUrl = String(process.env.APP_URL || '').trim();
+  if (envUrl) candidates.push(envUrl);
+  candidates.push(DEFAULT_DESKTOP_LITE_ORIGIN);
+
+  for (const raw of candidates) {
+    try {
+      const parsed = new URL(raw);
+      if (
+        parsed.protocol === 'https:' &&
+        STRICT_SAFE_HTTPS_ORIGIN_RE.test(parsed.origin) &&
+        (STATIC_TRUSTED_ORIGINS.has(parsed.origin) || parsed.hostname.endsWith('.run.app'))
+      ) {
+        // Prefer stable shared preview / production URL over ephemeral ais-dev when available
+        if (parsed.hostname.startsWith('ais-dev-')) {
+          const preOrigin = `https://${parsed.hostname.replace(/^ais-dev-/, 'ais-pre-')}`;
+          if (STATIC_TRUSTED_ORIGINS.has(preOrigin)) {
+            return preOrigin;
+          }
+        }
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed candidate
+    }
+  }
+  return DEFAULT_DESKTOP_LITE_ORIGIN;
+}
+
+const ZIP_CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function computeZipCrc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = ZIP_CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function createSimpleZipBuffer(
+  entries: Array<{ name: string; data: Buffer; mode?: number }>
+): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const uncompressed = entry.data;
+    const compressed = zlib.deflateRawSync(uncompressed, { level: 9 });
+    const useDeflate = compressed.length < uncompressed.length;
+    const payload = useDeflate ? compressed : uncompressed;
+    const method = useDeflate ? 8 : 0;
+    const crc = computeZipCrc32(uncompressed);
+    const unixMode = (entry.mode ?? 0o100644) << 16;
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(uncompressed.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, payload);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(0x0314, 4); // Unix + ZIP 2.0
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(payload.length, 20);
+    centralHeader.writeUInt32LE(uncompressed.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(unixMode >>> 0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + payload.length;
+  }
+
+  const centralDirBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDirBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDirBuf, eocd]);
+}
+
+function readPackageVersionForDesktop(): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
+      version?: string;
+    };
+    const clean = String(pkg.version || '3.9.7').replace(/[^0-9A-Za-z._-]/g, '');
+    return clean || '3.9.7';
+  } catch {
+    return '3.9.7';
+  }
+}
+
+function buildLightweightDesktopPackage(
+  target: 'win-lite' | 'linux-lite',
+  launchOrigin: string
+): string {
+  fs.mkdirSync(DESKTOP_RELEASE_DIR, { recursive: true });
+  const safeOrigin = STRICT_SAFE_HTTPS_ORIGIN_RE.test(launchOrigin)
+    ? launchOrigin
+    : DEFAULT_DESKTOP_LITE_ORIGIN;
+  const appLaunchUrl = `${safeOrigin}/?desktop_admin=1`;
+  const version = readPackageVersionForDesktop();
+
+  const icoPath = path.resolve(__dirname, 'public', 'favicon.ico');
+  const pngPath = path.resolve(__dirname, 'public', 'pwa-512x512.png');
+
+  if (target === 'win-lite') {
+    const filename = `Vardiya112-${version}-win-hafif.zip`;
+    const outPath = path.resolve(DESKTOP_RELEASE_DIR, filename);
+    if (!outPath.startsWith(DESKTOP_RELEASE_DIR + path.sep)) {
+      throw new Error('Geçersiz çıktı dosya yolu.');
+    }
+
+    const launchCmd = [
+      '@echo off',
+      'setlocal',
+      `set "APP_URL=${appLaunchUrl}"`,
+      'set "PROFILE_DIR=%LOCALAPPDATA%\\Vardiya112Desktop"',
+      'set "BROWSER="',
+      'if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"',
+      'if not defined BROWSER if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"',
+      'if not defined BROWSER if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"',
+      'if not defined BROWSER if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"',
+      'if not defined BROWSER if exist "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"',
+      'if defined BROWSER (',
+      '  start "" "%BROWSER%" --app="%APP_URL%" --user-data-dir="%PROFILE_DIR%" --class="Vardiya112"',
+      ') else (',
+      '  start "" "%APP_URL%"',
+      ')',
+      'exit /b 0',
+      '',
+    ].join('\r\n');
+
+    const shortcutCmd = [
+      '@echo off',
+      'setlocal',
+      'set "SCRIPT_DIR=%~dp0"',
+      'set "ICON_DEST=%LOCALAPPDATA%\\Vardiya112Desktop\\vardiya112.ico"',
+      'if not exist "%LOCALAPPDATA%\\Vardiya112Desktop" mkdir "%LOCALAPPDATA%\\Vardiya112Desktop"',
+      'if exist "%SCRIPT_DIR%vardiya112.ico" copy /Y "%SCRIPT_DIR%vardiya112.ico" "%ICON_DEST%" >nul',
+      'set "BROWSER="',
+      'if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"',
+      'if not defined BROWSER if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"',
+      'if not defined BROWSER if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"',
+      'if not defined BROWSER if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"',
+      'if not defined BROWSER (',
+      '  echo Microsoft Edge veya Google Chrome bulunamadi.',
+      '  pause',
+      '  exit /b 1',
+      ')',
+      `powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $desk = [Environment]::GetFolderPath('Desktop'); $s = $ws.CreateShortcut((Join-Path $desk 'Vardiya 112 Yonetici.lnk')); $s.TargetPath = $env:BROWSER; $s.Arguments = '--app=${appLaunchUrl} --user-data-dir=\"' + $env:LOCALAPPDATA + '\\Vardiya112Desktop\" --class=Vardiya112'; $s.IconLocation = $env:ICON_DEST; $s.Description = 'Vardiya 112 Yonetici Masaustu Uygulamasi'; $s.Save()"`,
+      'echo Masaustune "Vardiya 112 Yonetici" kisayolu olusturuldu.',
+      'pause',
+      '',
+    ].join('\r\n');
+
+    const readmeTxt = [
+      'VARDIYA 112 — HAFIF WINDOWS YONETICI MASAUSTU UYGULAMASI',
+      '=========================================================',
+      '',
+      '1. Bu ZIP dosyasini bir klasore cikarin.',
+      '2. Dogrudan acmak icin "Vardiya 112 Masaustu.cmd" dosyasina cift tiklayin.',
+      '3. Masaustune simgeli kisayol eklemek icin "Masaustune Kisayol Olustur.cmd" dosyasini bir kez calistirin.',
+      '',
+      'Ozellikler:',
+      '- Sadece Yonetici Girisi ve Yonetici Paneli (Personel girisi ve APK indirme butonu gizlidir).',
+      '- Windows uzerindeki Microsoft Edge / Chrome motorunu kullandigi icin boyutu 100 KB altindadir.',
+      '- Google ile giris dogrudan resmi tarayici motorunda sorunsuz calisir.',
+      '- Yeni guncellemeleri tekrar indirme gerektirmeden otomatik alir.',
+      '',
+    ].join('\r\n');
+
+    const entries: Array<{ name: string; data: Buffer; mode?: number }> = [
+      { name: 'Vardiya 112 Masaustu.cmd', data: Buffer.from(launchCmd, 'utf8') },
+      { name: 'Masaustune Kisayol Olustur.cmd', data: Buffer.from(shortcutCmd, 'utf8') },
+      { name: 'BENI_OKU.txt', data: Buffer.from(readmeTxt, 'utf8') },
+    ];
+    if (fs.existsSync(icoPath)) {
+      entries.push({ name: 'vardiya112.ico', data: fs.readFileSync(icoPath) });
+    }
+    fs.writeFileSync(outPath, createSimpleZipBuffer(entries));
+    return filename;
+  }
+
+  // linux-lite
+  const filename = `Vardiya112-${version}-linux-hafif.zip`;
+  const outPath = path.resolve(DESKTOP_RELEASE_DIR, filename);
+  if (!outPath.startsWith(DESKTOP_RELEASE_DIR + path.sep)) {
+    throw new Error('Geçersiz çıktı dosya yolu.');
+  }
+
+  const launchSh = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    `APP_URL="${appLaunchUrl}"`,
+    'PROFILE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/vardiya112-desktop"',
+    'for bin in google-chrome chromium chromium-browser microsoft-edge brave-browser; do',
+    '  if command -v "$bin" >/dev/null 2>&1; then',
+    '    exec "$bin" --app="$APP_URL" --user-data-dir="$PROFILE_DIR" --class="Vardiya112" "$@"',
+    '  fi',
+    'done',
+    'exec xdg-open "$APP_URL"',
+    '',
+  ].join('\n');
+
+  const installSh = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"',
+    'APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/vardiya112-desktop"',
+    'DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"',
+    'mkdir -p "$APP_DIR" "$DESKTOP_DIR"',
+    'cp "$SCRIPT_DIR/vardiya112-masaustu.sh" "$APP_DIR/vardiya112-masaustu.sh"',
+    'chmod +x "$APP_DIR/vardiya112-masaustu.sh"',
+    'if [ -f "$SCRIPT_DIR/vardiya112.png" ]; then cp "$SCRIPT_DIR/vardiya112.png" "$APP_DIR/vardiya112.png"; fi',
+    'cat > "$DESKTOP_DIR/vardiya112.desktop" <<EOF',
+    '[Desktop Entry]',
+    'Type=Application',
+    'Name=Vardiya 112 Yonetici',
+    'Comment=112 Acil Cagri Merkezi Yonetici Masaustu Uygulamasi',
+    'Exec=$APP_DIR/vardiya112-masaustu.sh',
+    'Icon=$APP_DIR/vardiya112.png',
+    'Terminal=false',
+    'Categories=Office;Utility;',
+    'StartupWMClass=Vardiya112',
+    'EOF',
+    'echo "Vardiya 112 Yonetici uygulama menunuze eklendi."',
+    '',
+  ].join('\n');
+
+  const linuxReadme = [
+    'VARDIYA 112 — HAFIF LINUX / PARDUS YONETICI MASAUSTU UYGULAMASI',
+    '================================================================',
+    '',
+    '1. ZIP dosyasini bir klasore cikarin.',
+    '2. Uygulama menusu kisayolu eklemek icin: bash vardiya112-kur.sh',
+    '3. Dogrudan calistirmak icin: bash vardiya112-masaustu.sh',
+    '',
+  ].join('\n');
+
+  const entries: Array<{ name: string; data: Buffer; mode?: number }> = [
+    { name: 'vardiya112-masaustu.sh', data: Buffer.from(launchSh, 'utf8'), mode: 0o100755 },
+    { name: 'vardiya112-kur.sh', data: Buffer.from(installSh, 'utf8'), mode: 0o100755 },
+    { name: 'BENI_OKU.txt', data: Buffer.from(linuxReadme, 'utf8') },
+  ];
+  if (fs.existsSync(pngPath)) {
+    entries.push({ name: 'vardiya112.png', data: fs.readFileSync(pngPath) });
+  }
+  fs.writeFileSync(outPath, createSimpleZipBuffer(entries));
+  return filename;
+}
+
+function getDesktopBuilderArgs(target: Exclude<DesktopBuildTarget, 'win-lite' | 'linux-lite'>): {
+  args: string[];
+  stageLabel: string;
+} {
+  const isWinHost = process.platform === 'win32';
+  const commonArgs = [
+    '--x64',
+    '--config',
+    'electron-builder.yml',
+    `-c.directories.output=${DESKTOP_RELEASE_DIR}`,
+    '-c.compression=normal',
+    '--publish',
+    'never',
+  ];
+  switch (target) {
+    case 'win':
+      return isWinHost
+        ? {
+            args: ['--win', 'nsis', 'portable', ...commonArgs],
+            stageLabel: 'Windows kurulum (.exe) paketi oluşturuluyor...',
+          }
+        : {
+            args: ['--win', 'zip', ...commonArgs],
+            stageLabel: 'Windows (64-bit) bağımsız Electron paketi (.zip) oluşturuluyor...',
+          };
+    case 'linux-appimage':
+      return {
+        args: ['--linux', 'AppImage', ...commonArgs],
+        stageLabel: 'Linux AppImage masaüstü paketi oluşturuluyor...',
+      };
+    case 'linux-deb':
+      return {
+        args: ['--linux', 'deb', ...commonArgs],
+        stageLabel: 'Linux / Pardus (.deb) kurulum paketi oluşturuluyor...',
+      };
+    case 'linux':
+      return {
+        args: ['--linux', 'AppImage', 'deb', ...commonArgs],
+        stageLabel: 'Linux AppImage ve DEB paketleri oluşturuluyor...',
+      };
+  }
+}
+
+async function runDesktopBuildInBackground(
+  target: DesktopBuildTarget,
+  launchOrigin: string
+): Promise<void> {
+  fs.mkdirSync(DESKTOP_RELEASE_DIR, { recursive: true });
+
+  if (target === 'win-lite' || target === 'linux-lite') {
+    try {
+      desktopBuildState.stage =
+        target === 'win-lite'
+          ? 'Hafif Windows yönetici masaüstü paketi (~100 KB) hazırlanıyor...'
+          : 'Hafif Linux yönetici masaüstü paketi (~100 KB) hazırlanıyor...';
+      desktopBuildState.progressPercent = 65;
+
+      const builtFilename = buildLightweightDesktopPackage(target, launchOrigin);
+      desktopBuildState.lastBuiltFiles = [builtFilename];
+      desktopBuildState.stage = 'Hafif masaüstü paketi indirime hazır.';
+      desktopBuildState.progressPercent = 100;
+      desktopBuildState.finishedAt = new Date().toISOString();
+      desktopBuildState.lastError = null;
+    } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : 'Bilinmeyen paketleme hatası';
+      console.error('[DesktopBuildLite] Failed:', rawMsg.slice(0, 400));
+      desktopBuildState.lastError = 'Hafif masaüstü paketi oluşturulamadı. Lütfen tekrar deneyin.';
+      desktopBuildState.stage = '';
+      desktopBuildState.progressPercent = 0;
+      desktopBuildState.finishedAt = new Date().toISOString();
+    } finally {
+      desktopBuildState.inFlight = false;
+      desktopBuildState.activeTarget = null;
+    }
+    return;
+  }
+
+  const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
+  const electronBuilderBin = path.resolve(
+    __dirname,
+    'node_modules',
+    'electron-builder',
+    'cli.js'
+  );
+  const sanitizedEnv = buildSanitizedDesktopSubprocessEnv();
+  const beforeFiles = new Set(listDesktopReleaseArtifacts().map((a) => `${a.filename}:${a.updatedAt}`));
+
+  try {
+    desktopBuildState.stage = 'Web arayüzü masaüstü paketi için derleniyor...';
+    desktopBuildState.progressPercent = 20;
+
+    await execFileAsync(process.execPath, [viteBin, 'build'], {
+      cwd: __dirname,
+      env: sanitizedEnv,
+      timeout: 180_000,
+      maxBuffer: 12 * 1024 * 1024,
+    });
+
+    const { args, stageLabel } = getDesktopBuilderArgs(target);
+    desktopBuildState.stage = stageLabel;
+    desktopBuildState.progressPercent = 55;
+
+    await execFileAsync(process.execPath, [electronBuilderBin, ...args], {
+      cwd: __dirname,
+      env: sanitizedEnv,
+      timeout: 300_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+
+    desktopBuildState.stage = 'Geçici dosyalar temizleniyor...';
+    desktopBuildState.progressPercent = 92;
+    cleanupDesktopBuildTempDirs();
+
+    const afterArtifacts = listDesktopReleaseArtifacts();
+    const builtNow = afterArtifacts
+      .filter((a) => !beforeFiles.has(`${a.filename}:${a.updatedAt}`))
+      .map((a) => a.filename);
+
+    desktopBuildState.lastBuiltFiles = builtNow;
+    desktopBuildState.stage = 'Masaüstü çıktısı indirime hazır.';
+    desktopBuildState.progressPercent = 100;
+    desktopBuildState.finishedAt = new Date().toISOString();
+    desktopBuildState.lastError = null;
+  } catch (err: unknown) {
+    cleanupDesktopBuildTempDirs();
+    const rawMsg = err instanceof Error ? err.message : 'Bilinmeyen derleme hatası';
+    console.error('[DesktopBuild] Failed:', rawMsg.slice(0, 400));
+    desktopBuildState.lastError =
+      'Masaüstü uygulama çıktısı oluşturulurken bir hata oluştu. Lütfen tekrar deneyin.';
+    desktopBuildState.stage = '';
+    desktopBuildState.progressPercent = 0;
+    desktopBuildState.finishedAt = new Date().toISOString();
+  } finally {
+    desktopBuildState.inFlight = false;
+    desktopBuildState.activeTarget = null;
+  }
+}
+
+app.get(
+  '/api/app-releases/desktop/status',
+  requireFirebaseAuth,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      logSecurityEvent(
+        'BLOCK',
+        'UNAUTHORIZED_DESKTOP_STATUS',
+        req,
+        `uid=${verifiedUser?.uid || 'none'} is not Super Admin`
+      );
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici masaüstü çıktı durumunu görüntüleyebilir.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      canBuild: canRunLocalDesktopBuild(),
+      hostPlatform: process.platform,
+      windowsFormat: process.platform === 'win32' ? 'exe' : 'zip',
+      inFlight: desktopBuildState.inFlight,
+      activeTarget: desktopBuildState.activeTarget,
+      stage: desktopBuildState.stage,
+      progressPercent: desktopBuildState.progressPercent,
+      startedAt: desktopBuildState.startedAt,
+      finishedAt: desktopBuildState.finishedAt,
+      lastError: desktopBuildState.lastError,
+      lastBuiltFiles: desktopBuildState.lastBuiltFiles,
+      artifacts: desktopBuildState.inFlight ? [] : listDesktopReleaseArtifacts(),
+    });
+  }
+);
+
+app.post(
+  '/api/app-releases/desktop/build',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  requireAppCheckIfEnforced,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      logSecurityEvent(
+        'BLOCK',
+        'UNAUTHORIZED_DESKTOP_BUILD',
+        req,
+        `uid=${verifiedUser?.uid || 'none'} is not Super Admin`
+      );
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici masaüstü uygulama çıktısı alabilir.' });
+      return;
+    }
+
+    if (desktopBuildState.inFlight) {
+      res.status(409).json({
+        error: 'Bir masaüstü çıktısı şu anda oluşturuluyor. Lütfen tamamlanmasını bekleyin.',
+        activeTarget: desktopBuildState.activeTarget,
+        stage: desktopBuildState.stage,
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawTarget = typeof body.target === 'string' ? body.target.trim() : '';
+    if (!DESKTOP_ALLOWED_TARGETS.has(rawTarget as DesktopBuildTarget)) {
+      res.status(400).json({
+        error:
+          'Geçersiz hedef platform. İzin verilenler: win-lite, linux-lite, win, linux-appimage, linux-deb, linux.',
+      });
+      return;
+    }
+
+    const target = rawTarget as DesktopBuildTarget;
+    if (target !== 'win-lite' && target !== 'linux-lite' && !canRunLocalDesktopBuild()) {
+      res.status(503).json({
+        error:
+          'Bu sunucu ortamında Electron paketleme araçları bulunmuyor. Hafif Masaüstü paketini kullanabilirsiniz.',
+      });
+      return;
+    }
+
+    const launchOrigin = resolveTrustedDesktopLaunchOrigin(req);
+    desktopBuildState.inFlight = true;
+    desktopBuildState.activeTarget = target;
+    desktopBuildState.stage = 'Masaüstü çıktısı başlatılıyor...';
+    desktopBuildState.progressPercent = 10;
+    desktopBuildState.startedAt = new Date().toISOString();
+    desktopBuildState.finishedAt = null;
+    desktopBuildState.lastError = null;
+    desktopBuildState.lastBuiltFiles = [];
+
+    console.info(
+      `[DesktopBuild] Started target=${target} by uid=${verifiedUser.uid}`
+    );
+
+    void runDesktopBuildInBackground(target, launchOrigin);
+
+    res.status(202).json({
+      ok: true,
+      started: true,
+      target,
+      stage: desktopBuildState.stage,
+      progressPercent: desktopBuildState.progressPercent,
+    });
+  }
+);
+
+app.post(
+  '/api/app-releases/desktop/download-token',
+  exportRateLimiter,
+  requireFirebaseAuth,
+  async (req: Request, res: Response) => {
+    const verifiedUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    if (!verifiedUser || !(await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+      logSecurityEvent(
+        'BLOCK',
+        'UNAUTHORIZED_DESKTOP_DOWNLOAD_TOKEN',
+        req,
+        `uid=${verifiedUser?.uid || 'none'} is not Super Admin`
+      );
+      res.status(403).json({ error: 'Yalnızca Ana Yönetici masaüstü paketlerini indirebilir.' });
+      return;
+    }
+
+    if (desktopBuildState.inFlight) {
+      res.status(409).json({
+        error: 'Masaüstü çıktısı şu anda oluşturuluyor. Paketleme tamamlandıktan sonra indirebilirsiniz.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const filename = typeof body.filename === 'string' ? body.filename.trim() : '';
+    const resolved = resolveConfinedDesktopArtifactPath(filename);
+    if (!resolved) {
+      res.status(404).json({ error: 'İstenen masaüstü paketi bulunamadı.' });
+      return;
+    }
+
+    const stat = fs.statSync(resolved);
+    pruneExpiredDesktopDownloadTokens();
+    const token = crypto.randomBytes(24).toString('hex');
+    desktopDownloadTokens.set(token, {
+      filename,
+      expiresAt: Date.now() + DESKTOP_DOWNLOAD_TOKEN_TTL_MS,
+      uid: verifiedUser.uid,
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      filename,
+      sizeBytes: stat.size,
+      chunkSizeBytes: DESKTOP_DEFAULT_CHUNK_BYTES,
+      expiresInSec: Math.round(DESKTOP_DOWNLOAD_TOKEN_TTL_MS / 1000),
+      downloadUrl: `/api/app-releases/desktop/download/${encodeURIComponent(filename)}?dt=${encodeURIComponent(token)}`,
+    });
+  }
+);
+
+app.get(
+  '/api/app-releases/desktop/download/:filename',
+  desktopChunkRateLimiter,
+  async (req: Request, res: Response) => {
+    const rawFilename = typeof req.params.filename === 'string' ? req.params.filename.trim() : '';
+    const resolved = resolveConfinedDesktopArtifactPath(rawFilename);
+    if (!resolved) {
+      res.status(404).json({ error: 'Masaüstü paketi bulunamadı.' });
+      return;
+    }
+
+    pruneExpiredDesktopDownloadTokens();
+    const queryToken = typeof req.query.dt === 'string' ? req.query.dt.trim() : '';
+    let authorized = false;
+
+    if (queryToken && /^[a-f0-9]{48}$/.test(queryToken)) {
+      const entry = desktopDownloadTokens.get(queryToken);
+      if (entry && entry.filename === rawFilename && entry.expiresAt > Date.now()) {
+        authorized = true;
+      }
+    }
+
+    if (!authorized) {
+      const authHeader = String(req.headers.authorization || '');
+      const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+      if (bearerMatch) {
+        try {
+          const verifiedUser = await verifyFirebaseIdToken(bearerMatch[1].trim());
+          if (verifiedUser && (await verifyCallerIsVerifiedSuperAdmin(verifiedUser))) {
+            authorized = true;
+          }
+        } catch {
+          authorized = false;
+        }
+      }
+    }
+
+    if (!authorized) {
+      logSecurityEvent(
+        'BLOCK',
+        'UNAUTHORIZED_DESKTOP_DOWNLOAD',
+        req,
+        `file=${rawFilename}`
+      );
+      res.status(403).json({ error: 'Masaüstü paketini indirme yetkiniz yok veya indirme bağlantısının süresi dolmuş.' });
+      return;
+    }
+
+    const stat = fs.statSync(resolved);
+    const totalBytes = stat.size;
+    const safeDownloadName = rawFilename.replace(/[^A-Za-z0-9._-]/g, '_');
+
+    // Parse chunk boundaries from query (?start=0&end=8388607) or HTTP Range header
+    let start: number | null = null;
+    let end: number | null = null;
+    let isHttpRangeRequest = false;
+
+    if (typeof req.query.start === 'string' && typeof req.query.end === 'string') {
+      const parsedStart = Number.parseInt(req.query.start, 10);
+      const parsedEnd = Number.parseInt(req.query.end, 10);
+      if (
+        Number.isInteger(parsedStart) &&
+        Number.isInteger(parsedEnd) &&
+        parsedStart >= 0 &&
+        parsedEnd >= parsedStart &&
+        parsedEnd < totalBytes
+      ) {
+        start = parsedStart;
+        end = parsedEnd;
+      } else {
+        res.status(416).json({ error: 'Geçersiz dosya parça aralığı.' });
+        return;
+      }
+    } else if (typeof req.headers.range === 'string') {
+      const rangeMatch = req.headers.range.match(/^bytes=(\d+)-(\d*)$/);
+      if (rangeMatch) {
+        const parsedStart = Number.parseInt(rangeMatch[1], 10);
+        const parsedEnd = rangeMatch[2]
+          ? Math.min(totalBytes - 1, Number.parseInt(rangeMatch[2], 10))
+          : Math.min(totalBytes - 1, parsedStart + DESKTOP_DEFAULT_CHUNK_BYTES - 1);
+        if (parsedStart >= 0 && parsedEnd >= parsedStart && parsedEnd < totalBytes) {
+          start = parsedStart;
+          end = parsedEnd;
+          isHttpRangeRequest = true;
+        } else {
+          res.status(416).json({ error: 'Geçersiz Range başlığı.' });
+          return;
+        }
+      }
+    }
+
+    // Serve bounded byte-range chunk (prevents Cloud Run 32 MiB HTTP/1.1 response limit crashes)
+    if (start !== null && end !== null) {
+      const chunkLen = end - start + 1;
+      if (chunkLen > DESKTOP_MAX_CHUNK_BYTES) {
+        res.status(400).json({
+          error: `Tek seferde en fazla ${Math.round(DESKTOP_MAX_CHUNK_BYTES / (1024 * 1024))} MB parça indirilebilir.`,
+        });
+        return;
+      }
+
+      res.status(isHttpRangeRequest ? 206 : 200);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(chunkLen));
+      if (isHttpRangeRequest) {
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalBytes}`);
+      }
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('X-Desktop-Chunk', '1');
+      res.setHeader('X-Desktop-Range', `${start}-${end}/${totalBytes}`);
+      res.setHeader('X-Desktop-Total-Bytes', String(totalBytes));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Content-Range, Content-Length, X-Desktop-Chunk, X-Desktop-Range, X-Desktop-Total-Bytes'
+      );
+
+      const stream = fs.createReadStream(resolved, { start, end });
+      const destroyStream = () => {
+        if (!stream.destroyed) {
+          stream.destroy();
+        }
+      };
+      req.on('aborted', destroyStream);
+      res.on('close', destroyStream);
+      stream.on('error', () => {
+        destroyStream();
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'Dosya parçası okunurken hata oluştu.' });
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    // Guard against Cloud Run's 32 MiB HTTP/1.1 single-response limit on full downloads
+    if (totalBytes > DESKTOP_MAX_CHUNK_BYTES) {
+      res.status(416).json({
+        error: 'Büyük masaüstü paketleri parçalı (chunked) indirme ile aktarılmalıdır.',
+        sizeBytes: totalBytes,
+        chunkSizeBytes: DESKTOP_DEFAULT_CHUNK_BYTES,
+      });
+      return;
+    }
+
+    const lower = safeDownloadName.toLowerCase();
+    const contentType = lower.endsWith('.zip')
+      ? 'application/zip'
+      : lower.endsWith('.deb')
+      ? 'application/vnd.debian.binary-package'
+      : 'application/octet-stream';
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', String(totalBytes));
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const stream = fs.createReadStream(resolved);
+    const destroyStream = () => {
+      if (!stream.destroyed) {
+        stream.destroy();
+      }
+    };
+    req.on('aborted', destroyStream);
+    res.on('close', destroyStream);
+    stream.on('error', () => {
+      destroyStream();
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Dosya aktarımı sırasında hata oluştu.' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+    stream.pipe(res);
   }
 );
 

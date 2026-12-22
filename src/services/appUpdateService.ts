@@ -22,6 +22,7 @@ import {
   getNativePlugin,
   getPlatformInfo,
   isCapacitorNative,
+  isElectronDesktop,
   openExternalSystemUrl,
 } from './platform/platformService';
 import { APP_VERSION_LABEL } from '../components/DeveloperInfoModal';
@@ -996,6 +997,148 @@ export async function buildAndOptionallyPublishAndroidApk(params: {
   };
 }
 
+export interface BuiltLiveOtaResult {
+  releaseId: string;
+  version: string;
+  versionName: string;
+  versionCode: number;
+  buildId: string;
+  builtAt: string;
+  otaPackageId: string;
+  otaSizeBytes: number;
+  otaSha256: string;
+  otaSha256Short: string;
+}
+
+export async function buildAndPublishLiveOtaUpdate(params: {
+  version?: string;
+  versionCode?: number;
+  releaseTitle: string;
+  releaseNotes: string;
+  minSupportedVersionCode?: number;
+  forceUpdate: boolean;
+  onStep?: (
+    step: 'building' | 'uploading_ota' | 'publishing',
+    progressPercent?: number
+  ) => void;
+}): Promise<BuiltLiveOtaResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Canlı güncelleme yayınlamak için Ana Yönetici hesabıyla oturum açmalısınız.');
+  }
+
+  params.onStep?.('building', 15);
+  const authHeaders = await getAuthHeaders();
+  const buildUrl = toAbsoluteApiUrl(API_ENDPOINTS.APP_RELEASE_OTA_BUILD);
+
+  const resp = await fetch(buildUrl, {
+    method: 'POST',
+    headers: {
+      ...authHeaders,
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Vardiya112Client',
+    },
+    body: JSON.stringify({
+      version: params.version?.trim() || '',
+      versionCode: params.versionCode || undefined,
+      releaseTitle: params.releaseTitle.trim().slice(0, 140),
+      releaseNotes: params.releaseNotes.trim().slice(0, 800),
+    }),
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+    releaseId?: string;
+    version?: string;
+    versionName?: string;
+    versionCode?: number;
+    buildId?: string;
+    builtAt?: string;
+    ota?: {
+      available?: boolean;
+      downloadUrl?: string;
+      sizeBytes?: number;
+      sha256?: string;
+      sha256Short?: string;
+    };
+  };
+
+  if (!resp.ok || !data.ok || !data.ota?.sha256 || !data.ota?.sizeBytes) {
+    throw new Error(
+      data.error || `Canlı güncelleme paketi derlenemedi (HTTP ${resp.status}).`
+    );
+  }
+
+  const version = data.version || LOCAL_APP_VERSION;
+  const versionName = data.versionName || normalizeVersionName(version);
+  const versionCode = Number(data.versionCode || parseVersionCodeFromVersion(versionName));
+  const buildId = data.buildId || LOCAL_APP_BUILD_ID;
+  const builtAt = data.builtAt || new Date().toISOString();
+  const otaSha256 = normalizeSha256Hex(data.ota.sha256);
+  const otaSha256Short = data.ota.sha256Short || otaSha256.slice(0, 12);
+  const otaSizeBytes = Number(data.ota.sizeBytes || 0);
+  const otaDownloadPath = data.ota.downloadUrl || API_ENDPOINTS.APP_RELEASE_OTA_BUNDLE;
+  const finalReleaseId =
+    data.releaseId ||
+    `rel_${versionCode}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+  params.onStep?.('uploading_ota', 0);
+  const otaResp = await fetch(toAbsoluteApiUrl(otaDownloadPath), {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (!otaResp.ok) {
+    throw new Error(`Derlenen canlı güncelleme paketi alınamadı (HTTP ${otaResp.status}).`);
+  }
+  const otaBytes = new Uint8Array(await otaResp.arrayBuffer());
+  const otaPkgId = makeReleasePackageId('ota', finalReleaseId);
+
+  await uploadReleasePackageToFirestore({
+    packageId: otaPkgId,
+    releaseId: finalReleaseId,
+    kind: 'ota',
+    version,
+    versionCode,
+    buildId,
+    fileName: `Vardiya112-ota-${versionName}.bin`,
+    contentType: 'application/gzip',
+    bytes: otaBytes,
+    expectedSha256: otaSha256,
+    onProgress: (p) => params.onStep?.('uploading_ota', p.percent),
+  });
+
+  params.onStep?.('publishing', 100);
+  const publishedReleaseId = await publishCloudAppRelease({
+    releaseId: finalReleaseId,
+    platform: 'all',
+    version,
+    versionName,
+    versionCode,
+    buildId,
+    releaseTitle: params.releaseTitle.trim() || `${version} Canlı Güncellemesi`,
+    releaseNotes: params.releaseNotes.trim(),
+    minSupportedVersionCode: params.minSupportedVersionCode || 0,
+    forceUpdate: Boolean(params.forceUpdate),
+    otaPackageId: otaPkgId,
+    otaSizeBytes,
+    otaSha256,
+  });
+
+  return {
+    releaseId: publishedReleaseId,
+    version,
+    versionName,
+    versionCode,
+    buildId,
+    builtAt,
+    otaPackageId: otaPkgId,
+    otaSizeBytes,
+    otaSha256,
+    otaSha256Short,
+  };
+}
+
 export async function downloadAndInstallLiveOtaUpdate(options: {
   releaseId: string;
   version: string;
@@ -1017,6 +1160,7 @@ export async function downloadAndInstallLiveOtaUpdate(options: {
   const bytes = await downloadVerifiedBinaryWithFallback({
     directUrl,
     packageId: options.otaPackageId,
+    preferFirestore: isElectronDesktop(),
     expectedSha256: options.otaSha256,
     expectedSizeBytes: options.otaSizeBytes,
     signal: options.signal,

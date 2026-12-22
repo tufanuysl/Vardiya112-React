@@ -49,7 +49,6 @@ import {
   ArrowUpDown,
   ArrowLeftRight,
   Calendar,
-  CalendarClock,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -151,6 +150,7 @@ import { RosterReferenceAndPickerModals } from './roster/RosterReferenceAndPicke
 import { RosterTableSkeleton } from './AppSkeletonScreen';
 import {
   useRosterViewportZoom,
+  isDesktopWheelZoomDevice,
   MIN_ZOOM_MULT,
   MAX_ZOOM_MULT,
 } from '../hooks/useRosterViewportZoom';
@@ -2245,7 +2245,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     };
 
     const onWheelUnitSwitch = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      // Desktop mouse wheel is dedicated to cursor-anchored table zoom
+      if (isDesktopWheelZoomDevice(desktopWorkspaceMode)) return;
       if (
         !canSwitchUnitsRef.current ||
         isPinchingRef.current ||
@@ -2342,7 +2344,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       vp.removeEventListener('touchcancel', onSwipeEnd);
       vp.removeEventListener('wheel', onWheelUnitSwitch);
     };
-  }, [showAdminWelcome, isConfigured, rows.length]);
+  }, [showAdminWelcome, isConfigured, rows.length, desktopWorkspaceMode]);
 
   // Monthly shift count & total hours per row (for optional Totals column & PNG export)
   const rowTotalsMap = useMemo(() => {
@@ -4571,7 +4573,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           : 'fixed inset-0 z-40 flex flex-col transition-colors duration-200 bg-[var(--bg)] text-[var(--text)]'
       }
     >
-      {/* TOP BAR: FULL-WIDTH COMPACT MONTH SWITCHER (Hidden on md+ in Desktop Workspace since merged into single-row toolbar) */}
+      {/* TOP BAR: FULL-WIDTH COMPACT MONTH SWITCHER (Hidden on md+ in Desktop Workspace and during Admin Welcome) */}
+      {!(isAdminBureauMode && showAdminWelcome) && (
       <header
         className={`flex items-center gap-1.5 px-2 sm:px-4 py-1 sm:py-1.5 border-b flex-shrink-0 ${
           desktopWorkspaceMode && embeddedAsAdminHome ? 'md:hidden' : ''
@@ -4635,8 +4638,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           </button>
         </div>
       </header>
+      )}
 
-      {/* COMPACT ERGONOMIC CONTEXT & ACTION TOOLBAR */}
+      {/* COMPACT ERGONOMIC CONTEXT & ACTION TOOLBAR (Hidden during Admin Welcome since institutions are listed directly below) */}
+      {!(isAdminBureauMode && showAdminWelcome) && (
       <div
         className={`px-2 sm:px-4 py-1 sm:py-1.5 border-b flex-shrink-0 space-y-1 sm:space-y-1.5 ${chromeToolbarBgClass}`}
       >
@@ -4651,15 +4656,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 setShowQuickUnitPickerSheet(true);
               }}
               className={`flex-1 min-w-0 rounded-xl border px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center justify-between gap-2 text-left transition active:scale-[0.99] cursor-pointer ${
-                showAdminWelcome
-                  ? isLight
-                    ? 'bg-orange-50/90 hover:bg-orange-100/80 border-orange-300 text-slate-900'
-                    : 'bg-orange-500/12 hover:bg-orange-500/18 border-orange-500/45 text-white'
-                  : isLight
+                isLight
                   ? 'bg-slate-100/90 hover:bg-slate-200/75 border-slate-200/90 text-slate-900'
                   : 'bg-slate-900/85 hover:bg-slate-900 border-slate-800 text-slate-100'
               }`}
-              title="Kurum seçmek veya değiştirmek için dokunun · Çizelgeyi yukarı/aşağı kaydırarak hızlı geçiş yapabilirsiniz"
+              title="Kurum değiştirmek için dokunun · Çizelgeyi yukarı/aşağı kaydırarak hızlı geçiş yapabilirsiniz"
             >
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <div
@@ -4670,87 +4671,57 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 </div>
 
                 <div className="min-w-0 flex-1">
-                  {showAdminWelcome ? (
-                    <>
-                      <div className="flex items-center gap-1.5 overflow-hidden">
-                        <span
-                          className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
-                            isLight
-                              ? 'bg-orange-200/80 text-orange-900'
-                              : 'bg-orange-500/25 text-orange-200'
-                          }`}
-                        >
-                          KURUM SEÇİMİ
-                        </span>
-                        <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
-                          · {allUnits.length} Kayıtlı Birim
-                        </span>
-                      </div>
-                      <div
-                        className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
-                          isLight ? 'text-slate-900' : 'text-white'
-                        }`}
-                      >
-                        Çizelgeyi açmak için üstten kurum seçiniz
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex items-center gap-1.5 overflow-hidden">
-                        <span
-                          className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
-                            isLight
-                              ? 'bg-orange-100 text-orange-800 border border-orange-200'
-                              : 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
-                          }`}
-                        >
-                          {activeUnit
-                            ? getInstitutionMeta(activeUnit.institutionType).shortLabel
-                            : 'Kurum'}
-                        </span>
-                        {activeUnit?.city && (
-                          <span className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${chromeMutedTextClass}`}>
-                            {activeUnit.city}
-                          </span>
-                        )}
-                        <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
-                          ·{' '}
-                          {isMultiPersonGroupBasedUnit
-                            ? `${activeUnit?.numGroups || settings.numGroups} Grup`
-                            : `${allTablePersonnel.length || activeUnit?.numGroups || settings.numGroups} Personel`}
-                          {canSwitchUnits && activeUnitIndex >= 0
-                            ? ` · ${activeUnitIndex + 1}/${allUnits.length}`
-                            : ''}
-                        </span>
-                      </div>
+                  <div className="flex items-center gap-1.5 overflow-hidden">
+                    <span
+                      className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0 ${
+                        isLight
+                          ? 'bg-orange-100 text-orange-800 border border-orange-200'
+                          : 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
+                      }`}
+                    >
+                      {activeUnit
+                        ? getInstitutionMeta(activeUnit.institutionType).shortLabel
+                        : 'Kurum'}
+                    </span>
+                    {activeUnit?.city && (
+                      <span className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${chromeMutedTextClass}`}>
+                        {activeUnit.city}
+                      </span>
+                    )}
+                    <span className={`text-[10px] font-medium truncate ${chromeMutedTextClass}`}>
+                      ·{' '}
+                      {isMultiPersonGroupBasedUnit
+                        ? `${activeUnit?.numGroups || settings.numGroups} Grup`
+                        : `${allTablePersonnel.length || activeUnit?.numGroups || settings.numGroups} Personel`}
+                      {canSwitchUnits && activeUnitIndex >= 0
+                        ? ` · ${activeUnitIndex + 1}/${allUnits.length}`
+                        : ''}
+                    </span>
+                  </div>
 
-                      <div
-                        className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
-                          isLight ? 'text-slate-900' : 'text-white'
-                        }`}
-                      >
-                        {activeUnit?.name || allUnits[0]?.name || 'Kayıtlı Kurum Seçin'}
-                      </div>
-                    </>
-                  )}
+                  <div
+                    className={`mt-0.5 text-xs sm:text-sm font-extrabold truncate ${
+                      isLight ? 'text-slate-900' : 'text-white'
+                    }`}
+                  >
+                    {activeUnit?.name || allUnits[0]?.name || 'Kayıtlı Kurum'}
+                  </div>
                 </div>
               </div>
 
               <span
                 className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap ${
-                  showAdminWelcome
-                    ? 'bg-orange-600 border-orange-500 text-white'
-                    : isLight
+                  isLight
                     ? 'bg-white border-slate-300 text-slate-800 shadow-2xs'
                     : 'bg-slate-800 border-slate-700 text-slate-100'
                 }`}
               >
-                <span>Kurum Seç</span>
+                <span>Değiştir</span>
                 <ChevronDown className="w-3.5 h-3.5 opacity-80" />
               </span>
             </button>
 
-            {canSwitchUnits && !showAdminWelcome && (
+            {canSwitchUnits && (
               <div
                 className={`flex flex-col border rounded-xl overflow-hidden shrink-0 ${chromeSegmentedBgClass}`}
               >
@@ -4783,7 +4754,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           </div>
         )}
 
-        {!(isAdminBureauMode && showAdminWelcome) && (
         <div className="w-full flex items-center justify-between gap-x-2 gap-y-1.5 flex-wrap">
           {/* Left: Desktop Merged Month Switcher + Quick View Toggle (Admin) OR Personnel Identity (User) */}
           {isAdminBureauMode ? (
@@ -4923,7 +4893,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 className={`w-6 sm:w-7 h-7 rounded-[9px] disabled:opacity-30 flex items-center justify-center transition active:scale-95 cursor-pointer ${
                   isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
                 }`}
-                title="Kademeli Uzaklaştır"
+                title="Kademeli Uzaklaştır (Mouse tekerleği ile de yakınlaştırıp uzaklaştırabilirsiniz)"
                 aria-label="Uzaklaştır"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
@@ -4941,8 +4911,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 }`}
                 title={
                   isOverviewFitted
-                    ? 'Kademeli Yakınlaştır (1.12x)'
-                    : '1.0x Görünümüne Sıfırla'
+                    ? 'Kademeli Yakınlaştır (1.12x) · Masaüstünde mouse tekerleği ile zoom'
+                    : '1.0x Görünümüne Sıfırla · Tekerlek tık+sürükle ile kaydır'
                 }
               >
                 {formatZoomStepLabel(pinchMultiplier)}
@@ -4955,7 +4925,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 className={`w-6 sm:w-7 h-7 rounded-[9px] disabled:opacity-30 flex items-center justify-center transition active:scale-95 cursor-pointer ${
                   isLight ? 'hover:bg-white/80 text-slate-700' : 'hover:bg-white/10 text-slate-200'
                 }`}
-                title="Kademeli Yakınlaştır"
+                title="Kademeli Yakınlaştır (Mouse tekerleği ile de yakınlaştırıp uzaklaştırabilirsiniz)"
                 aria-label="Yakınlaştır"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
@@ -5013,23 +4983,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                 <span className="hidden 2xl:inline">Toplu Seç</span>
               )}
             </button>
-
-            {canEditReference && (
-              <button
-                type="button"
-                onClick={() => openReferenceModal()}
-                className={`h-8 px-2 sm:px-2.5 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 ${
-                  isSecurityMode
-                    ? 'bg-teal-600 hover:bg-teal-500 border-teal-500 text-white shadow-xs'
-                    : 'bg-orange-600 hover:bg-orange-500 border-orange-500 text-white shadow-xs'
-                }`}
-                title="Nöbet başlangıç tarihini, kişiyi ve döngü sırasını belirle (Referans Ver)"
-                aria-label="Referans Ver"
-              >
-                <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Referans</span>
-              </button>
-            )}
 
             {isAdminBureauMode && (
               <>
@@ -5152,8 +5105,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             </button>
           </div>
         </div>
-        )}
       </div>
+      )}
 
       {/* DESKTOP & TABLET COLLAPSIBLE WIDESCREEN LIVE DUTY STRIP (Controlled by Top Bar "Canlı Nöbet" button) */}
       {desktopWorkspaceMode && embeddedAsAdminHome && isAdminBureauMode && externalShowLivePanel && (
@@ -5509,97 +5462,196 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
         if (isAdminBureauMode && showAdminWelcome) {
           const hasNoUnits = allUnits.length === 0;
+          const welcomeQuery = quickUnitSearchQuery.trim().toLocaleLowerCase('tr-TR');
+          const visibleWelcomeUnits = welcomeQuery
+            ? allUnits.filter((unit) => {
+                const meta = getInstitutionMeta(unit.institutionType);
+                const haystack = `${unit.name} ${unit.city || ''} ${unit.unitCode || ''} ${meta.label} ${meta.shortLabel}`.toLocaleLowerCase('tr-TR');
+                return haystack.includes(welcomeQuery);
+              })
+            : allUnits;
+
           return (
             <div
               style={{ backgroundColor: outerViewportBgColor }}
-              className="relative flex-1 min-h-0 overflow-hidden flex items-center justify-center p-4 sm:p-6 select-none"
+              className="relative flex-1 min-h-0 overflow-y-auto flex flex-col items-center p-4 sm:p-6"
             >
               <div
-                className={`w-full max-w-md rounded-3xl border p-6 sm:p-7 text-center space-y-4 ${
+                className={`w-full max-w-xl my-auto rounded-3xl border p-5 sm:p-6 space-y-4 ${
                   isLight
                     ? 'bg-white/95 border-slate-200/90 text-slate-900 shadow-lg'
                     : 'bg-[#0e1526]/95 border-slate-800 text-slate-100 shadow-2xl'
                 }`}
               >
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 text-white font-display font-black text-sm flex items-center justify-center mx-auto shadow-sm">
-                  {hasNoUnits ? <CalendarPlus className="w-6 h-6" aria-hidden="true" /> : '112'}
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-xs font-bold text-orange-500">
-                    {hasNoUnits ? 'Nöbet Çizelgesi' : `Hoş Geldiniz, ${adminDisplayName || 'Yönetici'}`}
+                <div className="flex items-center gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 text-white font-display font-black text-sm flex items-center justify-center shrink-0 shadow-sm">
+                    {hasNoUnits ? <CalendarPlus className="w-5 h-5" aria-hidden="true" /> : '112'}
                   </div>
-                  <h2 className="font-display text-lg sm:text-xl font-black tracking-tight">
-                    {hasNoUnits ? 'Henüz nöbet çizelgesi yok' : 'Yönetici Nöbet ve Vardiya Paneli'}
-                  </h2>
-                  <p
-                    className={`text-xs sm:text-[13px] leading-relaxed ${
-                      isLight ? 'text-slate-600' : 'text-slate-400'
-                    }`}
-                  >
-                    {hasNoUnits
-                      ? 'İlk kurumunuzu ve başlangıç nöbet tarihini tanımlayarak aylık çizelgeyi oluşturun.'
-                      : 'Aylık vardiya çizelgelerini görüntülemek, personel sıralamasını düzenlemek ve izin işlemlerini yönetmek için üst kısımdan kurum seçiniz.'}
-                  </p>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-orange-500 truncate">
+                      {hasNoUnits ? 'Nöbet Çizelgesi' : `Hoş Geldiniz, ${adminDisplayName || 'Yönetici'}`}
+                    </div>
+                    <h2 className="font-display text-base sm:text-lg font-black tracking-tight truncate">
+                      {hasNoUnits ? 'Henüz nöbet çizelgesi yok' : 'Yönetici Nöbet ve Vardiya Paneli'}
+                    </h2>
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        isLight ? 'text-slate-600' : 'text-slate-400'
+                      }`}
+                    >
+                      {hasNoUnits
+                        ? 'İlk kurumunuzu ve başlangıç nöbet tarihini tanımlayarak aylık çizelgeyi oluşturun.'
+                        : 'Çizelgesini açmak istediğiniz kurumu aşağıdan seçin.'}
+                    </p>
+                  </div>
                 </div>
 
-                <div className="pt-1 flex flex-col gap-2">
-                  {hasNoUnits ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        if (onOpenBureauModal) {
-                          onOpenBureauModal('identity');
-                        } else if (canEditReference) {
-                          openReferenceModal();
-                        } else {
-                          onOpenSettings?.();
-                        }
-                      }}
-                      className="w-full min-h-[44px] h-11 px-4 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer"
-                    >
-                      <CalendarPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>Çizelge ekle</span>
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic('light');
-                          setQuickUnitSearchQuery('');
-                          setShowQuickUnitPickerSheet(true);
-                        }}
-                        className="w-full min-h-[44px] h-11 px-4 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer"
-                      >
-                        <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>Üstten Kurum Seç ({allUnits.length})</span>
-                      </button>
+                {hasNoUnits ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      if (onOpenBureauModal) {
+                        onOpenBureauModal('identity');
+                      } else if (canEditReference) {
+                        openReferenceModal();
+                      } else {
+                        onOpenSettings?.();
+                      }
+                    }}
+                    className="w-full min-h-[44px] h-11 px-4 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <CalendarPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Çizelge ekle</span>
+                  </button>
+                ) : (
+                  <div className="space-y-2.5">
+                    {allUnits.length >= 6 && (
+                      <input
+                        type="text"
+                        value={quickUnitSearchQuery}
+                        onChange={(e) => setQuickUnitSearchQuery(e.target.value)}
+                        placeholder="Kurum adı, kategori veya il ara..."
+                        className={`w-full h-10 px-3.5 rounded-xl border text-xs font-semibold outline-none transition-colors ${
+                          isLight
+                            ? 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-orange-500'
+                            : 'bg-slate-900 border-slate-800 text-white placeholder:text-slate-500 focus:border-orange-500'
+                        }`}
+                      />
+                    )}
 
-                      {activeUnit && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            triggerHaptic('light');
-                            onDismissAdminWelcome?.();
-                          }}
-                          className={`w-full min-h-[44px] h-10 px-4 rounded-2xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer truncate ${
+                    <div className="flex flex-col gap-2">
+                      {visibleWelcomeUnits.length === 0 ? (
+                        <div
+                          className={`p-5 rounded-2xl border text-center text-xs font-semibold ${
                             isLight
-                              ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                              : 'bg-slate-900/90 hover:bg-slate-800 border-slate-800 text-slate-200'
+                              ? 'bg-slate-50 border-slate-200 text-slate-500'
+                              : 'bg-slate-900/60 border-slate-800 text-slate-400'
                           }`}
                         >
-                          <span className="truncate">{activeUnit.name} Çizelgesini Aç</span>
-                          <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        </button>
+                          Eşleşen kurum bulunamadı.
+                        </div>
+                      ) : (
+                        visibleWelcomeUnits.map((unit) => {
+                          const meta = getInstitutionMeta(unit.institutionType);
+                          const isPersonUnit = isPersonBasedInstitutionUnit(unit);
+                          const totalMembers = (unit.groupMembers || []).reduce((acc, gStr, idx) => {
+                            return (
+                              acc +
+                              resolveSlotPersonnelList(unit.groupNames?.[idx], gStr).length
+                            );
+                          }, 0);
+                          const systemSummary =
+                            unit.groupCycleMode === 'SECURITY_NWH'
+                              ? 'Güvenlik Vardiyası'
+                              : unit.groupCycleMode === 'TECHNICAL_5_2'
+                              ? 'Teknik Vardiya'
+                              : unit.is24HourSystem
+                              ? `24 Saat (${unit.shift24Start})`
+                              : `${unit.dayStart}-${unit.dayEnd} / ${unit.nightStart}-${unit.nightEnd}`;
+
+                          return (
+                            <button
+                              key={unit.id}
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                setQuickUnitSearchQuery('');
+                                onSelectUnit?.(unit);
+                                onDismissAdminWelcome?.();
+                              }}
+                              className={`w-full p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] group ${
+                                isLight
+                                  ? 'bg-slate-50/80 hover:bg-orange-50/75 border-slate-200/90 hover:border-orange-300 text-slate-900'
+                                  : 'bg-slate-900/75 hover:bg-slate-900 border-slate-800 hover:border-orange-500/50 text-slate-100'
+                              }`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <div
+                                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                                    isLight
+                                      ? 'bg-white border border-slate-200 text-orange-600 group-hover:border-orange-300'
+                                      : 'bg-slate-800/90 border border-slate-700 text-orange-400 group-hover:border-orange-500/40'
+                                  }`}
+                                  aria-hidden="true"
+                                >
+                                  <Building2 className="w-4 h-4" />
+                                </div>
+
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span
+                                      className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md ${
+                                        isLight
+                                          ? 'bg-orange-100 text-orange-800 border border-orange-200/80'
+                                          : 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
+                                      }`}
+                                    >
+                                      {meta.shortLabel}
+                                    </span>
+                                    {unit.city && (
+                                      <span
+                                        className={`text-[10.5px] font-bold uppercase ${
+                                          isLight ? 'text-slate-500' : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {unit.city}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-sm font-extrabold truncate">
+                                    {unit.name}
+                                  </div>
+                                  <div
+                                    className={`text-[11px] font-medium truncate ${
+                                      isLight ? 'text-slate-500' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {isPersonUnit
+                                      ? `${totalMembers || unit.numGroups} Personel`
+                                      : `${unit.numGroups} Grup${totalMembers > 0 ? ` · ${totalMembers} Personel` : ''}`}
+                                    {' · '}
+                                    {systemSummary}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <ChevronRight
+                                className={`w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5 ${
+                                  isLight ? 'text-slate-400 group-hover:text-orange-600' : 'text-slate-500 group-hover:text-orange-400'
+                                }`}
+                                aria-hidden="true"
+                              />
+                            </button>
+                          );
+                        })
                       )}
-                    </>
-                  )}
-                </div>
+                    </div>
+                  </div>
+                )}
 
                 <div
-                  className={`pt-2 border-t text-[11px] font-mono tabular-nums flex items-center justify-center gap-2 ${
+                  className={`pt-2.5 border-t text-[11px] font-mono tabular-nums flex items-center justify-center gap-2 ${
                     isLight
                       ? 'border-slate-200/80 text-slate-500'
                       : 'border-slate-800/80 text-slate-400'

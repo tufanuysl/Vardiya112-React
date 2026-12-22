@@ -8,6 +8,7 @@ export type RuntimePlatform = 'web' | 'android' | 'ios';
 export interface PlatformInfo {
   platform: RuntimePlatform;
   isNative: boolean;
+  isDesktop: boolean;
   isWeb: boolean;
   isAndroid: boolean;
   isIOS: boolean;
@@ -20,12 +21,50 @@ interface CapacitorPluginHandle {
   [method: string]: (...args: any[]) => any;
 }
 
+interface DesktopBridgeHandle {
+  isDesktop?: boolean;
+  platform?: string;
+  arch?: string;
+  openExternal?: (url: string) => Promise<boolean>;
+}
+
 interface CapacitorWindow extends Window {
   Capacitor?: {
     isNativePlatform?: () => boolean;
     getPlatform?: () => string;
     Plugins?: Record<string, CapacitorPluginHandle>;
   };
+  vardiyaDesktop?: DesktopBridgeHandle;
+}
+
+const DESKTOP_ADMIN_MODE_SESSION_KEY = 'vardiya_desktop_admin_mode';
+
+export function isElectronDesktop(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (Boolean((window as CapacitorWindow).vardiyaDesktop?.isDesktop)) {
+    return true;
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  return /\bElectron\//i.test(ua);
+}
+
+/**
+ * Returns true in both Electron Desktop and Lightweight Desktop App mode (`?desktop_admin=1`).
+ * Used to enforce the Admin-only Desktop experience (hides Personnel login & APK download buttons).
+ */
+export function isDesktopAdminOnlyMode(): boolean {
+  if (isElectronDesktop()) return true;
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('desktop_admin') === '1') {
+      sessionStorage.setItem(DESKTOP_ADMIN_MODE_SESSION_KEY, '1');
+      return true;
+    }
+    return sessionStorage.getItem(DESKTOP_ADMIN_MODE_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function getCapacitorPlugins(): Record<string, any> | null {
@@ -72,6 +111,7 @@ export function getPlatformInfo(): PlatformInfo {
     return {
       platform: 'web',
       isNative: false,
+      isDesktop: false,
       isWeb: true,
       isAndroid: false,
       isIOS: false,
@@ -81,16 +121,18 @@ export function getPlatformInfo(): PlatformInfo {
     };
   }
 
-  const isNative = isCapacitorNative();
+  const isDesktop = isElectronDesktop();
+  const isNative = !isDesktop && isCapacitorNative();
   const capPlatform = (window as CapacitorWindow).Capacitor?.getPlatform?.()?.toLowerCase() || '';
   const ua = navigator.userAgent || '';
   const maxTouchPoints = navigator.maxTouchPoints || 0;
 
   const isIOS =
-    capPlatform === 'ios' ||
-    /iPad|iPhone|iPod/i.test(ua) ||
-    (navigator.platform === 'MacIntel' && maxTouchPoints > 1);
-  const isAndroid = capPlatform === 'android' || /Android/i.test(ua);
+    !isDesktop &&
+    (capPlatform === 'ios' ||
+      /iPad|iPhone|iPod/i.test(ua) ||
+      (navigator.platform === 'MacIntel' && maxTouchPoints > 1));
+  const isAndroid = !isDesktop && (capPlatform === 'android' || /Android/i.test(ua));
 
   const platform: RuntimePlatform = isNative
     ? isIOS
@@ -99,8 +141,9 @@ export function getPlatformInfo(): PlatformInfo {
     : 'web';
 
   const isStandalonePWA =
-    Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches) ||
-    Boolean((navigator as unknown as { standalone?: boolean }).standalone);
+    !isDesktop &&
+    (Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches) ||
+      Boolean((navigator as unknown as { standalone?: boolean }).standalone));
 
   const isTouchDevice =
     maxTouchPoints > 0 || Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
@@ -108,6 +151,7 @@ export function getPlatformInfo(): PlatformInfo {
   return {
     platform,
     isNative,
+    isDesktop,
     isWeb: !isNative,
     isAndroid,
     isIOS,
@@ -121,12 +165,28 @@ export function getSafeDeviceSummary(): string {
   const info = getPlatformInfo();
   const viewport =
     typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : '';
-  const modeLabel = info.isNative
+  const desktopPlatform =
+    typeof window !== 'undefined' ? (window as CapacitorWindow).vardiyaDesktop?.platform || '' : '';
+  const modeLabel = info.isDesktop
+    ? 'Desktop'
+    : info.isNative
     ? `Capacitor-${info.platform}`
     : info.isStandalonePWA
     ? 'PWA'
     : 'Web';
-  const osLabel = info.isIOS ? 'iOS' : info.isAndroid ? 'Android' : 'Desktop';
+  const osLabel = info.isDesktop
+    ? desktopPlatform === 'win32'
+      ? 'Windows'
+      : desktopPlatform === 'linux'
+      ? 'Linux'
+      : desktopPlatform === 'darwin'
+      ? 'macOS'
+      : 'Desktop'
+    : info.isIOS
+    ? 'iOS'
+    : info.isAndroid
+    ? 'Android'
+    : 'Desktop';
   return `${modeLabel} · ${osLabel}${viewport ? ` · ${viewport}` : ''}`.slice(0, 140);
 }
 
@@ -340,6 +400,19 @@ export function isSafeExternalHttpUrl(rawUrl: string): boolean {
 export async function openExternalSystemUrl(url: string): Promise<boolean> {
   if (!isSafeExternalHttpUrl(url)) {
     return false;
+  }
+
+  // 0. Electron Desktop App bridge (opens external HTTPS links in default OS browser)
+  if (typeof window !== 'undefined') {
+    const desktopBridge = (window as CapacitorWindow).vardiyaDesktop;
+    if (desktopBridge?.isDesktop && typeof desktopBridge.openExternal === 'function') {
+      try {
+        const opened = await desktopBridge.openExternal(url);
+        if (opened) return true;
+      } catch {
+        // fall through
+      }
+    }
   }
 
   // 1. Native Android APK bridge (MainActivity$NativeBridge.openExternalUrl -> Intent.ACTION_VIEW)
