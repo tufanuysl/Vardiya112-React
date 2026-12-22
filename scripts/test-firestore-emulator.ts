@@ -61,7 +61,7 @@ function makeValidAdminDoc(
     name: 'Test Yönetici',
     institutionType: 'CAGRI_ALICI',
     unitCode: 'KTH112',
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -323,7 +323,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
             institutionType: 'CAGRI_ALICI',
             groupIdx: -1,
             permissions: ['personnel.edit', 'shift.edit', 'institution.edit'],
-            assignedByEmail: 'tufanuysal4545@gmail.com',
+            assignedByEmail: 'superadmin@vardiya112.test',
           },
           {
             id: 'assign-tavsanli',
@@ -335,7 +335,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
             institutionType: 'CAGRI_ALICI',
             groupIdx: -1,
             permissions: ['personnel.view', 'shift.view'],
-            assignedByEmail: 'tufanuysal4545@gmail.com',
+            assignedByEmail: 'superadmin@vardiya112.test',
           },
         ],
       })
@@ -905,7 +905,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
     async () => {
       const superDb = testEnv
         .authenticatedContext('super-uid', {
-          email: 'tufanuysal4545@gmail.com',
+          email: 'superadmin@vardiya112.test',
           email_verified: true,
         })
         .firestore();
@@ -919,7 +919,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
         institutionType: 'CAGRI_ALICI',
         groupIdx: -1,
         permissions: ['shift.view'],
-        assignedByEmail: 'tufanuysal4545@gmail.com',
+        assignedByEmail: 'superadmin@vardiya112.test',
       });
       return setDoc(doc(superDb, 'authorizedAdmins', 'bes.atama@saglik.gov.tr'), {
         email: 'bes.atama@saglik.gov.tr',
@@ -933,7 +933,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
           makeAssign(4),
           makeAssign(5),
         ],
-        addedByEmail: 'tufanuysal4545@gmail.com',
+        addedByEmail: 'superadmin@vardiya112.test',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -947,7 +947,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
     async () => {
       const superDb = testEnv
         .authenticatedContext('super-uid', {
-          email: 'tufanuysal4545@gmail.com',
+          email: 'superadmin@vardiya112.test',
           email_verified: true,
         })
         .firestore();
@@ -961,7 +961,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
         institutionType: 'CAGRI_ALICI',
         groupIdx: -1,
         permissions: ['shift.view'],
-        assignedByEmail: 'tufanuysal4545@gmail.com',
+        assignedByEmail: 'superadmin@vardiya112.test',
       });
       return setDoc(doc(superDb, 'authorizedAdmins', 'alti.atama@saglik.gov.tr'), {
         email: 'alti.atama@saglik.gov.tr',
@@ -976,7 +976,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
           makeAssign(5),
           makeAssign(6),
         ],
-        addedByEmail: 'tufanuysal4545@gmail.com',
+        addedByEmail: 'superadmin@vardiya112.test',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });

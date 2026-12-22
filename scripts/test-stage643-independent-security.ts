@@ -159,7 +159,7 @@ async function runStage643Audit(): Promise<void> {
       'leave.approve_director',
       'report.view',
     ],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const unitAGs0Doc: AuthorizedAdminDoc = {
@@ -203,7 +203,7 @@ async function runStage643Audit(): Promise<void> {
       'leave.view',
       'leave.approve_director',
     ],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const unitAData = { ...(makeUnitDoc() as unknown as Omit<InstitutionUnitDoc, 'id'>), id: UNIT_A_ID };

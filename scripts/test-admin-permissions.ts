@@ -1,3 +1,4 @@
+process.env.SUPER_ADMIN_EMAIL = 'superadmin@vardiya112.test';
 import assert from 'node:assert/strict';
 import {
   AuthorizedAdminDoc,
@@ -65,7 +66,7 @@ runTest(1, 'Eski AuthorizedAdminDoc kaydı yeni alanlar olmadan okunabiliyor', (
     institutionType: 'GUVENLIK',
     unitCode: 'KUTAHYA-GUVENLIK',
     adminRole: 'UNIT_SUPERVISOR',
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const normalized = normalizeAuthorizedAdminDoc(legacyUnitAdmin, SAMPLE_UNITS);
@@ -94,7 +95,7 @@ runTest(2, 'city ve unitCode bulunmayan eski kayıt (DIRECTOR/BUREAU_ADMIN dahil
     institutionType: 'ALL',
     unitCode: '',
     adminRole: 'DIRECTOR',
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const normalized = normalizeAuthorizedAdminDoc(ambiguousLegacyDirector, SAMPLE_UNITS);
@@ -120,7 +121,7 @@ runTest(3, 'city alanı olmayan eski kayıtta unitCode üzerinden kurumun ili do
     institutionType: 'CAGRI_ALICI',
     unitCode: 'MANISA-112',
     adminRole: 'BUREAU_ADMIN',
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const normalized = normalizeAuthorizedAdminDoc(manisaLegacyAdmin, SAMPLE_UNITS);
@@ -141,7 +142,7 @@ runTest(4, 'İl Yöneticisi kendi ilinde işlem yapabiliyor ancak başka ilde i�
     hierarchyTier: 'PROVINCE_ADMIN',
     city: 'Kütahya',
     permissions: ['admin.panel.access', 'institution.view', 'shift.edit'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   // Kendi ili (Kütahya) -> true
@@ -178,7 +179,7 @@ runTest(5, 'Kurum Yöneticisi aynı ilde bile olsa başka kuruma erişemiyor', (
     hierarchyTier: 'INSTITUTION_ADMIN',
     city: 'Kütahya',
     permissions: ['admin.panel.access', 'personnel.view', 'personnel.edit'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   // Kendi kurumu (KUTAHYA-GUVENLIK) -> true
@@ -216,7 +217,7 @@ runTest(6, 'Grup Yöneticisi yalnızca atanmış olduğu nöbet grubunda işlem 
     city: 'Kütahya',
     assignedGroupIdx: 1, // 0-tabanlı 1 = 2. Grup
     permissions: ['leave.approve_gs', 'personnel.view'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   // Kendi grubu (groupIdx: 1) -> true
@@ -274,7 +275,7 @@ runTest(7, 'Yetkisi olmayan kullanıcı yönetici paneline giremiyor ve yetkiler
     hierarchyTier: 'INSTITUTION_ADMIN',
     city: 'Kütahya',
     permissions: ['personnel.view'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   assert.equal(
@@ -316,7 +317,7 @@ runTest(8, 'admin.panel.access açıkça tanımlanmadan Grup Yöneticisi yöneti
     unitCode: 'KUTAHYA-112',
     adminRole: 'GROUP_SUPERVISOR',
     assignedGroupIdx: 0,
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const resWithoutPanel = resolveEffectivePermissions({
@@ -365,7 +366,7 @@ runTest(9, 'leave.approve_director yetkisi olmayan yönetici (leave.approve veya
     hierarchyTier: 'INSTITUTION_ADMIN',
     city: 'Kütahya',
     permissions: ['admin.panel.access', 'leave.view', 'leave.approve', 'leave.approve_bureau'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   assert.equal(
@@ -399,7 +400,7 @@ runTest(10, 'Üst yönetici kendisinde bulunmayan bir yetkiyi alt yöneticiye de
     hierarchyTier: 'INSTITUTION_ADMIN',
     city: 'Kütahya',
     permissions: ['admin.panel.access', 'admin.create', 'personnel.view', 'personnel.edit'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   // Kendisinde olmayan 'leave.approve_director' ve 'shift.delete' yetkisini devretmeye çalışıyor -> reddedilmeli
@@ -449,7 +450,7 @@ runTest(11, 'Yönetici kendi il/kurum kapsamı dışında veya kendi hiyerarşik
     hierarchyTier: 'INSTITUTION_ADMIN',
     city: 'Kütahya',
     permissions: ['admin.panel.access', 'admin.create', 'personnel.view', 'shift.view'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   // Başka kuruma (KUTAHYA-GUVENLIK) atama girişimi -> false
@@ -517,7 +518,7 @@ runTest(12, 'Çoklu atamalarda A kurumundaki personnel.edit ile B kurumundaki sh
     institutionType: 'CAGRI_ALICI',
     unitCode: 'KUTAHYA-112',
     adminRole: 'ADMIN',
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
     assignments: [
       {
         id: 'assign_unit_a',
@@ -529,7 +530,7 @@ runTest(12, 'Çoklu atamalarda A kurumundaki personnel.edit ile B kurumundaki sh
         institutionType: 'CAGRI_ALICI',
         groupIdx: -1,
         permissions: ['admin.panel.access', 'personnel.view', 'personnel.edit'],
-        assignedByEmail: 'tufanuysal4545@gmail.com',
+        assignedByEmail: 'superadmin@vardiya112.test',
       },
       {
         id: 'assign_unit_b',
@@ -541,7 +542,7 @@ runTest(12, 'Çoklu atamalarda A kurumundaki personnel.edit ile B kurumundaki sh
         institutionType: 'GUVENLIK',
         groupIdx: -1,
         permissions: ['admin.panel.access', 'shift.view', 'shift.edit'],
-        assignedByEmail: 'tufanuysal4545@gmail.com',
+        assignedByEmail: 'superadmin@vardiya112.test',
       },
     ],
   };
@@ -600,7 +601,7 @@ runTest(13, 'Tanımsız / bilinmeyen yetki anahtarları hem kontrol sırasında 
     hierarchyTier: 'INSTITUTION_ADMIN',
     city: 'Kütahya',
     permissions: ['admin.panel.access', 'personnel.view'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   assert.equal(
@@ -634,7 +635,7 @@ runTest(14, 'Tam sayı olmayan, negatif, >9 veya kurumun grup sayısını (numGr
     hierarchyTier: 'GROUP_ADMIN',
     city: 'Kütahya',
     assignedGroupIdx: 4, // 4 >= numGroups(4) -> geçersiz!
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const normOut = normalizeAuthorizedAdminDoc(outOfBoundsGroupAdmin, SAMPLE_UNITS);
@@ -652,7 +653,7 @@ runTest(14, 'Tam sayı olmayan, negatif, >9 veya kurumun grup sayısını (numGr
   assert.equal(
     hasAdminPermission({
       isSuperAdmin: true,
-      userEmail: 'tufanuysal4545@gmail.com',
+      userEmail: 'superadmin@vardiya112.test',
       permission: 'shift.view',
       targetScope: { unitId: 'kutahya-kutahya-112', groupIdx: 12, unitNumGroups: 5 },
       knownUnits: SAMPLE_UNITS,
@@ -670,7 +671,7 @@ runTest(15, 'Yetki normalizasyonu orijinal AuthorizedAdminDoc nesnesini ve eski 
     unitCode: 'KUTAHYA-112',
     adminRole: 'QUALITY_COORD',
     assignedGroupIdx: -1,
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
   const snapshotBefore = JSON.stringify(originalDoc);
 

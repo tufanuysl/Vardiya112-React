@@ -913,7 +913,7 @@ async function main() {
         await addAuthorizedAdminToCloud(
           {
             email: directorEmail,
-            name: 'Tamer Yiğit',
+            name: 'Birim Müdürü Test',
             institutionType: 'CAGRI_ALICI',
             unitCode: 'KUT112',
             unitId: UNIT_KUTAHYA_112.id,

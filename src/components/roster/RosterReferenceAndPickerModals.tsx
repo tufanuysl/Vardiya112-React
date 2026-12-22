@@ -245,7 +245,7 @@ export const RosterReferenceAndPickerModals: React.FC<RosterReferenceAndPickerMo
                     5 Kişilik Teknik Ekip Vardiya Sistemi (4 → 3 → 1 → 5 → 2 · Aralık 2026)
                   </div>
                   <p className="text-[11px] leading-relaxed opacity-90">
-                    Vardiya sırası <strong>4 → 3 → 1 → 5 → 2</strong> (Mustafa Yıldırım → Suat → Zülfü → Mehmet Ali → Mustafa Esen) şeklinde döner.{' '}
+                    Vardiya sırası <strong>4 → 3 → 1 → 5 → 2</strong> şeklinde döner.{' '}
                     <strong>Hafta içi gündüz (S)</strong> izin alınırsa sabit gündüzcü personel olduğu için icaba kimse gelmez;{' '}
                     <strong>akşama (A)</strong> izin alınırsa o günün <strong>icapçı (Sarı Yedek)</strong> personeli icaba gelir ve 5&apos;li döngü 48s dinlenmeyle hizalanır.
                   </p>

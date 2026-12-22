@@ -37,18 +37,58 @@ import {
   type AppCheck,
 } from 'firebase/app-check';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
-import defaultFirebaseConfig from '../firebase-applet-config.json';
 import { getCapacitorPlugins, getPlatformInfo, isCapacitorNative } from './services/platform/platformService';
+
+interface LocalFirebaseConfig {
+  projectId?: string;
+  appId?: string;
+  apiKey?: string;
+  authDomain?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  measurementId?: string;
+  oAuthClientId?: string;
+  recaptchaSiteKey?: string;
+  firestoreDatabaseId?: string;
+}
+
+const localFirebaseConfigModules: Record<string, LocalFirebaseConfig> = (() => {
+  try {
+    return import.meta.glob('../firebase-applet-config.json', {
+      eager: true,
+      import: 'default',
+    }) as Record<string, LocalFirebaseConfig>;
+  } catch {
+    return {};
+  }
+})();
+
+const defaultFirebaseConfig: LocalFirebaseConfig =
+  Object.values(localFirebaseConfigModules)[0] || {};
 
 function envStr(key: string): string {
   const envObj = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
   const val = envObj ? envObj[key] : undefined;
-  return typeof val === 'string' ? val.trim() : '';
+  if (typeof val === 'string' && val.trim()) return val.trim();
+  if (typeof process !== 'undefined' && process?.env && typeof process.env[key] === 'string') {
+    return process.env[key]!.trim();
+  }
+  return '';
 }
 
-// Supports isolated staging builds (e.g. vardiya112-staging) via VITE_FIREBASE_* build-time env vars
-// while preserving the existing default configuration when unset.
-const firebaseConfig = {
+// Supports public-repo / CI builds via VITE_FIREBASE_* env vars while automatically reading
+// local gitignored firebase-applet-config.json when present.
+const rawFirebaseConfig = {
+  projectId: '',
+  appId: '',
+  apiKey: '',
+  authDomain: '',
+  storageBucket: '',
+  messagingSenderId: '',
+  measurementId: '',
+  oAuthClientId: '',
+  recaptchaSiteKey: '',
+  firestoreDatabaseId: '(default)',
   ...defaultFirebaseConfig,
   ...(envStr('VITE_FIREBASE_API_KEY') ? { apiKey: envStr('VITE_FIREBASE_API_KEY') } : {}),
   ...(envStr('VITE_FIREBASE_AUTH_DOMAIN') ? { authDomain: envStr('VITE_FIREBASE_AUTH_DOMAIN') } : {}),
@@ -64,6 +104,13 @@ const firebaseConfig = {
   ...(envStr('VITE_FIREBASE_DATABASE_ID')
     ? { firestoreDatabaseId: envStr('VITE_FIREBASE_DATABASE_ID') }
     : {}),
+};
+
+const firebaseConfig = {
+  ...rawFirebaseConfig,
+  projectId: rawFirebaseConfig.projectId || 'demo-vardiya112',
+  apiKey: rawFirebaseConfig.apiKey || 'demo-unconfigured-api-key',
+  authDomain: rawFirebaseConfig.authDomain || 'demo-vardiya112.firebaseapp.com',
 };
 
 if (

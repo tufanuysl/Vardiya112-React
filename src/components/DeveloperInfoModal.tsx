@@ -406,12 +406,12 @@ export const DeveloperInfoModal: React.FC<DeveloperInfoModalProps> = ({ settings
             }`}
           >
             <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-rose-500/70 bg-gradient-to-br from-rose-600 to-orange-500 shrink-0 flex items-center justify-center text-xs font-black tracking-tight text-white shadow-xs">
-              TU
+              112
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-extrabold truncate">Tufan UYSAL</div>
+              <div className="text-xs font-extrabold truncate">Vardiya 112</div>
               <div className="text-[11px] text-slate-400 truncate">
-                Geliştirici · Kütahya 112 AÇM
+                Uygulama Geliştirme Ekibi
               </div>
             </div>
           </div>

@@ -106,7 +106,6 @@ import {
   getInstitutionMeta,
   isGenericGroupLabel,
   isUserSuperAdmin,
-  KUTAHYA_TECHNICAL_DEC2026_LEAVE,
   KUTAHYA_TECHNICAL_DEFAULT_REF,
   KUTAHYA_TECHNICAL_DEFAULT_STAFF,
   resolveSlotPersonnelList,
@@ -3395,53 +3394,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         };
         await onSaveReference(nextRef, nextSettings);
 
-        // Ensure Mustafa Yıldırım's Dec 11-15 İZİNLİ span exists so Dec 11-31 matches the official PDF 100%
-        const leaveDates = expandDateRangeISO(
-          KUTAHYA_TECHNICAL_DEC2026_LEAVE.startDate,
-          KUTAHYA_TECHNICAL_DEC2026_LEAVE.endDate
-        );
-        const missingLeaveDates = leaveDates.filter(
-          (iso) =>
-            !notes.some(
-              (n) =>
-                n.date === iso &&
-                (isSamePersonTR(n.swapMyPerson || '', KUTAHYA_TECHNICAL_DEC2026_LEAVE.personName) ||
-                  n.targetGroupIdx === KUTAHYA_TECHNICAL_DEC2026_LEAVE.groupIdx) &&
-                `${n.type} ${n.desc}`.toLocaleLowerCase('tr-TR').includes('izin')
-            )
-        );
-        if (missingLeaveDates.length > 0) {
-          if (activeUnit?.id && isAuthorizedAdmin) {
-            await addUnitRosterNoteRangeToCloud({
-              unitId: activeUnit.id,
-              startDate: missingLeaveDates[0],
-              endDate: missingLeaveDates[missingLeaveDates.length - 1],
-              type: KUTAHYA_TECHNICAL_DEC2026_LEAVE.type,
-              personName: KUTAHYA_TECHNICAL_DEC2026_LEAVE.personName,
-              groupIdx: KUTAHYA_TECHNICAL_DEC2026_LEAVE.groupIdx,
-              desc: KUTAHYA_TECHNICAL_DEC2026_LEAVE.desc,
-            });
-          } else if (onSaveLocalNotes) {
-            const baseId = Date.now();
-            const created: NoteItem[] = missingLeaveDates.map((iso, idx) => ({
-              id: baseId + idx,
-              date: iso,
-              type: KUTAHYA_TECHNICAL_DEC2026_LEAVE.type,
-              desc: KUTAHYA_TECHNICAL_DEC2026_LEAVE.desc,
-              isNewRef: false,
-              targetGroupIdx: KUTAHYA_TECHNICAL_DEC2026_LEAVE.groupIdx,
-              swapMyPerson: KUTAHYA_TECHNICAL_DEC2026_LEAVE.personName,
-            }));
-            onSaveLocalNotes([...notes, ...created]);
-          }
-        }
-
         setShowReferenceModal(false);
         onMonthChange(2026, 12);
         triggerHaptic('medium');
         onTriggerToast?.(
           'Aralık 2026 Teknik Listesi Uygulandı',
-          '5 kişilik (4→3→1→5→2) Teknik vardiya döngüsü ve 11–15 Aralık izin kaydı Aralık 2026 çizelgesine entegre edildi.'
+          '5 kişilik (4→3→1→5→2) Teknik vardiya döngüsü Aralık 2026 çizelgesine entegre edildi.'
         );
       } catch (err) {
         setRefError(
@@ -4217,7 +4175,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       };
     });
 
-    const secPreparerName = docMeta.securityPreparerName.trim() || 'Talha GÖKDAŞ';
+    const secPreparerName = docMeta.securityPreparerName.trim();
     const techMesaiHours = docMeta.technicalMesaiHours?.trim() || '08:30-17:30';
 
     return renderRosterToCanvasAsync({
@@ -4286,10 +4244,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           ? docMeta.preparerDate.trim()
           : docMeta.preparerDate.trim() || undefined,
         preparerName: isTechExport
-          ? docMeta.technicalPreparerName.trim() || 'Samet TAŞ'
+          ? docMeta.technicalPreparerName.trim()
           : isSecExport
           ? secPreparerName
-          : docMeta.preparerName.trim() || 'Ebru TURGUT',
+          : docMeta.preparerName.trim(),
         preparerTitle: isTechExport
           ? docMeta.technicalPreparerTitle.trim() || 'Tekniker'
           : isSecExport
@@ -4304,8 +4262,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           ? docMeta.reviewerDate.trim()
           : docMeta.reviewerDate.trim() || undefined,
         reviewerName: isTechExport
-          ? docMeta.technicalReviewerName.trim() || 'Özgür CEYRAN'
-          : docMeta.reviewerName.trim() || 'Ebru TURGUT',
+          ? docMeta.technicalReviewerName.trim()
+          : docMeta.reviewerName.trim(),
         reviewerTitle: isTechExport
           ? docMeta.technicalReviewerTitle.trim() || 'Mühendis'
           : docMeta.reviewerTitle.trim() || 'Veri Hazırlama ve Kontrol İşletmeni',
@@ -4315,7 +4273,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             : docMeta.approverHeading.trim()
           : docMeta.approverHeading.trim() || 'ONAYLAYAN',
         approverDate: docMeta.approverDate.trim() || undefined,
-        approverName: docMeta.approverName.trim() || 'Tamer YİĞİT',
+        approverName: docMeta.approverName.trim(),
         approverTitle: isTechExport
           ? docMeta.technicalApproverTitle.trim() || '112 AÇM Müdürü'
           : isSecExport

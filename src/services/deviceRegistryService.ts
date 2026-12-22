@@ -28,8 +28,9 @@ import type {
   ServerConnectedDeviceInfo,
 } from '../types';
 
+import { isRootSuperAdminEmail } from '../utils/adminPermissions';
+
 const DEVICE_TOKEN_STORAGE_KEY = 'vardiya112_device_install_token_v1';
-const SUPER_ADMIN_EMAIL = 'tufanuysal4545@gmail.com';
 const HEARTBEAT_MIN_INTERVAL_MS = 45_000;
 
 let lastSyncKey = '';
@@ -134,7 +135,7 @@ function resolveSafeRoleMode(user: {
   email?: string | null;
   emailVerified?: boolean;
 }): RegisteredDeviceRoleMode {
-  if (user.emailVerified && (user.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL) {
+  if (user.emailVerified && isRootSuperAdminEmail(user.email)) {
     return 'super_admin';
   }
   return 'personnel';

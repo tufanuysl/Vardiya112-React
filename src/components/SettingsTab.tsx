@@ -4641,12 +4641,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             }`}
           >
             <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-orange-500/80 bg-gradient-to-br from-orange-500 to-rose-600 shrink-0 flex items-center justify-center text-xs font-black tracking-tight text-white shadow-xs">
-              TU
+              112
             </div>
             <div className="min-w-0">
-              <div className="font-extrabold text-xs truncate">Tufan UYSAL</div>
+              <div className="font-extrabold text-xs truncate">Vardiya 112</div>
               <div className="text-slate-400 text-[11px] truncate">
-                Geliştirici · Kütahya 112 AÇM
+                Uygulama Geliştirme Ekibi
               </div>
             </div>
           </div>

@@ -10,6 +10,7 @@
 
 process.env.STAGE3_TEST_IMPORT = '1';
 process.env.APP_ENV = 'test';
+process.env.SUPER_ADMIN_EMAIL = 'superadmin@vardiya112.test';
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -942,7 +943,7 @@ async function main() {
         if (tok === superToken) {
           return {
             uid: 'uid-super-test',
-            email: 'tufanuysal4545@gmail.com',
+            email: 'superadmin@vardiya112.test',
             emailVerified: true,
             rawToken: tok,
           };
@@ -1438,7 +1439,7 @@ async function main() {
         if (tok === superToken) {
           return {
             uid: 'uid-super-build',
-            email: 'tufanuysal4545@gmail.com',
+            email: 'superadmin@vardiya112.test',
             emailVerified: true,
             rawToken: tok,
           };
@@ -1681,7 +1682,7 @@ async function main() {
       appReleaseStorageAdapter: gcs.adapter,
       verifyIdToken: async (tok) => {
         if (tok === superTok) {
-          return { uid: 'uid-super-sse', email: 'tufanuysal4545@gmail.com', emailVerified: true, rawToken: tok };
+          return { uid: 'uid-super-sse', email: 'superadmin@vardiya112.test', emailVerified: true, rawToken: tok };
         }
         if (tok === normalTok) {
           return { uid: 'uid-normal-sse', email: 'personel@vardiya112.test', emailVerified: true, rawToken: tok };
@@ -1831,7 +1832,7 @@ async function main() {
       adminDb,
       verifyIdToken: async (tok: string) => {
         if (tok === superTok) {
-          return { uid: 'super-uid', email: 'tufanuysal4545@gmail.com', emailVerified: true, rawToken: tok };
+          return { uid: 'super-uid', email: 'superadmin@vardiya112.test', emailVerified: true, rawToken: tok };
         }
         if (tok === staffTok) {
           return { uid: 'staff-uid-1', email: 'personel@vardiya112.app', emailVerified: true, rawToken: tok };

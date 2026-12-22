@@ -47,7 +47,7 @@ import { runStage5MigrationDryRun } from './stage5-migration-dry-run';
 import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from '../src/types';
 
 const PROJECT_ID = 'demo-vardiya112';
-const SUPER_ADMIN_EMAIL = 'tufanuysal4545@gmail.com';
+const SUPER_ADMIN_EMAIL = 'superadmin@vardiya112.test';
 const UNIT_ID = 'kutahya-112-merkez';
 
 interface TestResult {

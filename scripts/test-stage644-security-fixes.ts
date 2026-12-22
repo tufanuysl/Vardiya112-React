@@ -167,7 +167,7 @@ async function runStage644Suite(): Promise<void> {
       'report.view',
       'report.edit',
     ],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const unitAViewOnlyAdminDoc: AuthorizedAdminDoc = {
@@ -180,7 +180,7 @@ async function runStage644Suite(): Promise<void> {
     unitCode: UNIT_A_CODE,
     adminRole: 'UNIT_SUPERVISOR',
     permissions: ['admin.panel.access', 'institution.view', 'personnel.view', 'shift.view'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const unitAGs0Doc: AuthorizedAdminDoc = {
@@ -214,7 +214,7 @@ async function runStage644Suite(): Promise<void> {
       'personnel.edit',
       'personnel.approve',
     ],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -413,7 +413,7 @@ async function runStage644Suite(): Promise<void> {
 
   const unauthDb = testEnv.unauthenticatedContext().firestore() as unknown as Firestore;
   const superDb = testEnv
-    .authenticatedContext('super-uid', { email: 'tufanuysal4545@gmail.com', email_verified: true })
+    .authenticatedContext('super-uid', { email: 'superadmin@vardiya112.test', email_verified: true })
     .firestore() as unknown as Firestore;
   const dirADb = testEnv
     .authenticatedContext('uid-dir-a', { email: unitADirectorDoc.email, email_verified: true })

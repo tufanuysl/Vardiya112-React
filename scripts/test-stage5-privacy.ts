@@ -75,7 +75,7 @@ function makeAdminDoc(email: string, overrides: Record<string, unknown> = {}): R
     name: 'Test Yönetici',
     institutionType: 'CAGRI_ALICI',
     unitCode: 'KTH112',
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -512,7 +512,7 @@ async function runStage5PrivacySuite(): Promise<void> {
   const group0AdminCtx = testEnv.authenticatedContext('group0-admin-uid', { email: 'grup0-kth@test.local', email_verified: true });
   const instAdminCtx = testEnv.authenticatedContext('inst-admin-uid', { email: 'kurum-kth@test.local', email_verified: true });
   const provAdminCtx = testEnv.authenticatedContext('prov-admin-uid', { email: 'il-kutahya@test.local', email_verified: true });
-  const superAdminCtx = testEnv.authenticatedContext('super-uid', { email: 'tufanuysal4545@gmail.com', email_verified: true });
+  const superAdminCtx = testEnv.authenticatedContext('super-uid', { email: 'superadmin@vardiya112.test', email_verified: true });
 
   const unauthDb = unauthCtx.firestore();
   const workerADb = workerACtx.firestore();

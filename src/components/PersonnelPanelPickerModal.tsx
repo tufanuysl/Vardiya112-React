@@ -27,6 +27,7 @@ import {
 import {
   ROOT_SUPER_ADMIN_EMAIL,
   getConservativeLegacyPermissionsForRole,
+  isRootSuperAdminEmail,
   normalizeAuthorizedAdminDoc,
   normalizeCityKeyTR,
   normalizeUnitCodeKey,
@@ -259,7 +260,7 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
     setLoadingAdmins(true);
     const unsub = subscribeToAllAuthorizedAdmins((list) => {
       setRegisteredAdmins(
-        list.filter((d) => (d.email || '').trim().toLowerCase() !== ROOT_SUPER_ADMIN_EMAIL)
+        list.filter((d) => !isRootSuperAdminEmail(d.email))
       );
       setLoadingAdmins(false);
     });

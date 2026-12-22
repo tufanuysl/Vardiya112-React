@@ -17,6 +17,7 @@ import {
 } from '../shiftEngine';
 import {
   hasAdminPermission,
+  isRootSuperAdminEmail,
   normalizeAuthorizedAdminDoc,
   PermissibleAuthUser,
   ROOT_SUPER_ADMIN_EMAIL,
@@ -503,7 +504,7 @@ export function resolveUnitOfficials(
   const bureauAdmin = unitAdmins.find((a) => a.adminRole === 'BUREAU_ADMIN');
   const qualityAdmin = unitAdmins.find((a) => a.adminRole === 'QUALITY_COORD');
 
-  const directorName = directorAdmin?.name || pdfMetaDirector || 'Tamer YİĞİT';
+  const directorName = directorAdmin?.name || pdfMetaDirector || '';
   const bureauOfficerName = bureauAdmin?.name || pdfMetaBureau || unit?.ownerName || '';
   const qualityCoordName = qualityAdmin?.name || pdfMetaQuality || '';
 
@@ -867,7 +868,7 @@ export function canUserSignCurrentStage(params: {
       });
     }
     // Fallback only when no unit or req.unitId is provided
-    if (isSuperAdmin && (!effectiveAuthUser?.email || effectiveAuthUser.email === ROOT_SUPER_ADMIN_EMAIL)) {
+    if (isSuperAdmin && (!effectiveAuthUser?.email || isRootSuperAdminEmail(effectiveAuthUser.email))) {
       return true;
     }
     const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);

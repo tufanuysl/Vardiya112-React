@@ -50,52 +50,16 @@ export const isTechnicalWeekdaySlot = (groupIdx: number, settings: AppSettings):
   isTechnicalTeamMode(settings) && groupIdx >= getTechnicalShiftGroupCount(settings.numGroups);
 
 /**
- * Kütahya 112 Teknik Ekip 5 kişilik kronolojik vardiya sırası (S → A → S → A → ...):
- *   Mustafa Yıldırım → Suat Kinkav → Zülfü Geriş → Mehmet Ali Güder → Mustafa Esen → Mustafa Yıldırım
- * (Mustafa Esen'den önce Mehmet Ali Güder, sonra Mustafa Yıldırım gelir.)
- * Personeller hangi satır sırasında (groupMembers) kayıtlı olursa olsun 5 isim eşleştiğinde
- * gerçek nöbet sırası otomatik olarak bu sıraya göre çözülür; diğer birimlerde varsayılan 4-3-1-5-2 ([3,2,0,4,1]) kullanılır.
+ * Teknik Ekip 5 kişilik kronolojik vardiya sırası (S → A → S → A → ...):
+ * Varsayılan 4 → 3 → 1 → 5 → 2 ([3, 2, 0, 4, 1]) döngüsünü kullanır.
  */
-const KUTAHYA_TECH_CANONICAL_SHIFT_NAMES = [
-  'Mustafa Yıldırım',
-  'Suat Kinkav',
-  'Zülfü Geriş',
-  'Mehmet Ali Güder',
-  'Mustafa Esen',
-] as const;
-
 export const getTechnicalShiftQueue = (
   shiftCount: number,
-  groupMembers?: string[],
-  groupNames?: string[]
+  _groupMembers?: string[],
+  _groupNames?: string[]
 ): number[] => {
   const safeCount = Math.max(1, shiftCount || 5);
   if (safeCount === 5) {
-    if ((groupMembers && groupMembers.length >= 5) || (groupNames && groupNames.length >= 5)) {
-      const resolved: number[] = [];
-      const used = new Set<number>();
-      for (const targetName of KUTAHYA_TECH_CANONICAL_SHIFT_NAMES) {
-        let matchedIdx = -1;
-        for (let g = 0; g < 5; g++) {
-          if (used.has(g)) continue;
-          const candidates = [
-            ...((groupMembers?.[g] || '').split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean)),
-            (groupNames?.[g] || '').trim(),
-          ].filter(Boolean);
-          if (candidates.some((c) => isSamePersonNameTR(c, targetName))) {
-            matchedIdx = g;
-            break;
-          }
-        }
-        if (matchedIdx !== -1) {
-          resolved.push(matchedIdx);
-          used.add(matchedIdx);
-        }
-      }
-      if (resolved.length === 5) {
-        return resolved;
-      }
-    }
     return [3, 2, 0, 4, 1];
   }
   return Array.from({ length: safeCount }, (_, i) => i);

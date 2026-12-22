@@ -66,10 +66,11 @@ export function getDefaultOfficialFooterNotes(shiftHoursNote: string): OfficialF
 }
 
 export function getDefaultSecurityFooterNotes(
-  preparerName = 'Talha GÖKDAŞ',
+  preparerName = '',
   shiftHoursLine = 'SABAH giriş 09:00 çıkış 18:00 AKŞAM giriş 18:00 çıkış 09:00'
 ): OfficialFooterNoteItem[] {
-  const contactName = (preparerName || 'Talha GÖKDAŞ').trim();
+  const contactName = (preparerName || '').trim();
+  const contactRecipient = contactName ? `${contactName}'a` : 'birim sorumlusuna';
   const cleanHours = (shiftHoursLine || '').trim();
   return [
     {
@@ -78,7 +79,7 @@ export function getDefaultSecurityFooterNotes(
     },
     {
       bg: null,
-      text: `Kullanılmak istenen yıllık izin günleri; her ayın sonunda, yeni ayın nöbet çizelgesi oluşturulurken personelce ${contactName}'a bildirilecek ve bu doğrultuda çizelge oluşturulacaktır.`,
+      text: `Kullanılmak istenen yıllık izin günleri; her ayın sonunda, yeni ayın nöbet çizelgesi oluşturulurken personelce ${contactRecipient} bildirilecek ve bu doğrultuda çizelge oluşturulacaktır.`,
     },
     {
       bg: '#F4B400',
@@ -153,15 +154,15 @@ export interface OfficialExportMeta {
   nightHoursLabel?: string; // e.g. "A: 19:00-09:00" (used in technical template)
   preparerHeading?: string; // e.g. "HAZIRLAYAN" or "Hazırlayan"
   preparerDate?: string; // e.g. "..../11/2026"
-  preparerName: string; // e.g. "Ebru TURGUT", "Talha GÖKDAŞ", or "Samet TAŞ"
+  preparerName: string; // e.g. "Ad Soyad"
   preparerTitle: string; // e.g. "VHKİ", "Koruma ve Güvenlik Görevlisi", or "Tekniker"
   reviewerHeading?: string; // e.g. "KONTROL EDEN" or "Kontrol Eden"
   reviewerDate?: string; // e.g. "....../11/2026"
-  reviewerName?: string; // e.g. "Ebru TURGUT" or "Özgür CEYRAN"
+  reviewerName?: string; // e.g. "Ad Soyad"
   reviewerTitle?: string; // e.g. "Veri Hazırlama ve Kontrol İşletmeni" or "Mühendis"
   approverHeading?: string; // e.g. "ONAYLAYAN" or "Onaylayan"
   approverDate?: string; // e.g. "..../11/2026"
-  approverName: string; // e.g. "Tamer YİĞİT"
+  approverName: string; // e.g. "Ad Soyad"
   approverTitle: string; // e.g. "İl 112 Acil Çağrı ve\nKoordinasyon Müdürü" or "112 AÇM Müdürü"
   footerNotes?: OfficialFooterNoteItem[]; // custom below-table explanation/rule lines
 }
@@ -628,10 +629,7 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
   const preparerHeading = (
     officialMeta?.preparerHeading || (isTechnicalTemplate ? 'Hazırlayan' : 'HAZIRLAYAN')
   ).trim();
-  const preparerName = (
-    officialMeta?.preparerName ||
-    (isTechnicalTemplate ? 'Samet TAŞ' : isSecurityTemplate ? 'Talha GÖKDAŞ' : 'Ebru TURGUT')
-  ).trim();
+  const preparerName = (officialMeta?.preparerName || '').trim();
   const preparerTitleLines = (
     officialMeta?.preparerTitle ||
     (isTechnicalTemplate
@@ -654,9 +652,7 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
       ? ''
       : defaultSigDate
   ).trim();
-  const reviewerName = (
-    officialMeta?.reviewerName || (isTechnicalTemplate ? 'Özgür CEYRAN' : 'Ebru TURGUT')
-  ).trim();
+  const reviewerName = (officialMeta?.reviewerName || '').trim();
   const reviewerTitleLines = (
     officialMeta?.reviewerTitle ||
     (isTechnicalTemplate ? 'Mühendis' : 'Veri Hazırlama ve Kontrol İşletmeni')
@@ -669,7 +665,7 @@ export function renderRosterToCanvas(params: RenderRosterCanvasParams): HTMLCanv
     officialMeta?.approverHeading || (isTechnicalTemplate ? 'Onaylayan' : 'ONAYLAYAN')
   ).trim();
   const approverDate = (officialMeta?.approverDate || defaultSigDate).trim();
-  const approverName = (officialMeta?.approverName || 'Tamer YİĞİT').trim();
+  const approverName = (officialMeta?.approverName || '').trim();
   const approverTitleLines = (
     officialMeta?.approverTitle ||
     (isTechnicalTemplate

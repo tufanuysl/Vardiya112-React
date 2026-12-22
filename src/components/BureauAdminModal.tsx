@@ -5201,7 +5201,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             <strong>5 Kişilik Vardiyalı Sistem (4 → 3 → 1 → 5 → 2):</strong> Gündüz{' '}
                             <strong>S ({dayStart}–{dayEnd})</strong> ve Akşam{' '}
                             <strong>A ({nightStart}–{nightEnd})</strong> nöbetleri{' '}
-                            <strong>4 → 3 → 1 → 5 → 2</strong> (Mustafa Yıldırım → Suat → Zülfü → Mehmet Ali → Mustafa Esen) sırasıyla döner.{' '}
+                            <strong>4 → 3 → 1 → 5 → 2</strong> sırasıyla döner.{' '}
                             <strong>Hafta içi gündüz (S)</strong> izin alınırsa sabit gündüzcü personel olduğu için icaba kimse gelmez;{' '}
                             <strong>akşama (A)</strong> izin alınırsa o günün <strong>icapçı (Sarı Yedek)</strong> personeli icaba gelir ve 5&apos;li döngü 48s dinlenme korunarak otomatik hizalanır.
                           </p>

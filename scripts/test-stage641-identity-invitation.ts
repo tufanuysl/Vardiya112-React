@@ -115,7 +115,7 @@ async function runStage641Suite(): Promise<void> {
       'personnel.edit',
       'personnel.approve',
     ],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   const kutahyaGsGroup0AdminDoc: AuthorizedAdminDoc = {
@@ -157,7 +157,7 @@ async function runStage641Suite(): Promise<void> {
       'personnel.edit',
       'personnel.approve',
     ],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
   };
 
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -213,7 +213,7 @@ async function runStage641Suite(): Promise<void> {
   });
 
   const superDb = testEnv
-    .authenticatedContext('super-uid', { email: 'tufanuysal4545@gmail.com', email_verified: true })
+    .authenticatedContext('super-uid', { email: 'superadmin@vardiya112.test', email_verified: true })
     .firestore() as unknown as Firestore;
 
   const kutahyaDirectorDb = testEnv
@@ -1447,7 +1447,7 @@ async function runStage641Suite(): Promise<void> {
         adminRole: 'YÖNETİCİ',
         hierarchyTier: 'PROVINCIAL_ADMIN',
         city: 'Manisa',
-        addedByEmail: 'tufanuysal4545@gmail.com',
+        addedByEmail: 'superadmin@vardiya112.test',
         permissions: ['admin.panel.access', 'personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve'],
         assignments: [
           {

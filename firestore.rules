@@ -34,10 +34,15 @@ service cloud.firestore {
     }
 
 
-    // Super Admin (Ana Yönetici): Only the root owner can add/remove institution admins
+    // Super Admin (Ana Yönetici): Verified via salted SHA-256 digest (no plaintext email in public rules) or /admins/{uid}
+    function isRootSuperAdminEmail(emailVal) {
+      return emailVal is string &&
+        hashing.sha256(('vardiya112-root-v1:' + emailVal.lower()).toUtf8()).toHexString().lower() == 'c0a850f4dbe95ca46c0c52e3b92ec139c5588b170939e1506f7388fa7813d62d';
+    }
+
     function isSuperAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email.lower() == 'tufanuysal4545@gmail.com' ||
+        isRootSuperAdminEmail(request.auth.token.email) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -163,7 +168,7 @@ service cloud.firestore {
             isSuperAdmin()
               ? (!hasAssigns || (data.assignments is list && n >= 1 && n <= 5))
               : (
-                  emailParam != 'tufanuysal4545@gmail.com' &&
+                  !isRootSuperAdminEmail(emailParam) &&
                   emailParam != callerEmail &&
                   (!isUpdate || (resource.data.addedByEmail == callerEmail && data.addedByEmail == resource.data.addedByEmail)) &&
                   (
@@ -208,7 +213,7 @@ service cloud.firestore {
       allow delete: if isValidEmailKey(adminEmail) && (
         isSuperAdmin() || (
           isVerifiedUser() &&
-          adminEmail != 'tufanuysal4545@gmail.com' &&
+          !isRootSuperAdminEmail(adminEmail) &&
           adminEmail != request.auth.token.email.lower() &&
           resource.data.addedByEmail == request.auth.token.email.lower() &&
           hasAuthorizedAdminDoc() &&

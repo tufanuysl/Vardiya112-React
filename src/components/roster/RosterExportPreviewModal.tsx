@@ -502,7 +502,7 @@ export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> =
                     <input
                       type="text"
                       value={officialDocMeta.technicalPreparerName}
-                      placeholder="Samet TAŞ"
+                      placeholder="Ad Soyad"
                       onChange={(e) =>
                         void handleRefreshPreviewWithMeta({
                           ...officialDocMeta,
@@ -535,7 +535,7 @@ export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> =
                     <input
                       type="text"
                       value={officialDocMeta.technicalReviewerName}
-                      placeholder="Özgür CEYRAN"
+                      placeholder="Ad Soyad"
                       onChange={(e) =>
                         void handleRefreshPreviewWithMeta({
                           ...officialDocMeta,
@@ -570,7 +570,7 @@ export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> =
                         <input
                           type="text"
                           value={officialDocMeta.approverName}
-                          placeholder="Tamer YİĞİT"
+                          placeholder="Ad Soyad"
                           onChange={(e) =>
                             void handleRefreshPreviewWithMeta({
                               ...officialDocMeta,
@@ -786,7 +786,7 @@ export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> =
                     <input
                       type="text"
                       value={officialDocMeta.reviewerName}
-                      placeholder="Ebru TURGUT"
+                      placeholder="Ad Soyad"
                       onChange={(e) =>
                         void handleRefreshPreviewWithMeta({
                           ...officialDocMeta,
@@ -856,7 +856,7 @@ export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> =
                     <input
                       type="text"
                       value={officialDocMeta.securityPreparerName}
-                      placeholder="Talha GÖKDAŞ"
+                      placeholder="Ad Soyad"
                       onChange={(e) =>
                         void handleRefreshPreviewWithMeta({
                           ...officialDocMeta,

@@ -475,7 +475,7 @@ async function runStage65Suite(): Promise<void> {
       'firestore.rules: istemciler sunucu-özel /ephemeralCalendarExports koleksiyonuna erişemez',
       async () => {
         const superDb = testEnv
-          .authenticatedContext('super-uid', { email: 'tufanuysal4545@gmail.com', email_verified: true })
+          .authenticatedContext('super-uid', { email: 'superadmin@vardiya112.test', email_verified: true })
           .firestore();
         await assertFails(getDoc(doc(superDb, 'ephemeralCalendarExports', 'test-id-123')));
         await assertFails(

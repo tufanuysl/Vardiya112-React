@@ -46,9 +46,14 @@ service firebase.storage {
         request.resource.contentType.matches('^(image/(jpeg|png|webp)|application/pdf)$');
     }
 
+    function isRootSuperAdminEmail(emailVal) {
+      return emailVal is string &&
+        hashing.sha256(('vardiya112-root-v1:' + emailVal.lower()).toUtf8()).toHexString().lower() == 'c0a850f4dbe95ca46c0c52e3b92ec139c5588b170939e1506f7388fa7813d62d';
+    }
+
     function isSuperAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email.lower() == 'tufanuysal4545@gmail.com' ||
+        isRootSuperAdminEmail(request.auth.token.email) ||
         firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid))
       );
     }

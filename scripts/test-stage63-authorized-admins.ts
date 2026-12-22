@@ -16,7 +16,7 @@ import {
 } from 'firebase/firestore';
 import { ALL_VALID_PERMISSION_KEYS } from '../src/utils/adminPermissions';
 
-const SUPER_ADMIN_EMAIL = 'tufanuysal4545@gmail.com';
+const SUPER_ADMIN_EMAIL = 'superadmin@vardiya112.test';
 
 // 30 valid permission keys covering all core modules + special delegation/approval permissions
 const VALID_30_PERMS: string[] = [

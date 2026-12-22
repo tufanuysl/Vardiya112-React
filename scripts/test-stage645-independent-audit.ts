@@ -137,7 +137,7 @@ function makeAdminDoc(email: string, uid: string, overrides: Record<string, unkn
     hierarchyTier: 'INSTITUTION_ADMIN',
     city: 'Kütahya',
     permissions: ['admin.panel.access', 'personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve'],
-    addedByEmail: 'tufanuysal4545@gmail.com',
+    addedByEmail: 'superadmin@vardiya112.test',
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -1199,7 +1199,7 @@ async function main(): Promise<void> {
 
     await runAuditTest('E3', 'FirestoreRules', 'securityRateLimits ve securityReplayNonces istemciden (Super Admin dahil) tamamen kapalıdır', async () => {
       const superDb = testEnv
-        .authenticatedContext('uid-super', { email: 'tufanuysal4545@gmail.com', email_verified: true })
+        .authenticatedContext('uid-super', { email: 'superadmin@vardiya112.test', email_verified: true })
         .firestore();
       await assertFails(getDoc(doc(superDb, 'securityRateLimits', 'seed_bucket')));
       await assertFails(setDoc(doc(superDb, 'securityRateLimits', 'hack'), { count: 0 }));
@@ -1338,7 +1338,7 @@ async function main(): Promise<void> {
 
     await runAuditTest('F1', 'Migration', 'stage5-migration-dry-run 0 yazma yapar, eksik verificationStatus kayıtlarını UNVERIFIED/CONFLICT olarak raporlar ve tercihleri bozmaz', async () => {
       const superDb = testEnv
-        .authenticatedContext('uid-super', { email: 'tufanuysal4545@gmail.com', email_verified: true })
+        .authenticatedContext('uid-super', { email: 'superadmin@vardiya112.test', email_verified: true })
         .firestore() as unknown as Firestore;
 
       const beforeLegacyProf = (await adminDb.collection('userProfiles').doc('uid-legacy').get()).data()!;
@@ -1678,7 +1678,7 @@ async function main(): Promise<void> {
         });
 
         const superDb = testEnv
-          .authenticatedContext('uid-super', { email: 'tufanuysal4545@gmail.com', email_verified: true })
+          .authenticatedContext('uid-super', { email: 'superadmin@vardiya112.test', email_verified: true })
           .firestore() as unknown as Firestore;
 
         const report = await runStage5MigrationDryRun(superDb);

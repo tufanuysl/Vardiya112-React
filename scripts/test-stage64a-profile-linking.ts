@@ -138,7 +138,7 @@ async function runStage64ASuite(): Promise<void> {
         'leave.approve_gs',
         'report.view',
       ],
-      addedByEmail: 'tufanuysal4545@gmail.com',
+      addedByEmail: 'superadmin@vardiya112.test',
       createdAt: now,
       updatedAt: now,
     });
@@ -290,7 +290,7 @@ async function runStage64ASuite(): Promise<void> {
     .authenticatedContext('uid-gs0', { email: 'gs.grup0@saglik.gov.tr', email_verified: true })
     .firestore() as unknown as Firestore;
   const superDb = testEnv
-    .authenticatedContext('super-uid', { email: 'tufanuysal4545@gmail.com', email_verified: true })
+    .authenticatedContext('super-uid', { email: 'superadmin@vardiya112.test', email_verified: true })
     .firestore() as unknown as Firestore;
 
   let passed = 0;
@@ -893,7 +893,7 @@ async function runStage64ASuite(): Promise<void> {
   await runScenario(18, 'Atomik eşleştirme transaction yarıda kalırsa ne profileLocks ne de userProfiles içinde yarım kayıt oluşmamalı', async () => {
     setServiceRuntimeTestContext({
       db: superDb,
-      user: { uid: 'super-uid', email: 'tufanuysal4545@gmail.com', emailVerified: true },
+      user: { uid: 'super-uid', email: 'superadmin@vardiya112.test', emailVerified: true },
     });
     const inv = await createPersonnelInvitationInCloud({
       unitId: UNIT_ID,

@@ -120,7 +120,7 @@ async function main() {
     groupMembers: ['Ahmet Yılmaz', 'Mehmet Demir', '', '', ''],
   });
   await adminDb.collection('admins').doc('uid-super-67').set({
-    email: 'tufanuysal4545@gmail.com',
+    email: 'superadmin@vardiya112.test',
     role: 'SUPER_ADMIN',
   });
 
@@ -141,7 +141,7 @@ async function main() {
       if (tok === validToken) {
         return {
           uid: 'uid-super-67',
-          email: 'tufanuysal4545@gmail.com',
+          email: 'superadmin@vardiya112.test',
           emailVerified: true,
           rawToken: tok,
         };
@@ -558,7 +558,7 @@ async function main() {
       await assertFails(getBytes(ref(personnelStorage, 'ephemeralExports/image/abc123/test.png')));
 
       const superAdminStorage = testEnv
-        .authenticatedContext('uid-super-67', { email: 'tufanuysal4545@gmail.com', email_verified: true })
+        .authenticatedContext('uid-super-67', { email: 'superadmin@vardiya112.test', email_verified: true })
         .storage();
       await assertFails(
         uploadBytes(ref(superAdminStorage, 'ephemeralExports/pdf/abc123/admin.pdf'), dummyBytes, {

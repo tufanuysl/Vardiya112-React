@@ -72,6 +72,7 @@ import {
   isVerifiedSuperAdminUser,
   MAX_ADMIN_ASSIGNMENTS,
   normalizeAuthorizedAdminDoc,
+  isRootSuperAdminEmail,
   normalizeCityKeyTR,
   normalizeUnitCodeKey,
   PermissibleAuthUser,
@@ -94,26 +95,17 @@ import {
 } from '../shiftEngine';
 
 export const KUTAHYA_TECHNICAL_DEFAULT_STAFF = [
-  'Zülfü Geriş',
-  'Mustafa Esen',
-  'Suat Kinkav',
-  'Mustafa Yıldırım',
-  'Mehmet Ali Güder',
+  '1. Teknik Personel',
+  '2. Teknik Personel',
+  '3. Teknik Personel',
+  '4. Teknik Personel',
+  '5. Teknik Personel',
 ] as const;
 
 export const KUTAHYA_TECHNICAL_DEFAULT_REF = {
   refDate: '2026-12-01',
   refGroupIdx: 3,
   refType: 'GUNDUZ' as const,
-};
-
-export const KUTAHYA_TECHNICAL_DEC2026_LEAVE = {
-  personName: 'Mustafa Yıldırım',
-  groupIdx: 3,
-  startDate: '2026-12-11',
-  endDate: '2026-12-15',
-  type: 'İzin / Rapor' as const,
-  desc: 'Yıllık İzin (Aralık 2026)',
 };
 
 export function normalizeGroupCycleMode(
@@ -192,7 +184,7 @@ export function encodeGroupCycleModeForFirestore(
 export const SUPER_ADMIN_EMAIL = ROOT_SUPER_ADMIN_EMAIL;
 
 export function isUserSuperAdmin(email?: string | null): boolean {
-  return (email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL;
+  return isRootSuperAdminEmail(email);
 }
 
 // ============================================================================
@@ -305,7 +297,7 @@ function resolveHelperAuthUser(
   const docEmail = (myAdminDoc?.email || '').trim().toLowerCase();
 
   if (isSuperAdmin) {
-    if (activeUser && liveEmail === SUPER_ADMIN_EMAIL) {
+    if (activeUser && isRootSuperAdminEmail(liveEmail)) {
       return {
         uid: activeUser.uid,
         email: activeUser.email,
@@ -5453,7 +5445,7 @@ export async function addAuthorizedAdminToCloud(
     throw new Error('Lütfen geçerli bir Google e-posta adresi girin (örn: personel@gmail.com).');
   }
 
-  if (!isSuper && (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail)) {
+  if (!isSuper && (isRootSuperAdminEmail(cleanEmail) || cleanEmail === callerEmail)) {
     throw new Error('Bu işlem için yetkiniz bulunmuyor: kendi yetkinizi veya Süper Yönetici kaydını değiştiremezsiniz.');
   }
 
@@ -5946,7 +5938,7 @@ export async function removeAuthorizedAdminFromCloud(
   const isSuper = isVerifiedSuperAdminUser(user);
   const cleanEmail = (email || '').trim().toLowerCase();
 
-  if (!isSuper && (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === callerEmail)) {
+  if (!isSuper && (isRootSuperAdminEmail(cleanEmail) || cleanEmail === callerEmail)) {
     throw new Error('Bu işlem için yetkiniz bulunmuyor: kendi yetkinizi veya Süper Yönetici kaydını silemezsiniz.');
   }
 
