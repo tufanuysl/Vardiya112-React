@@ -116,13 +116,14 @@
     },
     "DelegationHistory": {
       "title": "DelegationHistory",
-      "description": "Güvenilir sunucu (/api/admin/delegate) tarafından yazılan süper yönetici vekâlet denetim geçmişi (istemci yazması kapalıdır).",
+      "description": "Spark üzerinde doğrulanmış işlem ve bildirimle birlikte oluşturulan değiştirilemez vekâlet geçmişi.",
       "type": "object",
       "properties": {
         "actor": { "type": "string", "minLength": 5, "maxLength": 120 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "target": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "action": { "type": "string" }, "session": { "type": "string" }, "index": { "type": "integer" }, "groupIdx": { "type": "integer" },
+        "target": { "type": "string", "minLength": 0, "maxLength": 120 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "assignmentId": { "type": "string", "minLength": 0, "maxLength": 128 },
         "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -138,7 +139,7 @@
     },
     "DelegationNotice": {
       "title": "DelegationNotice",
-      "description": "Adına vekâleten işlem yapılan kullanıcıya gösterilen salt okunur bildirim kaydı (yalnızca güvenilir sunucu yazar).",
+      "description": "Adına vekâleten işlem yapılan kullanıcıya gösterilen salt okunur bildirim kaydı.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -149,6 +150,18 @@
         "at": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "label", "actor", "unitId", "record", "at"]
+    },
+    "DelegationAccount": {
+      "type": "object", "properties": { "uid": { "type": "string" } }, "required": ["uid"]
+    },
+    "SparkSession": {
+      "type": "object",
+      "properties": {
+        "session": {"type":"string"}, "targetUid": {"type":"string"}, "expires": {"type":"integer"},
+        "unitId": {"type":"string"}, "person": {"type":"string"}, "personKey": {"type":"string"},
+        "group": {"type":"integer"}, "email": {"type":"string"}, "authTime": {"type":"integer"},
+        "assignmentId": {"type":"string"}
+      }
     },
     "DelegationSession": {
       "title": "DelegationSession",
@@ -1619,17 +1632,19 @@
     }
   },
   "firestore": {
+    "/delegationAccounts/{email}": { "schema": { "$ref": "DelegationAccount" } },
+    "/sparkSessions/{actorUid}": { "schema": { "$ref": "SparkSession" } },
     "/delegationHistory/{eventId}": {
       "schema": {
         "$ref": "DelegationHistory"
       },
-      "description": "Güvenilir sunucu tarafından oluşturulan vekâlet denetim geçmişi (istemci yazması yasaktır, yalnızca Süper Yönetici okur)"
+      "description": "Yalnızca kök süper yöneticinin okuyabildiği vekâlet geçmişi"
     },
     "/delegationNotices/{noticeId}": {
       "schema": {
         "$ref": "DelegationNotice"
       },
-      "description": "Güvenilir sunucu tarafından oluşturulan kullanıcı vekâlet bildirimleri (yalnızca ilgili doğrulanmış kullanıcı okur)"
+      "description": "İşlemle birlikte oluşturulan kullanıcı vekâlet bildirimleri (yalnızca ilgili doğrulanmış kullanıcı okur)"
     },
     "/delegationSessions/{actorUid}": {
       "schema": {

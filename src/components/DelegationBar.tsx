@@ -6,14 +6,40 @@ import {
   reauthenticateWithCredential,
   type User,
 } from 'firebase/auth';
-import { collection, query, onSnapshot, where, orderBy, limit } from 'firebase/firestore';
-import { db } from '../firebase';
-import { apiPostJson } from '../services/api/apiClient';
+import {
+  doc,
+  runTransaction,
+  collection,
+  query,
+  onSnapshot,
+  where,
+  orderBy,
+  limit,
+} from 'firebase/firestore';
+import { auth, db } from '../firebase';
+import { delegateSpark } from '../services/sparkDelegation';
 import type { InstitutionUnitDoc, UnitLeaveRequestDoc } from '../types';
 import type { AdminPanelPreviewTarget } from './PersonnelPanelPickerModal';
 import { decision, entitled, roster, type Mandate } from '../utils/delegationPolicy';
 
-const post = <T,>(body: unknown) => apiPostJson<T>('/api/admin/delegate', body, { retries: 0 });
+async function post<T>(body: Record<string, unknown>): Promise<T> {
+  const actor = auth.currentUser;
+  if (!actor?.emailVerified || !actor.email) throw new Error('Kimliğinizi tekrar doğrulayın.');
+  const token = await actor.getIdTokenResult();
+  try {
+    return (await delegateSpark(
+      db,
+      { uid: actor.uid, email: actor.email, authTime: Number(token.claims.auth_time) },
+      body,
+    )) as T;
+  } catch (e) {
+    if ((e as { code?: string }).code === 'permission-denied')
+      throw new Error(
+        'Firebase işlemi reddetti. Vekâlet kurallarını, görev kapsamını ve doğrulama süresini kontrol edin.',
+      );
+    throw e;
+  }
+}
 const button = 'rounded-lg px-3 py-2 font-semibold bg-slate-800 text-white disabled:opacity-40';
 const field = 'block border rounded-lg p-2 w-full bg-white text-slate-900';
 const closeSession = (session: string) => void post({ action: 'close', session }).catch(() => {});
@@ -114,7 +140,7 @@ export function DelegationBar({
         email: target?.email,
         assignmentId: assignment,
       });
-      if (!m.session || !m.expires) throw new Error('Vekâlet sunucusu yanıt vermedi.');
+      if (!m.session || !m.expires) throw new Error('Vekâlet oturumu açılamadı.');
       if (!alive.current || !dialog.current?.open) {
         closeSession(m.session);
         return;
@@ -458,7 +484,26 @@ export function DelegationBar({
   );
 }
 
-export function DelegationInbox({ uid, root }: { uid: string; root: boolean }) {
+export function DelegationInbox({
+  uid,
+  root,
+  manager,
+}: {
+  uid: string;
+  root: boolean;
+  manager: boolean;
+}) {
+  const [bindingError, setBindingError] = useState(false);
+  const email = auth.currentUser?.email?.toLowerCase();
+  useEffect(() => {
+    if (!manager || root || !email || !auth.currentUser?.emailVerified) return;
+    const ref = doc(db, 'delegationAccounts', email);
+    runTransaction(db, async (tx) => {
+      if ((await tx.get(ref)).data()?.uid !== uid) tx.set(ref, { uid });
+    })
+      .then(() => setBindingError(false))
+      .catch(() => setBindingError(true));
+  }, [email, manager, root, uid]);
   const [events, setEvents] = useState<string[]>([]);
   const view = useRef<HTMLDialogElement>(null);
   const key = 'delegation-read-' + uid;
@@ -477,9 +522,9 @@ export function DelegationInbox({ uid, root }: { uid: string; root: boolean }) {
           ? query(collection(db, 'delegationHistory'), orderBy('at', 'desc'), limit(100))
           : query(collection(db, 'delegationNotices'), where('uid', '==', uid)),
         (snap) => {
-          const list = [...snap.docs].sort(
-            (a, b) => b.get('at').toMillis() - a.get('at').toMillis(),
-          );
+          const list = snap.docs
+            .filter((d) => d.get('at'))
+            .sort((a, b) => b.get('at').toMillis() - a.get('at').toMillis());
           setLatest(list[0]?.id || '');
           setEvents(
             list.map((d) =>
@@ -509,7 +554,10 @@ export function DelegationInbox({ uid, root }: { uid: string; root: boolean }) {
       ),
     [uid, root],
   );
-  if (!events.length) return null;
+  if (!events.length)
+    return bindingError && manager ? (
+      <span className="text-xs text-center">Vekâlet için hesap bağlantısı kurulamadı.</span>
+    ) : null;
   return (
     <div className="shrink-0 text-center text-xs">
       <button

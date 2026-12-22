@@ -3099,7 +3099,7 @@ export const App: React.FC = () => {
         isPersonnelHomeSkyVisible ? '' : 'safe-pt'
       } transition-colors duration-200 overflow-hidden flex flex-col justify-between bg-[var(--bg)] text-[var(--text)]`}
     >
-      {currentUser && !previewOnly && <DelegationInbox key={currentUser.uid} uid={currentUser.uid} root={isSuperAdmin} />}
+      {currentUser && !previewOnly && <DelegationInbox key={currentUser.uid} uid={currentUser.uid} root={isSuperAdmin} manager={!!myAdminDoc} />}
       {previewOnly && (
         <DelegationBar
           key={JSON.stringify([currentUser?.uid, activeUnit?.id, previewAdminSession?.key, impersonatedPersonnel?.personName])}

@@ -7,23 +7,28 @@ Panellerden doğrulanmış personele veya kayıtlı yöneticiye geçin. Önizlem
 - Vekâlet işlemi elektronik imza değildir. Kurumun vekâlet ve imza usullerini ayrıca uygulayın. Müdür onayını yalnızca kurumun izin verdiği durumlarda kullanın.
 - Süper yönetici **Vekâlet geçmişi** ekranında son işlemleri görür. Adına işlem yapılan kişi kendi panelindeki **Adınıza yapılan işlemler** bölümünden bilgilendirilir.
 
-## AI Studio için yayınlama talimatı
+## Firebase Spark
 
-GitHub main dalındaki güncel kodu kullan. Vardiya112 için önce Firebase projesinin vardiya112, Firestore veritabanının (default) olduğunu doğrula. Canlı kuralları indirip yedekle. Erişemiyorsan canlı kuralları yerel dosyayla değiştirme. Canlı kurallarla firestore.rules farklarını karşılaştır. Özellikle authorizedAdmins ve adminEvents için canlıdaki düzeltmeleri koru. Vekâlet değişikliğini ekle (delegationHistory ve delegationNotices okumaları, leaveRequests güncellemelerinde independentReviewer kontrolü). İstemciden delegationSessions erişimine ve üç koleksiyona yazmaya izin verme. Birleştirilmiş kuralları emülatörde aşağıdaki testlerle doğrula. Başarılıysa kuralları yayınla ve GitHub ile eşitle.
+Önizleme Firebase Auth ve Firestore kullanır. Cloud Run, Blaze veya özel anahtar gerekmez. Spark kotaları geçerlidir. Firebase Admin sunucusunun hedef hesabı her işlemde kontrol etmesi bu sürümde mümkün değildir. Bir yöneticinin hesabını kapatırken görevini de askıya alın veya kaldırın. Personel ayrıldığında profil bağlantısını kaldırın.
 
-Uygulamanın Dockerfile ile üretilen yeni sürümünü mevcut yetkili Cloud Run hizmetine dağıt. FIREBASE_PROJECT_ID=vardiya112 ve FIREBASE_DATABASE_ID=(default) ayarlarını, hizmet hesabının Firebase Auth kullanıcı okuma, belirteç doğrulama ve Firestore işlem yetkilerini kontrol et. İstemcinin /api/admin/delegate isteğinin bu hizmete yönlendiğini doğrula. Özel anahtarı istemciye koyma. Yetkisiz önizleme ortamında sunucu denetimlerini kaldırma. Canlı personel adına deneme işlemi yapma. Yayınlanan sürümü, kural sürümünü ve tamamlanamayan adımları bildir.
+1. AI Studio'da GitHub main dalını eşitleyin. Uygulama kullanıcısı için Firebase projesinin vardiya112, veritabanının (default) olduğunu kontrol edin.
+2. Google Cloud Shell'de bu sürümün scripts/publish-spark.sh dosyasını bash ile çalıştırın. Betik etkin kuralları yedekler, bilinen sürümlerle karşılaştırır ve onayla yalnızca Firestore kurallarını yayınlar. Beklenmeyen farkta durur. Önceki Cloud Run betiğini çalıştırmayın.
+3. Güncel uygulamayı yeniden açın. Yönetici adına işlem için ilgili yönetici doğrulanmış e-postasıyla güncel uygulamayı bir kez açmalıdır. Personel adına izin ve karşı personel onayı için doğrulanmış profil bağlantısı yeterlidir.
+4. Kendi hesabınızla önizlemede yeniden doğrulama yapın. Gerçek işlem göndermeden oturumu sonlandırarak erişimi kontrol edebilirsiniz.
 
-## Yerel testler
+İşlem, geçmiş ve bildirim tek Firestore işlemiyle kaydedilir. Kurallar oturumun geçerliliğini Firebase Auth doğrulama zamanı ve sunucu saatiyle kontrol eder. Yetkili görev, personel bağlantısı ve onay aşaması kayıt sırasında tekrar kontrol edilir. Vardiya çakışması sorguları web SDK kısıtı nedeniyle işlem öncesi kontrol niteliğindedir. Farklı kayıt numarasıyla aynı anda girilen çizelge notları çakışabilir.
 
-Java ve Firebase CLI kurulu ortamda Firestore emülatörünü 127.0.0.1:8080 üzerinde başlat. Proje dizininde çalıştır.
+## Yerel test
+
+Firestore emülatörünü 127.0.0.1:8080 üzerinde çalıştırın. Proje dizininde npm ci sonrasında aşağıdaki komutları uygulayın.
 
 ```sh
-npm ci
-npx tsx scripts/test-delegation.ts
+npx tsx scripts/test-spark-delegation.ts
 npx tsx scripts/test-stage63-authorized-admins.ts
 npx tsx scripts/test-admin-permissions.ts
 npx tsx scripts/test-role-policy.ts
+npx tsx scripts/test-delegation.ts
 npm run build
 ```
 
-Vekâlet testi örnek kimliklerle sunucu işlem fonksiyonunu ve Firestore erişim kurallarını sınar. Gerçek Google girişini, Cloud Run erişimini ve yetkili kurum onayını kapsamaz.
+Testler örnek hesaplarla çalışır. Gerçek Google girişini ve canlı Firebase erişimini kapsamaz.

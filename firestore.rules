@@ -66,14 +66,135 @@ service cloud.firestore {
     // Unit-scoped RBAC helpers live inside match /units/{unitId} to keep database scope minimal.
 
     // 7. Collection: /authorizedAdmins/{adminEmail}
-    // The trusted server creates these documents. Clients can never modify them.
-    match /delegationHistory/{eventId} {
-      allow read: if isVerifiedUser() && isRootSuperAdminEmail(request.auth.token.email);
+    // Spark delegation. Only the verified root account may open or use a mandate.
+    function sparkRoot() {
+      return isVerifiedUser() && isRootSuperAdminEmail(request.auth.token.email);
     }
-    match /delegationNotices/{noticeId} {
+    match /delegationAccounts/{email} {
+      allow get: if sparkRoot() || (isVerifiedUser() && email == request.auth.token.email.lower());
+      allow list: if sparkRoot();
+      allow create, update: if isVerifiedUser() && email == request.auth.token.email.lower() &&
+        request.resource.data == {'uid':request.auth.uid} &&
+        exists(/databases/$(database)/documents/authorizedAdmins/$(email));
+    }
+    function verifiedStaff(s) {
+      let lock = get(/databases/$(database)/documents/units/$(s.unitId)/profileLocks/$(s.personKey)).data;
+      return lock.ownerUid == s.targetUid && lock.verificationStatus == 'VERIFIED' &&
+        lock.unitId == s.unitId && lock.personName == s.person && lock.groupIdx == s.group;
+    }
+    function boundManager(s) {
+      return s.email != '' && !isRootSuperAdminEmail(s.email) &&
+        get(/databases/$(database)/documents/delegationAccounts/$(s.email)).data.uid == s.targetUid;
+    }
+    function freshDelegate(s,seconds) {
+      return sparkRoot() && s.authTime == request.auth.token.auth_time &&
+        s.expires == (s.authTime + 600)*1000 &&
+        request.time.toMillis() >= s.authTime*1000 &&
+        request.time.toMillis() < (s.authTime+seconds)*1000;
+    }
+    match /sparkSessions/{uid} {
+      allow get, delete: if sparkRoot() && uid == request.auth.uid;
+      allow create, update: if uid == request.auth.uid && validSession(request.resource.data);
+      function validSession(s) {
+        return freshDelegate(s,90) && isValidId(s.session) && isValidId(s.unitId) &&
+          s.keys().hasOnly(['session','unitId','person','group','personKey','targetUid','email','assignmentId','authTime','expires']) &&
+          isValidId(s.targetUid) && s.targetUid != request.auth.uid &&
+          (s.person != '' ? (isValidPersonKey(s.personKey) && verifiedStaff(s) && s.assignmentId == '' &&
+            (s.email == '' || boundManager(s))) : (boundManager(s) && s.assignmentId != ''));
+      }
+    }
+    function taskGrants(s,e,permission) {
+      let d = get(/databases/$(database)/documents/authorizedAdmins/$(s.email)).data;
+      let t = d.assignments[e.index];
+      let u = get(/databases/$(database)/documents/units/$(s.unitId)).data;
+      let now = request.time.toMillis();
+      return boundManager(s) && d.email == s.email && d.get('suspended',false) == false &&
+        d.get('startsAtMs',0) <= now && d.get('endsAtMs',9007199254740991) > now &&
+        e.index >= 0 && permission in t.permissions &&
+        (s.person != '' ? permission == 'leave.approve_gs' :
+          (t.id == s.assignmentId && 'admin.panel.access' in t.permissions)) &&
+        (permission != 'leave.approve_director' || t.adminRole != 'TEST_ADMIN') &&
+        t.city.upper() == u.city.upper() &&
+        (t.tier == 'PROVINCE_ADMIN' || (t.unitCode.upper() == u.unitCode.upper() &&
+          (t.unitId == '' || t.unitId.lower() == s.unitId.lower()) &&
+          (t.tier == 'INSTITUTION_ADMIN' || (t.tier == 'GROUP_ADMIN' && t.groupIdx == e.groupIdx))));
+    }
+    function sparkRecord(id,unitId,record,shift) {
+      let path = /databases/$(database)/documents/delegationHistory/$(id);
+      let e = getAfter(path).data;
+      return sparkRoot() && !exists(path) && e.at == request.time &&
+        e.record == record && e.unitId == unitId && (e.action == 'shift') == shift;
+    }
+    function validStamp(a,key) {
+      let sig = a[key];
+      return sig.approved == true && sig.signerUid == request.auth.uid &&
+        sig.signedBy == request.auth.token.email && !('signatureDataUrl' in sig) &&
+        sig.roleLabel.matches('^Vekâleten • .+$');
+    }
+    function nextReview(e,r,old,key,next) {
+      return e.action == 'reject' ?
+        (r.status == 'REJECTED' && r.rejectionReason == e.reason && r.rejectedBy == 'Vekâleten • '+e.actor &&
+          r.get('approvals',{}) == old) :
+        (e.action == 'approve' && r.get('rejectedBy','') == '' && r.status == next && !old.get(key,{}).get('approved',false) &&
+          r.approvals.diff(old).affectedKeys().hasOnly([key]) && validStamp(r.approvals,key));
+    }
+    function validReview(s,e,r,b) {
+      let a = b.get('approvals',{});
+      let swap = b.type == 'Nöbet Değişimi';
+      return e.before == b.status && b.type in ['Nöbet Değişimi','İzin / Rapor'] &&
+        !(b.requesterUid in [s.targetUid,request.auth.uid]) &&
+        r.diff(b).affectedKeys().hasOnly(['status','updatedAt','delegationId','approvals','rejectionReason','rejectedBy']) &&
+        !(s.targetUid in [a.get('applicant',{}).get('signerUid',''),a.get('partner',{}).get('signerUid',''),
+          a.get('gs',{}).get('signerUid',''),a.get('bureau',{}).get('signerUid',''),a.get('quality',{}).get('signerUid','')]) &&
+        (b.status == 'PENDING_PARTNER' ?
+          (swap && s.person != '' && b.partnerUid == s.targetUid && b.swapWithPerson == s.person &&
+           nextReview(e,r,a,'partner','PENDING_GS')) :
+          ((!swap || a.partner.approved) && (
+            b.status == 'PENDING_GS' ? (taskGrants(s,e,'leave.approve_gs') && nextReview(e,r,a,'gs','PENDING_BUREAU')) :
+            (a.gs.approved && (b.status == 'PENDING_BUREAU' ?
+              (taskGrants(s,e,'leave.approve_bureau') && nextReview(e,r,a,swap?'bureau':'quality','PENDING_DIRECTOR')) :
+              (b.status == 'PENDING_DIRECTOR' && a[swap?'bureau':'quality'].approved &&
+                taskGrants(s,e,'leave.approve_director') && nextReview(e,r,a,'director','APPROVED'))))
+          )));
+    }
+    function validLeaveEvent(s,e,id) {
+      let path = /databases/$(database)/documents/units/$(s.unitId)/leaveRequests/$(e.record);
+      let r = getAfter(path).data;
+      return r.delegationId == id && r.updatedAt == request.time && r.unitId == s.unitId &&
+        r.groupIdx == e.groupIdx && r.personName == e.subject && r.status == e.after &&
+        (e.action == 'leave' ?
+          (!exists(path) && s.person != '' && s.person == r.personName && s.group == r.groupIdx &&
+           r.requesterUid == s.targetUid && r.type == 'İzin / Rapor' && r.status == 'PENDING_GS' &&
+           r.approvals.size() == 1 && validStamp(r.approvals,'applicant')) :
+          validReview(s,e,r,get(path).data));
+    }
+    function validShiftEvent(s,e,id) {
+      let r = getAfter(/databases/$(database)/documents/units/$(s.unitId)/rosterNotes/$(e.record)).data;
+      return s.person == '' && r.delegationId == id && r.updatedAt == request.time &&
+        r.personName == e.subject && r.groupIdx == e.groupIdx && r.authorUid == request.auth.uid &&
+        r.type in ['Ek Nöbet','24 Saat Nöbet','Nöbet Boşa Çıkarma'] && taskGrants(s,e,'shift.edit');
+    }
+    match /delegationHistory/{id} {
+      allow read: if sparkRoot();
+      allow create: if sparkRoot() && isValidId(id) && validEvent(request.resource.data);
+      function validEvent(e) {
+        let s = get(/databases/$(database)/documents/sparkSessions/$(request.auth.uid)).data;
+        let n = getAfter(/databases/$(database)/documents/delegationNotices/$(id)).data;
+        return freshDelegate(s,600) && e.session == s.session && e.actorUid == request.auth.uid &&
+          e.actor == request.auth.token.email && e.targetUid == s.targetUid && e.target == s.email &&
+          e.unitId == s.unitId && e.assignmentId == s.assignmentId && isValidId(e.record) &&
+          e.at == request.time && e.reason is string && e.reason.matches('(?s).*[^\\s].*') && e.reason.size() >= 5 && e.reason.size() <= 250 &&
+          n.uid == s.targetUid && n.at == request.time && n.actor == e.actor && n.record == e.record &&
+          n.label == e.label && n.unitId == e.unitId && (s.person == '' || verifiedStaff(s)) &&
+          (e.action == 'shift' ? validShiftEvent(s,e,id) : validLeaveEvent(s,e,id));
+      }
+    }
+    match /delegationNotices/{id} {
       allow read: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow create: if sparkRoot() && request.resource.data.keys().hasOnly(['uid','label','actor','unitId','record','at']) &&
+        !exists(/databases/$(database)/documents/delegationHistory/$(id)) &&
+        getAfter(/databases/$(database)/documents/delegationHistory/$(id)).data.at == request.time;
     }
-
     match /adminEvents/{eventId} {
       function matchesMutation(event) {
         let path = /databases/$(database)/documents/authorizedAdmins/$(event.target);
@@ -585,7 +706,7 @@ service cloud.firestore {
       match /rosterNotes/{noteId} {
         function isValidUnitRosterNote(data, uId) {
           return data.keys().hasOnly([
-            'unitId', 'date', 'type', 'personName', 'groupIdx', 'swapWithPerson', 'swapTargetDate', 'swapShiftType',
+            'delegationId', 'unitId', 'date', 'type', 'personName', 'groupIdx', 'swapWithPerson', 'swapTargetDate', 'swapShiftType',
             'desc', 'authorUid', 'ownerUid', 'hasPrivateDetail', 'attachmentName', 'attachmentType',
             'attachmentDataUrl', 'attachmentStoragePath', 'createdAt', 'updatedAt'
           ]) &&
@@ -608,6 +729,7 @@ service cloud.firestore {
         allow list: if isValidId(unitId) && resource.data.unitId == unitId;
 
         allow create: if (request.auth != null) &&
+          (!('delegationId' in request.resource.data) || sparkRecord(request.resource.data.delegationId,unitId,noteId,true)) &&
           isValidId(unitId) && isValidId(noteId) &&
           isValidUnitRosterNote(request.resource.data, unitId) &&
           request.resource.data.authorUid == request.auth.uid &&
@@ -616,6 +738,7 @@ service cloud.firestore {
           hasExistingUnitAnyPermission(unitId, ['shift.create', 'shift.edit', 'leave.approve_director', 'leave.approve_bureau', 'leave.approve'], request.resource.data.groupIdx);
 
         allow update: if (request.auth != null) &&
+          (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['delegationId']) || sparkRecord(request.resource.data.delegationId,unitId,noteId,true)) &&
           isValidId(unitId) && isValidId(noteId) &&
           isValidUnitRosterNote(request.resource.data, unitId) &&
           request.resource.data.unitId == resource.data.unitId &&
@@ -623,7 +746,7 @@ service cloud.firestore {
           request.resource.data.createdAt == resource.data.createdAt &&
           request.resource.data.updatedAt == request.time &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'date', 'type', 'personName', 'groupIdx', 'swapWithPerson',
+            'delegationId','date', 'type', 'personName', 'groupIdx', 'swapWithPerson',
             'swapTargetDate', 'swapShiftType', 'desc', 'ownerUid', 'hasPrivateDetail', 'updatedAt'
           ]) &&
           hasExistingUnitAnyPermission(
@@ -802,7 +925,23 @@ service cloud.firestore {
       // 10. Subcollection: /units/{unitId}/leaveRequests/{reqId}
       match /leaveRequests/{reqId} {
 
-      function isValidApprovalsMap(m) {
+        // Ordinary writes may carry existing delegated approvals forward, never issue them.
+        function ordinaryStamp(a,b,k) {
+          let current = a.get(k,{});
+          let previous = b.get(k,{});
+          return current == previous ||
+            (!current.get('roleLabel','').matches('^Vekâleten.*') &&
+             !previous.get('roleLabel','').matches('^Vekâleten.*'));
+        }
+        function ordinaryReview(d,b) {
+          let a = d.get('approvals',{});
+          let old = b.get('approvals',{});
+          return (d.get('rejectedBy','') == b.get('rejectedBy','') || !d.get('rejectedBy','').matches('^Vekâleten.*')) &&
+            (a == old || (ordinaryStamp(a,old,'applicant') && ordinaryStamp(a,old,'partner') &&
+             ordinaryStamp(a,old,'gs') && ordinaryStamp(a,old,'partnerGs') &&
+             ordinaryStamp(a,old,'quality') && ordinaryStamp(a,old,'bureau') && ordinaryStamp(a,old,'director')));
+        }
+        function isValidApprovalsMap(m) {
           return m is map &&
             m.size() <= 7 &&
             m.keys().hasOnly(['applicant', 'partner', 'gs', 'partnerGs', 'bureau', 'quality', 'director']) &&
@@ -817,7 +956,7 @@ service cloud.firestore {
 
         function isValidUnitLeaveRequest(data, uId) {
           return data.keys().hasOnly([
-            'unitId', 'startDate', 'endDate', 'type', 'personName', 'groupIdx', 'swapWithPerson',
+            'delegationId', 'unitId', 'startDate', 'endDate', 'type', 'personName', 'groupIdx', 'swapWithPerson',
             'swapTargetDate', 'swapShiftType', 'desc', 'status', 'applicantTitle', 'partnerGroupIdx',
             'partnerUid', 'requesterUid', 'verificationCode', 'approvals', 'rejectionReason', 'rejectedBy',
             'attachmentName', 'attachmentType', 'attachmentDataUrl', 'attachmentStoragePath', 'createdAt', 'updatedAt'
@@ -859,6 +998,7 @@ service cloud.firestore {
 
         // Authenticated worker (or Super Admin during restore) can submit a new pending request (anti-spoofing requesterUid & partnerUid)
         allow create: if (request.auth != null) &&
+          ('delegationId' in request.resource.data ? sparkRecord(request.resource.data.delegationId,unitId,reqId,false) : ordinaryReview(request.resource.data,{})) &&
           isValidId(unitId) &&
           isValidId(reqId) &&
           request.resource.data.status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS'] &&
@@ -898,7 +1038,8 @@ service cloud.firestore {
         //    - PENDING_GS -> PENDING_BUREAU | REJECTED: strictly requires leave.approve_gs / bureau / director for resource.data.groupIdx.
         //    - PENDING_BUREAU -> PENDING_DIRECTOR | REJECTED: strictly requires leave.approve_bureau / director.
         //    - PENDING_DIRECTOR -> APPROVED: strictly requires leave.approve_director.
-        allow update: if (request.auth != null) && independentReviewer() &&
+        allow update: if (request.auth != null) &&
+          (request.resource.data.diff(resource.data).affectedKeys().hasAny(['delegationId']) ? sparkRecord(request.resource.data.delegationId,unitId,reqId,false) : ordinaryReview(request.resource.data,resource.data)) && independentReviewer() &&
           isValidId(unitId) && isValidId(reqId) &&
           request.resource.data.status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
           (!('desc' in request.resource.data) || (request.resource.data.desc is string && request.resource.data.desc.size() <= 500)) &&
@@ -906,7 +1047,7 @@ service cloud.firestore {
           (!('rejectionReason' in request.resource.data) || (request.resource.data.rejectionReason is string && request.resource.data.rejectionReason.size() <= 300)) &&
           (!('rejectedBy' in request.resource.data) || (request.resource.data.rejectedBy is string && request.resource.data.rejectedBy.size() <= 120)) &&
           (!('verificationCode' in request.resource.data) || (request.resource.data.verificationCode is string && request.resource.data.verificationCode.size() <= 64)) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'desc', 'groupIdx', 'approvals', 'rejectionReason', 'rejectedBy', 'verificationCode', 'applicantTitle', 'partnerGroupIdx', 'requesterUid', 'updatedAt']) && (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['delegationId','status', 'desc', 'groupIdx', 'approvals', 'rejectionReason', 'rejectedBy', 'verificationCode', 'applicantTitle', 'partnerGroupIdx', 'requesterUid', 'updatedAt']) && (
             isSuperAdmin() ||
             (
               resource.data.status == 'PENDING_PARTNER' &&
