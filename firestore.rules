@@ -86,7 +86,15 @@ service cloud.firestore {
               (isSuperAdmin() || get(path).data.addedByEmail == event.actor));
       }
       allow read: if isSuperAdmin();
-      allow create: if isVerifiedUser() && request.resource.data.actor == request.auth.token.email.lower() &&
+      allow create: if isVerifiedUser() &&
+        isValidId(eventId) &&
+        request.resource.data.actor == request.auth.token.email.lower() &&
+        request.resource.data.target is string &&
+        request.resource.data.target.size() >= 5 &&
+        request.resource.data.target.size() <= 120 &&
+        request.resource.data.action is string &&
+        request.resource.data.action.size() >= 1 &&
+        request.resource.data.action.size() <= 200 &&
         request.resource.data.at == request.time &&
         request.resource.data.keys().hasOnly(['actor','target','at','action','before','after']) &&
         matchesMutation(request.resource.data);
@@ -140,7 +148,8 @@ service cloud.firestore {
 
       function canDelegateFrom(task,target,action) {
         let tier = task.get('tier',task.get('hierarchyTier',''));
-        return action in task.permissions && target.permissions.hasOnly(task.permissions) &&
+        let perms = task.get('permissions', []);
+        return action in perms && target.permissions.hasOnly(perms) &&
           (action == 'admin.delete' || target.adminRole != 'TEST_ADMIN') &&
           task.city.upper() == target.city.upper() &&
           (tier == 'PROVINCE_ADMIN' ||
@@ -203,6 +212,9 @@ service cloud.firestore {
             data.city == assigns[0].city && data.hierarchyTier == assigns[0].tier &&
             data.adminRole == assigns[0].adminRole && data.assignedGroupIdx == assigns[0].groupIdx &&
             data.institutionType == assigns[0].institutionType && topPerms == assigns[0].permissions)) &&
+          (!('suspended' in data) || data.suspended is bool) &&
+          (!('startsAtMs' in data) || data.startsAtMs is int) &&
+          (!('endsAtMs' in data) || data.endsAtMs is int) &&
           data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 120 &&
           data.createdAt is timestamp &&
           (

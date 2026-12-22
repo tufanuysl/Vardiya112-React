@@ -6011,7 +6011,7 @@ export async function removeAuthorizedAdminFromCloud(
 
         if (remaining.length > 0) {
           const primary = remaining[0];
-          recordAdminEvent(transaction, activeDb, callerEmail, cleanEmail, "Görev kaldırıldı", existingAssignments, remaining);
+          recordAdminEvent(transaction, activeDb, callerEmail, cleanEmail, "Görev kaldırıldı", existingData.assignments, remaining);
           transaction.update(adminRef, {
             institutionType: primary.institutionType || 'ALL',
             unitCode: primary.unitCode || '',

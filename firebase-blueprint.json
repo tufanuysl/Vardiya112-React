@@ -67,6 +67,18 @@
           "minLength": 5,
           "maxLength": 120
         },
+        "suspended": {
+          "type": "boolean",
+          "description": "Yönetici hesabının geçici olarak askıya alınıp alınmadığı"
+        },
+        "startsAtMs": {
+          "type": "integer",
+          "description": "Yetkinin yürürlüğe gireceği zaman damgası (epoch ms)"
+        },
+        "endsAtMs": {
+          "type": "integer",
+          "description": "Yetkinin sona ereceği zaman damgası (epoch ms)"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -87,6 +99,71 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AdminEvent": {
+      "title": "AdminEvent",
+      "description": "Yönetici atama, güncelleme, kaldırma ve hesap kontrol işlemlerinin değiştirilemez (append-only) denetim günlüğü kaydı.",
+      "type": "object",
+      "properties": {
+        "actor": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "target": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "before": { "type": "array" },
+        "after": { "type": "array" },
+        "at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actor", "target", "action", "before", "after", "at"]
+    },
+    "DelegationHistory": {
+      "title": "DelegationHistory",
+      "description": "Güvenilir sunucu (/api/admin/delegate) tarafından yazılan süper yönetici vekâlet denetim geçmişi (istemci yazması kapalıdır).",
+      "type": "object",
+      "properties": {
+        "actor": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "target": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "assignmentId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "record": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 250 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "before": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "after": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actor", "actorUid", "targetUid", "target", "unitId", "record", "label", "reason", "at"]
+    },
+    "DelegationNotice": {
+      "title": "DelegationNotice",
+      "description": "Adına vekâleten işlem yapılan kullanıcıya gösterilen salt okunur bildirim kaydı (yalnızca güvenilir sunucu yazar).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "actor": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "record": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "label", "actor", "unitId", "record", "at"]
+    },
+    "DelegationSession": {
+      "title": "DelegationSession",
+      "description": "Yalnızca güvenilir sunucu tarafından yönetilen süreli vekâlet oturumu (istemci okuma ve yazmasına tamamen kapalıdır).",
+      "type": "object",
+      "properties": {
+        "session": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expires": { "type": "integer" },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "person": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "assignmentId": { "type": "string", "minLength": 0, "maxLength": 128 }
+      },
+      "required": ["session", "expires", "targetUid", "unitId", "email"]
     },
     "InstitutionUnit": {
       "title": "InstitutionUnit",
@@ -1542,6 +1619,30 @@
     }
   },
   "firestore": {
+    "/delegationHistory/{eventId}": {
+      "schema": {
+        "$ref": "DelegationHistory"
+      },
+      "description": "Güvenilir sunucu tarafından oluşturulan vekâlet denetim geçmişi (istemci yazması yasaktır, yalnızca Süper Yönetici okur)"
+    },
+    "/delegationNotices/{noticeId}": {
+      "schema": {
+        "$ref": "DelegationNotice"
+      },
+      "description": "Güvenilir sunucu tarafından oluşturulan kullanıcı vekâlet bildirimleri (yalnızca ilgili doğrulanmış kullanıcı okur)"
+    },
+    "/delegationSessions/{actorUid}": {
+      "schema": {
+        "$ref": "DelegationSession"
+      },
+      "description": "Yalnızca güvenilir sunucu tarafından erişilen kısa süreli vekâlet oturumu (istemci erişimi tamamen kapalıdır)"
+    },
+    "/adminEvents/{eventId}": {
+      "schema": {
+        "$ref": "AdminEvent"
+      },
+      "description": "Yönetici atama ve yetki değişikliklerinin değiştirilemez işlem geçmişi (yalnızca Süper Yönetici okur, yetkili atomik işlemlerle oluşturulur)"
+    },
     "/authorizedAdmins/{adminEmail}": {
       "schema": {
         "$ref": "AuthorizedAdmin"
