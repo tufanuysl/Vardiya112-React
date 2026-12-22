@@ -169,6 +169,9 @@ export interface AdminScopedAssignment {
 }
 
 export interface AuthorizedAdminDoc {
+  suspended?: boolean;
+  startsAtMs?: number;
+  endsAtMs?: number;
   email: string;
   name: string;
   institutionType: 'ALL' | InstitutionType;

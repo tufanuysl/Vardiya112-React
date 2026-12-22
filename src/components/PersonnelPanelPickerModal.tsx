@@ -137,11 +137,11 @@ const ADMIN_ROLE_TEMPLATES: readonly RoleTemplateSpec[] = [
   },
   {
     id: 'ADMIN',
-    title: 'Yetkili Kurum Admini',
+    title: 'Yetkili Kurum İdari Büro Sorumlusu',
     subtitle: 'Standart kurum yöneticisi paneli ve vardiya yönetimi',
     tier: 'INSTITUTION_ADMIN',
     adminRole: 'ADMIN',
-    shortLabel: 'Kurum Admini',
+    shortLabel: 'Kurum İdari Büro Sorumlusu',
     accent: 'indigo',
   },
   {
@@ -172,7 +172,7 @@ const getTierLabelTR = (tier: AdminHierarchyTier): string => {
     case 'PROVINCE_ADMIN':
       return 'İl Yöneticisi';
     case 'INSTITUTION_ADMIN':
-      return 'Kurum Yöneticisi';
+      return 'Kurum İdari Büro Sorumlusu';
     case 'GROUP_ADMIN':
       return 'Grup Sorumlusu';
     default:

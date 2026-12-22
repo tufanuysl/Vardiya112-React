@@ -1,3 +1,5 @@
+import { activeAdminView } from './utils/adminPermissions';
+import { getAdminRoleMeta } from './utils/approvalWorkflow';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, signOutBureau } from './firebase';
@@ -280,7 +282,7 @@ export const App: React.FC = () => {
   const currentAdminSnapshot = adminSnapshot &&
     adminSnapshot.uid === currentUser?.uid && adminSnapshot.email === currentUser?.email
       ? adminSnapshot : null;
-  const myAdminDoc = currentAdminSnapshot?.doc ?? null;
+
   const adminDocResolved = !currentUser?.email || currentAdminSnapshot !== null;
   const [cloudUserProfile, setCloudUserProfile] = useState<UserCloudProfileDoc | null>(null);
   const [cloudUserProfileResolved, setCloudUserProfileResolved] = useState<boolean>(false);
@@ -427,6 +429,15 @@ export const App: React.FC = () => {
     getActiveAdminAssignmentId()
   );
 
+  const myAdminDoc = useMemo(() => activeAdminView(currentAdminSnapshot?.doc ?? null, activeAssignmentId),
+    [currentAdminSnapshot, activeAssignmentId]);
+  useEffect(() => {
+    if (activeAssignmentId && myAdminDoc?.assignments?.length && !myAdminDoc.assignments.some(a=>a.id===activeAssignmentId)) {
+      setActiveAdminAssignmentId(null);
+      setActiveAssignmentIdState(null);
+    }
+  }, [myAdminDoc,activeAssignmentId]);
+
   const handleSwitchAdminAssignment = useCallback((assignmentId: string) => {
     setActiveAdminAssignmentId(assignmentId);
     setActiveAssignmentIdState(assignmentId);
@@ -501,6 +512,18 @@ export const App: React.FC = () => {
     },
     []
   );
+
+  const previousGrants = React.useRef<{uid: string; value: string} | null>(null);
+  useEffect(() => {
+    if (!currentAdminSnapshot) { previousGrants.current = null; return; }
+    const {uid, doc} = currentAdminSnapshot;
+    const value = JSON.stringify(doc?.assignments || []);
+    const last = previousGrants.current;
+    if (last?.uid === uid && last.value !== value) {
+      triggerShiftToast('Yönetim görevleri', doc ? 'Görev veya izinleriniz güncellendi.' : 'Yönetici erişiminiz sona erdi.', 'custom');
+    }
+    previousGrants.current = {uid, value};
+  }, [currentAdminSnapshot, triggerShiftToast]);
 
   // Live Clock and Shift Arrival Monitoring (minute-gated to save mobile CPU & battery)
   const lastCheckedMinuteRef = React.useRef<string>('');
@@ -3302,17 +3325,7 @@ export const App: React.FC = () => {
                     ? previewAdminSession?.roleShortLabel || 'Yönetici Önizleme'
                     : effectiveIsSuperAdmin
                     ? 'Ana Yönetici'
-                    : myAdminDoc?.adminRole === 'TEST_ADMIN'
-                    ? 'Test Admini'
-                    : myAdminDoc?.adminRole === 'DIRECTOR'
-                    ? 'Kurum Müdürü'
-                    : myAdminDoc?.adminRole === 'BUREAU_ADMIN'
-                    ? 'İdari Büro'
-                    : myAdminDoc?.adminRole === 'QUALITY_COORD'
-                    ? 'Kalite Koord.'
-                    : myAdminDoc?.adminRole === 'UNIT_SUPERVISOR'
-                    ? 'Kurum Sorumlusu'
-                    : 'Yetkili Kurum Admini'
+                    : getAdminRoleMeta(myAdminDoc?.assignments?.find(a => a.id === activeAssignmentId)?.adminRole ?? myAdminDoc?.adminRole).shortLabel
                 }
                 isSuperAdmin={previewAdminOverride ? false : effectiveIsSuperAdmin}
                 myAdminDoc={previewAdminOverride ? previewAdminOverride.adminDoc : myAdminDoc}

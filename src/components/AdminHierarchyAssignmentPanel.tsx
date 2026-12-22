@@ -1,3 +1,4 @@
+import { AdminAccountTools, accountStatus } from './AdminAccountTools';
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -145,13 +146,13 @@ export const HIERARCHY_TIER_META: Readonly<
     description: 'Atandığı ildeki tüm kurumları, grupları ve alt yöneticileri kapsayan yönetim yetkisi.',
   },
   INSTITUTION_ADMIN: {
-    label: 'Kurum Yöneticisi',
+    label: 'Kurum İdari Büro Sorumlusu',
     shortLabel: 'INSTITUTION_ADMIN',
     badgeClass: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50',
-    description: 'Atandığı kurumdaki nöbet grupları, personel, vardiya ve grup yöneticileri üzerinde yetki.',
+    description: 'Atandığı kurumdaki nöbet grupları, personel, vardiya ve grup sorumluları üzerinde yetki.',
   },
   GROUP_ADMIN: {
-    label: 'Grup Yöneticisi',
+    label: 'Grup Sorumlusu',
     shortLabel: 'GROUP_ADMIN',
     badgeClass: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50',
     description: 'Yalnızca kendi atandığı nöbet grubu ve grup personeli kapsamında işlem yetkisi.',
@@ -403,9 +404,9 @@ export function resolveAdminUiContext(params: {
   let delegableTiers: Array<Exclude<AdminHierarchyTier, 'SUPER_ADMIN' | 'PERSONNEL'>> = [];
   if (hierarchyTier === 'SUPER_ADMIN') {
     delegableTiers = ['PROVINCE_ADMIN', 'INSTITUTION_ADMIN', 'GROUP_ADMIN'];
-  } else if (hierarchyTier === 'PROVINCE_ADMIN' && permSet.has('admin.create')) {
+  } else if (hierarchyTier === 'PROVINCE_ADMIN' && (permSet.has('admin.create') || permSet.has('admin.edit'))) {
     delegableTiers = ['INSTITUTION_ADMIN', 'GROUP_ADMIN'];
-  } else if (hierarchyTier === 'INSTITUTION_ADMIN' && permSet.has('admin.create')) {
+  } else if (hierarchyTier === 'INSTITUTION_ADMIN' && (permSet.has('admin.create') || permSet.has('admin.edit'))) {
     delegableTiers = ['INSTITUTION_ADMIN', 'GROUP_ADMIN'];
   }
 
@@ -561,7 +562,8 @@ export function filterVisibleSubordinateAdmins(params: {
   const results: ScopedAdminViewRecord[] = [];
 
   for (const docItem of allAdmins) {
-    const norm = normalizeAuthorizedAdminDoc(docItem, allUnits);
+    // Account status controls access, but must not hide tasks from the administrative inventory.
+    const norm = normalizeAuthorizedAdminDoc({ ...docItem, suspended: false, startsAtMs: 0, endsAtMs: Number.MAX_SAFE_INTEGER }, allUnits);
     if (callerUiContext.isSuperAdmin) {
       results.push({
         adminDoc: docItem,
@@ -591,12 +593,6 @@ export function filterVisibleSubordinateAdmins(params: {
 
     // For PROVINCE_ADMIN and INSTITUTION_ADMIN, filter assignments strictly within caller's active scope
     const matchingAssignments = norm.effectiveAssignments.filter((assign) => {
-      if (
-        (docItem.addedByEmail || '').trim().toLowerCase() === cleanCallerEmail ||
-        (assign.assignedByEmail || '').trim().toLowerCase() === cleanCallerEmail
-      ) {
-        return true;
-      }
       const scopeCheck = isScopeWithinParentScope({
         parentTier: callerUiContext.hierarchyTier,
         parentScope: {
@@ -935,7 +931,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
   const [selectedTier, setSelectedTier] =
     useState<Exclude<AdminHierarchyTier, 'SUPER_ADMIN' | 'PERSONNEL'>>(defaultTier);
   const [selectedRole, setSelectedRole] = useState<AdminAuthorityRole>(
-    defaultTier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'ADMIN'
+    defaultTier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'UNIT_SUPERVISOR'
   );
   const [selectedCity, setSelectedCity] = useState<string>(
     activeUnit?.city || uiContext.activeCity || 'Kütahya'
@@ -949,7 +945,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
   const [selectedGroupIdx, setSelectedGroupIdx] = useState<number>(0);
   const [selectedPermissions, setSelectedPermissions] = useState<AdminPermissionKey[]>(() => {
     const roleDefaults = getConservativeLegacyPermissionsForRole(
-      defaultTier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'ADMIN'
+      defaultTier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'UNIT_SUPERVISOR'
     );
     const delegableSet = new Set(uiContext.delegablePermissions);
     return roleDefaults.filter((p) => delegableSet.has(p));
@@ -973,20 +969,20 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
     const cityKey = normalizeCityKeyTR(selectedCity);
     if (!cityKey) return manageableUnits;
     const filtered = manageableUnits.filter((u) => normalizeCityKeyTR(u.city) === cityKey);
-    return filtered.length > 0 ? filtered : manageableUnits;
+    return filtered;
   }, [manageableUnits, selectedCity]);
 
   const resolvedSelectedUnit = useMemo(() => {
     if (selectedUnitId) {
-      const byId = allUnits.find((u) => u.id === selectedUnitId);
+      const byId = unitsInSelectedCity.find((u) => u.id === selectedUnitId);
       if (byId) return byId;
     }
-    return unitsInSelectedCity[0] || activeUnit || null;
-  }, [selectedUnitId, allUnits, unitsInSelectedCity, activeUnit]);
+    return selectedUnitId ? null : unitsInSelectedCity[0] || null;
+  }, [selectedUnitId, unitsInSelectedCity]);
 
   const availableRolesForTier = useMemo((): AdminAuthorityRole[] => {
     if (selectedTier === 'PROVINCE_ADMIN') {
-      return ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'ADMIN'];
+      return ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD'];
     }
     if (selectedTier === 'GROUP_ADMIN') {
       return ['GROUP_SUPERVISOR'];
@@ -997,11 +993,10 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
         'BUREAU_ADMIN',
         'QUALITY_COORD',
         'UNIT_SUPERVISOR',
-        'ADMIN',
         'TEST_ADMIN',
       ];
     }
-    return ['UNIT_SUPERVISOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'ADMIN'];
+    return ['UNIT_SUPERVISOR', 'BUREAU_ADMIN', 'QUALITY_COORD'];
   }, [selectedTier, uiContext.isSuperAdmin]);
 
   const applyRolePresetPermissions = (
@@ -1065,7 +1060,9 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
     );
   };
 
+  const [step, setStep] = useState(0);
   const resetForm = () => {
+    setStep(0);
     setEditingAssignmentId('');
     setTargetEmail('');
     setTargetName('');
@@ -1086,7 +1083,9 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
     adminDoc: AuthorizedAdminDoc,
     assign: AdminScopedAssignment
   ) => {
+    setStep(0);
     setEditingAssignmentId(assign.id);
+    requestAnimationFrame(()=>document.getElementById('admin-assignment-form')?.scrollIntoView({block:'start'}));
     setTargetEmail(adminDoc.email);
     setTargetName(adminDoc.name);
     const tier: Exclude<AdminHierarchyTier, 'SUPER_ADMIN' | 'PERSONNEL'> =
@@ -1096,12 +1095,12 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
         ? assign.tier
         : 'INSTITUTION_ADMIN';
     setSelectedTier(tier);
-    setSelectedRole(assign.adminRole || (tier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'ADMIN'));
+    setSelectedRole(assign.adminRole || (tier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'UNIT_SUPERVISOR'));
     setSelectedCity(assign.city || activeUnit?.city || uiContext.activeCity || 'Kütahya');
     const matchedUnit = allUnits.find(
       (u) =>
         (assign.unitId && u.id === assign.unitId) ||
-        (assign.unitCode &&
+        (assign.unitCode && normalizeCityKeyTR(u.city) === normalizeCityKeyTR(assign.city) &&
           normalizeUnitCodeKey(u.unitCode) === normalizeUnitCodeKey(assign.unitCode))
     );
     setSelectedUnitId(matchedUnit?.id || assign.unitId || '');
@@ -1115,6 +1114,13 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
 
   // Live preview validation via canDelegateAssignment
   const liveDelegationPreview = useMemo(() => {
+    const operation = editingAssignmentId ? 'admin.edit' : 'admin.create';
+    if (selectedRole === 'ADMIN') return { allowed: false, reason: 'Geçerli bir görev seçin.' };
+    if (selectedTier !== 'PROVINCE_ADMIN' && !resolvedSelectedUnit)
+      return { allowed:false, reason:'Seçili ilde geçerli bir kurum seçin.' };
+    if (!isSuperAdmin && !uiContext.effectivePermissions.includes(operation)) {
+      return { allowed: false, reason: 'Bu işlem için yetkiniz yok.' };
+    }
     if (!uiContext.canManageAdmins) {
       return { allowed: false, reason: 'Alt yönetici atama yetkiniz bulunmuyor.' };
     }
@@ -1146,6 +1152,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
       callerIsSuperAdmin: isSuperAdmin,
       callerEmail: userEmail,
       activeCallerAssignmentId: uiContext.activeAssignmentId,
+      operation,
       candidateAssignment: candidate,
       knownUnits: allUnits,
     });
@@ -1167,6 +1174,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
 
   const handleSaveAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (step < 4) { setStep(step+1); return; }
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -1193,11 +1201,19 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
 
     const targetUnit = selectedTier === 'PROVINCE_ADMIN' ? null : resolvedSelectedUnit;
     if (selectedTier !== 'PROVINCE_ADMIN' && !targetUnit && !uiContext.activeUnitCode) {
-      setErrorMsg('Kurum veya Grup yöneticisi ataması için geçerli bir kurum seçilmelidir.');
+      setErrorMsg('Kurum İdari Büro Sorumlusu veya Grup Sorumlusu ataması için geçerli bir kurum seçilmelidir.');
       return;
     }
 
     // Check 5-assignment limit before calling cloud
+    const summary = [
+      cleanTargetName + ' • ' + cleanTargetEmail,
+      getAdminRoleMeta(selectedRole).label + ' • ' + selectedCity + ' ' + (targetUnit?.unitCode || ''),
+      'Eklenecek izinler • ' + (added.map(p=>PERMISSION_KEY_LABELS_TR[p]).join(', ') || 'Yok'),
+      'Kaldırılacak izinler • ' + (removed.map(p=>PERMISSION_KEY_LABELS_TR[p]).join(', ') || 'Yok'),
+      'Atama kaydedilsin mi?'
+    ];
+    if (!window.confirm(summary.join('\n'))) return;
     const existingAdmin = authorizedAdmins.find(
       (a) => a.email.trim().toLowerCase() === cleanTargetEmail
     );
@@ -1271,6 +1287,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
     assignment: AdminScopedAssignment,
     totalAssignmentsCount: number
   ) => {
+    if (!window.confirm(`${adminEmail} • ${assignment.city} ${assignment.unitCode || ''} • ${getAdminRoleMeta(assignment.adminRole).label}\n${totalAssignmentsCount > 1 ? 'Yalnızca bu görev kaldırılacak.' : 'Son görev ve yönetici kaydı kaldırılacak.'} Devam edilsin mi?`)) return;
     setErrorMsg(null);
     setSuccessMsg(null);
     setIsSubmitting(true);
@@ -1306,6 +1323,8 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
     }
   };
 
+  const [search, setSearch] = useState('');
+  const [checkedEmails, setCheckedEmails] = useState<string[]>([]);
   const visibleSubordinateAdmins = useMemo(
     () =>
       filterVisibleSubordinateAdmins({
@@ -1315,7 +1334,12 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
         allUnits,
       }),
     [authorizedAdmins, uiContext, userEmail, allUnits]
-  );
+  ).filter(({adminDoc,visibleAssignments}) => [adminDoc.name,adminDoc.email,adminDoc.addedByEmail,accountStatus(adminDoc),
+      ...visibleAssignments.flatMap(a => [a.city, a.unitCode, getAdminRoleMeta(a.adminRole).label])]
+    .join(' ').toLocaleLowerCase('tr-TR').includes(search.trim().toLocaleLowerCase('tr-TR')));
+  const oldPermissions = authorizedAdmins.find(a=>a.email===targetEmail)?.assignments?.find(a=>a.id===editingAssignmentId)?.permissions || [];
+  const added = selectedPermissions.filter(p=>!oldPermissions.includes(p));
+  const removed = oldPermissions.filter(p=>!selectedPermissions.includes(p));
 
   const signedLeaveApprovalHistory = useMemo(() => {
     const items: Array<{
@@ -1486,12 +1510,13 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
               <p className="text-sm font-bold">Yönetici Atama Yetkiniz Bulunmuyor</p>
               <p className={`text-xs max-w-md mx-auto leading-relaxed ${mutedText}`}>
                 Alt yönetici tanımlama ve yetki devri işlemleri yalnızca yetkili Süper Yönetici, İl
-                Yöneticisi veya Kurum Yöneticisi hesapları tarafından yapılabilir.
+                Yöneticisi veya Kurum İdari Büro Sorumlusu hesapları tarafından yapılabilir.
               </p>
             </div>
           ) : (
             <>
-              <form
+              {(isSuperAdmin || uiContext.effectivePermissions.includes(editingAssignmentId ? 'admin.edit' : 'admin.create')) && <form
+                id="admin-assignment-form"
                 onSubmit={handleSaveAssignment}
                 className={`rounded-2xl border p-4 sm:p-5 space-y-5 ${cardSurface}`}
               >
@@ -1539,7 +1564,13 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   )}
                 </div>
 
-                {/* Row 1: Email & Name */}
+                <nav aria-label="Atama adımları" className="flex flex-wrap gap-2">
+                  {['Kişi','Kapsam','Görev','İzinler','Özet'].map((label,i)=>
+                    <button type="button" key={label} disabled={i>step} aria-current={i===step?'step':undefined}
+                      className={i===step?'rounded-lg bg-sky-700 p-2 text-white':'p-2 disabled:opacity-50'}
+                      onClick={()=>setStep(i)}>{i+1}. {label}</button>)}
+                </nav>
+                <fieldset hidden={step!==0} disabled={step!==0}>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label
@@ -1550,7 +1581,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                     <input
                       type="email"
                       required
-                      value={targetEmail}
+                      readOnly={!!editingAssignmentId} value={targetEmail}
                       onChange={(e) => setTargetEmail(e.target.value)}
                       placeholder="ornek.personel@gmail.com"
                       className={inputCls}
@@ -1565,15 +1596,18 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                     <input
                       type="text"
                       required
+                      list="admin-personnel"
                       value={targetName}
                       onChange={(e) => setTargetName(e.target.value)}
                       placeholder="Örn: Ahmet Yılmaz (112 AÇM Müdürü)"
                       className={inputCls}
                     />
+                    <datalist id="admin-personnel">{Array.from(new Set(manageableUnits.flatMap(u=>u.groupMembers || []).flatMap(m=>m.split(',')).map(n=>n.trim()).filter(Boolean))).map(n=><option key={n} value={n}/>)}</datalist>
                   </div>
                 </div>
 
-                {/* Row 2: Hierarchy Tier & Role */}
+                </fieldset>
+                <fieldset hidden={step!==1} disabled={step!==1} className="space-y-3">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div>
                     <label
@@ -1618,32 +1652,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                     </div>
                   </div>
 
-                  <div>
-                    <label
-                      className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
-                    >
-                      İdari Rol / Onay Makamı
-                    </label>
-                    <select
-                      value={selectedRole}
-                      onChange={(e) => handleRoleChange(e.target.value as AdminAuthorityRole)}
-                      className={inputCls}
-                    >
-                      {availableRolesForTier.map((rKey) => {
-                        const rMeta = getAdminRoleMeta(rKey);
-                        return (
-                          <option key={rKey} value={rKey}>
-                            {rMeta.label}
-                          </option>
-                        );
-                      })}
-                    </select>
-                    <p className={`text-[11px] mt-1.5 leading-relaxed ${mutedText}`}>
-                      {getAdminRoleMeta(selectedRole).description}
-                    </p>
-                  </div>
                 </div>
-
                 {/* Row 3: Scope Selectors (City, Institution, Shift Group) */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
                   {/* City Selector */}
@@ -1659,7 +1668,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                           type="text"
                           list="tr-cities-list"
                           value={selectedCity}
-                          onChange={(e) => setSelectedCity(e.target.value)}
+                          onChange={(e) => { setSelectedCity(e.target.value); setSelectedUnitId(''); setSelectedGroupIdx(0); }}
                           placeholder="Örn: Kütahya"
                           className={inputCls}
                         />
@@ -1769,7 +1778,35 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   )}
                 </div>
 
-                {/* Row 4: Delegable Granular Permissions Checklist */}
+                </fieldset>
+                <fieldset hidden={step!==2} disabled={step!==2}>
+                  <div>
+                    <label
+                      className={`block text-[11px] font-bold uppercase tracking-wider mb-1.5 ${labelText}`}
+                    >
+                      İdari Rol / Onay Makamı
+                    </label>
+                    <select
+                      value={selectedRole}
+                      onChange={(e) => handleRoleChange(e.target.value as AdminAuthorityRole)}
+                      className={inputCls}
+                    >
+                      {selectedRole === 'ADMIN' && <option disabled value="ADMIN">Görev seçin</option>}
+                      {availableRolesForTier.map((rKey) => {
+                        const rMeta = getAdminRoleMeta(rKey);
+                        return (
+                          <option key={rKey} value={rKey}>
+                            {rMeta.label}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <p className={`text-[11px] mt-1.5 leading-relaxed ${mutedText}`}>
+                      {getAdminRoleMeta(selectedRole).description}
+                    </p>
+                  </div>
+                </fieldset>
+                <fieldset hidden={step!==3} disabled={step!==3}>
                 <div className={`rounded-xl border p-4 space-y-4 ${subtleSurface}`}>
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -1964,7 +2001,19 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   </div>
                 </div>
 
-                {/* Validation & Submit Row */}
+                </fieldset>
+                {step===4 && <section className="space-y-2 text-sm">
+                  <strong>{targetName} • {targetEmail}</strong>
+                  <p>{selectedCity} • {selectedTier !== 'PROVINCE_ADMIN' && resolvedSelectedUnit?.unitCode} {selectedTier === 'GROUP_ADMIN' && (selectedGroupIdx+1)+'. Grup'} • {getAdminRoleMeta(selectedRole).label}</p>
+                  <p>Seçilen izinler • {selectedPermissions.map(p=>PERMISSION_KEY_LABELS_TR[p]).join(', ')}</p>
+                  <p>Eklenen • {added.length} / Kaldırılan • {removed.map(p=>PERMISSION_KEY_LABELS_TR[p]).join(', ') || 'Yok'}</p>
+                </section>}
+                <div className="flex justify-between">
+                  <button type="button" disabled={step===0 || isSubmitting} onClick={()=>setStep(step-1)}>Geri</button>
+                  {step<4 && <button type="submit" className="rounded-lg bg-sky-700 px-5 py-2 text-white"
+                    disabled={(step===1 && (selectedCity.trim().length < 2 || (selectedTier!=='PROVINCE_ADMIN' && !resolvedSelectedUnit))) || (step===0 && targetName.trim().length<2) || (step===2 && !availableRolesForTier.includes(selectedRole)) || (step===3 && !selectedPermissions.length)}>İleri</button>}
+                </div>
+                {step===4 && <>
                 <div
                   className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t ${dividerBorder}`}
                 >
@@ -2003,7 +2052,8 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                       : 'Yönetici Atamasını Kaydet'}
                   </button>
                 </div>
-              </form>
+                </>}
+              </form>}
 
               {/* Assigned Administrators & Multi-Assignments List */}
               <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardSurface}`}>
@@ -2026,6 +2076,29 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                   </p>
                 </div>
 
+                <input className={inputCls} type="search" placeholder="Ad, e-posta, il, kurum, görev veya durum ara" value={search} onChange={e=>setSearch(e.target.value)}/>
+                <details className="text-sm">
+                  <summary>İl ve kurumlara göre görev dağılımı</summary>
+                  {Array.from(new Set(visibleSubordinateAdmins.flatMap(r=>r.visibleAssignments.map(a=>a.city)))).sort().map(city=>
+                    <details key={city} className="ml-3 py-1">
+                      <summary>{city}</summary>
+                      {visibleSubordinateAdmins.flatMap(r=>r.visibleAssignments.filter(a=>a.city===city).map(a=>
+                        <p className="ml-4" key={r.adminDoc.email+a.id}>{a.unitCode || 'İl geneli'} {a.tier==='GROUP_ADMIN' && (a.groupIdx+1)+'. Grup'} • {r.adminDoc.name} • {getAdminRoleMeta(a.adminRole).label}</p>))}
+                    </details>)}
+                </details>
+                {isSuperAdmin && <AdminAccountTools accounts={authorizedAdmins} labels={PERMISSION_KEY_LABELS_TR}
+                  selected={checkedEmails.filter(email=>visibleSubordinateAdmins.some(r=>r.adminDoc.email===email))} clear={()=>setCheckedEmails([])}/>}
+                {(isSuperAdmin || uiContext.effectivePermissions.includes('admin.export')) &&
+                  <button type="button" className="text-xs underline" onClick={()=>{
+                    const data = visibleSubordinateAdmins.map(({adminDoc:a,visibleAssignments})=>({
+                      email:a.email, name:a.name, owner:a.addedByEmail, status:accountStatus(a), assignments:visibleAssignments
+                    }));
+                    const link = document.createElement('a');
+                    link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+                    link.download='yonetici-yetkileri.json';
+                    link.click();
+                    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+                  }}>Filtrelenmiş yetki raporunu indir</button>}
                 {visibleSubordinateAdmins.length === 0 ? (
                   <div
                     className={`rounded-xl border p-6 text-center text-xs ${subtleSurface} ${mutedText}`}
@@ -2044,7 +2117,10 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
+                                {isSuperAdmin && <input type="checkbox" aria-label={adminDoc.email} checked={checkedEmails.includes(adminDoc.email)}
+                                  onChange={e=>setCheckedEmails(e.target.checked?[...checkedEmails,adminDoc.email]:checkedEmails.filter(x=>x!==adminDoc.email))}/>}
                                 <span className="text-sm font-bold">{adminDoc.name}</span>
+                                <span className="text-xs">{accountStatus(adminDoc)} {adminDoc.endsAtMs && adminDoc.endsAtMs < Number.MAX_SAFE_INTEGER ? ' • '+new Date(adminDoc.endsAtMs).toLocaleString('tr-TR') : ''}</span>
                                 <span className={`text-xs font-mono ${mutedText}`}>
                                   {adminDoc.email}
                                 </span>
@@ -2220,6 +2296,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                                   <div className="flex items-center gap-2 shrink-0">
                                     <button
                                       type="button"
+                                      disabled={!rec.canCallerModify || (!isSuperAdmin && !uiContext.effectivePermissions.includes("admin.edit"))}
                                       onClick={() => loadAssignmentIntoForm(adminDoc, assign)}
                                       className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                                         isLight
@@ -2232,7 +2309,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={isSubmitting}
+                                      disabled={isSubmitting || !rec.canCallerModify || (!isSuperAdmin && !uiContext.effectivePermissions.includes("admin.delete"))}
                                       onClick={() =>
                                         handleRemoveSingleAssignment(
                                           adminDoc.email,

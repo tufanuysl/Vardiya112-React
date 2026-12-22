@@ -43,34 +43,30 @@ export const ADMIN_ROLE_OPTIONS: AdminRoleOption[] = [
   },
   {
     id: 'BUREAU_ADMIN',
-    label: 'İdari Büro Sorumlusu (Tüm Kurumlar)',
-    shortLabel: 'İdari Büro',
-    description:
-      'Tüm kurumları görür, gelen talepleri uygun görür, imzalar ve Kurum Müdürüne onaya iletir.',
+    label: 'Kurum İdari Büro Sorumlusu',
+    shortLabel: 'Kurum İdari Büro Sorumlusu',
+    description: 'Kurumun idari işlemlerini yürütür ve talepleri müdür onayına iletir.',
     badgeClass: 'bg-sky-500/15 text-sky-400 border-sky-500/35',
   },
   {
     id: 'QUALITY_COORD',
-    label: 'Kalite Koordinasyon Personeli (Tüm Kurumlar)',
-    shortLabel: 'Kalite Koord.',
-    description:
-      'Tüm kurumları görür, izin dilekçelerini kontrol eder, paraflar ve Kurum Müdürüne iletir.',
+    label: 'Kalite Koordinatörü',
+    shortLabel: 'Kalite Koordinatörü',
+    description: 'Kurum İdari Büro Sorumlusu ile aynı görevleri yürütür.',
     badgeClass: 'bg-violet-500/15 text-violet-400 border-violet-500/35',
   },
   {
     id: 'UNIT_SUPERVISOR',
-    label: 'Kurum Sorumlusu (Kendi Kurumu)',
-    shortLabel: 'Kurum Sorumlusu',
-    description:
-      'Yalnızca sorumlu olduğu kurumun (ör. Güvenlik, Teknik vb.) vardiyalarını yazar, personel ve nöbet çizelgesini düzenler.',
+    label: 'Birim Sorumlusu',
+    shortLabel: 'Birim Sorumlusu',
+    description: 'Grup sorumlusu onaylarını verir ve vardiya çizelgesini düzenler.',
     badgeClass: 'bg-teal-500/15 text-teal-400 border-teal-500/35',
   },
   {
     id: 'TEST_ADMIN',
-    label: 'Test Admini (Sistem Test & Alt Admin Yetkisi)',
-    shortLabel: 'Test Admini',
-    description:
-      'Tüm özellikleri test edebilir ve kendi alt statüsünde Kurum Sorumlusu / Kurum Admini / Grup Sorumlusu ekleyebilir; Ana Yönetici, Müdür, İdari Büro ve Kalite Koord. yetkilerini değiştiremez.',
+    label: 'Test Yöneticisi',
+    shortLabel: 'Test Yöneticisi',
+    description: 'Atandığı kapsamda test ve alt yönetici işlemleri yapar. Süper yönetici ve müdür onayı yetkisi yoktur.',
     badgeClass: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/35',
   },
   {
@@ -81,19 +77,12 @@ export const ADMIN_ROLE_OPTIONS: AdminRoleOption[] = [
       'Yönetici paneline girmez; kendi bireysel personel sayfasından sorumlu olduğu grubun izin ve nöbet değişimi taleplerine GS onayı verir.',
     badgeClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35',
   },
-  {
-    id: 'ADMIN',
-    label: 'Genel Kurum Admini',
-    shortLabel: 'Kurum Admini',
-    description: 'Atandığı kurumdaki çizelge ayarları ve idari onay aşamaları üzerinde yetkili.',
-    badgeClass: 'bg-orange-500/15 text-orange-400 border-orange-500/35',
-  },
 ];
 
 export function getAdminRoleMeta(role?: AdminAuthorityRole | null): AdminRoleOption {
   return (
     ADMIN_ROLE_OPTIONS.find((item) => item.id === role) ||
-    ADMIN_ROLE_OPTIONS[ADMIN_ROLE_OPTIONS.length - 1]
+    { id: 'ADMIN', label: 'Eski kayıt • Rol seçin', shortLabel: 'Rol seçin', description: 'Mevcut izinleri kontrol ederek bir görev seçin.', badgeClass: '' }
   );
 }
 

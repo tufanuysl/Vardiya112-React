@@ -578,7 +578,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const handlePrevUnitRef = useRef<() => void>(() => {});
   const handleNextUnitRef = useRef<() => void>(() => {});
 
-  // Auth & Role Tracking (Ana Yönetici vs Kurum Admini vs Bireysel Kullanıcı)
+  // Auth & Role Tracking (Ana Yönetici vs Kurum İdari Büro Sorumlusu vs Bireysel Kullanıcı)
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
   const [myAdminDoc, setMyAdminDoc] = useState<AuthorizedAdminDoc | null>(null);
 
@@ -2816,7 +2816,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (entryRoleMode === 'admin') {
       if (!currentUser || !isAuthorizedAdmin) {
         setEntryError(
-          'Yönetici olarak tüm kuruma veri girebilmek için Ana Yönetici tarafından yetkilendirilmiş Kurum Admini hesabıyla giriş yapmalısınız.'
+          'Yönetici olarak tüm kuruma veri girebilmek için Ana Yönetici tarafından yetkilendirilmiş Kurum İdari Büro Sorumlusu hesabıyla giriş yapmalısınız.'
         );
         return;
       }
@@ -3205,7 +3205,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         if (!isAuthorizedAdmin) {
           onTriggerToast?.(
             'Yönetici Yetkisi Gerekli',
-            'Kurum personel listesini değiştirmek için Yetkili Kurum Admini olarak giriş yapmalısınız.'
+            'Kurum personel listesini değiştirmek için Yetkili Kurum İdari Büro Sorumlusu olarak giriş yapmalısınız.'
           );
           return;
         }
@@ -3789,7 +3789,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (activeUnit && !isAuthorizedAdmin) {
       onTriggerToast?.(
         'Yetki Gerekli',
-        'Kurum çizelgesinde toplu veri değiştirmek için Kurum Yöneticisi yetkisi gerekir. Hücre renklendirme ve kopyalama özelliğini serbestçe kullanabilirsiniz.'
+        'Kurum çizelgesinde toplu veri değiştirmek için Kurum İdari Büro Sorumlusu yetkisi gerekir. Hücre renklendirme ve kopyalama özelliğini serbestçe kullanabilirsiniz.'
       );
       return;
     }

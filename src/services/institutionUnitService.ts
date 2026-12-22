@@ -1,4 +1,5 @@
 import {
+  orderBy, limit, type Transaction,
   collection,
   deleteDoc,
   doc,
@@ -468,7 +469,6 @@ export function isTestAdminRole(
 
 export const TEST_ADMIN_ASSIGNABLE_ROLES: AdminAuthorityRole[] = [
   'UNIT_SUPERVISOR',
-  'ADMIN',
   'GROUP_SUPERVISOR',
 ];
 
@@ -2503,13 +2503,13 @@ export function validateUnitGroupOperation(
       if (action === 'create' || action === 'delete') {
         return {
           allowed: false,
-          reason: 'Bu nöbet grubu için yetkiniz bulunmuyor: Grup Yöneticisi kurum nöbet grubu ekleyemez veya silemez.',
+          reason: 'Bu nöbet grubu için yetkiniz bulunmuyor: Grup Sorumlusu kurum nöbet grubu ekleyemez veya silemez.',
         };
       }
       if (input.newNumGroups !== undefined && input.newNumGroups !== currentNumGroups) {
         return {
           allowed: false,
-          reason: 'Bu nöbet grubu için yetkiniz bulunmuyor: Grup Yöneticisi toplam grup sayısını değiştiremez.',
+          reason: 'Bu nöbet grubu için yetkiniz bulunmuyor: Grup Sorumlusu toplam grup sayısını değiştiremez.',
         };
       }
       const allowedGroupIndices = new Set(
@@ -2866,7 +2866,7 @@ export async function saveInstitutionUnitToCloud(params: {
   const safeName = cleanName.length >= 2 ? cleanName : '112 Kurum Birimi';
   const cleanCity = clampString(params.city, 50, 'Manisa');
   const safeCity = cleanCity.length >= 2 ? cleanCity : 'Manisa';
-  const ownerName = clampString(user.displayName || user.email || 'Büro Yöneticisi', 100, 'Büro Yöneticisi');
+  const ownerName = clampString(user.displayName || user.email || 'Kurum İdari Büro Sorumlusu', 100, 'Kurum İdari Büro Sorumlusu');
 
   const isSuper = isVerifiedSuperAdminUser(user);
   const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.callerAdminDoc);
@@ -3125,6 +3125,7 @@ export async function saveInstitutionUnitToCloud(params: {
  * directly from the Monthly Roster Table (rename person, reorder ↑↓, transfer group, swap positions, rename group).
  */
 export async function updateUnitRosterStructureInCloud(params: {
+  grant?: AddAuthorizedAdminInput;
   unit: InstitutionUnitDoc;
   groupNames: string[];
   groupMembers: string[];
@@ -3177,11 +3178,15 @@ export async function updateUnitRosterStructureInCloud(params: {
 
   const path = `units/${params.unit.id}`;
   try {
-    await updateDoc(doc(activeDb, 'units', params.unit.id), {
-      groupNames: cleanGroupNames,
-      groupMembers: cleanGroupMembers,
-      updatedAt: serverTimestamp(),
-    });
+    const patch = { groupNames: cleanGroupNames, groupMembers: cleanGroupMembers };
+    if (params.grant) {
+      await addAuthorizedAdminToCloud(params.grant, params.callerAdminDoc, {
+        user, activeAssignmentId: params.activeAssignmentId,
+        roster: { unitId: params.unit.id, patch },
+      });
+    } else {
+      await updateDoc(doc(activeDb, 'units', params.unit.id), { ...patch, updatedAt: serverTimestamp() });
+    }
     if (groupChanges.length > 0) {
       await emitPersonnelGroupChangeNotifications(params.unit.id, groupChanges, {
         unit: params.unit,
@@ -3200,6 +3205,7 @@ export async function updateUnitRosterStructureInCloud(params: {
  * Supports both an active shift personnel member or an external/non-shift personnel name.
  */
 export async function updateUnitSupervisorInCloud(params: {
+  grant?: AddAuthorizedAdminInput;
   unit: InstitutionUnitDoc;
   unitSupervisorName: string;
   callerAdminDoc?: AuthorizedAdminDoc | null;
@@ -3228,10 +3234,15 @@ export async function updateUnitSupervisorInCloud(params: {
   const cleanSupervisor = clampString(params.unitSupervisorName, 100, '');
   const path = `units/${params.unit.id}`;
   try {
-    await updateDoc(doc(activeDb, 'units', params.unit.id), {
-      unitSupervisorName: cleanSupervisor,
-      updatedAt: serverTimestamp(),
-    });
+    const patch = { unitSupervisorName: cleanSupervisor };
+    if (params.grant) {
+      await addAuthorizedAdminToCloud(params.grant, params.callerAdminDoc, {
+        user, activeAssignmentId: params.activeAssignmentId,
+        roster: { unitId: params.unit.id, patch },
+      });
+    } else {
+      await updateDoc(doc(activeDb, 'units', params.unit.id), { ...patch, updatedAt: serverTimestamp() });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -4336,11 +4347,11 @@ export async function addUnitAnnouncementToCloud(params: {
   const cleanTitle = clampString(params.title, 140, defaultTitle);
   const safeTitle = cleanTitle.length >= 1 ? cleanTitle : defaultTitle;
   const authorName = clampString(
-    user.displayName || user.email || 'Kurum Yöneticisi',
+    user.displayName || user.email || 'Kurum İdari Büro Sorumlusu',
     100,
-    'Kurum Yöneticisi'
+    'Kurum İdari Büro Sorumlusu'
   );
-  const safeAuthorName = authorName.length >= 1 ? authorName : 'Kurum Yöneticisi';
+  const safeAuthorName = authorName.length >= 1 ? authorName : 'Kurum İdari Büro Sorumlusu';
 
   const safeAttachmentName = clampString(params.attachmentName, 160, '');
   const safeAttachmentType = clampString(params.attachmentType, 80, '');
@@ -5197,29 +5208,25 @@ export function subscribeToMyAdminDoc(
     onResult(null);
     return () => {};
   }
-  return onSnapshot(
-    doc(activeDb, 'authorizedAdmins', cleanEmail),
-    (snap) => {
-      if (!snap.exists()) {
-        onResult(null);
-        return;
-      }
-      const rawDoc = snap.data() as AuthorizedAdminDoc;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = onSnapshot(doc(activeDb, 'authorizedAdmins', cleanEmail), snap => {
+    clearTimeout(timer);
+    if (!snap.exists()) return onResult(null);
+    const rawDoc = snap.data() as AuthorizedAdminDoc;
+    function refresh() {
+      const now = Date.now();
+      const next = [rawDoc.startsAtMs, rawDoc.endsAtMs].filter((t): t is number =>
+        typeof t === 'number' && t > now && t < Number.MAX_SAFE_INTEGER).sort((a,b)=>a-b)[0];
+      if (next) timer = setTimeout(refresh, Math.min(2147483647, next-now+10));
+      if (rawDoc.suspended || (rawDoc.startsAtMs ?? 0) > now || (rawDoc.endsAtMs ?? Infinity) <= now)
+        return onResult(null);
       const normalized = normalizeAuthorizedAdminDoc(rawDoc, cachedLoadedUnits);
-      const enrichedDoc: AuthorizedAdminDoc = {
-        ...rawDoc,
-        needsReview: normalized.needsReview,
-        assignments:
-          Array.isArray(rawDoc.assignments) && rawDoc.assignments.length > 0
-            ? rawDoc.assignments
-            : normalized.effectiveAssignments,
-      };
-      onResult(enrichedDoc);
-    },
-    () => {
-      onResult(null);
+      onResult({ ...rawDoc, needsReview: normalized.needsReview,
+        assignments: rawDoc.assignments?.length ? rawDoc.assignments : normalized.effectiveAssignments });
     }
-  );
+    refresh();
+  }, () => { clearTimeout(timer); onResult(null); });
+  return () => { clearTimeout(timer); stop(); };
 }
 
 /**
@@ -5236,6 +5243,7 @@ export async function fetchMyAdminDocFromServer(
     const snap = await getDoc(doc(activeDb, 'authorizedAdmins', cleanEmail));
     if (!snap.exists()) return null;
     const rawDoc = snap.data() as AuthorizedAdminDoc;
+    if (rawDoc.suspended || (rawDoc.startsAtMs ?? 0) > Date.now() || (rawDoc.endsAtMs ?? Infinity) <= Date.now()) return null;
     const normalized = normalizeAuthorizedAdminDoc(rawDoc, cachedLoadedUnits);
     return {
       ...rawDoc,
@@ -5306,7 +5314,7 @@ export function pickTestAdminPersonnelFallback(
  */
 export function subscribeToAllAuthorizedAdmins(
   onAdmins: (admins: AuthorizedAdminDoc[]) => void,
-  options?: { addedByEmail?: string }
+  options?: { addedByEmail?: string; onError?: () => void }
 ): () => void {
   const activeDb = getActiveDb();
   const path = 'authorizedAdmins';
@@ -5325,6 +5333,7 @@ export function subscribeToAllAuthorizedAdmins(
     },
     () => {
       onAdmins([]);
+      options?.onError?.();
     }
   );
 }
@@ -5411,6 +5420,7 @@ export interface AddAuthorizedAdminInput {
 }
 
 export interface AdminMutationRuntimeOptions {
+  roster?: { unitId: string; patch: { groupNames: string[]; groupMembers: string[] } | { unitSupervisorName: string } };
   user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
   activeAssignmentId?: string | null;
   knownUnits?: ReadonlyArray<InstitutionUnitDoc>;
@@ -5452,16 +5462,7 @@ export async function addAuthorizedAdminToCloud(
   const authoritativeCallerDoc = await resolveCallerAdminDocForWrite(activeDb, user, callerAdminDoc);
   const baseKnownUnits = options?.knownUnits ?? cachedLoadedUnits;
 
-  if (!isSuper) {
-    const canManage = canManageSubordinateAdmins(false, authoritativeCallerDoc, {
-      user,
-      activeAssignmentId: options?.activeAssignmentId,
-      knownUnits: baseKnownUnits,
-    });
-    if (!canManage) {
-      throw new Error('Bu işlem için yetkiniz bulunmuyor: alt yönetici tanımlama (admin.create) yetkiniz yok.');
-    }
-  }
+
 
   // Validate explicit permissions array if provided
   if (params.permissions !== undefined) {
@@ -5475,7 +5476,8 @@ export async function addAuthorizedAdminToCloud(
     }
   }
 
-  const safeRole: AdminAuthorityRole = params.adminRole || (params.hierarchyTier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'ADMIN');
+  const safeRole: AdminAuthorityRole = params.adminRole || (params.hierarchyTier === 'GROUP_ADMIN' ? 'GROUP_SUPERVISOR' : 'UNIT_SUPERVISOR');
+  if (safeRole === 'ADMIN') throw new Error('Geçerli bir görev seçin.');
   const targetTier: Exclude<AdminHierarchyTier, 'SUPER_ADMIN' | 'PERSONNEL'> =
     params.hierarchyTier ||
     (safeRole === 'GROUP_SUPERVISOR' ? 'GROUP_ADMIN' : 'INSTITUTION_ADMIN');
@@ -5606,7 +5608,7 @@ export async function addAuthorizedAdminToCloud(
       );
     }
     if (safeUnitCode.length < 2) {
-      throw new Error('Grup Yöneticisi ataması için geçerli bir kurum kodu zorunludur.');
+      throw new Error('Grup Sorumlusu ataması için geçerli bir kurum kodu zorunludur.');
     }
   }
 
@@ -5618,9 +5620,7 @@ export async function addAuthorizedAdminToCloud(
     const defaultRolePerms = getConservativeLegacyPermissionsForRole(safeRole);
     if (!isSuper && authoritativeCallerDoc) {
       const callerPermsSet = new Set<AdminPermissionKey>(
-        Array.isArray(authoritativeCallerDoc.permissions)
-          ? sanitizePermissionKeys(authoritativeCallerDoc.permissions).valid
-          : callerResolution.effectivePermissions
+        callerResolution.effectivePermissions
       );
       effectiveAssignPerms = defaultRolePerms.filter((p) => callerPermsSet.has(p));
     } else {
@@ -5658,48 +5658,12 @@ export async function addAuthorizedAdminToCloud(
       )
     : null;
 
-  // Validate delegation hierarchy, scope containment, and permission subset via the central permission engine
-  if (candidateAssignment || !isSuper) {
-    if (!candidateAssignment) {
-      throw new Error(
-        'Bu kurum üzerinde işlem yapamazsınız: yönetici ataması için il ve kurum kapsamı belirsiz.'
-      );
-    }
-    const knownUnitsForDelegation = resolvedTargetUnit
-      ? [resolvedTargetUnit, ...baseKnownUnits.filter((u) => u.id !== resolvedTargetUnit?.id)]
-      : baseKnownUnits;
-
-    const delegationRes = canDelegateAssignment({
-      callerUser: user,
-      callerAdminDoc: authoritativeCallerDoc,
-      targetAssignment: candidateAssignment,
-      targetUnit: resolvedTargetUnit,
-      activeCallerAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
-      knownUnits: knownUnitsForDelegation,
-    });
-    if (!delegationRes.allowed) {
-      throw new Error(delegationRes.reason || 'Bu işlem için yetkiniz bulunmuyor.');
-    }
-
-    // Extra Firestore Rules parity check when caller has top-level explicit permissions array
-    if (
-      !isSuper &&
-      authoritativeCallerDoc &&
-      Array.isArray(authoritativeCallerDoc.permissions)
-    ) {
-      const topCallerSet = new Set(sanitizePermissionKeys(authoritativeCallerDoc.permissions).valid);
-      for (const perm of candidateAssignment.permissions) {
-        if (!topCallerSet.has(perm)) {
-          throw new Error(
-            `Bu işlem için yetkiniz bulunmuyor: kendinizde bulunmayan "${perm}" yetkisini başka bir yöneticiye devredemezsiniz.`
-          );
-        }
-      }
-    }
+  if (!candidateAssignment) {
+    throw new Error('Yönetici ataması için geçerli bir il ve görev kapsamı seçin.');
   }
 
   const cleanName = clampString(params.name, 100, cleanEmail.split('@')[0]);
-  const safeName = cleanName.length >= 2 ? cleanName : 'Kurum Admini';
+  const safeName = cleanName.length >= 2 ? cleanName : 'Kurum İdari Büro Sorumlusu';
   const path = `authorizedAdmins/${cleanEmail}`;
   const adminRef = doc(activeDb, 'authorizedAdmins', cleanEmail);
 
@@ -5718,6 +5682,29 @@ export async function addAuthorizedAdminToCloud(
       }
 
       const alreadyExists = existingSnap.exists();
+      if (alreadyExists && options?.roster && !existingSnap.data()?.assignments?.some(
+        (a: AdminScopedAssignment) => a.tier === candidateAssignment.tier && a.unitId === candidateAssignment.unitId &&
+          a.groupIdx === candidateAssignment.groupIdx && a.adminRole === candidateAssignment.adminRole
+      )) throw new Error('Bu hesapta başka bir görev var. Önce yönetici panelinden atamayı düzenleyin.');
+      if (params.assignmentId && !alreadyExists) throw new Error('Kayıt değişti. Listeyi yenileyin.');
+      {
+        const knownUnitsForDelegation = resolvedTargetUnit ? [resolvedTargetUnit, ...baseKnownUnits.filter(u => u.id !== resolvedTargetUnit.id)] : baseKnownUnits;
+        const delegationRes = canDelegateAssignment({
+          operation: alreadyExists ? 'admin.edit' : 'admin.create',
+          callerUser: user,
+          callerAdminDoc: authoritativeCallerDoc,
+          targetAssignment: candidateAssignment,
+          targetUnit: resolvedTargetUnit,
+          activeCallerAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+          knownUnits: knownUnitsForDelegation,
+        });
+        if (!delegationRes.allowed) {
+          throw new Error(delegationRes.reason || 'Bu işlem için yetkiniz bulunmuyor.');
+        }
+
+
+      }
+
       const existingData = alreadyExists ? (existingSnap.data() as AuthorizedAdminDoc) : null;
 
       if (alreadyExists && existingData && !isSuper) {
@@ -5730,7 +5717,7 @@ export async function addAuthorizedAdminToCloud(
         }
       }
 
-      if (candidateAssignment) {
+      {
         let existingAssignments: AdminScopedAssignment[] = [];
         if (alreadyExists && existingData) {
           if (Array.isArray(existingData.assignments) && existingData.assignments.length > 0) {
@@ -5781,7 +5768,7 @@ export async function addAuthorizedAdminToCloud(
         }
 
         let nextAssignments: AdminScopedAssignment[];
-        if (params.replaceExistingAssignments) {
+        if (params.replaceExistingAssignments || (params.assignmentId && existingData && !existingData.assignments?.length)) {
           nextAssignments = [candidateAssignment];
         } else {
           const sameIdIndex = existingAssignments.findIndex(
@@ -5799,6 +5786,13 @@ export async function addAuthorizedAdminToCloud(
               a.groupIdx === candidateAssignment.groupIdx
           );
 
+          if (!params.assignmentId && !options?.roster && (sameIdIndex >= 0 || sameScopeIndex >= 0))
+            throw new Error('Bu görev zaten mevcut. Düzenle seçeneğini kullanın.');
+          if (params.assignmentId && sameIdIndex < 0 && existingData?.assignments?.length) {
+            throw new Error('Görev değişti veya kaldırıldı. Listeyi yenileyin.');
+          }
+          if (sameScopeIndex >= 0 && sameIdIndex >= 0 && sameScopeIndex !== sameIdIndex)
+            throw new Error('Bu kapsamda başka bir görev mevcut.');
           if (sameIdIndex >= 0) {
             nextAssignments = [...existingAssignments];
             nextAssignments[sameIdIndex] = candidateAssignment;
@@ -5830,7 +5824,7 @@ export async function addAuthorizedAdminToCloud(
         const structuredFields = {
           name: safeName,
           institutionType: primary.institutionType || safeInstType,
-          unitCode: primary.unitCode || safeUnitCode,
+          unitCode: primary.unitCode || '',
           adminRole: primary.adminRole || safeRole,
           assignedGroupIdx: primaryGroupIdx,
           hierarchyTier: primaryTier,
@@ -5841,6 +5835,13 @@ export async function addAuthorizedAdminToCloud(
           updatedAt: serverTimestamp(),
         };
 
+        if (options?.roster) {
+          if (candidateAssignment.unitId !== options.roster.unitId) throw new Error('Atama kurumu uyuşmuyor.');
+          transaction.update(doc(activeDb, 'units', options.roster.unitId), {
+            ...options.roster.patch, updatedAt: serverTimestamp(),
+          });
+        }
+        recordAdminEvent(transaction, activeDb, callerEmail, cleanEmail, alreadyExists ? 'Güncellendi' : 'Atandı', existingData?.assignments, nextAssignments);
         if (alreadyExists) {
           transaction.update(adminRef, structuredFields);
         } else {
@@ -5853,30 +5854,7 @@ export async function addAuthorizedAdminToCloud(
         return;
       }
 
-      // Legacy Super Admin fallback when creating an unscoped legacy admin without city/assignments
-      if (alreadyExists) {
-        transaction.update(adminRef, {
-          name: safeName,
-          institutionType: safeInstType,
-          unitCode: safeUnitCode,
-          adminRole: safeRole,
-          assignedGroupIdx: safeGroupIdx,
-          addedByEmail: existingData?.addedByEmail || addedByEmail,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        transaction.set(adminRef, {
-          email: cleanEmail,
-          name: safeName,
-          institutionType: safeInstType,
-          unitCode: safeUnitCode,
-          adminRole: safeRole,
-          assignedGroupIdx: safeGroupIdx,
-          addedByEmail,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+
     });
   } catch (error) {
     if (
@@ -5945,16 +5923,11 @@ export async function removeAuthorizedAdminFromCloud(
   const authoritativeCallerDoc = await resolveCallerAdminDocForWrite(activeDb, user, callerAdminDoc);
   const baseKnownUnits = options?.knownUnits ?? cachedLoadedUnits;
 
-  if (!isSuper) {
-    const canManage = canManageSubordinateAdmins(false, authoritativeCallerDoc, {
-      user,
-      activeAssignmentId: options?.activeAssignmentId,
-      knownUnits: baseKnownUnits,
-    });
-    if (!canManage) {
-      throw new Error('Bu işlem için yetkiniz bulunmuyor: yönetici yetkisi kaldırma izniniz yok.');
-    }
-  }
+  if (!isSuper && !resolveEffectivePermissions({
+    user, adminDoc: authoritativeCallerDoc, activeAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+    knownUnits: baseKnownUnits,
+  }).effectivePermissions.includes('admin.delete')) throw new Error('Yönetici kaldırma izniniz yok.');
+
 
   const path = `authorizedAdmins/${cleanEmail}`;
   const adminRef = doc(activeDb, 'authorizedAdmins', cleanEmail);
@@ -6035,6 +6008,7 @@ export async function removeAuthorizedAdminFromCloud(
           const removedList = existingAssignments.filter((a) => !remaining.includes(a));
           for (const rem of removedList) {
             const check = canDelegateAssignment({
+              operation: 'admin.delete',
               callerUser: user,
               callerAdminDoc: authoritativeCallerDoc,
               targetAssignment: rem,
@@ -6049,6 +6023,7 @@ export async function removeAuthorizedAdminFromCloud(
 
         if (remaining.length > 0) {
           const primary = remaining[0];
+          recordAdminEvent(transaction, activeDb, callerEmail, cleanEmail, "Görev kaldırıldı", existingAssignments, remaining);
           transaction.update(adminRef, {
             institutionType: primary.institutionType || 'ALL',
             unitCode: primary.unitCode || '',
@@ -6068,6 +6043,7 @@ export async function removeAuthorizedAdminFromCloud(
       if (!isSuper && existingAssignments.length > 0) {
         for (const assign of existingAssignments) {
           const check = canDelegateAssignment({
+              operation: 'admin.delete',
             callerUser: user,
             callerAdminDoc: authoritativeCallerDoc,
             targetAssignment: assign,
@@ -6080,6 +6056,7 @@ export async function removeAuthorizedAdminFromCloud(
         }
       }
 
+      recordAdminEvent(transaction, activeDb, callerEmail, cleanEmail, "Yönetici kaldırıldı", existingData.assignments);
       transaction.delete(adminRef);
     });
   } catch (error) {
@@ -8259,3 +8236,91 @@ export async function deleteDeveloperFeedbackFromCloud(feedbackId: string): Prom
 }
 
 
+
+export interface AdminEvent {
+  actor: string;
+  target: string;
+  action: string;
+  at: { toDate(): Date } | null;
+  before: AdminScopedAssignment[];
+  after: AdminScopedAssignment[];
+}
+
+function recordAdminEvent(tx: Transaction, database: Firestore, actor: string, target: string,
+  action: string, before: AdminScopedAssignment[] = [], after: AdminScopedAssignment[] = []) {
+  tx.set(doc(collection(database, 'adminEvents')), {
+    actor, target, action, before, after, at: serverTimestamp(),
+  });
+}
+
+export function watchAdminEvents(receive: (events: AdminEvent[]) => void, failed: () => void) {
+  return onSnapshot(query(collection(getActiveDb(), 'adminEvents'), orderBy('at', 'desc'), limit(100)),
+    snap => receive(snap.docs.map(d => d.data() as AdminEvent)), failed);
+}
+
+export type AdminChange =
+  | { kind: 'status'; suspended: boolean }
+  | { kind: 'period'; startsAtMs: number; endsAtMs: number }
+  | { kind: 'transfer'; owner: string }
+  | { kind: 'revoke'; permission: AdminPermissionKey };
+
+export async function changeAdminAccounts(emails: string[], change: AdminChange) {
+  const user = auth.currentUser;
+  const actor = user?.email?.toLowerCase();
+  if (!actor || !user?.emailVerified || !isRootSuperAdminEmail(actor)) throw new Error('Süper yönetici gerekli.');
+  if (!emails.length || emails.length > 50 || emails.some(e => e === actor || isRootSuperAdminEmail(e)))
+    throw new Error('1–50 farklı alt hesap seçin.');
+  const database = getActiveDb();
+  await runTransaction(database, async tx => {
+    const refs = [...new Set(emails)].map(email => doc(database, 'authorizedAdmins', email));
+    const snapshots = await Promise.all(refs.map(ref => tx.get(ref)));
+    const owner = change.kind === 'transfer'
+      ? (await tx.get(doc(database, 'authorizedAdmins', change.owner))).data() as AuthorizedAdminDoc | undefined
+      : undefined;
+    for (const snap of snapshots) {
+      if (!snap.exists()) throw new Error('Liste değişti. Yenileyin.');
+      const current = snap.data() as AuthorizedAdminDoc;
+      const tasks = current.assignments || [];
+      let patch: Partial<AuthorizedAdminDoc>;
+      let action: string;
+      switch (change.kind) {
+        case 'status':
+          patch = { suspended: change.suspended };
+          action = change.suspended ? 'Askıya alındı' : 'Etkinleştirildi';
+          break;
+        case 'period':
+          if (!(change.startsAtMs >= 0 && change.endsAtMs > change.startsAtMs && change.endsAtMs > Date.now()))
+            throw new Error('Geçerli bir başlangıç ve bitiş seçin.');
+          patch = { startsAtMs: change.startsAtMs, endsAtMs: change.endsAtMs };
+          action = 'Görev süresi ' + (change.startsAtMs ? new Date(change.startsAtMs).toLocaleString('tr-TR') : 'Şimdi') +
+            ' – ' + (change.endsAtMs === Number.MAX_SAFE_INTEGER ? 'Süresiz' : new Date(change.endsAtMs).toLocaleString('tr-TR'));
+          break;
+        case 'transfer':
+          if (!owner || change.owner === snap.id || tasks.length !== 1 ||
+              !owner.permissions?.includes('admin.view') ||
+              !canDelegateAssignment({ callerAdminDoc: owner, callerEmail: owner.email,
+                candidateAssignment: tasks[0], activeCallerAssignmentId: owner.assignments?.[0]?.id,
+                knownUnits: cachedLoadedUnits }).allowed)
+            throw new Error('Devir için aynı kapsamda, gerekli izinleri taşıyan bir sorumlu ve tek görevli hedef seçin.');
+          patch = { addedByEmail: change.owner };
+          action = 'Yönetim devri ' + current.addedByEmail + ' → ' + change.owner;
+          break;
+        case 'revoke': {
+          if (!tasks.length) throw new Error('Önce eski kayda kapsamlı bir görev atayın.');
+          const assignments = tasks.map(task => ({ ...task, permissions: task.permissions.filter(p => p !== change.permission) }));
+          patch = { assignments, permissions: assignments[0].permissions };
+          action = 'Tüm görevlerden kaldırıldı • ' + change.permission;
+          break;
+        }
+      }
+      const primary = (patch.assignments ?? tasks)[0];
+      if (primary) Object.assign(patch, {
+        unitCode: primary.unitCode, city: primary.city, institutionType: primary.institutionType,
+        hierarchyTier: primary.tier, adminRole: primary.adminRole, assignedGroupIdx: primary.groupIdx,
+        permissions: primary.permissions,
+      });
+      tx.update(snap.ref, { ...patch, updatedAt: serverTimestamp() });
+      recordAdminEvent(tx, database, actor, snap.id, action, tasks, patch.assignments || tasks);
+    }
+  });
+}

@@ -909,6 +909,9 @@ export async function fetchAdminDocViaFirestoreRest(
         institutionType: (parsed.institutionType as AuthorizedAdminDoc['institutionType']) || 'ALL',
         unitCode: String(parsed.unitCode || ''),
         adminRole: parsed.adminRole as AuthorizedAdminDoc['adminRole'],
+      suspended: parsed.suspended === true,
+      startsAtMs: parsed.startsAtMs as number | undefined,
+      endsAtMs: parsed.endsAtMs as number | undefined,
         assignedGroupIdx:
           typeof parsed.assignedGroupIdx === 'number' ? parsed.assignedGroupIdx : undefined,
         addedByEmail: String(parsed.addedByEmail || ''),
@@ -955,6 +958,9 @@ export async function fetchAdminDocViaFirestoreRest(
       institutionType: (parsed.institutionType as AuthorizedAdminDoc['institutionType']) || 'ALL',
       unitCode: String(parsed.unitCode || ''),
       adminRole: parsed.adminRole as AuthorizedAdminDoc['adminRole'],
+      suspended: parsed.suspended === true,
+      startsAtMs: parsed.startsAtMs as number | undefined,
+      endsAtMs: parsed.endsAtMs as number | undefined,
       assignedGroupIdx:
         typeof parsed.assignedGroupIdx === 'number' ? parsed.assignedGroupIdx : undefined,
       addedByEmail: String(parsed.addedByEmail || ''),

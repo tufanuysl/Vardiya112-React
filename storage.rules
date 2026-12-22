@@ -61,7 +61,10 @@ service firebase.storage {
     function hasAuthorizedAdminDoc() {
       return isVerifiedUser() &&
         request.auth.token.email is string &&
-        firestore.exists(/databases/(default)/documents/authorizedAdmins/$(request.auth.token.email.lower()));
+        firestore.exists(/databases/(default)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
+        getCallerAdminDoc().get('suspended', false) == false &&
+        getCallerAdminDoc().get('startsAtMs', 0) <= request.time.toMillis() &&
+        getCallerAdminDoc().get('endsAtMs', 9007199254740991) > request.time.toMillis();
     }
 
     function getCallerAdminDoc() {

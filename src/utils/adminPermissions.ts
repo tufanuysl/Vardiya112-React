@@ -479,43 +479,12 @@ export function getConservativeLegacyPermissionsForRole(
         'institution.view',
       ];
     case 'QUALITY_COORD':
-      return [
-        'admin.panel.access',
-        'personnel.view',
-        'shift.view',
-        'shift.export',
-        'leave.view',
-        'leave.edit',
-        'leave.approve',
-        'leave.approve_bureau',
-        'leave.export',
-        'report.view',
-        'report.export',
-        'group.view',
-        'institution.view',
-      ];
+      return getConservativeLegacyPermissionsForRole('BUREAU_ADMIN');
     case 'UNIT_SUPERVISOR':
       return [
-        'admin.panel.access',
-        'personnel.view',
-        'personnel.create',
-        'personnel.edit',
-        'shift.view',
-        'shift.create',
-        'shift.edit',
-        'shift.export',
-        'leave.view',
-        'leave.create',
-        'leave.edit',
-        'leave.approve',
-        'leave.approve_bureau',
-        'report.view',
-        'report.export',
-        'group.view',
-        'group.create',
-        'group.edit',
-        'institution.view',
-        'institution.edit',
+        ...getConservativeLegacyPermissionsForRole('GROUP_SUPERVISOR'),
+        'admin.panel.access', 'personnel.view', 'group.view', 'institution.view',
+        'shift.create', 'shift.edit', 'shift.export',
       ];
     case 'TEST_ADMIN':
       return [
@@ -684,7 +653,7 @@ function validateScopedAssignment(
     if (raw.groupIdx !== undefined && raw.groupIdx !== -1) {
       return {
         valid: false,
-        error: 'Kurum yöneticisi atamasında groupIdx -1 (tüm gruplar) olmalıdır.',
+        error: 'Kurum İdari Büro Sorumlusu atamasında groupIdx -1 (tüm gruplar) olmalıdır.',
       };
     }
     return {
@@ -708,7 +677,7 @@ function validateScopedAssignment(
   if (!isValidGroupIndex(raw.groupIdx, matchedUnit?.numGroups)) {
     return {
       valid: false,
-      error: `Grup yöneticisi için geçersiz groupIdx (${String(raw.groupIdx)}). 0-9 aralığında tam sayı olmalı ve kurum grup sayısını aşmamalıdır.`,
+      error: `Grup Sorumlusu için geçersiz groupIdx (${String(raw.groupIdx)}). 0-9 aralığında tam sayı olmalı ve kurum grup sayısını aşmamalıdır.`,
     };
   }
 
@@ -767,13 +736,16 @@ export function normalizeAuthorizedAdminDoc(
   // Shallow clone rawDoc reference check: preserve all original fields unchanged
   const rawCopy: AuthorizedAdminDoc = { ...adminDoc };
 
-  if (adminDoc.needsReview === true) {
+  const now = Date.now();
+  const inactive = adminDoc.suspended || (adminDoc.startsAtMs ?? 0) > now ||
+    (adminDoc.endsAtMs ?? Number.MAX_SAFE_INTEGER) <= now;
+  if (inactive || adminDoc.needsReview === true) {
     return {
       rawDoc: rawCopy,
       isValidRecord: true,
       needsReview: true,
       status: 'AMBIGUOUS_NEEDS_REVIEW',
-      reviewReason: 'Yönetici kaydı manuel inceleme (needsReview) olarak işaretlenmiş.',
+      reviewReason: inactive ? 'Görev askıda veya geçerlilik süresi dışında.' : 'Yönetici kaydı manuel inceleme (needsReview) olarak işaretlenmiş.',
       resolvedTier: 'PERSONNEL',
       resolvedCity: '',
       resolvedUnitId: '',
@@ -1043,7 +1015,7 @@ export function normalizeAuthorizedAdminDoc(
         isValidRecord: true,
         needsReview: true,
         status: 'AMBIGUOUS_NEEDS_REVIEW',
-        reviewReason: 'Grup yöneticisi (GROUP_ADMIN / GROUP_SUPERVISOR) kaydında kurum kodu (unitCode) eksik.',
+        reviewReason: 'Grup Sorumlusu (GROUP_ADMIN / GROUP_SUPERVISOR) kaydında kurum kodu (unitCode) eksik.',
         resolvedTier: 'PERSONNEL',
         resolvedCity,
         resolvedUnitId: '',
@@ -1060,7 +1032,7 @@ export function normalizeAuthorizedAdminDoc(
         isValidRecord: true,
         needsReview: true,
         status: 'AMBIGUOUS_NEEDS_REVIEW',
-        reviewReason: `Grup yöneticisi kaydında geçersiz veya eksik assignedGroupIdx (${String(adminDoc.assignedGroupIdx)}).`,
+        reviewReason: `Grup Sorumlusu kaydında geçersiz veya eksik assignedGroupIdx (${String(adminDoc.assignedGroupIdx)}).`,
         resolvedTier: 'PERSONNEL',
         resolvedCity,
         resolvedUnitId: matchedUnit ? normalizeUnitIdKey(matchedUnit.id) : '',
@@ -1749,7 +1721,7 @@ export function isScopeWithinParentScope(params: {
     ) {
       return {
         withinScope: false,
-        reason: 'Kurum Yöneticisi kendi hiyerarşik seviyesinin üstünde kapsam tanımlayamaz.',
+        reason: 'Kurum İdari Büro Sorumlusu kendi hiyerarşik seviyesinin üstünde kapsam tanımlayamaz.',
       };
     }
 
@@ -1794,6 +1766,7 @@ export function isScopeWithinParentScope(params: {
  * 4. Caller can NEVER grant any permission that the caller does not personally possess in that scope.
  */
 export function canDelegateAssignment(params: {
+  operation?: 'admin.create' | 'admin.edit' | 'admin.delete';
   callerAdminDoc?: AuthorizedAdminDoc | null;
   callerIsSuperAdmin?: boolean;
   callerEmail?: string | null;
@@ -1888,6 +1861,10 @@ export function canDelegateAssignment(params: {
     return deny(candidateValidation.error || 'Hedef yönetici ataması geçersiz.');
   }
   const cleanCandidate = candidateValidation.normalized;
+  if (params.operation !== 'admin.delete' && cleanCandidate.adminRole === 'TEST_ADMIN' &&
+      cleanCandidate.permissions.includes('leave.approve_director')) {
+    return deny('Test Yöneticisi müdür onayı veremez.');
+  }
 
   // Super Admin can delegate any valid PROVINCE_ADMIN, INSTITUTION_ADMIN, or GROUP_ADMIN assignment
   if (
@@ -1956,7 +1933,7 @@ export function canDelegateAssignment(params: {
     const targetRank = HIERARCHY_TIER_RANK[cleanCandidate.tier];
 
     if (callerAssign.tier === 'GROUP_ADMIN' || callerAssign.tier === 'PERSONNEL') {
-      lastFailureReason = 'Grup Yöneticisi alt yönetici atayamaz.';
+      lastFailureReason = 'Grup Sorumlusu alt yönetici atayamaz.';
       continue;
     }
 
@@ -1968,7 +1945,7 @@ export function canDelegateAssignment(params: {
 
     if (callerAssign.tier === 'INSTITUTION_ADMIN' && targetRank > callerRank) {
       lastFailureReason =
-        'Kurum Yöneticisi kendi hiyerarşik seviyesinin üstünde yönetici atayamaz.';
+        'Kurum İdari Büro Sorumlusu kendi hiyerarşik seviyesinin üstünde yönetici atayamaz.';
       continue;
     }
 
@@ -1992,10 +1969,10 @@ export function canDelegateAssignment(params: {
       continue;
     }
 
-    // 3. Caller must hold 'admin.create' permission in this assignment
+    // Check the requested operation on the same assignment as the delegated scope.
     const callerPermSet = new Set<AdminPermissionKey>(callerAssign.permissions);
-    if (!callerPermSet.has('admin.create')) {
-      lastFailureReason = 'Bu kapsamda yönetici oluşturma (admin.create) yetkiniz bulunmuyor.';
+    if (!callerPermSet.has(params.operation ?? 'admin.create')) {
+      lastFailureReason = `Bu kapsamda ${params.operation ?? 'admin.create'} yetkiniz bulunmuyor.`;
       continue;
     }
 
@@ -2010,4 +1987,15 @@ export function canDelegateAssignment(params: {
   }
 
   return deny(lastFailureReason);
+}
+
+
+// Compatibility view for components that still read a single role or unit.
+// Preserve the full assignment list for explicit scope checks and switching.
+export function activeAdminView(doc: AuthorizedAdminDoc | null, id?: string | null): AuthorizedAdminDoc | null {
+  const a = doc?.assignments?.find(task => task.id === id) ?? doc?.assignments?.[0];
+  if (!doc || !a) return doc;
+  return { ...doc, adminRole: a.adminRole, hierarchyTier: a.tier, city: a.city,
+    institutionType: a.institutionType, unitCode: a.unitCode, permissions: a.permissions,
+    assignedGroupIdx: a.groupIdx };
 }

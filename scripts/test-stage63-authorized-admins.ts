@@ -6,6 +6,7 @@ import {
   RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
+  collection, query, where, getDocs, writeBatch,
   deleteDoc,
   doc,
   getDoc,
@@ -75,7 +76,7 @@ async function runStage63Tests(): Promise<void> {
   const rulesContent = fs.readFileSync(rulesPath, 'utf8');
 
   const testEnv: RulesTestEnvironment = await initializeTestEnvironment({
-    projectId: 'demo-vardiya112',
+    projectId: 'demo-admin-' + process.pid,
     firestore: {
       rules: rulesContent,
       host: '127.0.0.1',
@@ -88,6 +89,7 @@ async function runStage63Tests(): Promise<void> {
   // Seed baseline hierarchical admin fixtures using admin bypass
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
+    await setDoc(doc(db, 'admins', 'uid-super'), { email: SUPER_ADMIN_EMAIL });
     const now = Timestamp.now();
 
     // 1. PROVINCE_ADMIN for Kütahya (holds 30 valid perms including admin.create)
@@ -100,7 +102,7 @@ async function runStage63Tests(): Promise<void> {
       assignedGroupIdx: -1,
       hierarchyTier: 'PROVINCE_ADMIN',
       city: 'Kütahya',
-      permissions: VALID_30_PERMS,
+      permissions: [...VALID_30_PERMS, 'admin.delete'],
       assignments: [
         makeAssignment({
           idx: 0,
@@ -109,7 +111,7 @@ async function runStage63Tests(): Promise<void> {
           unitCode: '',
           unitId: '',
           institutionType: 'ALL',
-          permissions: VALID_30_PERMS,
+          permissions: [...VALID_30_PERMS, 'admin.delete'],
           assignedByEmail: SUPER_ADMIN_EMAIL,
         }),
       ],
@@ -303,6 +305,7 @@ async function runStage63Tests(): Promise<void> {
       );
       await updateDoc(doc(superDb, 'authorizedAdmins', 'coklu5.admin@saglik.gov.tr'), {
         name: 'Beş Atamalı Yönetici (Güncel)',
+        unitCode: 'KRM200',
         permissions: ALL_52_PERMS,
         assignments: updatedFiveAssignments,
         updatedAt: serverTimestamp(),
@@ -784,6 +787,38 @@ async function runStage63Tests(): Promise<void> {
       assert.equal(snapAfter.data()?.assignments?.length, 4);
     }
   );
+
+  const manager = 'il.kutahya@saglik.gov.tr';
+  const subordinate = 'ilce.tavsanli@saglik.gov.tr';
+  const managerRef = doc(superDb,'authorizedAdmins',manager);
+  const childRef = doc(provDb,'authorizedAdmins',subordinate);
+  const list = () => getDocs(query(collection(provDb,'authorizedAdmins'),where('addedByEmail','==',manager)));
+  await verify('S63-19','Yetkili yönetici filtreli listeyi okur','ALLOW',async () => {
+    assert.ok((await list()).docs.some(d=>d.id===subordinate));
+  });
+  await verify('S63-20','Görev ile ana izinler tutarlı olmalı','DENY',async () => {
+    await updateDoc(childRef,{permissions:['shift.view'],updatedAt:serverTimestamp()});
+  });
+  await verify('S63-21','Kayıt ve geçmiş aynı işlemde yazılabilir','ALLOW',async () => {
+    const batch = writeBatch(provDb);
+    const tasks = (await getDoc(childRef)).data()?.assignments;
+    batch.update(childRef,{name:'Tavşanlı Büro',updatedAt:serverTimestamp()});
+    batch.set(doc(provDb,'adminEvents','change'),{actor:manager,target:subordinate,action:'Güncellendi',
+      before:tasks,after:tasks,at:serverTimestamp()});
+    await batch.commit();
+  });
+  await updateDoc(managerRef,{suspended:true,updatedAt:serverTimestamp()});
+  await verify('S63-22','Askıya alınmış hesap liste okuyamaz','DENY',async () => {
+    await list();
+  });
+  await updateDoc(managerRef,{suspended:false,endsAtMs:1,updatedAt:serverTimestamp()});
+  await verify('S63-23','Süresi dolmuş hesap işlem yapamaz','DENY',async () => {
+    await updateDoc(childRef,{name:'Yeni kayıt',updatedAt:serverTimestamp()});
+  });
+  await updateDoc(managerRef,{endsAtMs:Number.MAX_SAFE_INTEGER,updatedAt:serverTimestamp()});
+  await verify('S63-24','Süre yenilendiğinde liste erişimi geri gelir','ALLOW',async () => {
+    await list();
+  });
 
   console.log('================================================================================');
   console.log('AŞAMA 6.3 – AUTHORIZEDADMINS FIRESTORE RULES STRES & GÜVENLİK TEST SONUÇLARI');

@@ -51,7 +51,10 @@ service cloud.firestore {
     function hasAuthorizedAdminDoc() {
       return isVerifiedUser() &&
         request.auth.token.email is string &&
-        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower()));
+        exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
+        getCallerAdminDoc().get('suspended', false) == false &&
+        getCallerAdminDoc().get('startsAtMs', 0) <= request.time.toMillis() &&
+        getCallerAdminDoc().get('endsAtMs', 9007199254740991) > request.time.toMillis();
     }
 
     function getCallerAdminDoc() {
@@ -63,6 +66,24 @@ service cloud.firestore {
     // Unit-scoped RBAC helpers live inside match /units/{unitId} to keep database scope minimal.
 
     // 7. Collection: /authorizedAdmins/{adminEmail}
+    match /adminEvents/{eventId} {
+      function matchesMutation(event) {
+        let path = /databases/$(database)/documents/authorizedAdmins/$(event.target);
+        return event.before == (exists(path) ? get(path).data.get('assignments',[]) : []) &&
+          (existsAfter(path)
+            ? getAfter(path).data.updatedAt == request.time &&
+              event.after == getAfter(path).data.get('assignments',[]) &&
+              (isSuperAdmin() || getAfter(path).data.addedByEmail == event.actor)
+            : exists(path) && event.after == [] &&
+              (isSuperAdmin() || get(path).data.addedByEmail == event.actor));
+      }
+      allow read: if isSuperAdmin();
+      allow create: if isVerifiedUser() && request.resource.data.actor == request.auth.token.email.lower() &&
+        request.resource.data.at == request.time &&
+        request.resource.data.keys().hasOnly(['actor','target','at','action','before','after']) &&
+        matchesMutation(request.resource.data);
+    }
+
     match /authorizedAdmins/{adminEmail} {
       function isValidEmailKey(emailKey) {
         return emailKey is string &&
@@ -71,55 +92,62 @@ service cloud.firestore {
           emailKey.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
       }
 
-      function canCallerDelegatePermList(callerDoc, targetPerms) {
-        return ('permissions' in callerDoc && callerDoc.permissions is list)
-          ? targetPerms.hasOnly(callerDoc.permissions)
-          : (
-            callerDoc.get('adminRole', '') == 'DIRECTOR' ||
-            (callerDoc.get('adminRole', '') == 'TEST_ADMIN' && !('leave.approve_director' in targetPerms))
-          );
+      function taskAllows(task, actions) {
+        return task.tier in ['PROVINCE_ADMIN','INSTITUTION_ADMIN'] && task.permissions.hasAny(actions);
       }
 
-      function isCallerSubordinateManager(callerDoc) {
+      function isCallerSubordinateManager(callerDoc, actions) {
+        let a = callerDoc.get('assignments', []);
+        let n = a.size();
+        return n == 0 ? legacyManager(callerDoc, actions) : (
+          taskAllows(a[0],actions) || (n>1 && taskAllows(a[1],actions)) ||
+          (n>2 && taskAllows(a[2],actions)) || (n>3 && taskAllows(a[3],actions)) ||
+          (n>4 && taskAllows(a[4],actions)));
+      }
+
+      function legacyManager(callerDoc, actions) {
         let tier = callerDoc.get('hierarchyTier', '');
         let role = callerDoc.get('adminRole', 'ADMIN');
         return (tier in ['PROVINCE_ADMIN', 'INSTITUTION_ADMIN'] || (tier == '' && role != 'GROUP_SUPERVISOR')) && (
           ('permissions' in callerDoc && callerDoc.permissions is list)
-            ? ('admin.create' in callerDoc.permissions)
+            ? callerDoc.permissions.hasAny(actions)
             : (role in ['DIRECTOR', 'TEST_ADMIN'])
         );
       }
 
-      function canCallerDelegateSubordinateDoc(targetData) {
+      function canCallerDelegateSubordinateDoc(targetData, action) {
         let callerDoc = getCallerAdminDoc();
-        let callerTier = callerDoc.get('hierarchyTier', '');
-        let callerCity = callerDoc.get('city', '').upper();
-        let callerUnit = callerDoc.get('unitCode', '').upper();
-        let targetTier = targetData.get('hierarchyTier', '');
-        let targetRole = targetData.get('adminRole', 'ADMIN');
-        return isCallerSubordinateManager(callerDoc) &&
-          (targetTier in ['INSTITUTION_ADMIN', 'GROUP_ADMIN'] || (targetTier == '' && targetRole != 'DIRECTOR')) &&
-          targetData.get('unitCode', '').size() >= 2 &&
-          (
-            callerTier == 'PROVINCE_ADMIN'
-              ? (callerCity.size() >= 2 && callerCity != 'ALL' && targetData.get('city', '').upper() == callerCity)
-              : (callerUnit.size() >= 2 && targetData.get('unitCode', '').upper() == callerUnit && (callerCity == '' || targetData.get('city', '').upper() == callerCity))
-          ) &&
-          (
-            ('permissions' in targetData && targetData.permissions is list)
-              ? canCallerDelegatePermList(callerDoc, targetData.permissions)
-              : (targetRole in ['UNIT_SUPERVISOR', 'ADMIN', 'GROUP_SUPERVISOR'] && canCallerDelegatePermList(callerDoc, ['admin.panel.access', 'personnel.edit', 'shift.edit', 'leave.approve_bureau', 'leave.approve_gs']))
-          ) &&
-          (
-            !('assignments' in targetData) ||
-            (
-              targetData.assignments is list &&
-              targetData.assignments.size() == 1 &&
-              targetData.assignments[0].tier in ['INSTITUTION_ADMIN', 'GROUP_ADMIN'] &&
-              canCallerDelegatePermList(callerDoc, targetData.assignments[0].permissions) &&
-              (callerTier == 'PROVINCE_ADMIN' ? targetData.assignments[0].city.upper() == callerCity : targetData.assignments[0].unitCode.upper() == callerUnit)
-            )
-          );
+        let tasks = callerDoc.get('assignments', []);
+        let n = tasks.size();
+        return targetData.get('hierarchyTier','') in ['INSTITUTION_ADMIN','GROUP_ADMIN'] &&
+          targetData.get('assignments',[]).size() == 1 &&
+          targetData.unitCode.size() >= 2 &&
+          (n == 0 ? canDelegateFrom(callerDoc,targetData,action) : (
+            canDelegateFrom(tasks[0],targetData,action) ||
+            (n>1 && canDelegateFrom(tasks[1],targetData,action)) ||
+            (n>2 && canDelegateFrom(tasks[2],targetData,action)) ||
+            (n>3 && canDelegateFrom(tasks[3],targetData,action)) ||
+            (n>4 && canDelegateFrom(tasks[4],targetData,action))));
+      }
+
+      function canDelegateFrom(task,target,action) {
+        let tier = task.get('tier',task.get('hierarchyTier',''));
+        return action in task.permissions && target.permissions.hasOnly(task.permissions) &&
+          (action == 'admin.delete' || target.adminRole != 'TEST_ADMIN') &&
+          task.city.upper() == target.city.upper() &&
+          (tier == 'PROVINCE_ADMIN' ||
+            (tier == 'INSTITUTION_ADMIN' && task.unitCode.upper() == target.unitCode.upper()));
+      }
+
+      function validTask(task, roles, perms, fields) {
+        return task.size() == 10 &&
+          (task.adminRole != 'TEST_ADMIN' || !('leave.approve_director' in task.permissions)) &&
+          task.keys().hasOnly(fields) &&
+          task.id.size() > 0 && task.adminRole in roles && task.city.size() >= 2 &&
+          task.permissions is list && task.permissions.size() <= 52 && task.permissions.hasOnly(perms) &&
+          (task.tier == 'GROUP_ADMIN'
+            ? (task.groupIdx is int && task.groupIdx >= 0 && task.groupIdx <= 9 && task.unitCode.size() >= 2)
+            : (task.tier in ['PROVINCE_ADMIN','INSTITUTION_ADMIN'] && task.groupIdx == -1));
       }
 
       function canWriteAuthorizedAdmin(emailParam, isUpdate) {
@@ -136,6 +164,7 @@ service cloud.firestore {
           'settings.view', 'settings.create', 'settings.edit', 'settings.delete', 'settings.approve', 'settings.export',
           'admin.panel.access', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'
         ];
+        let fields = ['id','tier','adminRole','city','unitId','unitCode','institutionType','groupIdx','permissions','assignedByEmail'];
         let validRoles = ['DIRECTOR', 'BUREAU_ADMIN', 'QUALITY_COORD', 'UNIT_SUPERVISOR', 'TEST_ADMIN', 'GROUP_SUPERVISOR', 'ADMIN'];
         let hasAssigns = 'assignments' in data;
         let assigns = data.get('assignments', []);
@@ -147,7 +176,7 @@ service cloud.firestore {
           (isUpdate ? (data.email == resource.data.email && data.createdAt == resource.data.createdAt) : (data.addedByEmail == callerEmail && data.createdAt == request.time)) &&
           data.keys().hasOnly([
             'email', 'name', 'institutionType', 'unitCode', 'adminRole', 'assignedGroupIdx',
-            'hierarchyTier', 'city', 'permissions', 'assignments', 'addedByEmail', 'createdAt', 'updatedAt'
+            'hierarchyTier', 'city', 'permissions', 'assignments', 'addedByEmail', 'createdAt', 'updatedAt', 'suspended', 'startsAtMs', 'endsAtMs'
           ]) &&
           data.email == emailParam &&
           data.name.size() >= 2 && data.name.size() <= 100 &&
@@ -162,32 +191,30 @@ service cloud.firestore {
           )) &&
           (!('city' in data) || (data.city.size() >= 2 && data.city.size() <= 50 && data.city.upper() != 'ALL')) &&
           (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 52)) &&
+          (!hasAssigns || (n > 0 && data.unitCode == assigns[0].unitCode &&
+            data.city == assigns[0].city && data.hierarchyTier == assigns[0].tier &&
+            data.adminRole == assigns[0].adminRole && data.assignedGroupIdx == assigns[0].groupIdx &&
+            data.institutionType == assigns[0].institutionType && topPerms == assigns[0].permissions)) &&
           data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 120 &&
           data.createdAt is timestamp &&
           (
             isSuperAdmin()
-              ? (!hasAssigns || (data.assignments is list && n >= 1 && n <= 5))
+              ? ((!hasAssigns && topPerms.hasOnly(validPerms)) || (data.assignments is list && n >= 1 && n <= 5 &&
+                  validTask(assigns[0],validRoles,validPerms,fields) &&
+                  (n < 2 || validTask(assigns[1],validRoles,validPerms,fields)) &&
+                  (n < 3 || validTask(assigns[2],validRoles,validPerms,fields)) &&
+                  (n < 4 || validTask(assigns[3],validRoles,validPerms,fields)) &&
+                  (n < 5 || validTask(assigns[4],validRoles,validPerms,fields))))
               : (
+                  (isUpdate
+                    ? !data.diff(resource.data).affectedKeys().hasAny(['startsAtMs','endsAtMs','suspended'])
+                    : !data.keys().hasAny(['startsAtMs','endsAtMs','suspended'])) &&
                   !isRootSuperAdminEmail(emailParam) &&
                   emailParam != callerEmail &&
                   (!isUpdate || (resource.data.addedByEmail == callerEmail && data.addedByEmail == resource.data.addedByEmail)) &&
-                  (
-                    hasAssigns
-                      ? (
-                          data.assignments is list && n == 1 &&
-                          assigns[0].size() == 10 &&
-                          assigns[0].keys().hasOnly(['id', 'tier', 'adminRole', 'city', 'unitId', 'unitCode', 'institutionType', 'groupIdx', 'permissions', 'assignedByEmail']) &&
-                          assigns[0].id.size() > 0 &&
-                          assigns[0].adminRole in validRoles &&
-                          assigns[0].city.size() > 1 && assigns[0].city.upper() != 'ALL' &&
-                          assigns[0].permissions is list && assigns[0].permissions.size() <= 52 &&
-                          ((assigns[0].tier == 'GROUP_ADMIN' && assigns[0].groupIdx >= 0 && assigns[0].groupIdx <= 9 && assigns[0].unitCode.size() >= 2) || ((assigns[0].tier == 'PROVINCE_ADMIN' || assigns[0].tier == 'INSTITUTION_ADMIN') && assigns[0].groupIdx == -1)) &&
-                          topPerms.concat(assigns[0].permissions).hasOnly(validPerms)
-                        )
-                      : topPerms.hasOnly(validPerms)
-                  ) &&
+                  n == 1 && validTask(assigns[0],validRoles,validPerms,fields) &&
                   hasAuthorizedAdminDoc() &&
-                  canCallerDelegateSubordinateDoc(data)
+                  canCallerDelegateSubordinateDoc(data, isUpdate ? 'admin.edit' : 'admin.create')
                 )
           );
       }
@@ -196,14 +223,14 @@ service cloud.firestore {
         isValidEmailKey(adminEmail) && (
           isSuperAdmin() ||
           request.auth.token.email.lower() == adminEmail ||
-          (hasAuthorizedAdminDoc() && isCallerSubordinateManager(getCallerAdminDoc()) && (resource == null || resource.data.addedByEmail == request.auth.token.email.lower()))
+          (hasAuthorizedAdminDoc() && isCallerSubordinateManager(getCallerAdminDoc(), ['admin.view','admin.create','admin.edit','admin.delete']) && (resource == null || resource.data.addedByEmail == request.auth.token.email.lower()))
         );
 
       allow list: if isSuperAdmin() || (
         isVerifiedUser() &&
         request.auth.token.email is string && (
           resource.data.email == request.auth.token.email.lower() ||
-          (hasAuthorizedAdminDoc() && isCallerSubordinateManager(getCallerAdminDoc()) && resource.data.addedByEmail == request.auth.token.email.lower())
+          (hasAuthorizedAdminDoc() && isCallerSubordinateManager(getCallerAdminDoc(), ['admin.view']) && resource.data.addedByEmail == request.auth.token.email.lower())
         )
       );
 
@@ -217,7 +244,7 @@ service cloud.firestore {
           adminEmail != request.auth.token.email.lower() &&
           resource.data.addedByEmail == request.auth.token.email.lower() &&
           hasAuthorizedAdminDoc() &&
-          canCallerDelegateSubordinateDoc(resource.data)
+          canCallerDelegateSubordinateDoc(resource.data, 'admin.delete')
         )
       );
     }

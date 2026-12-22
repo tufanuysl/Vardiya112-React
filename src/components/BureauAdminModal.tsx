@@ -1,3 +1,4 @@
+import { activeAdminView } from '../utils/adminPermissions';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, signOutBureau } from '../firebase';
@@ -661,7 +662,14 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const isPreviewingAdmin = Boolean(realIsSuperAdmin && previewAdminOverride);
   const isSuperAdmin = isPreviewingAdmin ? false : realIsSuperAdmin;
-  const myAdminDoc = isPreviewingAdmin ? previewAdminOverride!.adminDoc : ownAdminDoc;
+  const myAdminDoc = useMemo(() => isPreviewingAdmin ? previewAdminOverride!.adminDoc : activeAdminView(ownAdminDoc, activeAssignmentIdState),
+    [isPreviewingAdmin, previewAdminOverride, ownAdminDoc, activeAssignmentIdState]);
+  useEffect(() => {
+    if (activeAssignmentIdState && ownAdminDoc?.assignments?.length && !ownAdminDoc.assignments.some(a=>a.id===activeAssignmentIdState)) {
+      setActiveAssignmentIdState(null);
+      setActiveAdminAssignmentId(null);
+    }
+  }, [ownAdminDoc,activeAssignmentIdState]);
   const effectiveAdminEmail = isPreviewingAdmin
     ? previewAdminOverride!.email
     : currentUser?.email;
@@ -752,7 +760,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   useEffect(() => {
     if (isTestAdmin) {
       if (!TEST_ADMIN_ASSIGNABLE_ROLES.includes(newAdminRole)) {
-        setNewAdminRole('ADMIN');
+        setNewAdminRole('UNIT_SUPERVISOR');
       }
       if (myAdminDoc?.institutionType && myAdminDoc.institutionType !== 'ALL') {
         setNewAdminInstType(myAdminDoc.institutionType);
@@ -764,15 +772,19 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   }, [isTestAdmin, myAdminDoc?.institutionType, myAdminDoc?.unitCode, newAdminRole]);
 
   useEffect(() => {
-    if (isSuperAdmin || canManageAdmins) {
+    setAllAuthorizedAdmins([]);
+    if (!isPreviewingAdmin && (isSuperAdmin || (currentUser?.email && uiContext.effectivePermissions.includes('admin.view')))) {
       const unsub = subscribeToAllAuthorizedAdmins((list) => {
         setAllAuthorizedAdmins(list);
+      }, {
+        addedByEmail: isSuperAdmin ? undefined : currentUser?.email || undefined,
+        onError: () => onTriggerToast('Yönetici listesi yüklenemedi', 'Bağlantıyı ve listeleme yetkinizi kontrol edin.'),
       });
       return () => unsub();
     }
     setAllAuthorizedAdmins([]);
     return undefined;
-  }, [isSuperAdmin, canManageAdmins, currentUser?.email]);
+  }, [isPreviewingAdmin, isSuperAdmin, uiContext.effectivePermissions.includes('admin.view'), currentUser?.email, effectiveActiveAssignmentId]);
 
   // Sync editor fields when editingUnitDoc changes
   useEffect(() => {
@@ -1194,6 +1206,16 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
     try {
       const targetUnit = editingUnitDoc || activeUnit;
+      if (shouldGrantAuth && (!targetUnit || isCreatingNewDraft || !canEditSelectedUnit)) {
+        throw new Error('Yetki vermeden önce kurumu kaydedin ve düzenleme iznini kontrol edin.');
+      }
+      const grant = shouldGrantAuth && targetUnit ? {
+        email: cleanEmail, name: personName,
+        institutionType: targetUnit.institutionType, unitCode: targetUnit.unitCode,
+        unitId: targetUnit.id, city: targetUnit.city,
+        adminRole: 'GROUP_SUPERVISOR', hierarchyTier: 'GROUP_ADMIN', assignedGroupIdx: gIdx,
+      } as const : undefined;
+
       const groupLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
 
       // 1) Promote person to index 0 (1. Sıra — Grup Sorumlusu) in the group's personnel list
@@ -1216,39 +1238,23 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               return currentName;
             });
 
-            setGroupMembers(nextGroupMembers);
-            setGroupNames(nextGroupNames);
+
 
             if (targetUnit && !isCreatingNewDraft && canEditSelectedUnit) {
               await updateUnitRosterStructureInCloud({
-                unit: targetUnit,
+                unit: targetUnit, grant, callerAdminDoc: myAdminDoc, activeAssignmentId: effectiveActiveAssignmentId,
                 groupNames: nextGroupNames,
                 groupMembers: nextGroupMembers,
               });
             }
+            setGroupMembers(nextGroupMembers);
+            setGroupNames(nextGroupNames);
           }
         }
       }
 
-      // 2) Optionally grant/sync GROUP_SUPERVISOR (GROUP_ADMIN) account authority in cloud
-      if (shouldGrantAuth) {
-        await addAuthorizedAdminToCloud(
-          {
-            email: cleanEmail,
-            name: personName,
-            institutionType: (targetUnit?.institutionType || unitType || 'ALL') as
-              | InstitutionType
-              | 'ALL',
-            unitCode: targetUnit?.unitCode || unitCode,
-            unitId: targetUnit?.id,
-            city: targetUnit?.city || unitCity,
-            adminRole: 'GROUP_SUPERVISOR',
-            hierarchyTier: 'GROUP_ADMIN',
-            assignedGroupIdx: gIdx,
-          },
-          myAdminDoc
-        );
-      }
+      if (mIdx === 0 && grant) await addAuthorizedAdminToCloud(grant, myAdminDoc, { activeAssignmentId: effectiveActiveAssignmentId });
+
 
       if (mIdx > 0 && shouldGrantAuth) {
         onTriggerToast(
@@ -1358,34 +1364,28 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
     try {
       const targetUnit = editingUnitDoc || activeUnit;
-      setUnitSupervisorName(formattedName);
+      if (shouldGrantAuth && (!targetUnit || isCreatingNewDraft || !canEditSelectedUnit)) {
+        throw new Error('Yetki vermeden önce kurumu kaydedin ve düzenleme iznini kontrol edin.');
+      }
+      const grant = shouldGrantAuth && targetUnit ? {
+        email: cleanEmail, name: formattedName,
+        institutionType: targetUnit.institutionType, unitCode: targetUnit.unitCode,
+        unitId: targetUnit.id, city: targetUnit.city,
+        adminRole: 'UNIT_SUPERVISOR', hierarchyTier: 'INSTITUTION_ADMIN', assignedGroupIdx: -1,
+      } as const : undefined;
+
+
 
       if (targetUnit && !isCreatingNewDraft && canEditSelectedUnit) {
         await updateUnitSupervisorInCloud({
-          unit: targetUnit,
+          unit: targetUnit, grant, callerAdminDoc: myAdminDoc, activeAssignmentId: effectiveActiveAssignmentId,
           unitSupervisorName: formattedName,
         });
       }
 
-      if (shouldGrantAuth) {
-        await addAuthorizedAdminToCloud(
-          {
-            email: cleanEmail,
-            name: formattedName,
-            institutionType: (targetUnit?.institutionType || unitType || 'ALL') as
-              | InstitutionType
-              | 'ALL',
-            unitCode: targetUnit?.unitCode || unitCode,
-            unitId: targetUnit?.id,
-            city: targetUnit?.city || unitCity,
-            adminRole: 'GROUP_SUPERVISOR',
-            hierarchyTier: 'GROUP_ADMIN',
-            assignedGroupIdx: 0,
-          },
-          myAdminDoc
-        );
-      }
 
+
+      setUnitSupervisorName(formattedName);
       const modeDesc =
         unitSupervisorModal.mode === 'external' ? 'vardiya dışı Birim Sorumlusu' : 'Birim Sorumlusu';
       onTriggerToast(
@@ -1548,7 +1548,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     if (!uiContext.canManageGroupsStructure) {
       onTriggerToast(
         'Yetki Kısıtı',
-        'Grup Yöneticisi nöbet grubu silemez; yalnızca kendi grubunun personel listesini düzenleyebilir.'
+        'Grup Sorumlusu nöbet grubu silemez; yalnızca kendi grubunun personel listesini düzenleyebilir.'
       );
       return;
     }
@@ -1921,7 +1921,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
       return 'Tarayıcı açılır pencereyi engelledi. Lütfen açılır pencereye izin verin.';
     }
     if (raw.includes('Missing or insufficient permissions')) {
-      return 'Bu işlem için Ana Yönetici tarafından yetkilendirilmiş Kurum Admini olmanız gerekiyor.';
+      return 'Bu işlem için Ana Yönetici tarafından yetkilendirilmiş Kurum İdari Büro Sorumlusu olmanız gerekiyor.';
     }
     return raw || fallback;
   };
@@ -2107,7 +2107,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         ownerUid: editingUnitDoc?.ownerUid || currentUser.uid,
         ownerName: isSuperAdmin
           ? currentUser.displayName || 'Ana Yönetici'
-          : currentUser.displayName || currentUser.email || 'Büro Yöneticisi',
+          : currentUser.displayName || currentUser.email || 'Kurum İdari Büro Sorumlusu',
         adminUids: editingUnitDoc?.adminUids || [currentUser.uid],
         numGroups,
         is24HourSystem: is24Hour,
@@ -2472,7 +2472,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     setAuthError('');
     try {
       const effectiveRole: AdminAuthorityRole =
-        isTestAdmin && !TEST_ADMIN_ASSIGNABLE_ROLES.includes(newAdminRole) ? 'ADMIN' : newAdminRole;
+        isTestAdmin && !TEST_ADMIN_ASSIGNABLE_ROLES.includes(newAdminRole) ? 'UNIT_SUPERVISOR' : newAdminRole;
       await addAuthorizedAdminToCloud(
         {
           email: cleanEmail,
@@ -3242,7 +3242,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
               ? 'Ana Yönetici'
               : myAdminDoc?.adminRole
               ? getAdminRoleMeta(myAdminDoc.adminRole).shortLabel
-              : 'Yetkili Kurum Admini'}
+              : 'Yetkili Kurum İdari Büro Sorumlusu'}
           </div>
         </div>
         {onOpenPersonnelPanelPicker && (
@@ -5609,7 +5609,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                         </h3>
                         <p className={`text-xs mt-0.5 ${mutedText}`}>
                           {uiContext.lockedGroupIdx !== null
-                            ? `Grup Yöneticisi (GROUP_ADMIN) yetkisiyle yalnızca ${
+                            ? `Grup Sorumlusu (GROUP_ADMIN) yetkisiyle yalnızca ${
                                 groupNames[uiContext.lockedGroupIdx] ||
                                 `${uiContext.lockedGroupIdx + 1}. Grup`
                               } kapsamını düzenleyebilirsiniz.`
@@ -6623,7 +6623,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
                         }`}
                       >
-                        🔒 Grup Yöneticisi (GROUP_ADMIN) kapsamı aktif: Yalnızca{' '}
+                        🔒 Grup Sorumlusu (GROUP_ADMIN) kapsamı aktif: Yalnızca{' '}
                         <strong>
                           {groupNames[uiContext.lockedGroupIdx] ||
                             `${uiContext.lockedGroupIdx + 1}. Grup`}

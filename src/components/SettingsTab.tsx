@@ -2291,7 +2291,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs font-extrabold truncate">
-                            {currentUser?.displayName || currentUser?.email || 'Kurum Yöneticisi'}
+                            {currentUser?.displayName || currentUser?.email || 'Kurum İdari Büro Sorumlusu'}
                           </div>
                           <div className="text-[11px] text-slate-400 truncate mt-0.5">
                             {currentUser?.email
