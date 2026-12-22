@@ -46,8 +46,6 @@ const textureLoader = new THREE.TextureLoader();
 let cachedDayTexture: THREE.Texture | null = null;
 let cachedNightTexture: THREE.Texture | null = null;
 let cachedCloudTexture: THREE.Texture | null = null;
-let cachedBumpTexture: THREE.Texture | null = null;
-let cachedWaterTexture: THREE.Texture | null = null;
 
 function configureSeamlessTexture(tex: THREE.Texture, isColorMap: boolean): THREE.Texture {
   if (isColorMap) {
@@ -80,24 +78,10 @@ function getEarthTextures() {
       true
     );
   }
-  if (!cachedBumpTexture) {
-    cachedBumpTexture = configureSeamlessTexture(
-      textureLoader.load('/textures/earth-bump.png'),
-      false
-    );
-  }
-  if (!cachedWaterTexture) {
-    cachedWaterTexture = configureSeamlessTexture(
-      textureLoader.load('/textures/earth-water.png'),
-      false
-    );
-  }
   return {
     dayTexture: cachedDayTexture,
     nightTexture: cachedNightTexture,
     cloudTexture: cachedCloudTexture,
-    bumpTexture: cachedBumpTexture,
-    waterTexture: cachedWaterTexture,
   };
 }
 
@@ -113,14 +97,6 @@ function disposeEarthTextures() {
   if (cachedCloudTexture) {
     cachedCloudTexture.dispose();
     cachedCloudTexture = null;
-  }
-  if (cachedBumpTexture) {
-    cachedBumpTexture.dispose();
-    cachedBumpTexture = null;
-  }
-  if (cachedWaterTexture) {
-    cachedWaterTexture.dispose();
-    cachedWaterTexture = null;
   }
 }
 
@@ -821,12 +797,12 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     })();
 
     const scene = new THREE.Scene();
-    const initialSize = compact ? 84 : 372;
+    const initialSize = compact ? 84 : 332;
     const width = container.clientWidth || initialSize;
     const height = container.clientHeight || initialSize;
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
-    camera.position.set(0, 0, compact ? 2.82 : 2.66);
+    camera.position.set(0, 0, 2.82);
 
     const isLowHardware =
       typeof navigator !== 'undefined' &&
@@ -846,13 +822,13 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       preserveDrawingBuffer: false,
     });
     renderer.setSize(width, height);
-    const maxDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const maxDpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(
       isSoftwareGl ? 1 : isLowHardware ? Math.min(maxDpr, 1.5) : maxDpr
     );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.04;
+    renderer.toneMappingExposure = 1.0;
     renderer.domElement.style.outline = 'none';
     renderer.domElement.style.touchAction = 'none';
     renderer.domElement.style.position = 'relative';
@@ -867,70 +843,50 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     scene.environment = envTarget.texture;
     pmremGenerator.dispose();
 
-    const { dayTexture, nightTexture, cloudTexture, bumpTexture, waterTexture } = getEarthTextures();
-    const maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 16);
+    const { dayTexture, nightTexture, cloudTexture } = getEarthTextures();
+    const maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
     dayTexture.anisotropy = maxAnisotropy;
     nightTexture.anisotropy = maxAnisotropy;
     cloudTexture.anisotropy = maxAnisotropy;
-    bumpTexture.anisotropy = maxAnisotropy;
-    waterTexture.anisotropy = maxAnisotropy;
 
-    // Pure Neutral Natural Lighting Rig (zero neon or colored wash)
-    const ambientLight = new THREE.AmbientLight(0xffffff, isDarkTheme ? 1.2 : 1.25);
+    // Clean Neutral Lighting Rig (no colored wash or specular glare on the Earth)
+    const ambientLight = new THREE.AmbientLight(0xffffff, isDarkTheme ? 1.05 : 1.15);
     scene.add(ambientLight);
 
-    const sunLight = new THREE.DirectionalLight(
-      isDarkTheme ? 0xffffff : 0xfffef8,
-      isDarkTheme ? 1.35 : 1.85
-    );
-    sunLight.position.set(isDarkTheme ? 2.2 : -2.2, 1.9, 2.9);
+    const sunLight = new THREE.DirectionalLight(0xffffff, isDarkTheme ? 1.55 : 2.15);
+    sunLight.position.set(isDarkTheme ? 2.5 : -2.5, 1.8, 2.8);
     scene.add(sunLight);
 
-    // Natural High-Resolution Earth Surface (64x64 sphere, true NASA day/night textures, subtle relief bump, matte oceans)
+    // Pure Natural Earth Surface (no tint, no emissive wash, no specular/atmosphere coating)
     const earthRadius = 0.99;
-    const sphereSegments = isLowEnd || compact ? 48 : 64;
-    const earthGeometry = new THREE.SphereGeometry(earthRadius, sphereSegments, sphereSegments);
+    const earthGeometry = new THREE.SphereGeometry(earthRadius, 36, 36);
+    const globeBaseMap = isDarkTheme ? nightTexture : dayTexture;
 
     const initialProvince = getProvinceByName(cityNameRef.current);
     const initialRotY = -((90 + initialProvince.lng) * Math.PI) / 180;
-    const initialRotX = 0.24;
 
-    const earthMaterial = isDarkTheme
-      ? new THREE.MeshPhongMaterial({
-          map: nightTexture,
-          color: 0xffffff,
-          bumpMap: bumpTexture,
-          bumpScale: 0.014,
-          specular: new THREE.Color(0x0b1220),
-          shininess: 6,
-        })
-      : new THREE.MeshPhongMaterial({
-          map: dayTexture,
-          color: 0xffffff,
-          bumpMap: bumpTexture,
-          bumpScale: 0.02,
-          specularMap: waterTexture,
-          specular: new THREE.Color(0x1e3a5f),
-          shininess: 12,
-        });
+    const earthMaterial = new THREE.MeshLambertMaterial({
+      map: globeBaseMap,
+      color: 0xffffff,
+    });
     const earthMesh = new THREE.Mesh(earthGeometry, earthMaterial);
     earthMesh.rotation.y = initialRotY;
-    earthMesh.rotation.x = initialRotX;
+    earthMesh.rotation.x = 0.18;
     scene.add(earthMesh);
 
-    // Soft Natural Clouds (crisp white wisps, never obscuring city lights)
-    const cloudGeometry = new THREE.SphereGeometry(earthRadius * 1.01, sphereSegments, sphereSegments);
+    // Pure Natural Clouds Only (AdditiveBlending on MeshBasicMaterial: black = 100% transparent, white = crisp clouds)
+    const cloudGeometry = new THREE.SphereGeometry(earthRadius * 1.012, 36, 36);
     const cloudMaterial = new THREE.MeshBasicMaterial({
       map: cloudTexture,
       color: 0xffffff,
       transparent: true,
-      opacity: isDarkTheme ? 0.14 : 0.34,
+      opacity: isDarkTheme ? 0.26 : 0.42,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const cloudMesh = new THREE.Mesh(cloudGeometry, cloudMaterial);
     cloudMesh.rotation.y = initialRotY;
-    cloudMesh.rotation.x = initialRotX;
+    cloudMesh.rotation.x = 0.18;
     scene.add(cloudMesh);
 
     // =========================================================================
@@ -949,46 +905,6 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       disposableMaterials.push(m);
       return m;
     };
-
-    // Subtle natural Rayleigh horizon edge (razor-thin pale daylight mist on extreme rim only — no neon halo)
-    const naturalLimbMat = registerMat(
-      new THREE.ShaderMaterial({
-        uniforms: {
-          uColor: { value: new THREE.Color(isDarkTheme ? 0xcbd5e1 : 0xe0f2fe) },
-          uIntensity: { value: isDarkTheme ? 0.24 : 0.18 },
-        },
-        vertexShader: `
-          varying vec3 vNormal;
-          varying vec3 vViewDir;
-          void main() {
-            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-            vNormal = normalize(normalMatrix * normal);
-            vViewDir = normalize(-mvPosition.xyz);
-            gl_Position = projectionMatrix * mvPosition;
-          }
-        `,
-        fragmentShader: `
-          uniform vec3 uColor;
-          uniform float uIntensity;
-          varying vec3 vNormal;
-          varying vec3 vViewDir;
-          void main() {
-            float ndotv = clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
-            float rim = pow(1.0 - ndotv, 5.5);
-            gl_FragColor = vec4(uColor, rim * uIntensity);
-          }
-        `,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.FrontSide,
-      })
-    );
-    const naturalLimbMesh = new THREE.Mesh(
-      registerGeo(new THREE.SphereGeometry(earthRadius * 1.012, sphereSegments, sphereSegments)),
-      naturalLimbMat
-    );
-    scene.add(naturalLimbMesh);
 
     // =========================================================================
     // 2B. TURKEY PROVINCE 3D LOCATION PIN & READABLE LABEL ("<İl> 112 AÇM")
@@ -1335,7 +1251,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
 
     const handleResize = () => {
       if (!container) return;
-      const defaultSize = compact ? 76 : 372;
+      const defaultSize = compact ? 76 : 332;
       const rect = container.getBoundingClientRect();
       const w = Math.round(rect.width) || container.clientWidth || defaultSize;
       const h = Math.round(rect.height) || container.clientHeight || defaultSize;
@@ -1540,7 +1456,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   return (
     <div
       ref={wrapperRef}
-      className="relative w-full h-[338px] sm:h-[358px] -translate-y-[8px] mx-auto flex items-center justify-center select-none touch-pan-y"
+      className="relative w-full h-[304px] sm:h-[312px] -translate-y-[10px] mx-auto flex items-center justify-center select-none touch-pan-y"
     >
       {/* Full-Upper-Screen Sky Canvas (dynamically anchored from y=0 at the very top of the screen down to right above the 5 group boxes) */}
       {!disable3DAnimation && (
@@ -1551,14 +1467,14 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         />
       )}
 
-      {/* Centered 372x372 Square WebGL Earth Stage (or Static Earth Image when 3D animation is disabled) */}
+      {/* Centered 332x332 Square WebGL Earth Stage (or Static Earth Image when 3D animation is disabled) */}
       <div
         ref={earthStageRef}
-        className="relative w-[352px] h-[352px] sm:w-[372px] sm:h-[372px] shrink-0 flex items-center justify-center z-5"
+        className="relative w-[324px] h-[324px] sm:w-[332px] sm:h-[332px] shrink-0 flex items-center justify-center z-5"
       >
         {disable3DAnimation && (
           <div
-            className="relative w-[318px] h-[318px] sm:w-[336px] sm:h-[336px] rounded-full overflow-hidden pointer-events-none select-none"
+            className="relative w-[290px] h-[290px] sm:w-[298px] sm:h-[298px] rounded-full overflow-hidden pointer-events-none select-none"
             style={{
               backgroundImage: `radial-gradient(circle at 36% 32%, rgba(255,255,255,0.16) 0%, rgba(15,23,42,0.22) 54%, rgba(2,6,23,0.9) 100%), url(${
                 isDarkTheme ? '/textures/earth-night.jpg' : '/textures/earth-day.jpg'
@@ -1586,9 +1502,9 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         )}
       </div>
 
-      {/* Matching Outer Rim, Top Curved Date Arc & Bottom Curved Progress Arc hugging the outside of the globe */}
+      {/* Matching 332x332 Outer Rim, Top Curved Date Arc & Bottom Curved Progress Arc hugging the outside of the globe */}
       <svg
-        className="absolute w-[352px] h-[352px] sm:w-[372px] sm:h-[372px] pointer-events-none z-20 overflow-visible"
+        className="absolute w-[324px] h-[324px] sm:w-[332px] sm:h-[332px] pointer-events-none z-20 overflow-visible"
         viewBox="0 0 332 332"
         overflow="visible"
       >

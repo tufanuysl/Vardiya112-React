@@ -540,9 +540,9 @@
     "semantic_hash": "6ec2f45756562352c83957d2619b9417"
   },
   "src/components/Real3DEarth.tsx": {
-    "mtime": 1797921952.1894026,
-    "seen": 1797922038.9669616,
-    "ast_hash": "dd7b563f7e9190eda9e2bcec8e9f5a43",
+    "mtime": 1797922402.599146,
+    "seen": 1797922429.0936859,
+    "ast_hash": "4357ca42335a2c20146187410966b082",
     "semantic_hash": ""
   },
   "src/components/ReportPhotoUploadBox.tsx": {
