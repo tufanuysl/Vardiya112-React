@@ -1,0 +1,11 @@
+# Capacitor copied Vite production bundles & minified vendor assets
+android/app/src/main/assets/public/
+ios/App/App/public/
+public/pdf.worker.min.mjs
+# Pure icon/splash/texture binary assets (no architecture signal)
+android/app/src/main/res/
+ios/App/App/Assets.xcassets/
+public/textures/
+public/pwa-*.png
+public/favicon.png
+public/apple-touch-icon.png
