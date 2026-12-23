@@ -92,6 +92,10 @@ interface QuickNoteModalProps {
   onTriggerToast?: (title: string, message: string) => void;
   onGoToDetail?: () => void;
   onDismiss: () => void;
+  /** Takas panosundan açılınca Nöbet Değişimi formunu doldurulmuş başlatır. */
+  initialNoteType?: 'İzin / Rapor' | 'İcap Nöbeti' | '24 Saat Nöbet' | 'Nöbet Değişimi' | 'Not';
+  initialSwapWithPerson?: string;
+  initialSwapShiftType?: 'GUNDUZ' | 'AKSAM';
 }
 
 const LEAVE_SUB_TYPES = [
@@ -129,12 +133,15 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   onTriggerToast,
   onGoToDetail,
   onDismiss,
+  initialNoteType,
+  initialSwapWithPerson,
+  initialSwapShiftType,
 }) => {
   const isLight = isLightTheme(settings.theme);
 
   const [noteType, setNoteType] = useState<
     'İzin / Rapor' | 'İcap Nöbeti' | '24 Saat Nöbet' | 'Nöbet Değişimi' | 'Not'
-  >('İzin / Rapor');
+  >(initialNoteType ?? 'İzin / Rapor');
   const [leaveSubType, setLeaveSubType] = useState<LeaveSubType>('Yıllık İzin');
   const [noteDesc, setNoteDesc] = useState('');
   const [endDateISO, setEndDateISO] = useState<string>('');
@@ -203,6 +210,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     hasOwnShiftOnClickedDate ? toISODate(addDays(createLocalDate(dateISO), 1)) : dateISO
   );
   const [swapShiftType, setSwapShiftType] = useState<'GUNDUZ' | 'AKSAM'>(() => {
+    if (initialSwapShiftType) return initialSwapShiftType;
     if (hasOwnShiftOnClickedDate) {
       return baseDayInfo.nightShift ? 'AKSAM' : 'GUNDUZ';
     }
@@ -289,7 +297,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   }, [isAdminBureauMode, settings.activeWorkerName, activeProfileName, myGroupMembers]);
 
   const [swapMyPerson, setSwapMyPerson] = useState<string>(defaultMyPerson);
-  const [swapWithPerson, setSwapWithPerson] = useState<string>('');
+  const [swapWithPerson, setSwapWithPerson] = useState<string>(initialSwapWithPerson ?? '');
   const [swapGroupFilter, setSwapGroupFilter] = useState<number | 'ALL'>('ALL');
 
   useEffect(() => {
