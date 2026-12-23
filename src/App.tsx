@@ -82,9 +82,14 @@ import { useAppUpdate } from './hooks/useAppUpdate';
 import { getThemePreset, normalizeThemeId, resolveEffectiveThemeId } from './themes';
 import { isDesktopAdminOnlyMode, syncSystemChrome } from './services/platform/platformService';
 import {
+  syncEveningReminderNotifications,
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
+import {
+  EVENING_REMINDER_CHANGED_EVENT,
+  getEveningReminderPrefs,
+} from './utils/eveningReminder';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
@@ -724,6 +729,29 @@ export const App: React.FC = () => {
     settings.nightStart,
     settings.shift24Start,
     settings.activeUnitId,
+    refHistory,
+    notes,
+  ]);
+
+  // Akşam önü hatırlatması: tercih değişince yeniden kur
+  const [eveningPrefsVersion, setEveningPrefsVersion] = useState(0);
+  useEffect(() => {
+    const handleChange = () => setEveningPrefsVersion((v) => v + 1);
+    window.addEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
+    return () => window.removeEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
+  }, []);
+
+  useEffect(() => {
+    void syncEveningReminderNotifications(settings, refHistory, notes, getEveningReminderPrefs());
+  }, [
+    eveningPrefsVersion,
+    settings.appRoleMode,
+    settings.is24HourSystem,
+    settings.dayStart,
+    settings.nightStart,
+    settings.shift24Start,
+    settings.activeUnitId,
+    settings.activeWorkerName,
     refHistory,
     notes,
   ]);
