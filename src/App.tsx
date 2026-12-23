@@ -1,3 +1,4 @@
+import { activeAdminSession, type AdminSession } from './utils/adminSession';
 import { DirectorNotices } from './components/DirectorNotices';
 import { bureauNoticeGroups } from './utils/directApproval';
 import { PersonnelLeaveContext, type LeaveConfirmation } from './hooks/useLeaveSubmission';
@@ -477,16 +478,20 @@ export const App: React.FC = () => {
     [currentUser, isSuperAdmin, myAdminDoc, allUnits, activeAssignmentId]
   );
   const isPreviewingAdminPanel = Boolean(isSuperAdmin && previewAdminSession);
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  const rootPanel = isPreviewingAdminPanel && !impersonatedPersonnel &&
+    previewAdminSession?.mode === 'registered_admin' &&
+    activeAdminSession(adminSession, currentUser, activeUnit?.id, previewAdminSession.email);
   const previewAdminOverride = useMemo(
     () =>
-      isPreviewingAdminPanel && previewAdminSession
+      isPreviewingAdminPanel && !rootPanel && previewAdminSession
         ? {
             adminDoc: previewAdminSession.adminDoc,
             email: previewAdminSession.email,
             displayName: previewAdminSession.label,
           }
         : null,
-    [isPreviewingAdminPanel, previewAdminSession]
+    [isPreviewingAdminPanel, previewAdminSession, rootPanel]
   );
   const accessibleAdminUnits = useMemo(
     () =>
@@ -1851,9 +1856,9 @@ export const App: React.FC = () => {
   const leaveConfirmation = React.useRef<LeaveConfirmation | null>(null);
   const previewOnly = isImpersonatingPersonnel || isPreviewingAdminPanel;
   React.useLayoutEffect(() => {
-    setPreviewReadOnly(previewOnly);
+    setPreviewReadOnly(previewOnly, rootPanel ? adminSession : null);
     return () => setPreviewReadOnly(false);
-  }, [previewOnly]);
+  }, [previewOnly, rootPanel, adminSession]);
 
   const canBypassPersonnelRosterCheck = isSuperAdmin || isImpersonatingPersonnel;
 
@@ -3136,6 +3141,7 @@ export const App: React.FC = () => {
       {previewOnly && (
         <DelegationBar
           key={JSON.stringify([currentUser?.uid, activeUnit?.id, previewAdminSession?.key, impersonatedPersonnel?.personName])}
+          onAdminSession={setAdminSession}
           actor={isSuperAdmin ? currentUser : null}
           unit={activeUnit}
           person={isImpersonatingPersonnel && impersonatedPersonnel?.unitId===activeUnit?.id ? impersonatedPersonnel?.personName : undefined}
@@ -3349,7 +3355,7 @@ export const App: React.FC = () => {
                     </span>
                     <div className="min-w-0 leading-tight">
                       <div className="text-[11px] sm:text-xs font-extrabold truncate">
-                        Önizleme: {previewAdminSession.label}
+                        {rootPanel ? 'Süper yönetici · Kendi hesabınızla işlem yapıyorsunuz' : 'Önizleme: ' + previewAdminSession.label}
                       </div>
                       <div
                         className={`text-[10px] truncate ${
@@ -3513,7 +3519,7 @@ export const App: React.FC = () => {
 
               {/* Embedded Full-Viewport Management Console across Desktop, Tablet, and Mobile */}
               {adminWorkspaceView !== 'roster' && (
-                <BureauAdminModal
+                <BureauAdminModal key={rootPanel ? 'root-session' : 'standard'}
                   settings={effectiveSettings}
                   refHistory={refHistory}
                   notes={combinedNotes}
@@ -4059,7 +4065,7 @@ export const App: React.FC = () => {
 
       {/* BUREAU / MULTI-INSTITUTION SERVER MODAL (Mobile fallback; on md+ embedded inside AdminWorkspaceShell) */}
       {isAdminBureauMode && showBureauModal && !isAdminWideViewport && (
-        <BureauAdminModal
+        <BureauAdminModal key={rootPanel ? 'root-session' : 'standard'}
           settings={effectiveSettings}
           refHistory={refHistory}
           notes={combinedNotes}

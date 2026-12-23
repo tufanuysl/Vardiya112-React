@@ -1,3 +1,4 @@
+import { activeAdminSession, type AdminSession } from '../utils/adminSession';
 import { writeApprovedRoster } from './approvedRoster';
 import { directStage, DIRECT_LABEL } from '../utils/directApproval';
 import { isGenericGroupLabel, resolveSlotPersonnelList, buildPersonLockKey } from '../utils/rosterIdentity';
@@ -199,11 +200,18 @@ export function isUserSuperAdmin(email?: string | null): boolean {
 let cachedLoadedUnits: InstitutionUnitDoc[] = [];
 const cachedUnitsListeners = new Set<() => void>();
 let activeAdminAssignmentIdCache: string | null = null;
-// Preview traffic is read-only. Delegated writes use the authenticated server endpoint.
+// Root panel actions use the actor's own Firebase account. Personnel previews stay locked.
 let previewLocked = false;
-export function setPreviewReadOnly(value: boolean) { previewLocked = value; }
+let rootPanelSession: AdminSession | null = null;
+export function setPreviewReadOnly(value: boolean, session: AdminSession | null = null) {
+  previewLocked = value;
+  rootPanelSession = value ? session : null;
+}
 function assertPreviewWritable() {
-    if (previewLocked) throw new Error('Önizleme salt okunur. İşlem için vekâlet ekranını kullanın.');
+  if (previewLocked && !activeAdminSession(rootPanelSession, auth.currentUser,
+      rootPanelSession?.unitId, rootPanelSession?.email)) {
+    throw new Error('Önizleme salt okunur. İşlem için geçerli bir vekâlet oturumu açın.');
+  }
 }
 function guardPreview<T extends (...args: any[])=>any>(write:T):T {
   return ((...args:Parameters<T>)=>{

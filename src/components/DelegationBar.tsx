@@ -1,3 +1,4 @@
+import type { AdminSession } from '../utils/adminSession';
 import { PersonnelLeaveContext, type LeaveConfirmation } from '../hooks/useLeaveSubmission';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -51,6 +52,7 @@ export function DelegationBar({
   person,
   target,
   requests,
+  onAdminSession,
   exit,
 }: {
   actor: User | null;
@@ -58,6 +60,7 @@ export function DelegationBar({
   person?: string;
   target: AdminPanelPreviewTarget | null;
   requests: UnitLeaveRequestDoc[];
+  onAdminSession: (session: AdminSession | null) => void;
   exit: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -116,7 +119,29 @@ export function DelegationBar({
       finishForm(false);
     };
   }, []);
+  React.useLayoutEffect(() => {
+    if (!mode || mode.personnel || !actor || !unit || !target || person) return;
+    const email = target.email.trim().toLowerCase();
+    const unsubscribe = onSnapshot(doc(db, 'sparkSessions', actor.uid), { includeMetadataChanges: true }, snap => {
+      const data = snap.data();
+      if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) {
+        onAdminSession(null);
+        return;
+      }
+      if (!data || data.session !== mode.session || data.unitId !== unit.id ||
+          data.email !== email || data.person !== '' || data.targetUid !== mode.targetUid ||
+          data.assignmentId !== mode.assignmentId || data.expires !== mode.expires ||
+          data.expires <= Date.now()) {
+        stop();
+        return;
+      }
+      onAdminSession({ uid: actor.uid, unitId: unit.id, email, session: mode.session, expires: mode.expires });
+    }, () => stop());
+    return () => { unsubscribe(); onAdminSession(null); };
+  }, [actor?.uid, unit?.id, target?.email, mode, person, onAdminSession]);
+
   function stop() {
+    onAdminSession(null);
     finishForm(false);
     setMode(null);
     setReason('');
@@ -286,6 +311,7 @@ export function DelegationBar({
             {person || target?.label} • {unit?.name}
           </p>
           <p className="rounded-lg p-3 bg-orange-50 text-orange-900">
+            {target && 'Yönetim panelinde kendi süper yönetici yetkilerinizle işlem yaparsınız. Bu penceredeki vekâlet işlemleri seçilen görevle sınırlıdır. '}
             İşlemler kendi hesabınızla kaydedilir.{' '}
             {mode && !mode.targetUid
               ? 'Bu personelin bağlı hesabı yok. GS onayları için önce kendi hesabıyla giriş yapıp personel kaydını doğrulamalı. İzin talebi ve kendisine yöneltilen nöbet değişimi işlemleri yapılabilir. Bildirim gönderilemez.'
