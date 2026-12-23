@@ -93,6 +93,7 @@ import {
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
 import { refreshCalendarFeedIfNeeded } from './services/calendar/calendarFeedService';
 import { SwapBoardSheet } from './components/SwapBoardSheet';
+import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
@@ -731,6 +732,19 @@ export const App: React.FC = () => {
       void refreshCalendarFeedIfNeeded(settings, refHistory, notes);
     }, 4000);
     return () => window.clearTimeout(timer);
+  // Android ana ekran widget'ı: nöbet bilgisi değişince widget kaydını güncelle
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void syncHomeWidget(settings, refHistory, notes);
+    }, 1500);
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') void syncHomeWidget(settings, refHistory, notes);
+    };
+    document.addEventListener('visibilitychange', handleVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisible);
+    };
   }, [settings, refHistory, notes]);
 
   // Automatically keep phone's native alarm & notification system synced with personnel shifts
