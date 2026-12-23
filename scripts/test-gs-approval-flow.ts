@@ -252,7 +252,7 @@ test('Ret, onaylanmayan ilk aşamada gösterilir', () => {
   assert.deepEqual(steps({ ...swap, swapWithPerson: 'Veli Tan', approvals: { partner: stamp('veli') } }), ['gs']);
 });
 
-test('Süper yönetici GS onayı veya doğrudan müdür onayı verir, aynı talebi ikinci kez imzalayamaz', async () => {
+test('Süper yönetici her aşamayı sonuçlandırır, personel adına açtığı talepler dahil', async () => {
   const previous = process.env.SUPER_ADMIN_EMAIL;
   process.env.SUPER_ADMIN_EMAIL = user('root').email;
   try {
@@ -273,8 +273,40 @@ test('Süper yönetici GS onayı veya doğrudan müdür onayı verir, aynı tale
     const signed = { ...staged, ...(await stored('superGs')) } as UnitLeaveRequestDoc;
     assert.equal(signed.approvals?.gs?.signerUid, 'root');
     assert.equal(signed.approvals?.director, undefined);
-    assert.equal(check(signed).canSign, false);
-    await assert.rejects(send(signed, true));
+    assert.equal(check(signed).canSign, true);
+    assert.equal((await send(signed, false)).nextStatus, 'PENDING_DIRECTOR');
+    const last = { ...staged, ...(await stored('superGs')) } as UnitLeaveRequestDoc;
+    assert.equal((await send(last, false)).nextStatus, 'APPROVED');
+
+    // Requests the Super Admin filed for a worker, both directly and through delegation.
+    const filed = {
+      requesterUid: 'root', delegationId: 'eski',
+      approvals: { applicant: { ...stamp('root'), roleLabel: 'Vekâleten • Talep eden' } },
+    };
+    for (const [i, over] of [filed, { ...filed, requesterUid: 'ali' }].entries()) {
+      const day = `2027-06-0${i + 1}`;
+      const dates = { startDate: day, endDate: day };
+      const now = await seed('filedDirect' + i, { ...over, ...dates });
+      assert.equal(check(now).canDirectFinalApprove, true);
+      assert.equal((await send(now, true)).nextStatus, 'APPROVED');
+      const step = await seed('filedStep' + i, { ...over, ...dates });
+      assert.equal((await send(step, false)).nextStatus, 'PENDING_BUREAU');
+      await seed('filedReject' + i, { ...over, ...dates });
+      await rejectOrDeleteUnitLeaveRequestInCloud(unit.id, 'filedReject' + i, 'Uygun değil', '', 'Süper Yönetici', { user: user('root'), unit });
+      assert.equal((await stored('filedReject' + i)).status, 'REJECTED');
+      await seed('filedDelete' + i, over);
+      await deletePendingLeaveRequestInCloud(unit.id, 'filedDelete' + i, { user: user('root'), unit });
+    }
+    // Other admins keep the independence rule in Firestore.
+    await seed('mudurImzali', { status: 'PENDING_DIRECTOR', approvals: { applicant: stamp('ali'), quality: stamp('mudur') } });
+    await assertFails(db('mudur').doc(requests + 'mudurImzali').update({
+      status: 'APPROVED', updatedAt: serverTimestamp(), 'approvals.director': stamp('mudur'),
+    }));
+    // A delegated session never gains the exemption.
+    await seed('vekalet', filed);
+    await assertFails(db('root').doc(requests + 'vekalet').update({
+      status: 'PENDING_BUREAU', updatedAt: serverTimestamp(), delegationId: 'yeni', 'approvals.gs': stamp('root'),
+    }));
 
     const direct = await seed('superDirect', { startDate: '2027-05-10', endDate: '2027-05-10' });
     assert.equal((await send(direct, true)).nextStatus, 'APPROVED');
