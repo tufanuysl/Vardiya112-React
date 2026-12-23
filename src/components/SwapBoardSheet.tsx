@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Plus, X } from 'lucide-react';
+import { ListSkeleton } from './AppSkeletonScreen';
 import type { AppSettings, NoteItem, RefRecord } from '../types';
 import { querySingleDayForGroup, toISODate } from '../shiftEngine';
 import {
@@ -202,7 +203,7 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
             )}
 
             {loading ? (
-              <div className="text-xs text-slate-400 py-6 text-center">Yükleniyor…</div>
+              <ListSkeleton label="İlanlar yükleniyor" />
             ) : offers.length === 0 ? (
               <div className={`rounded-2xl border p-4 text-xs text-slate-400 text-center ${rowClass}`}>
                 Şu an açık ilan yok.

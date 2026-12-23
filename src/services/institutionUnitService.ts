@@ -1097,7 +1097,7 @@ export function isLeakedSecurityRosterOnNonSecurityUnit(
  * personnel can select their unit and view its live roster.
  */
 export function subscribeToAllUnits(
-  onUnits: (units: InstitutionUnitDoc[]) => void,
+  onUnits: (units: InstitutionUnitDoc[], fromCache: boolean) => void,
   onError?: (err: unknown) => void
 ): () => void {
   const activeDb = getActiveDb();
@@ -1117,7 +1117,7 @@ export function subscribeToAllUnits(
         list.push(normalizeInstitutionUnitDoc(data, docSnap.id));
       });
       setCachedLoadedUnitsForPermissions(list);
-      onUnits(list);
+      onUnits(list, snapshot.metadata.fromCache);
     },
     (error) => {
       if (onError) onError(error);

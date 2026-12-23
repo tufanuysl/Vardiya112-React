@@ -173,6 +173,8 @@ interface ShiftRosterTableModalProps {
   onOpenNoteForDate: (isoDate: string) => void;
   allUnits?: InstitutionUnitDoc[];
   unitsLoaded?: boolean;
+  unitsUnreachable?: boolean;
+  onRetryUnits?: () => void;
   activeUnit?: InstitutionUnitDoc | null;
   isAdminBureauMode?: boolean;
   readOnlyPreview?: boolean;
@@ -215,6 +217,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   onOpenNoteForDate,
   allUnits = [],
   unitsLoaded = true,
+  unitsUnreachable = false,
+  onRetryUnits,
   activeUnit = null,
   isAdminBureauMode = false,
   readOnlyPreview = false,
@@ -5463,8 +5467,19 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               : 'shadow-[4px_0_10px_-3px_rgba(15,23,42,0.18)]'
             : '';
 
-        if (!unitsLoaded && allUnits.length === 0 && !isConfigured) {
-          return <RosterTableSkeleton isLight={isLight} />;
+        // Yöneticide kayıtlı ayar olsa da kurumlar gelmeden "çizelge yok" denmemeli.
+        if (
+          allUnits.length === 0 &&
+          (!unitsLoaded || unitsUnreachable) &&
+          (!isConfigured || (isAdminBureauMode && showAdminWelcome))
+        ) {
+          return (
+            <RosterTableSkeleton
+              isLight={isLight}
+              unreachable={unitsUnreachable}
+              onRetry={onRetryUnits}
+            />
+          );
         }
 
         if (isAdminBureauMode && showAdminWelcome) {

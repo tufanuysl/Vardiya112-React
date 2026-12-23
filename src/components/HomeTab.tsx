@@ -1804,10 +1804,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     <span className="text-[18px] leading-none shrink-0">{weather.emoji}</span>
                     <span>{weather.temp}°</span>
                   </>
+                ) : weatherLoading ? (
+                  <span className="sk sk-wave h-[18px] w-14 my-[3px]" aria-hidden="true" />
                 ) : (
-                  <span className="text-[16px] opacity-60">
-                    {weatherLoading ? '...' : '--°'}
-                  </span>
+                  <span className="text-[16px] opacity-60">--°</span>
                 )}
               </div>
 

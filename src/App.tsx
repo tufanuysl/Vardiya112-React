@@ -77,6 +77,7 @@ import {
 } from './components/ToastNotification';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { MainAppSkeleton } from './components/AppSkeletonScreen';
+import { BOOT_THEME_KEY } from './boot/bootScreen';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { useAppUpdate } from './hooks/useAppUpdate';
 import { getThemePreset, normalizeThemeId, resolveEffectiveThemeId } from './themes';
@@ -290,6 +291,9 @@ export const App: React.FC = () => {
   }, []);
   const [allUnits, setAllUnits] = useState<InstitutionUnitDoc[]>([]);
   const [unitsLoaded, setUnitsLoaded] = useState<boolean>(false);
+  // Sunucuya ulaşılamadan gelen boş liste "kurum yok" demek değildir.
+  const [unitsUnreachable, setUnitsUnreachable] = useState(false);
+  const [unitsRetry, setUnitsRetry] = useState(0);
   const [activeUnit, setActiveUnit] = useState<InstitutionUnitDoc | null>(null);
   const [activeUnitCloudNotes, setActiveUnitCloudNotes] = useState<UnitRosterNoteDoc[]>([]);
   const [leaveReadError, setLeaveReadError] = useState('');
@@ -1309,17 +1313,27 @@ export const App: React.FC = () => {
     };
   }, [settings.autoThemeEnabled, settings.autoThemeLat, settings.autoThemeLng]);
 
+  const retryUnits = useCallback(() => {
+    setUnitsUnreachable(false);
+    setUnitsLoaded(false);
+    setUnitsRetry((n) => n + 1);
+  }, []);
+
   // 1. Subscribe to all published InstitutionUnits in Firestore
   useEffect(() => {
-    const unsub = subscribeToAllUnits((units) => {
-      setAllUnits(units);
-      setUnitsLoaded(true);
-      if (units.length > 0) {
-        markShiftDataSynced();
-      }
-    });
+    const unsub = subscribeToAllUnits(
+      (units, fromCache) => {
+        setAllUnits(units);
+        setUnitsLoaded(true);
+        setUnitsUnreachable(fromCache && units.length === 0);
+        if (units.length > 0) {
+          markShiftDataSynced();
+        }
+      },
+      () => setUnitsUnreachable(true)
+    );
     return () => unsub();
-  }, [markShiftDataSynced]);
+  }, [markShiftDataSynced, unitsRetry]);
 
   // 2. Subscribe to the worker's currently active InstitutionUnit & its official bureau roster notes + leave requests + announcements
   useEffect(() => {
@@ -3018,6 +3032,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', themePreset.id);
+    try {
+      localStorage.setItem(BOOT_THEME_KEY, themePreset.id);
+    } catch {
+      // Depolama kapalıysa açılış ekranı ayarlardaki temayı kullanır.
+    }
     if (themePreset.isLight) {
       root.classList.add('light');
       root.classList.remove('dark');
@@ -3272,7 +3291,12 @@ export const App: React.FC = () => {
 
       {/* FIRST-LAUNCH FULL-SCREEN LOGIN & ROLE SELECTION GATE (Strict Fail-Closed Guard) */}
       {isAuthSessionChecking && !isAndroidAuthBridge ? (
-        <MainAppSkeleton isLight={isLight} label="Oturum ve nöbet verileri hazırlanıyor..." />
+        <MainAppSkeleton
+          isLight={isLight}
+          label="Oturum açılıyor"
+          variant={isAdminBureauMode ? 'admin' : 'personnel'}
+          groupCount={effectiveSettings.numGroups}
+        />
       ) : !isSessionVerifiedForMainUI && !isAndroidAuthBridge ? (
         <FirstLaunchAuthScreen
           settings={effectiveSettings}
@@ -3549,6 +3573,8 @@ export const App: React.FC = () => {
                   onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
                   allUnits={accessibleAdminUnits}
                   unitsLoaded={unitsLoaded}
+                  unitsUnreachable={unitsUnreachable}
+                  onRetryUnits={retryUnits}
                   activeUnit={activeUnit}
                   isAdminBureauMode={true}
                   readOnlyPreview={isReadOnlyPreview}
@@ -3725,6 +3751,8 @@ export const App: React.FC = () => {
                     onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
                     allUnits={allUnits}
                     unitsLoaded={unitsLoaded}
+                    unitsUnreachable={unitsUnreachable}
+                    onRetryUnits={retryUnits}
                     activeUnit={activeUnit}
                     isAdminBureauMode={false}
                     readOnlyPreview={isReadOnlyPreview}
