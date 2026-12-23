@@ -3890,7 +3890,7 @@ export const App: React.FC = () => {
             <div className="relative flex-[2] min-w-0 flex items-center gap-1">
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 left-0 w-[calc(50%-2px)] rounded-full bg-[var(--dock-active-bg,var(--accent))] shadow-xs transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+              className="pointer-events-none absolute inset-y-0 left-0 w-[calc(50%_-_2px)] rounded-full bg-[var(--dock-active-bg,var(--accent))] shadow-xs transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
               style={{
                 transform: activeTab === 'calendar' ? 'translateX(calc(100% + 4px))' : 'none',
                 opacity: showRosterTable ? 0 : 1,
