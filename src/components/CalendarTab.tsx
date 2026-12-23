@@ -157,6 +157,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   // Track initial touch coordinates only to cancel day long-press when user starts swiping
   const dayTouchStartRef = useRef<{ x: number; y: number } | null>(null);
 
+  // Ay değişince ızgara, gidilen yöne doğru kısa bir kayma ile gelir (ilk açılışta animasyon yok).
+  const monthKey = calendarYear * 12 + calendarMonth;
+  const lastMonthKeyRef = useRef(monthKey);
+  const monthSlideDirRef = useRef<'next' | 'prev' | 'none'>('none');
+  if (lastMonthKeyRef.current !== monthKey) {
+    monthSlideDirRef.current = monthKey > lastMonthKeyRef.current ? 'next' : 'prev';
+    lastMonthKeyRef.current = monthKey;
+  }
+  const monthSlideClass =
+    monthSlideDirRef.current === 'next'
+      ? 'cal-slide-next'
+      : monthSlideDirRef.current === 'prev'
+      ? 'cal-slide-prev'
+      : '';
+
   const handlePrevMonth = () => {
     if (calendarMonth === 1) {
       onMonthChange(calendarYear - 1, 12);
@@ -973,7 +988,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               title="Ay ve Yıl Seçmek İçin Dokunun (veya Takvimi Sağa/Sola Kaydırın)"
               aria-expanded={showMonthPicker}
             >
-              {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+              <span key={monthKey} className={`inline-block ${monthSlideClass}`}>
+                {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+              </span>
             </button>
 
             <button
@@ -1569,7 +1586,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             embeddedInAdminHome ? 'min-h-[268px] sm:min-h-[276px]' : 'h-[306px] sm:h-[318px]'
           } w-full flex flex-col justify-center`}
         >
-          <div className="w-full grid grid-cols-7 gap-1">
+          <div key={monthKey} className={`w-full grid grid-cols-7 gap-1 ${monthSlideClass}`}>
             {cells.map((cell, idx) => {
               // Seçili gün, hiçbir nöbet rengiyle karışmayan nötr ve kalın bir çerçeveyle gösterilir.
               const selectedDayRingClass = isLight

@@ -216,6 +216,37 @@
   }
 }
 
+/* Takvimde ay geçişi: sonraki ay sağdan, önceki ay soldan gelir */
+@keyframes calSlideNext {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes calSlidePrev {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.cal-slide-next {
+  animation: calSlideNext 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cal-slide-prev {
+  animation: calSlidePrev 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .animate-bounce-short {
   animation: bounceShort 0.35s ease-out;
 }
