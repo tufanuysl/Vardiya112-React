@@ -8,7 +8,7 @@ import {
   uniqueGroup,
   type InboxOwner,
 } from '../src/utils/personalInboxPolicy';
-import { canUserSignCurrentStage } from '../src/utils/approvalWorkflow';
+import { canUserSignCurrentStage, getUserSupervisedGroupIndices } from '../src/utils/approvalWorkflow';
 import {
   resolveViewerPrivateQueryScope,
   setActiveAdminAssignmentId,
@@ -333,3 +333,226 @@ test('Doğrulanmış GS hesabında görünen ad farklı olsa da vekâleten açı
   assert.ok(!inboxAction(preview, { ...leave, groupIdx: 1 }));
   assert.ok(!inboxAction(preview, { ...leave, status: 'PENDING_BUREAU' }));
 });
+
+test('Kişi bazlı birimde (Teknik/Güvenlik) GS farklı gruptaki personelin izin talebini görür ve imzalayabilir', () => {
+  const techUnit = {
+    id: 'techUnit',
+    city: 'Ankara',
+    unitCode: 'T112',
+    institutionType: 'TEKNIK',
+    groupCycleMode: 'TECHNICAL_5_2',
+    numGroups: 3,
+    groupNames: ['1. Grup', '2. Grup', '3. Grup'],
+    groupMembers: ['Balı Çelik', 'Veli Demir', 'Mehmet Ali Kaya'],
+  } as unknown as InstitutionUnitDoc;
+
+  const baliAdmin = {
+    name: 'Balı Çelik',
+    email: 'bali@example.org',
+    assignments: [
+      {
+        id: 'bali_gs',
+        tier: 'GROUP_ADMIN',
+        adminRole: 'GROUP_SUPERVISOR',
+        city: techUnit.city,
+        unitId: techUnit.id,
+        unitCode: techUnit.unitCode,
+        institutionType: techUnit.institutionType,
+        permissions: ['leave.view', 'leave.approve_gs'],
+        groupIdx: 0,
+        assignedByEmail: 'director@example.org',
+      },
+    ],
+  } as unknown as AuthorizedAdminDoc;
+
+  const mehmetLeave = {
+    id: 'req_mehmet',
+    unitId: techUnit.id,
+    personName: 'Mehmet Ali Kaya',
+    requesterUid: 'mehmet_uid',
+    type: 'Yıllık İzin',
+    groupIdx: 2,
+    status: 'PENDING_GS',
+  } as unknown as UnitLeaveRequestDoc;
+
+  setCachedLoadedUnitsForPermissions([techUnit]);
+  setActiveAdminAssignmentId(null);
+  try {
+    const scope = resolveViewerPrivateQueryScope({
+      unitId: techUnit.id,
+      unit: techUnit,
+      user: { uid: 'bali_uid', email: 'bali@example.org', emailVerified: true },
+      myAdminDoc: baliAdmin,
+      isSuperAdmin: false,
+      activeAssignmentId: null,
+      knownUnits: [techUnit],
+      requiredPerms: ['leave.view', 'leave.approve_gs'],
+    });
+    assert.equal(scope.mode, 'group_admin');
+    assert.deepEqual(scope.groupIdxs, [0, 1, 2]);
+
+    const supervised = inboxGroups(techUnit, 'Balı Çelik', baliAdmin, [techUnit], 'bali_uid');
+    assert.deepEqual(supervised, [0, 1, 2]);
+
+    const baliOwner: InboxOwner = {
+      unitId: techUnit.id,
+      name: 'Balı Çelik',
+      uid: 'bali_uid',
+      group: 0,
+      preview: false,
+      supervised,
+    };
+    assert.ok(inboxAction(baliOwner, mehmetLeave));
+
+    const signCheck = canUserSignCurrentStage({
+      req: mehmetLeave,
+      workerName: 'Balı Çelik',
+      myAdminDoc: { ...baliAdmin, uid: 'bali_uid' },
+      isSuperAdmin: false,
+      isAuthorizedAdmin: true,
+      isAdminPortal: false,
+      unit: techUnit,
+      authUser: { uid: 'bali_uid', email: 'bali@example.org', emailVerified: true },
+      knownUnits: [techUnit],
+    });
+    assert.equal(signCheck.canSign, true);
+    assert.equal(signCheck.personalActionRole, 'GS');
+  } finally {
+    setActiveAdminAssignmentId(null);
+    setCachedLoadedUnitsForPermissions([]);
+  }
+});
+
+test('Türkçe/ASCII ad farkı, doğrulanmış UID ve Kurum/İl yöneticisi GS yetkisi ile kutu bildirimi çalışır', () => {
+  const baliAdmin = {
+    name: 'Balı Çelik',
+    email: 'bali@example.org',
+    assignments: [
+      {
+        ...task,
+        id: 'bali_job',
+        groupIdx: 0,
+      },
+    ],
+  } as unknown as AuthorizedAdminDoc;
+
+  // Türkçe I/ı ve ş/ç ASCII katlaması
+  assert.deepEqual(inboxGroups(unit, 'Bali Celik', baliAdmin, [unit]), [0]);
+  assert.deepEqual(inboxGroups(unit, 'BALI ÇELİK', baliAdmin, [unit]), [0]);
+
+  // Doğrulanmış oturumdan gelen uid, admin.name farklı olsa bile inboxGroups tarafından kabul edilir
+  const withSessionUid = { ...baliAdmin, uid: 'bali_uid', name: 'B. Çelik' };
+  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', withSessionUid, [unit], 'bali_uid'), [0]);
+  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', withSessionUid, [unit], 'wrong_uid'), []);
+
+  // INSTITUTION_ADMIN (BUREAU_ADMIN) ve PROVINCE_ADMIN rolleri leave.approve_gs ile GS kutusuna düşer; TEST_ADMIN düşmez
+  const bureauWithGs = {
+    name: 'Balı Çelik',
+    email: 'bali@example.org',
+    assignments: [
+      {
+        ...task,
+        id: 'bureau_gs',
+        tier: 'INSTITUTION_ADMIN',
+        adminRole: 'BUREAU_ADMIN',
+        groupIdx: -1,
+      },
+    ],
+  } as unknown as AuthorizedAdminDoc;
+  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', bureauWithGs, [unit]), [0, 1]);
+
+  const provinceWithGs = {
+    name: 'Balı Çelik',
+    email: 'bali@example.org',
+    assignments: [
+      {
+        ...task,
+        id: 'prov_gs',
+        tier: 'PROVINCE_ADMIN',
+        adminRole: 'PROVINCE_ADMIN',
+        unitId: '',
+        unitCode: '',
+        groupIdx: -1,
+      },
+    ],
+  } as unknown as AuthorizedAdminDoc;
+  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', provinceWithGs, [unit]), [0, 1]);
+
+  const testAdminWithGs = {
+    name: 'Balı Çelik',
+    email: 'bali@example.org',
+    assignments: [
+      {
+        ...task,
+        id: 'test_gs',
+        tier: 'INSTITUTION_ADMIN',
+        adminRole: 'TEST_ADMIN',
+        groupIdx: -1,
+      },
+    ],
+  } as unknown as AuthorizedAdminDoc;
+  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', testAdminWithGs, [unit]), []);
+});
+
+test('getUserSupervisedGroupIndices e-posta doğrulamalı hesap sahibi ve kişi bazlı birimlerde yetkiyi korur', () => {
+  const shortNameAdmin = {
+    name: 'B. Çelik',
+    email: 'bali@example.org',
+    assignments: [
+      {
+        ...task,
+        id: 'bali_gs',
+        groupIdx: 0,
+      },
+    ],
+  } as unknown as AuthorizedAdminDoc;
+
+  const techUnit = {
+    ...unit,
+    id: 'tech2',
+    institutionType: 'GUVENLIK',
+    groupCycleMode: 'SECURITY_NWH',
+    numGroups: 3,
+    groupNames: ['1. Grup', '2. Grup', '3. Grup'],
+    groupMembers: ['Balı Çelik', 'Veli Demir', 'Mehmet Ali Kaya'],
+  } as unknown as InstitutionUnitDoc;
+
+  const techAdmin = {
+    ...shortNameAdmin,
+    assignments: [
+      {
+        ...task,
+        id: 'bali_tech_gs',
+        unitId: techUnit.id,
+        unitCode: techUnit.unitCode,
+        institutionType: techUnit.institutionType,
+        groupIdx: 0,
+      },
+    ],
+  } as unknown as AuthorizedAdminDoc;
+
+  assert.deepEqual(
+    getUserSupervisedGroupIndices('Balı Çelik', techAdmin, techUnit, undefined, undefined, {
+      authUser: { uid: 'bali_uid', email: 'bali@example.org', emailVerified: true },
+      knownUnits: [techUnit],
+    }),
+    [0, 1, 2],
+  );
+
+  // Sahte veya eşleşmeyen e-posta ve uyuşmayan isimle yetki verilmez
+  assert.deepEqual(
+    getUserSupervisedGroupIndices('Balı Çelik', techAdmin, techUnit, undefined, undefined, {
+      authUser: { uid: 'other_uid', email: 'other@example.org', emailVerified: true },
+      knownUnits: [techUnit],
+    }),
+    [],
+  );
+  assert.deepEqual(
+    getUserSupervisedGroupIndices('Balı Çelik', null, techUnit, undefined, undefined, {
+      authUser: { uid: 'bali_uid', email: 'bali@example.org', emailVerified: true },
+      knownUnits: [techUnit],
+    }),
+    [],
+  );
+});
+

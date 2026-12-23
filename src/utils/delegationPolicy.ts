@@ -1,6 +1,6 @@
-import type { UnitLeaveRequestDoc, InstitutionUnitDoc, AuthorizedAdminDoc } from '../types';
-import { hasAdminPermission } from './adminPermissions';
-import { resolveSlotPersonnelList } from './rosterIdentity';
+import type { UnitLeaveRequestDoc, InstitutionUnitDoc, AuthorizedAdminDoc } from '../types.ts';
+import { hasAdminPermission } from './adminPermissions.ts';
+import { resolveSlotPersonnelList } from './rosterIdentity.ts';
 
 export interface DelegateTarget {
   unitId: string;

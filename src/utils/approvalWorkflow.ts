@@ -601,8 +601,18 @@ export function getUserSupervisedGroupIndices(
     4
   );
 
+  const isVerifiedAdminDocOwner = Boolean(
+    myAdminDoc?.email &&
+      effectiveUser?.email &&
+      effectiveUser.emailVerified !== false &&
+      myAdminDoc.email.trim().toLowerCase() === effectiveUser.email.trim().toLowerCase() &&
+      (!myAdminDoc.uid || !effectiveUser.uid || myAdminDoc.uid.trim() === effectiveUser.uid.trim())
+  );
+
   const isEvaluatingAdminDocIdentity =
-    !cleanWorker || Boolean(myAdminDoc?.name && isSamePersonNameTR(cleanWorker, myAdminDoc.name));
+    !cleanWorker ||
+    isVerifiedAdminDocOwner ||
+    Boolean(myAdminDoc?.name && isSamePersonNameTR(cleanWorker, myAdminDoc.name));
 
   let hasExplicitGroupAdminAssignmentForUnit = false;
 
@@ -653,6 +663,13 @@ export function getUserSupervisedGroupIndices(
           result.add(gIdx);
         }
       }
+
+      if (isPersonBasedInstitutionUnit(unit) && result.size > 0) {
+        const unitGroupCount = Math.max(unit.numGroups || 0, unit.groupMembers?.length || 0, 1);
+        for (let gIdx = 0; gIdx < unitGroupCount; gIdx++) {
+          result.add(gIdx);
+        }
+      }
     } else if (groupAdminAssignments.length > 0) {
       hasExplicitGroupAdminAssignmentForUnit = true;
       for (const assign of groupAdminAssignments) {
@@ -677,7 +694,8 @@ export function getUserSupervisedGroupIndices(
         verifyGoogleAccountMatchesPerson(designatedSup, effectiveUser as any).matched
     );
     if (matchesByWorker || matchesByAccount) {
-      for (let gIdx = 0; gIdx < numGroups; gIdx++) {
+      const unitGroupCount = Math.max(unit.numGroups || 0, unit.groupMembers?.length || 0, 1);
+      for (let gIdx = 0; gIdx < unitGroupCount; gIdx++) {
         result.add(gIdx);
       }
     }
@@ -925,6 +943,13 @@ export function canUserSignCurrentStage(params: {
   const hasEngineGsPermission = hasEngineGsForApplicant || hasEngineGsForPartner;
 
   const isPersonBasedUnit = isPersonBasedInstitutionUnit(unit);
+  const hasEngineGsForPersonBasedUnit = Boolean(
+    isPersonBasedUnit &&
+      Array.from(
+        { length: Math.max(unit?.numGroups || 0, unit?.groupMembers?.length || 0, 1) },
+        (_, g) => g
+      ).some((g) => checkStagePermission('leave.approve_gs', g))
+  );
   const designatedUnitSupervisorName = isPersonBasedUnit
     ? (unit?.unitSupervisorName || '').trim()
     : '';
@@ -946,7 +971,10 @@ export function canUserSignCurrentStage(params: {
       supervisedGroups.includes(req.partnerGroupIdx)) ||
     partnerRosterGroups.some((g) => supervisedGroups.includes(g));
   const isGsForThisRequest =
-    hasEngineGsPermission || isDesignatedUnitSupervisor || (isPersonBasedUnit && (isGsForApplicant || isGsForPartner));
+    hasEngineGsPermission ||
+    hasEngineGsForPersonBasedUnit ||
+    isDesignatedUnitSupervisor ||
+    (isPersonBasedUnit && (isGsForApplicant || isGsForPartner));
 
   const applicantGroupLeader = getGroupLeaderNameForIndex(
     effectiveApplicantGroupIdx,

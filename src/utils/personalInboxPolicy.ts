@@ -1,11 +1,13 @@
 import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from '../types';
 import {
+  isValidGroupIndex,
   normalizeAuthorizedAdminDoc,
   normalizeUnitCodeKey,
   normalizeUnitIdKey,
   normalizeCityKeyTR,
   normalizeInstitutionTypeKey,
 } from './adminPermissions';
+import { isPersonBasedInstitutionUnit } from '../shiftEngine';
 import { roster } from './delegationPolicy';
 
 export interface InboxOwner {
@@ -34,31 +36,53 @@ export function inboxGroups(
   const unitCode = normalizeUnitCodeKey(unit.unitCode);
   const unitId = normalizeUnitIdKey(unit.id);
   const unitInstType = normalizeInstitutionTypeKey(unit.institutionType);
+  const personBased = isPersonBasedInstitutionUnit(unit);
   const tasks = normalizeAuthorizedAdminDoc(admin, mergedUnits).effectiveAssignments.filter(
     (t) =>
-      (t.adminRole === 'GROUP_SUPERVISOR' || t.adminRole === 'UNIT_SUPERVISOR') &&
+      t.adminRole !== 'TEST_ADMIN' &&
       t.permissions.includes('leave.approve_gs') &&
       t.city === unitCity &&
-      (t.unitId
-        ? t.unitId === unitId
-        : t.unitCode
-          ? t.unitCode === unitCode
-          : t.tier === 'INSTITUTION_ADMIN' &&
-            t.adminRole === 'UNIT_SUPERVISOR' &&
-            t.institutionType !== 'ALL' &&
-            t.institutionType === unitInstType),
+      (t.tier === 'PROVINCE_ADMIN'
+        ? true
+        : t.unitId
+          ? t.unitId === unitId
+          : t.unitCode
+            ? t.unitCode === unitCode
+            : t.tier === 'INSTITUTION_ADMIN' &&
+              t.institutionType !== 'ALL' &&
+              t.institutionType === unitInstType) &&
+      (t.tier !== 'GROUP_ADMIN' || isValidGroupIndex(t.groupIdx, unit.numGroups)),
   );
   return Array.from({ length: unit.numGroups }, (_, idx) => idx).filter((idx) =>
     tasks.some((t) =>
       t.tier === 'GROUP_ADMIN'
-        ? t.groupIdx === idx
-        : t.tier === 'INSTITUTION_ADMIN' && t.adminRole === 'UNIT_SUPERVISOR',
+        ? personBased || t.groupIdx === idx
+        : t.tier === 'INSTITUTION_ADMIN' || t.tier === 'PROVINCE_ADMIN',
     ),
   );
 }
 function same(a: string | undefined, b: string) {
-  const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
-  return !!a && !!b && norm(a) === norm(b);
+  const fold = (s: string) =>
+    s
+      .normalize('NFC')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .replace(/İ/g, 'i')
+      .replace(/I/g, 'i')
+      .replace(/ı/g, 'i')
+      .replace(/Ş/g, 's')
+      .replace(/ş/g, 's')
+      .replace(/Ğ/g, 'g')
+      .replace(/ğ/g, 'g')
+      .replace(/Ü/g, 'u')
+      .replace(/ü/g, 'u')
+      .replace(/Ö/g, 'o')
+      .replace(/ö/g, 'o')
+      .replace(/Ç/g, 'c')
+      .replace(/ç/g, 'c')
+      .toLocaleLowerCase('tr-TR')
+      .replace(/ı/g, 'i');
+  return !!a && !!b && fold(a) === fold(b);
 }
 export function uniqueGroup(unit: InstitutionUnitDoc, name: string) {
   const matches = roster(unit).filter((p) => same(p.name, name));

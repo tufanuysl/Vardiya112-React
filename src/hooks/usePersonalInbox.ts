@@ -597,8 +597,10 @@ export function usePersonalInbox({
             data.groupIdx !== preview.groupIdx ||
             !isSamePersonNameTR(data.personName, preview.personName) ||
             !data.ownerUid)
-        )
+        ) {
+          setLinked({ key: previewKey, uid: '', admin: null });
           return;
+        }
         const uid: string = data?.ownerUid ?? '';
         const base = { key: previewKey, uid, admin: null };
         setLinked(base);
@@ -631,21 +633,68 @@ export function usePersonalInbox({
               );
               return;
             }
-            // Fallback for Super Admin preview when delegationAccounts binding is absent: strictly match by verified UID only (never by name alone)
-            stopAdmin = onSnapshot(
+            // Fallback for Super Admin preview when delegationAccounts binding is absent:
+            // match strictly by UID-bound personnelDirectory email (since authorizedAdmins cannot store uid per Firestore rules)
+            let stopDir = () => {};
+            let stopDirAdmin = () => {};
+            const stopUidQuery = onSnapshot(
               query(collection(db, 'authorizedAdmins'), where('uid', '==', uid)),
               (adminsSnap) => {
                 const candidates = adminsSnap.docs.map((d) => d.data() as AuthorizedAdminDoc);
-                const byUid = candidates.length === 1 && candidates.find(
-                  (c) => (c.uid || '').trim() === uid && !c.suspended,
+                const byUid =
+                  candidates.length === 1 &&
+                  candidates.find((c) => (c.uid || '').trim() === uid && !c.suspended);
+                if (byUid) {
+                  stopDir();
+                  stopDirAdmin();
+                  stopDir = () => {};
+                  stopDirAdmin = () => {};
+                  setLinked({ ...base, admin: byUid });
+                  return;
+                }
+                stopDir();
+                stopDirAdmin();
+                stopDirAdmin = () => {};
+                stopDir = onSnapshot(
+                  doc(db, 'units', preview.unitId, 'personnelDirectory', key),
+                  (dirSnap) => {
+                    stopDirAdmin();
+                    stopDirAdmin = () => {};
+                    const dirData = dirSnap.data() as { ownerUid?: string; email?: string } | undefined;
+                    const dirEmail = (dirData?.email || '').trim().toLowerCase();
+                    if (!dirData || dirData.ownerUid !== uid || !dirEmail.includes('@')) {
+                      setLinked(base);
+                      return;
+                    }
+                    stopDirAdmin = onSnapshot(
+                      doc(db, 'authorizedAdmins', dirEmail),
+                      (account) => {
+                        const accountData = account.data() as AuthorizedAdminDoc | undefined;
+                        const validAccount =
+                          accountData &&
+                          accountData.email?.trim().toLowerCase() === dirEmail &&
+                          !accountData.suspended &&
+                          (!accountData.uid || accountData.uid.trim() === uid)
+                            ? accountData
+                            : null;
+                        setLinked({
+                          ...base,
+                          admin: validAccount ? { ...validAccount, uid } : null,
+                        });
+                      },
+                      () => setLinked(base),
+                    );
+                  },
+                  () => setLinked(base),
                 );
-                setLinked({
-                  ...base,
-                  admin: byUid || null,
-                });
               },
               () => setLinked(base),
             );
+            stopAdmin = () => {
+              stopUidQuery();
+              stopDir();
+              stopDirAdmin();
+            };
           },
           () => {
             stopAdmin();
@@ -665,9 +714,10 @@ export function usePersonalInbox({
     if (!activeUnit || !currentUser?.emailVerified) return null;
     const admin = preview
       ? (linked?.admin ?? null)
-      : (myAdminDoc?.email || '').trim().toLowerCase() === (currentUser.email || '').trim().toLowerCase() &&
-        (!myAdminDoc?.uid || myAdminDoc.uid.trim() === currentUser.uid)
-        ? myAdminDoc
+      : myAdminDoc &&
+          (myAdminDoc.email || '').trim().toLowerCase() === (currentUser.email || '').trim().toLowerCase() &&
+          (!myAdminDoc.uid || myAdminDoc.uid.trim() === currentUser.uid)
+        ? { ...myAdminDoc, uid: myAdminDoc.uid?.trim() || currentUser.uid }
         : null;
     const ownerName = activePersonnelIdentity || (!preview && admin?.name ? admin.name.trim() : '');
     if (!ownerName) return null;

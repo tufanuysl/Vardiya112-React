@@ -1281,15 +1281,21 @@ export function resolveViewerPrivateQueryScope(params: {
         activeAssignmentId: requestedAssignId,
         knownUnits: knownUnitsForScope,
       });
+      const expandGroupsForUnit = (groups: number[]): number[] => {
+        if (!isPersonBasedInstitutionUnit(targetUnit)) return groups;
+        const count = Math.max(1, targetUnit.numGroups || 1);
+        return Array.from({ length: count }, (_, idx) => idx);
+      };
       if (
         resolved.effectiveTier === 'GROUP_ADMIN' &&
         resolved.matchedAssignment &&
         isValidGroupIndex(resolved.matchedAssignment.groupIdx, targetUnit.numGroups)
       ) {
+        const groupIdxs = expandGroupsForUnit([resolved.matchedAssignment.groupIdx]);
         return {
           mode: 'group_admin',
-          groupIdx: resolved.matchedAssignment.groupIdx,
-          groupIdxs: [resolved.matchedAssignment.groupIdx],
+          groupIdx: groupIdxs[0],
+          groupIdxs,
           uid: user.uid,
         };
       }
@@ -1298,10 +1304,11 @@ export function resolveViewerPrivateQueryScope(params: {
         typeof params.myAdminDoc.assignedGroupIdx === 'number' &&
         isValidGroupIndex(params.myAdminDoc.assignedGroupIdx, targetUnit.numGroups)
       ) {
+        const groupIdxs = expandGroupsForUnit([params.myAdminDoc.assignedGroupIdx]);
         return {
           mode: 'group_admin',
-          groupIdx: params.myAdminDoc.assignedGroupIdx,
-          groupIdxs: [params.myAdminDoc.assignedGroupIdx],
+          groupIdx: groupIdxs[0],
+          groupIdxs,
           uid: user.uid,
         };
       }
@@ -1344,10 +1351,13 @@ export function resolveViewerPrivateQueryScope(params: {
     }
     if (allowedGroups.length > 0) {
       allowedGroups.sort((a, b) => a - b);
+      const effectiveGroups = isPersonBasedInstitutionUnit(targetUnit)
+        ? Array.from({ length: Math.max(1, targetUnit.numGroups || 1) }, (_, idx) => idx)
+        : allowedGroups;
       return {
         mode: 'group_admin',
-        groupIdx: allowedGroups[0],
-        groupIdxs: allowedGroups,
+        groupIdx: effectiveGroups[0],
+        groupIdxs: effectiveGroups,
         uid: user.uid,
       };
     }
