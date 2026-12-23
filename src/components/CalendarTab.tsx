@@ -32,6 +32,9 @@ import { saveOrShareFile } from '../services/files/fileService';
 // Takvim hücresinde gösterilen kısa, okunur etiket (veri değişmez, yalnızca görünüm).
 const getCellDisplayLabel = (label: string): string => {
   switch (label) {
+    case 'Gündüz':
+      // "Gündüz" dar telefonlarda hücreye sığmıyor; uygulamanın Tüm gruplar görünümündeki "Sabah" kullanılır.
+      return 'Sabah';
     case 'İZİNLİ':
       return 'İzinli';
     case 'RAPOR':
