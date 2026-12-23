@@ -2341,6 +2341,144 @@ app.get('/api/calendar/ics/:id/:filename', exportRateLimiter, async (req: Reques
   res.end(buf);
 });
 
+// ============================================================================
+// KENDİNİ GÜNCELLEYEN TAKVİM LİNKİ (ABONELİK AKIŞI)
+// Uygulama kişinin nöbet takvimini .ics olarak yükler; takvim uygulamaları gizli
+// adrese abone olup kendisi yeniler. Koleksiyonlar yalnızca sunucuya açıktır
+// (firestore.rules genel kapalı kuralı istemcileri engeller).
+//   calendarFeeds/{token}         -> { ownerUid, content, sizeBytes, updatedAt }
+//   calendarFeedOwners/{uid}      -> { token, updatedAt }
+// ============================================================================
+const CALENDAR_FEED_MAX_BYTES = 600 * 1024;
+const CALENDAR_FEED_TOKEN_RE = /^[a-f0-9]{64}$/;
+
+app.post(
+  '/api/calendar/feed',
+  exportRateLimiter,
+  requireAppCheckIfEnforced,
+  requireFirebaseAuth,
+  async (req: Request, res: Response) => {
+    const firebaseUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    const uid = firebaseUser?.uid;
+    if (!uid) {
+      res.status(401).json({ error: 'Bu işlem için oturum açmanız gerekiyor.' });
+      return;
+    }
+
+    const { icsContent, rotate } = req.body || {};
+    if (
+      typeof icsContent !== 'string' ||
+      !icsContent.startsWith('BEGIN:VCALENDAR') ||
+      !icsContent.trimEnd().endsWith('END:VCALENDAR') ||
+      Buffer.byteLength(icsContent, 'utf-8') > CALENDAR_FEED_MAX_BYTES
+    ) {
+      res.status(400).json({ error: 'Geçersiz veya çok büyük takvim verisi.' });
+      return;
+    }
+
+    const adminDb = resolveAuthoritativeAdminFirestore();
+    if (!adminDb) {
+      res.status(503).json({ error: 'Takvim linki şu anda oluşturulamıyor. Lütfen sonra tekrar deneyin.' });
+      return;
+    }
+
+    try {
+      const ownerRef = adminDb.collection('calendarFeedOwners').doc(uid);
+      const ownerSnap = await ownerRef.get();
+      const existingToken = ownerSnap.exists ? String(ownerSnap.get('token') || '') : '';
+      const hasValidExisting = CALENDAR_FEED_TOKEN_RE.test(existingToken);
+      const token =
+        hasValidExisting && rotate !== true ? existingToken : crypto.randomBytes(32).toString('hex');
+
+      const nowMs = Date.now();
+      const batch = adminDb.batch();
+      if (hasValidExisting && existingToken !== token) {
+        batch.delete(adminDb.collection('calendarFeeds').doc(existingToken));
+      }
+      batch.set(adminDb.collection('calendarFeeds').doc(token), {
+        ownerUid: uid,
+        content: icsContent,
+        sizeBytes: Buffer.byteLength(icsContent, 'utf-8'),
+        updatedAt: nowMs,
+      });
+      batch.set(ownerRef, { token, updatedAt: nowMs });
+      await batch.commit();
+
+      res.json({ token, feedPath: `/api/calendar/feed/${token}.ics` });
+    } catch {
+      res.status(500).json({ error: 'Takvim linki kaydedilemedi.' });
+    }
+  }
+);
+
+app.post(
+  '/api/calendar/feed/disable',
+  exportRateLimiter,
+  requireAppCheckIfEnforced,
+  requireFirebaseAuth,
+  async (_req: Request, res: Response) => {
+    const firebaseUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    const uid = firebaseUser?.uid;
+    if (!uid) {
+      res.status(401).json({ error: 'Bu işlem için oturum açmanız gerekiyor.' });
+      return;
+    }
+    const adminDb = resolveAuthoritativeAdminFirestore();
+    if (!adminDb) {
+      res.status(503).json({ error: 'Takvim linki şu anda kapatılamıyor. Lütfen sonra tekrar deneyin.' });
+      return;
+    }
+    try {
+      const ownerRef = adminDb.collection('calendarFeedOwners').doc(uid);
+      const ownerSnap = await ownerRef.get();
+      const token = ownerSnap.exists ? String(ownerSnap.get('token') || '') : '';
+      const batch = adminDb.batch();
+      if (CALENDAR_FEED_TOKEN_RE.test(token)) {
+        batch.delete(adminDb.collection('calendarFeeds').doc(token));
+      }
+      batch.delete(ownerRef);
+      await batch.commit();
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Takvim linki kapatılamadı.' });
+    }
+  }
+);
+
+app.get('/api/calendar/feed/:file', exportRateLimiter, async (req: Request, res: Response) => {
+  const file = String(req.params.file || '');
+  const token = file.endsWith('.ics') ? file.slice(0, -4) : file;
+  if (!CALENDAR_FEED_TOKEN_RE.test(token)) {
+    res.status(404).send('Takvim bulunamadı.');
+    return;
+  }
+  const adminDb = resolveAuthoritativeAdminFirestore();
+  if (!adminDb) {
+    res.status(503).send('Takvim şu anda açılamıyor.');
+    return;
+  }
+  try {
+    const snap = await adminDb.collection('calendarFeeds').doc(token).get();
+    const content = snap.exists ? snap.get('content') : null;
+    if (typeof content !== 'string' || !content) {
+      res.status(404).send('Takvim bulunamadı veya kapatıldı.');
+      return;
+    }
+    const buf = Buffer.from(content, 'utf-8');
+    res.writeHead(200, {
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': 'inline; filename="vardiya112-nobetlerim.ics"',
+      'Content-Length': String(buf.length),
+      'Cache-Control': 'private, max-age=900',
+      'X-Robots-Tag': 'noindex',
+    });
+    res.end(buf);
+  } catch {
+    res.status(500).send('Takvim okunamadı.');
+  }
+});
+
 app.post(
   '/api/calendar/image',
   exportRateLimiter,

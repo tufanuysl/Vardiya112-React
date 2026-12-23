@@ -85,6 +85,7 @@ import {
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
+import { refreshCalendarFeedIfNeeded } from './services/calendar/calendarFeedService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
@@ -710,6 +711,14 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isLiveDutyMode, settings, refHistory, notes, triggerShiftToast]);
+
+  // Kendini güncelleyen takvim linki: açıksa, nöbet bilgisi değişince sessizce yeniden yükle
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshCalendarFeedIfNeeded(settings, refHistory, notes);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [settings, refHistory, notes]);
 
   // Automatically keep phone's native alarm & notification system synced with personnel shifts
   useEffect(() => {
