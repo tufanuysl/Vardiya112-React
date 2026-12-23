@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../types';
 import {
   parseHM,
@@ -382,19 +382,28 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   // 7-day weekly strip starting from today for the user's own schedule
   const myWeekStrip = useMemo(() => {
     if (!isConfigured) return [];
+    // Şerit her zaman pazartesiden pazara sabit; sorgulanan gün (bugün) içinde vurgulanır.
+    const weekStart = addDays(queryD, -((queryD.getDay() + 6) % 7));
+    const queryISO = toISODate(queryD);
     return Array.from({ length: 7 }, (_, offset) => {
-      const d = addDays(queryD, offset);
+      const d = addDays(weekStart, offset);
       const iso = toISODate(d);
-      const info =
-        offset === 0
-          ? myInfo
-          : querySingleDayForGroup(iso, null, settings, refHistory, securityAwareNotes);
+      const isQueryDay = iso === queryISO;
+      const info = isQueryDay
+        ? myInfo
+        : querySingleDayForGroup(iso, null, settings, refHistory, securityAwareNotes);
 
-      let code: 'G' | 'A' | '24' | 'İ' = 'İ';
+      let code: 'G' | 'A' | '24' | 'İ' | 'İz' = 'İ';
       let label = 'İstirahat';
       let colorVar = 'var(--week-rest)';
 
-      if (!info.statusText.startsWith('🟪 İzinli')) {
+      if (info.statusText.startsWith('🟪 İzinli')) {
+        // İzin günü önceden "İstirahat" görünüyordu; artık izin olarak ayrı renkte gösterilir.
+        const isReport = info.statusText.toLocaleLowerCase('tr-TR').includes('rapor');
+        code = 'İz';
+        label = isReport ? 'Raporlu' : 'İzinli';
+        colorVar = 'var(--week-leave, #C084FC)';
+      } else {
         if (info.dayShift && settings.is24HourSystem) {
           code = '24';
           label = '24 Saat Nöbeti';
@@ -414,7 +423,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         iso,
         dayShort: TR_SHORT_DAYS[d.getDay()],
         dayNum: d.getDate(),
-        isToday: offset === 0,
+        isToday: isQueryDay,
         code,
         label,
         colorVar,
@@ -950,6 +959,57 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     [effectiveQueryDate, settings, refHistory, allNotes, notes]
   );
 
+  // Nöbet değişim geçişi: ilk açılışta oynamaz. Bir grubun durumu değişince (ör. 09:00 / 19:00 devri)
+  // simge ve durum yazısı yeni anahtarla yeniden oluşur ve kısa bir canlanmayla gelir.
+  const prevGroupStatusRef = useRef<Record<number, string>>({});
+  const animatedGroupStatusRef = useRef<Set<string>>(new Set());
+  const getShiftChangeAnimClass = (groupIdx: number, status: string) => {
+    const prev = prevGroupStatusRef.current[groupIdx];
+    if (prev !== undefined && prev !== status) {
+      animatedGroupStatusRef.current.add(`${groupIdx}|${status}`);
+    }
+    prevGroupStatusRef.current[groupIdx] = status;
+    return animatedGroupStatusRef.current.has(`${groupIdx}|${status}`) ? 'tile-status-in' : '';
+  };
+
+  // Siren ışığıyla yenileme: sayfanın en üstündeyken aşağı çekilince nöbet bilgisi ve hava durumu yenilenir.
+  const PULL_TRIGGER_PX = 64;
+  const pullStartYRef = useRef<number | null>(null);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isSirenRefreshing, setIsSirenRefreshing] = useState(false);
+  const sirenTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (sirenTimerRef.current) window.clearTimeout(sirenTimerRef.current);
+    },
+    []
+  );
+  const handlePullStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isAdminBureauMode || isSirenRefreshing) return;
+    const t = e.touches[0];
+    pullStartYRef.current = e.currentTarget.scrollTop <= 0 && t ? t.clientY : null;
+  };
+  const handlePullMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = pullStartYRef.current;
+    const t = e.touches[0];
+    if (start === null || !t) return;
+    const dy = t.clientY - start;
+    // 4 px adımlarla güncellenir; her parmak hareketinde sayfa yeniden çizilmesin
+    const next = dy > 0 ? Math.round(Math.min(110, dy * 0.5) / 4) * 4 : 0;
+    setPullDistance((prev) => (prev === next ? prev : next));
+  };
+  const handlePullEnd = () => {
+    const reached = pullDistance >= PULL_TRIGGER_PX;
+    pullStartYRef.current = null;
+    setPullDistance(0);
+    if (!reached) return;
+    setIsSirenRefreshing(true);
+    onResetLive();
+    void refreshWeather(selectedCityName, true);
+    if (sirenTimerRef.current) window.clearTimeout(sirenTimerRef.current);
+    sirenTimerRef.current = window.setTimeout(() => setIsSirenRefreshing(false), 1400);
+  };
+
   const pctNum = Math.round(Math.min(100, Math.max(0, progressFrac * 100)));
 
   if (isAdminBureauMode) {
@@ -1215,8 +1275,48 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   return (
     <div
       data-home-scroll="true"
-      className="h-full max-h-full w-full flex flex-col items-center justify-center gap-2.5 pt-0 pb-1 px-0 overflow-y-auto overflow-x-hidden"
+      onTouchStart={handlePullStart}
+      onTouchMove={handlePullMove}
+      onTouchEnd={handlePullEnd}
+      onTouchCancel={handlePullEnd}
+      className="relative isolate h-full max-h-full w-full flex flex-col items-center justify-center gap-2.5 pt-0 pb-1 px-0 overflow-y-auto overflow-x-hidden"
     >
+      {/* Gece-gündüz devri: zemin, nöbet gündüzden geceye (veya tersine) geçerken yavaşça renk değiştirir */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10">
+        <div
+          className="absolute inset-0 transition-opacity duration-[1800ms] ease-in-out bg-[radial-gradient(120%_70%_at_50%_0%,rgba(99,102,241,0.22),transparent_70%)]"
+          style={{ opacity: curIsNight ? 1 : 0 }}
+        />
+        <div
+          className="absolute inset-0 transition-opacity duration-[1800ms] ease-in-out bg-[radial-gradient(120%_70%_at_50%_0%,rgba(245,158,11,0.18),transparent_70%)]"
+          style={{ opacity: curIsNight ? 0 : 1 }}
+        />
+      </div>
+
+      {/* Siren ışığıyla yenileme: çekerken ışık belirir, bırakınca kırmızıdan maviye süzülür */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute top-0 inset-x-0 z-50 h-1.5 siren-bar ${
+          isSirenRefreshing ? 'siren-sweep' : ''
+        }`}
+        style={{
+          opacity: isSirenRefreshing ? undefined : Math.min(1, pullDistance / PULL_TRIGGER_PX),
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute top-0 inset-x-0 z-40 h-16 siren-bar blur-2xl ${
+          isSirenRefreshing ? 'siren-sweep' : ''
+        }`}
+        style={{
+          opacity: isSirenRefreshing
+            ? undefined
+            : Math.min(0.55, (pullDistance / PULL_TRIGGER_PX) * 0.55),
+        }}
+      />
+      <span className="sr-only" role="status">
+        {isSirenRefreshing ? 'Nöbet bilgisi yenileniyor' : ''}
+      </span>
       {/* 1. 3D EARTH HERO WITH CENTERED OVERLAY & CURVED ARC */}
       <div className="w-full flex-shrink-0 flex items-center justify-center relative z-0 safe-pt pt-3">
         <Real3DEarth
@@ -1299,6 +1399,28 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               }
             }
 
+            const shiftChangeAnimClass = getShiftChangeAnimClass(i, statusLabel);
+
+            // Kalan süre halkası: kendi grubun şu an nöbetteyse kutucuğun kenarı nöbet ilerledikçe dolar.
+            const myActiveShift = isHighlighted
+              ? [gInfo.dayShift, gInfo.nightShift].find(
+                  (sh) =>
+                    sh &&
+                    queryDT.getTime() >= sh.startDT.getTime() &&
+                    queryDT.getTime() < sh.endDT.getTime()
+                )
+              : undefined;
+            const myShiftProgress = myActiveShift
+              ? Math.min(
+                  1,
+                  Math.max(
+                    0,
+                    (queryDT.getTime() - myActiveShift.startDT.getTime()) /
+                      Math.max(1, myActiveShift.endDT.getTime() - myActiveShift.startDT.getTime())
+                  )
+                )
+              : null;
+
             const highlightFrameClass = isHighlighted
               ? 'border-2 !border-[var(--highlight-border,var(--accent))] ring-1 ring-[var(--highlight-ring,var(--accent-soft))] [box-shadow:var(--highlight-shadow,0_0_15px_var(--accent-soft))]'
               : 'border';
@@ -1323,14 +1445,36 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   isHighlighted ? (isPersonBasedUnit ? ' (Sen)' : ' (Senin grubun)') : ''
                 } - ${statusLabel}`}
                 aria-expanded={selectedGroupIdx === i}
-                className={`relative py-2 ${
-                  isPersonBasedUnit ? 'px-1.5 min-h-[92px]' : 'px-1 min-h-[88px]'
-                } rounded-2xl flex flex-col items-center justify-between min-w-[44px] transition-all duration-150 active:scale-95 cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
+                className={`relative ${
+                  isPersonBasedUnit ? 'pt-3 pb-2 px-1.5 min-h-[96px]' : 'py-2 px-1 min-h-[88px]'
+                } rounded-2xl flex flex-col items-center justify-between min-w-[44px] [transition:transform_150ms_ease,background-color_700ms_ease,border-color_700ms_ease,box-shadow_700ms_ease] active:scale-95 cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
               >
+                {myShiftProgress !== null && (
+                  <svg
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-[2px] w-[calc(100%_+_4px)] h-[calc(100%_+_4px)] overflow-visible"
+                  >
+                    <rect
+                      x="1.5%"
+                      y="1%"
+                      width="97%"
+                      height="98%"
+                      rx="16"
+                      fill="none"
+                      stroke="var(--highlight-border, var(--accent))"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      pathLength={100}
+                      strokeDasharray="100"
+                      strokeDashoffset={100 - myShiftProgress * 100}
+                      className="transition-[stroke-dashoffset] duration-1000 ease-linear"
+                    />
+                  </svg>
+                )}
                 {isPersonBasedUnit && personNameLines ? (
                   <>
                     {isHighlighted && (
-                      <span className="absolute -top-2 right-1.5 px-1.5 py-[1.5px] rounded-full text-[8px] font-extrabold leading-none shadow-xs bg-[var(--self-badge-bg)] text-[var(--self-badge-text)]">
+                      <span className="absolute -top-2.5 right-1.5 px-1.5 py-[2px] rounded-full text-[10px] font-extrabold leading-none shadow-xs bg-[var(--self-badge-bg)] text-[var(--self-badge-text)]">
                         Sen
                       </span>
                     )}
@@ -1375,7 +1519,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       {shortHeader}
                     </span>
                     {isHighlighted && (
-                      <span className="px-1 py-[1.5px] rounded text-[8.5px] font-extrabold leading-none bg-[var(--self-badge-bg)] text-[var(--self-badge-text)] shrink-0">
+                      <span className="px-1 py-[2px] rounded text-[10px] font-extrabold leading-none bg-[var(--self-badge-bg)] text-[var(--self-badge-text)] shrink-0">
                         Sen
                       </span>
                     )}
@@ -1383,18 +1527,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 )}
 
                 <span
+                  key={`icon-${statusLabel}`}
                   className={`${
                     isPersonBasedUnit ? 'text-xl my-0.5' : 'text-2xl my-1'
-                  } leading-none select-none`}
+                  } leading-none select-none inline-block ${shiftChangeAnimClass}`}
                   aria-hidden="true"
                 >
                   {iconEmoji}
                 </span>
 
                 <span
+                  key={`label-${statusLabel}`}
                   className={`${
                     isPersonBasedUnit ? 'text-[9.5px] sm:text-[10px]' : 'text-[10px]'
-                  } font-semibold leading-none tracking-[-0.01em] whitespace-nowrap ${labelColorClass}`}
+                  } font-semibold leading-none tracking-[-0.01em] whitespace-nowrap ${labelColorClass} ${shiftChangeAnimClass}`}
                 >
                   {statusLabel}
                 </span>
@@ -1708,17 +1854,23 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     className={`leading-none ${
                       day.isToday
                         ? 'text-[11px] font-black text-[var(--highlight-text,var(--accent))]'
-                        : 'text-[10px] font-semibold text-[var(--text-muted)] opacity-75'
+                        : 'text-[11px] font-semibold text-[var(--text-muted)]'
                     }`}
                   >
                     {day.dayShort}
                   </span>
                 </div>
-                <div className="h-5 flex items-center justify-center">
+                <div className="relative h-5 flex items-center justify-center">
+                  {day.isToday && (
+                    <span
+                      className="today-ripple absolute w-3.5 h-3.5 rounded-full bg-[var(--accent)]"
+                      aria-hidden="true"
+                    />
+                  )}
                   <span
-                    className={`rounded-full shrink-0 ${
+                    className={`relative rounded-full shrink-0 ${
                       day.isToday
-                        ? 'w-3.5 h-3.5 border-2 border-[var(--bg)] ring-4 ring-[var(--accent-soft)]'
+                        ? 'today-beat w-3.5 h-3.5 border-2 border-[var(--bg)] ring-4 ring-[var(--accent-soft)]'
                         : 'w-1.5 h-1.5 opacity-80'
                     }`}
                     style={{ backgroundColor: day.isToday ? 'var(--accent)' : day.colorVar }}

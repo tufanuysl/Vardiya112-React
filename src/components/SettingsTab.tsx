@@ -285,6 +285,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const [activePage, setActivePage] = useState<SettingsSubPage>(initialPage);
   const [showDiagnosticsTests, setShowDiagnosticsTests] = useState(false);
+  // Onay mührü: onaylanan bir talep bu cihazda ilk kez görüldüğünde mühür basılır gibi iner.
+  const approvalStampAnimRef = useRef<Record<string, boolean>>({});
+  const shouldAnimateApprovalStamp = (id: string): boolean => {
+    if (id in approvalStampAnimRef.current) return approvalStampAnimRef.current[id];
+    let animate = false;
+    try {
+      const key = 'vardiya112.approvalStampSeen';
+      const seen: string[] = JSON.parse(localStorage.getItem(key) || '[]');
+      if (!seen.includes(id)) {
+        animate = true;
+        localStorage.setItem(key, JSON.stringify([...seen, id].slice(-300)));
+      }
+    } catch {
+      animate = false;
+    }
+    approvalStampAnimRef.current[id] = animate;
+    return animate;
+  };
   const [showJsonPasteRestore, setShowJsonPasteRestore] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -4778,12 +4796,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   return (
                     <div
                       key={req.id}
-                      className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                      className={`relative p-3.5 rounded-2xl border space-y-2.5 ${
                         isLight
                           ? 'bg-white border-slate-200/90'
                           : 'bg-slate-900/60 border-slate-800/90'
                       }`}
                     >
+                      {req.status === 'APPROVED' && (
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute right-3 bottom-3 z-10 px-2 py-1 rounded-lg border-[3px] text-[12px] font-black tracking-[0.08em] -rotate-12 opacity-90 ${
+                            isLight
+                              ? 'border-emerald-600 text-emerald-700'
+                              : 'border-emerald-500 text-emerald-400'
+                          } ${shouldAnimateApprovalStamp(req.id) ? 'approval-stamp-in' : ''}`}
+                        >
+                          ONAYLANDI
+                        </span>
+                      )}
                       <div className="flex items-start justify-between gap-2 flex-wrap">
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">

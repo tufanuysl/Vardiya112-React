@@ -3887,6 +3887,16 @@ export const App: React.FC = () => {
             aria-label="Ana gezinme"
             className="w-full max-w-md flex items-center justify-between gap-1 p-1.5 rounded-full border shadow-lg transition-all select-none bg-[var(--dock-bg,var(--surface-2))] border-[var(--dock-border,var(--border))] [box-shadow:var(--dock-shadow,0_10px_15px_-3px_rgba(0,0,0,0.4))]"
           >
+            {/* Nöbet ve Takvim sekmeleri: seçili sekmenin zemini, sayfa kaydırmasıyla aynı hızda kayar */}
+            <div className="relative flex-[2] min-w-0 flex items-center gap-1">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 w-[calc(50%_-_2px)] rounded-full bg-[var(--dock-active-bg,var(--accent))] shadow-xs transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+              style={{
+                transform: activeTab === 'calendar' ? 'translateX(calc(100% + 4px))' : 'none',
+                opacity: showRosterTable ? 0 : 1,
+              }}
+            />
             <button
               type="button"
               onPointerDown={() => {
@@ -3913,9 +3923,10 @@ export const App: React.FC = () => {
               }}
               onClick={() => switchPersonnelTab('home')}
               title="Nöbet Ana Ekranı"
-              className={`flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
+              aria-current={!showRosterTable && activeTab === 'home' ? 'page' : undefined}
+              className={`relative z-10 flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
                 !showRosterTable && activeTab === 'home'
-                  ? 'bg-[var(--dock-active-bg,var(--accent))] text-[var(--dock-active-text,var(--bg))] shadow-xs'
+                  ? 'text-[var(--dock-active-text,var(--bg))]'
                   : isLight
                   ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
@@ -3964,9 +3975,10 @@ export const App: React.FC = () => {
               }}
               onClick={() => switchPersonnelTab('calendar')}
               title="Takvim Ekranı (Ana sayfa yapmak için basılı tutun)"
-              className={`flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer ${
+              aria-current={!showRosterTable && activeTab === 'calendar' ? 'page' : undefined}
+              className={`relative z-10 flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer ${
                 !showRosterTable && activeTab === 'calendar'
-                  ? 'bg-[var(--dock-active-bg,var(--accent))] text-[var(--dock-active-text,var(--bg))] shadow-xs'
+                  ? 'text-[var(--dock-active-text,var(--bg))]'
                   : isLight
                   ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
@@ -4013,6 +4025,8 @@ export const App: React.FC = () => {
                 </span>
               )}
             </button>
+
+            </div>
 
             <div className={`w-px h-5 ${isLight ? 'bg-slate-200' : 'bg-slate-800'}`} aria-hidden="true" />
 
