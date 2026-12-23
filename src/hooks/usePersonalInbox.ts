@@ -608,6 +608,7 @@ export function usePersonalInbox({
           (bindings) => {
             stopAdmin();
             setLinked(base);
+            if (bindings.size > 1) return;
             if (bindings.size === 1) {
               stopAdmin = onSnapshot(
                 doc(db, 'authorizedAdmins', bindings.docs[0].id),
@@ -615,13 +616,15 @@ export function usePersonalInbox({
                   const accountData = account.data() as AuthorizedAdminDoc | undefined;
                   const validAccount =
                     accountData &&
+                    accountData.email?.trim().toLowerCase() === bindings.docs[0].id &&
                     !accountData.suspended &&
                     (!accountData.uid || accountData.uid.trim() === uid)
                       ? accountData
                       : null;
                   setLinked({
                     ...base,
-                    admin: validAccount,
+                    // The account binding and profile lock independently confirm the same UID.
+                    admin: validAccount ? { ...validAccount, uid } : null,
                   });
                 },
                 () => setLinked(base),
@@ -630,15 +633,15 @@ export function usePersonalInbox({
             }
             // Fallback for Super Admin preview when delegationAccounts binding is absent: strictly match by verified UID only (never by name alone)
             stopAdmin = onSnapshot(
-              collection(db, 'authorizedAdmins'),
+              query(collection(db, 'authorizedAdmins'), where('uid', '==', uid)),
               (adminsSnap) => {
                 const candidates = adminsSnap.docs.map((d) => d.data() as AuthorizedAdminDoc);
-                const byUid = candidates.find(
+                const byUid = candidates.length === 1 && candidates.find(
                   (c) => (c.uid || '').trim() === uid && !c.suspended,
                 );
                 setLinked({
                   ...base,
-                  admin: byUid ?? null,
+                  admin: byUid || null,
                 });
               },
               () => setLinked(base),
@@ -684,7 +687,7 @@ export function usePersonalInbox({
       group,
       unitId: activeUnit.id,
       preview: !!preview,
-      supervised: inboxGroups(activeUnit, ownerName, admin, knownUnits),
+      supervised: inboxGroups(activeUnit, ownerName, admin, knownUnits, preview ? linked!.uid : currentUser.uid),
     };
   }, [
     activeUnit,
@@ -741,7 +744,7 @@ export function usePersonalInbox({
   );
 
   const personnelActionableRequests = useMemo(() => {
-    if (isAdminBureauMode || !isSessionVerifiedForMainUI || !isInboxCloudReady || !owner) return [];
+    if (isAdminBureauMode || !isSessionVerifiedForMainUI || (!preview && !isInboxCloudReady) || !owner) return [];
     return activeUnitLeaveRequests.filter((req) => {
       if (!inboxAction(owner, req)) return false;
       if (preview) return true;

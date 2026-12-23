@@ -338,4 +338,24 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
     await assertFails(ayse.collection('delegationHistory').get());
     await assertFails(ayse.collection('delegationHistory').add({}));
   });
+  await t.test('Personel önizlemesinde bağlı GS yalnızca atandığı grubun iznini onaylar', async () => {
+    const email = 'ayse@example.org';
+    await db.doc('authorizedAdmins/' + email).set({
+      email, uid: 'ayse', name: 'Ayşe K.',
+      assignments: [{ ...task, tier: 'GROUP_ADMIN', adminRole: 'GROUP_SUPERVISOR',
+        permissions: ['leave.approve_gs'], groupIdx: 0 }],
+    });
+    await ctx('ayse', email).doc('delegationAccounts/' + email).set({ uid: 'ayse' });
+    const gs = await call(open);
+    assert.ok('session' in gs);
+    const row = ref.collection('leaveRequests').doc('gs-personnel');
+    const submit = { ...input, session: gs.session, record: row.id, status: 'PENDING_GS' };
+    await row.set({ ...swap, type: 'İzin / Rapor', status: submit.status, groupIdx: 1 });
+    await assert.rejects(call(submit), /Aşama/);
+    await row.update({ groupIdx: 0, 'approvals.applicant.signerUid': actor.uid });
+    await assert.rejects(call(submit), /Aşama/);
+    await row.update({ 'approvals.applicant.signerUid': 'ali' });
+    await call(submit);
+    assert.equal((await row.get()).get('status'), 'PENDING_BUREAU');
+  });
 });

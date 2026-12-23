@@ -317,3 +317,19 @@ test('Kayıtlı ve kayıtsız personel önizlemesinde yalnızca kişinin gerçek
   );
   assert.ok(!inboxAction(unregisteredPreview, gs));
 });
+
+test('Doğrulanmış GS hesabında görünen ad farklı olsa da vekâleten açılan izin kutuya düşer', () => {
+  const account = { ...admin, uid: owner.uid, name: 'Ayşe K.' };
+  const supervised = inboxGroups(unit, owner.name, account, [unit], owner.uid);
+  assert.deepEqual(supervised, [0]);
+  assert.deepEqual(inboxGroups(unit, owner.name, account, [unit], 'other'), []);
+  assert.deepEqual(inboxGroups(unit, owner.name, account), []);
+  const preview = { ...owner, preview: true, supervised };
+  const leave = {
+    ...gs, type: 'İzin / Rapor', requesterUid: '',
+    approvals: { applicant: { approved: true, signerUid: 'chief' } },
+  } as UnitLeaveRequestDoc;
+  assert.ok(inboxAction(preview, leave));
+  assert.ok(!inboxAction(preview, { ...leave, groupIdx: 1 }));
+  assert.ok(!inboxAction(preview, { ...leave, status: 'PENDING_BUREAU' }));
+});

@@ -22,8 +22,11 @@ export function inboxGroups(
   name: string,
   admin: AuthorizedAdminDoc | null,
   knownUnits: readonly InstitutionUnitDoc[] = [],
+  verifiedUid = '',
 ) {
-  if (!admin || !name || !same(admin.name, name)) return [];
+  if (!admin || !name) return [];
+  if (verifiedUid && admin.uid && admin.uid.trim() !== verifiedUid) return [];
+  if (!same(admin.name, name) && !(verifiedUid && admin.uid?.trim() === verifiedUid)) return [];
   const mergedUnits = Array.from(
     new Map([[unit.id, unit], ...knownUnits.map((u) => [u.id, u] as const)]).values(),
   );

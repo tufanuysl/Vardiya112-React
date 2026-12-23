@@ -3131,7 +3131,7 @@ export const App: React.FC = () => {
           unit={activeUnit}
           person={isImpersonatingPersonnel && impersonatedPersonnel?.unitId===activeUnit?.id ? impersonatedPersonnel?.personName : undefined}
           target={isPreviewingAdminPanel && previewAdminSession?.mode==='registered_admin' ? previewAdminSession : null}
-          requests={activeUnitLeaveRequests}
+          requests={isImpersonatingPersonnel ? personnelActionableRequests : activeUnitLeaveRequests}
           exit={()=>isPreviewingAdminPanel ? handleExitAdminPreview() : handleSwitchPortalRole('admin')}
         />
       )}

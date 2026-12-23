@@ -216,9 +216,13 @@ export function DelegationBar({
     mode && unit && !mode.personnel
       ? roster(unit).filter((p) => entitled(mode, unit, p.groupIdx, 'shift.edit'))
       : [];
-  const options =
-    actor && mode && unit ? requests.filter((r) => decision(mode, unit, r, actor.uid)) : [];
-  const req = options.find((r) => r.id === requestId);
+  // Personnel previews receive the live, scoped inbox. Visibility and signing
+  // are separate: the actor may already have signed as the applicant.
+  const options = actor && unit
+    ? requests.filter((r) => r.unitId === unit.id &&
+        (person ? true : mode && decision(mode, unit, r, actor.uid)))
+    : [];
+  const req = options.find((r) => r.id === requestId) ?? (options.length === 1 ? options[0] : undefined);
   const step = actor && mode && unit && req ? decision(mode, unit, req, actor.uid) : null;
   const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   const status = mode ? 'Vekâlet • ' + time : 'Salt okunur önizleme';
@@ -237,6 +241,7 @@ export function DelegationBar({
           onClick={() => dialog.current?.showModal()}
         >
           {mode ? 'İşlemler' : 'Vekâleten işlem yap'}
+          {options.length > 0 && <span role="status"> · {options.length} bekleyen talep</span>}
         </button>
       )}
       {mode && (
@@ -282,7 +287,7 @@ export function DelegationBar({
           <p className="rounded-lg p-3 bg-orange-50 text-orange-900">
             İşlemler kendi hesabınızla kaydedilir.{' '}
             {mode && !mode.targetUid
-              ? 'Bu personelin bağlı hesabı yok. Yalnızca izin talebi ve kendisine yöneltilen nöbet değişimi işlemleri yapılabilir. Bildirim gönderilemez.'
+              ? 'Bu personelin bağlı hesabı yok. GS onayları için önce kendi hesabıyla giriş yapıp personel kaydını doğrulamalı. İzin talebi ve kendisine yöneltilen nöbet değişimi işlemleri yapılabilir. Bildirim gönderilemez.'
               : 'Bağlı hesabı olan kişiye bildirim gider.'}
             Başkasının imzası kullanılmaz.
           </p>
@@ -373,10 +378,12 @@ export function DelegationBar({
             <>
               <strong className="block">Bekleyen izin ve nöbet değişimleri</strong>
               {!options.length ? (
-                <p>Bu görevle işlem yapılabilecek talep yok.</p>
+                <p>{mode.personnel && mode.targetUid && !mode.admin
+                  ? 'Bu personele bağlı yönetici hesabı bulunamadı. GS atamasını ve sorumlunun güncel uygulamaya kendi hesabıyla giriş yaptığını kontrol edin.'
+                  : 'Bu görev için bekleyen talep yok.'}</p>
               ) : (
                 <select
-                  value={requestId}
+                  value={req?.id ?? ''}
                   className={field}
                   onChange={(e) => setRequestId(e.target.value)}
                 >
@@ -387,6 +394,18 @@ export function DelegationBar({
                     </option>
                   ))}
                 </select>
+              )}
+              {req && !step && (
+                <p role="status" className="rounded-lg bg-amber-50 text-amber-950 p-3">
+                  {req.status === 'PENDING_GS' && 'GS onayı bekleniyor. '}
+                  {req.requesterUid === actor?.uid || Object.values(req.approvals ?? {}).some(
+                    (stamp) => stamp?.approved && stamp.signerUid === actor?.uid,
+                  )
+                    ? 'Bu talepte daha önce işlem yaptınız. Onayı başka bir yetkili vermeli.'
+                    : !mode.admin && req.status === 'PENDING_GS'
+                      ? 'GS hesabı vekâlete bağlı değil. Sorumlu güncel uygulamaya kendi hesabıyla giriş yapmalı.'
+                      : 'Bu talep için vekâleten imza verilemiyor. Sorumlu kendi hesabından incelemeli.'}
+                </p>
               )}
               {req && step && (
                 <section className="space-y-2">
