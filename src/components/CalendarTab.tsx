@@ -1558,7 +1558,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         >
           <div className="w-full grid grid-cols-7 gap-1">
             {cells.map((cell, idx) => {
-              // Seçili gün, hiçbir nöbet rengiyle (gece = gül rengi) karışmayan nötr ve kalın bir çerçeveyle gösterilir.
+              // Seçili gün, hiçbir nöbet rengiyle karışmayan nötr ve kalın bir çerçeveyle gösterilir.
               const selectedDayRingClass = isLight
                 ? 'ring-2 ring-slate-900 border-slate-900'
                 : 'ring-2 ring-white border-white';
@@ -1715,9 +1715,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 badgeColor = isLight ? 'text-amber-700' : 'text-amber-300';
               } else if (cell.shiftKind === 'night') {
                 cellStyle = isLight
-                  ? 'bg-rose-50 hover:bg-rose-100/80 border-rose-300 text-rose-950'
-                  : 'bg-[#1c1222] hover:bg-[#25162d] border-rose-500/40 text-rose-100';
-                badgeColor = isLight ? 'text-rose-700' : 'text-rose-300';
+                  ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-300 text-indigo-950'
+                  : 'bg-[#13162b] hover:bg-[#1a1e3a] border-indigo-500/40 text-indigo-100';
+                badgeColor = isLight ? 'text-indigo-700' : 'text-indigo-300';
               } else if (cell.shiftKind === '24h') {
                 const isExplicit24 = cell.shortLabel === '24 Saat';
                 cellStyle = isExplicit24
@@ -1725,15 +1725,15 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     ? 'bg-orange-100 hover:bg-orange-200/80 border-orange-400 text-orange-950'
                     : 'bg-orange-500/25 hover:bg-orange-500/35 border-orange-400/70 text-orange-100'
                   : isLight
-                  ? 'bg-rose-50 hover:bg-rose-100/80 border-rose-300 text-rose-950'
-                  : 'bg-[#1c1222] hover:bg-[#25162d] border-rose-500/40 text-rose-100';
+                  ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-300 text-indigo-950'
+                  : 'bg-[#13162b] hover:bg-[#1a1e3a] border-indigo-500/40 text-indigo-100';
                 badgeColor = isExplicit24
                   ? isLight
                     ? 'text-orange-800 font-black'
                     : 'text-orange-300 font-black'
                   : isLight
-                  ? 'text-rose-700'
-                  : 'text-rose-300';
+                  ? 'text-indigo-700'
+                  : 'text-indigo-300';
               } else if (cell.shiftKind === 'note') {
                 cellStyle = isLight
                   ? 'bg-sky-50/90 hover:bg-sky-100/80 border-sky-300 text-sky-950'
@@ -2281,11 +2281,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 className={`flex-1 min-h-[44px] py-1.5 rounded-xl text-[11px] font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
                   shiftFilter === 'night'
                     ? isLight
-                      ? 'bg-rose-100 text-rose-950 border border-rose-400'
-                      : 'bg-rose-500/25 text-rose-200 border border-rose-500/40'
+                      ? 'bg-indigo-100 text-indigo-950 border border-indigo-400'
+                      : 'bg-indigo-500/25 text-indigo-200 border border-indigo-500/40'
                     : isLight
-                    ? 'text-slate-700 hover:text-rose-900 bg-slate-200/70'
-                    : 'text-slate-300 hover:text-rose-200 bg-black/25'
+                    ? 'text-slate-700 hover:text-indigo-900 bg-slate-200/70'
+                    : 'text-slate-300 hover:text-indigo-200 bg-black/25'
                 }`}
               >
                 <span className="text-[11px] leading-none" aria-hidden="true">🌙</span>
@@ -2335,7 +2335,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       Sabah: {settings.dayStart}-{settings.dayEnd}
                     </span>
                   </div>
-                  <div className={`flex items-center gap-1 ${isLight ? 'text-rose-800' : 'text-rose-300'}`}>
+                  <div className={`flex items-center gap-1 ${isLight ? 'text-indigo-800' : 'text-indigo-300'}`}>
                     <span aria-hidden="true">🌙</span>
                     <span>
                       Gece: {settings.nightStart}-{settings.nightEnd}
