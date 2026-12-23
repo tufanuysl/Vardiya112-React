@@ -7,6 +7,7 @@ import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from
 import { canUserSignCurrentStage, getWorkflowStepsForRequest } from '../src/utils/approvalWorkflow';
 import {
   advanceUnitLeaveRequestStageInCloud,
+  deletePendingLeaveRequestInCloud,
   rejectOrDeleteUnitLeaveRequestInCloud,
   setServiceRuntimeTestContext,
   submitUnitLeaveRequestToCloud,
@@ -282,5 +283,40 @@ test('Süper yönetici GS onayı veya doğrudan müdür onayı verir, aynı tale
   } finally {
     if (previous === undefined) delete process.env.SUPER_ADMIN_EMAIL;
     else process.env.SUPER_ADMIN_EMAIL = previous;
+  }
+});
+
+test('Bekleyen talebi yalnızca silme yetkisi olan yönetici siler, sonuçlanan talep korunur', async () => {
+  const exists = async (id: string) => {
+    let found = false;
+    await env.withSecurityRulesDisabled(async (ctx) => { found = (await ctx.firestore().doc(requests + id).get()).exists; });
+    return found;
+  };
+  const remove = (uid: string, id: string) => {
+    act(uid);
+    return deletePendingLeaveRequestInCloud(unit.id, id, {
+      unit, myAdminDoc: admins[uid], user: user(uid), activeAssignmentId: null,
+    });
+  };
+  await seed('sil');
+  for (const uid of ['ayse', 'buro']) {
+    await assert.rejects(remove(uid, 'sil'), /yetkiniz bulunmuyor/);
+    await assertFails(db(uid).doc(requests + 'sil').delete());
+  }
+  await assertFails(db('ali').doc(requests + 'sil').delete());
+  assert.equal(await exists('sil'), true);
+  await remove('mudur', 'sil');
+  assert.equal(await exists('sil'), false);
+  await remove('mudur', 'sil'); // Deleting twice is harmless.
+
+  // An admin who already signed a stage cannot reject, but can still clean up.
+  await seed('silImzali', { status: 'PENDING_DIRECTOR', approvals: { applicant: stamp('ali'), quality: stamp('mudur') } });
+  await remove('mudur', 'silImzali');
+  assert.equal(await exists('silImzali'), false);
+
+  for (const status of ['APPROVED', 'REJECTED']) {
+    await seed('sil' + status, { status });
+    await assert.rejects(remove('mudur', 'sil' + status), /sonuçlandırılmış/);
+    assert.equal(await exists('sil' + status), true);
   }
 });

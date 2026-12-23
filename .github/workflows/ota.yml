@@ -21,7 +21,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci --ignore-scripts
+      - run: |
+          # AI Studio pushes a lockfile without the desktop packages; add only what is missing.
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts
       - run: npm run lint
       - if: hashFiles('apk-release/Vardiya112.apk') != ''
         run: node --import tsx scripts/test-app-update-system.ts
