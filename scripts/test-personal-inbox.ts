@@ -423,7 +423,7 @@ test('Kişi bazlı birimde (Teknik/Güvenlik) GS farklı gruptaki personelin izi
   }
 });
 
-test('Türkçe/ASCII ad farkı, doğrulanmış UID ve Kurum/İl yöneticisi GS yetkisi ile kutu bildirimi çalışır', () => {
+test('Türkçe/ASCII ve UID eşleşmesi korunur, kurum ve il yetkileri kişisel GS kutusunu genişletmez', () => {
   const baliAdmin = {
     name: 'Balı Çelik',
     email: 'bali@example.org',
@@ -445,7 +445,7 @@ test('Türkçe/ASCII ad farkı, doğrulanmış UID ve Kurum/İl yöneticisi GS y
   assert.deepEqual(inboxGroups(unit, 'Balı Çelik', withSessionUid, [unit], 'bali_uid'), [0]);
   assert.deepEqual(inboxGroups(unit, 'Balı Çelik', withSessionUid, [unit], 'wrong_uid'), []);
 
-  // INSTITUTION_ADMIN (BUREAU_ADMIN) ve PROVINCE_ADMIN rolleri leave.approve_gs ile GS kutusuna düşer; TEST_ADMIN düşmez
+  // Panelde GS onay yetkisi kişisel görev ataması değildir.
   const bureauWithGs = {
     name: 'Balı Çelik',
     email: 'bali@example.org',
@@ -459,7 +459,7 @@ test('Türkçe/ASCII ad farkı, doğrulanmış UID ve Kurum/İl yöneticisi GS y
       },
     ],
   } as unknown as AuthorizedAdminDoc;
-  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', bureauWithGs, [unit]), [0, 1]);
+  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', bureauWithGs, [unit]), []);
 
   const provinceWithGs = {
     name: 'Balı Çelik',
@@ -476,7 +476,7 @@ test('Türkçe/ASCII ad farkı, doğrulanmış UID ve Kurum/İl yöneticisi GS y
       },
     ],
   } as unknown as AuthorizedAdminDoc;
-  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', provinceWithGs, [unit]), [0, 1]);
+  assert.deepEqual(inboxGroups(unit, 'Balı Çelik', provinceWithGs, [unit]), []);
 
   const testAdminWithGs = {
     name: 'Balı Çelik',
@@ -588,4 +588,22 @@ test('Müdür bilgilendirmesi idari büronun kurum ve görevine bağlıdır', ()
   assert.deepEqual(bureauNoticeGroups({...unit,id:'other',unitCode:'X112'},office,null), []);
   assert.deepEqual(bureauNoticeGroups(unit,{...office,suspended:true},null), []);
   assert.deepEqual(bureauNoticeGroups(unit,admin,null), []);
+});
+
+test('2. gruptaki yöneticinin bireysel kutusuna 1. grup izinleri düşmez', () => {
+  const province = { ...task, id: 'province', tier: 'PROVINCE_ADMIN', adminRole: 'PROVINCE_ADMIN',
+    unitId: '', unitCode: '', groupIdx: -1 };
+  const leave = { ...gs, type: 'İzin / Rapor' } as UnitLeaveRequestDoc;
+  for (const assignments of [[province], [province, { ...task, groupIdx: 1 }]]) {
+    const account = { ...admin, uid: owner.uid, assignments } as unknown as AuthorizedAdminDoc;
+    const supervised = inboxGroups(unit, owner.name, account, [unit], owner.uid);
+    assert.deepEqual(supervised, assignments.length === 1 ? [] : [1]);
+    for (const preview of [false, true]) {
+      const viewer = { ...owner, preview, supervised };
+      assert.equal(inboxAction(viewer, leave), false);
+      assert.equal(inboxAction(viewer, gs), false);
+      assert.equal(inboxAction(viewer, { ...leave, groupIdx: 1 }), assignments.length === 2);
+      assert.ok(inboxAction(viewer, req));
+    }
+  }
 });

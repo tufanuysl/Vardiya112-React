@@ -39,12 +39,12 @@ export function inboxGroups(
   const personBased = isPersonBasedInstitutionUnit(unit);
   const tasks = normalizeAuthorizedAdminDoc(admin, mergedUnits).effectiveAssignments.filter(
     (t) =>
-      t.adminRole !== 'TEST_ADMIN' &&
+      // Panel approval permissions alone never subscribe a personal inbox.
+      ((t.tier === 'GROUP_ADMIN' && (t.adminRole === 'GROUP_SUPERVISOR' || t.adminRole === 'UNIT_SUPERVISOR')) ||
+        (t.tier === 'INSTITUTION_ADMIN' && t.adminRole === 'UNIT_SUPERVISOR')) &&
       t.permissions.includes('leave.approve_gs') &&
       t.city === unitCity &&
-      (t.tier === 'PROVINCE_ADMIN'
-        ? true
-        : t.unitId
+      (t.unitId
           ? t.unitId === unitId
           : t.unitCode
             ? t.unitCode === unitCode
@@ -57,7 +57,7 @@ export function inboxGroups(
     tasks.some((t) =>
       t.tier === 'GROUP_ADMIN'
         ? personBased || t.groupIdx === idx
-        : t.tier === 'INSTITUTION_ADMIN' || t.tier === 'PROVINCE_ADMIN',
+        : t.tier === 'INSTITUTION_ADMIN',
     ),
   );
 }
