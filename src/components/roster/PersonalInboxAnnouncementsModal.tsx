@@ -28,6 +28,7 @@ import { canUserSignCurrentStage, getRequestStageMeta } from '../../utils/approv
 
 export interface PersonalInboxAnnouncementsModalProps {
   preview?: boolean;
+  onDelegateRequest?: (request: UnitLeaveRequestDoc) => void;
   isOpen: boolean;
   onClose: () => void;
   isLight: boolean;
@@ -79,6 +80,7 @@ export interface PersonalInboxAnnouncementsModalProps {
 
 export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncementsModalProps> = ({
   preview,
+  onDelegateRequest,
   isOpen,
   onClose,
   isLight,
@@ -623,7 +625,15 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                               </span>
                             </div>
 
-                            {preview ? <p className="text-xs font-semibold">Salt okunur önizleme. Yetkili işlemler vekâlet ekranındadır.</p> : <>
+                            {preview ? <div className="space-y-2">
+                              <p className="text-xs font-semibold">Salt okunur önizleme. Onay ve ret işlemleri için vekâlet gerekir.</p>
+                              {onDelegateRequest && (
+                                <button type="button" className="w-full rounded-xl bg-emerald-700 text-white text-sm font-bold p-2"
+                                  onClick={() => onDelegateRequest(req)}>
+                                  Vekâlet ekranında aç
+                                </button>
+                              )}
+                            </div> : <>
                             {isRejectingThis && (
                               <div className="space-y-2 pt-1">
                                 <input
@@ -753,9 +763,9 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                                 {ann.title || 'Vardiya Grubu Değişikliği Bildirimi'}
                               </span>
                             </div>
-                            <button
+                            {!preview && (<button
                               type="button"
-                              onClick={() => handleDeletePersonalAnnouncement(ann.id)}
+                              onClick={() => { handleDeletePersonalAnnouncement(ann.id); }}
                               className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
                                 isLight
                                   ? 'text-rose-600 hover:bg-rose-100'
@@ -766,7 +776,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               <span>Sil</span>
-                            </button>
+                            </button>)}
                           </div>
                           <div className="text-xs sm:text-sm font-semibold leading-relaxed whitespace-pre-wrap break-words">
                             {ann.content}
@@ -798,9 +808,9 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                               {req.type} · {days} Gün
                             </span>
                           </div>
-                          <button
+                          {!preview && (<button
                             type="button"
-                            onClick={() => handleDeletePersonalRejectedRequest(req.id)}
+                            onClick={() => { handleDeletePersonalRejectedRequest(req.id); }}
                             className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
                               isLight
                                 ? 'text-rose-600 hover:bg-rose-100'
@@ -811,7 +821,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>Sil</span>
-                          </button>
+                          </button>)}
                         </div>
 
                         <div className="text-xs font-mono font-bold tabular-nums">
@@ -870,9 +880,9 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                             </span>
                           </div>
 
-                          <button
+                          {!preview && (<button
                             type="button"
-                            onClick={() => handleDeletePersonalAnnouncement(ann.id)}
+                            onClick={() => { handleDeletePersonalAnnouncement(ann.id); }}
                             className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 ${
                               isLight
                                 ? 'text-rose-600 hover:bg-rose-100'
@@ -883,7 +893,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>Sil</span>
-                          </button>
+                          </button>)}
                         </div>
 
                         <div className="text-xs sm:text-sm font-semibold leading-relaxed whitespace-pre-wrap break-words">
@@ -965,7 +975,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
             isLight ? 'border-slate-100 bg-slate-50/60' : 'border-slate-800/80 bg-slate-950/40'
           }`}
         >
-          {!isAdminBureauMode && totalPersonnelInboxCount > 0 && (
+          {!preview && !isAdminBureauMode && totalPersonnelInboxCount > 0 && (
             <button
               type="button"
               onClick={handleClearAllPersonalNotifications}

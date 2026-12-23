@@ -260,6 +260,7 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsSubPage>('main');
+  const openDelegatedRequest = React.useRef<((request: UnitLeaveRequestDoc) => boolean) | null>(null);
   const [showAnnouncementModal, setShowAnnouncementModal] = useState<boolean>(false);
   const [previewDocument, setPreviewDocument] = useState<PreviewDocumentItem | null>(null);
   const [selectedCalendarDateForNote, setSelectedCalendarDateForNote] = useState<string | null>(null);
@@ -3142,6 +3143,7 @@ export const App: React.FC = () => {
       {previewOnly && (
         <DelegationBar
           key={JSON.stringify([currentUser?.uid, activeUnit?.id, previewAdminSession?.key, impersonatedPersonnel?.personName])}
+          requestOpener={openDelegatedRequest}
           onAdminSession={setAdminSession}
           actor={isSuperAdmin ? currentUser : null}
           unit={activeUnit}
@@ -4307,6 +4309,9 @@ export const App: React.FC = () => {
       {/* GENERAL ANNOUNCEMENTS MODAL (Personnel Reader + Admin Direct Publisher & Manager) */}
       <PersonalInboxAnnouncementsModal
         preview={isImpersonatingPersonnel}
+        onDelegateRequest={isImpersonatingPersonnel && isSuperAdmin ? (request) => {
+          if (openDelegatedRequest.current?.(request)) setShowAnnouncementModal(false);
+        } : undefined}
         isOpen={showAnnouncementModal}
         onClose={() => setShowAnnouncementModal(false)}
         isLight={isLight}

@@ -878,7 +878,7 @@ export function usePersonalInbox({
   const hasUnreadPersonalNotif = totalUnreadPersonalNotifCount > 0;
 
   const handleOpenAnnouncementModal = useCallback(() => {
-    if (!isAdminBureauMode) {
+    if (!preview && !isAdminBureauMode) {
       if (
         personnelVisibleAnnouncements.length > 0 ||
         personnelGroupChangeNotifications.length > 0
@@ -904,6 +904,7 @@ export function usePersonalInbox({
     }
     setShowAnnouncementModal(true);
   }, [
+    preview,
     isAdminBureauMode,
     personnelVisibleAnnouncements,
     personnelGroupChangeNotifications,
@@ -1009,6 +1010,7 @@ export function usePersonalInbox({
   ]);
 
   const handleMarkAllAnnouncementsReadAndClose = useCallback(() => {
+    if (preview) return;
     const allIds = Array.from(
       new Set([
         ...dismissedAnnouncementIds,
@@ -1019,6 +1021,7 @@ export function usePersonalInbox({
     persistDismissedAnnouncementIds(allIds);
     setShowAnnouncementModal(false);
   }, [
+    preview,
     dismissedAnnouncementIds,
     personnelVisibleAnnouncements,
     personnelGroupChangeNotifications,
@@ -1027,13 +1030,14 @@ export function usePersonalInbox({
   ]);
 
   const handleMarkAllRejectedRequestsReadAndClose = useCallback(() => {
+    if (preview) return;
     if (unreadRejectedLeaveRequests.length > 0) {
       const allIds = Array.from(
         new Set([...dismissedRejectedReqIds, ...unreadRejectedLeaveRequests.map((r) => r.id)])
       );
       persistDismissedRejectedReqIds(allIds);
     }
-  }, [dismissedRejectedReqIds, unreadRejectedLeaveRequests, persistDismissedRejectedReqIds]);
+  }, [preview, dismissedRejectedReqIds, unreadRejectedLeaveRequests, persistDismissedRejectedReqIds]);
 
   const handleQuickApproveFromPersonalInbox = useCallback(
     async (req: UnitLeaveRequestDoc) => {

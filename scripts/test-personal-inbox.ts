@@ -1,3 +1,4 @@
+import { decision, type Mandate } from '../src/utils/delegationPolicy';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from '../src/types';
@@ -606,4 +607,18 @@ test('2. gruptaki yöneticinin bireysel kutusuna 1. grup izinleri düşmez', () 
       assert.ok(inboxAction(viewer, req));
     }
   }
+});
+
+test('GS önizlemesinde talebi görmek vekâleten onay yetkisi vermez', () => {
+  const viewer = { ...owner, preview: true, supervised: inboxGroups(unit, owner.name, admin, [unit]) };
+  const leave = { ...gs, type: 'İzin / Rapor' } as UnitLeaveRequestDoc;
+  const mandate: Mandate = {
+    session: 'test', expires: Date.now() + 60000, personnel: true,
+    targetUid: viewer.uid, name: viewer.name, email: admin.email, assignmentId: task.id, admin,
+  };
+  assert.ok(inboxAction(viewer, leave));
+  assert.equal(decision({ ...mandate, admin: null }, unit, leave, 'root'), null);
+  assert.equal(decision(mandate, unit, leave, 'ali'), null);
+  assert.equal(decision(mandate, unit, { ...leave, groupIdx: 1 }, 'root'), null);
+  assert.equal(decision(mandate, unit, leave, 'root')?.key, 'gs');
 });

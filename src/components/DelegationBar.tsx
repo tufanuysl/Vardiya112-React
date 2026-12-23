@@ -52,6 +52,7 @@ export function DelegationBar({
   person,
   target,
   requests,
+  requestOpener,
   onAdminSession,
   exit,
 }: {
@@ -60,6 +61,7 @@ export function DelegationBar({
   person?: string;
   target: AdminPanelPreviewTarget | null;
   requests: UnitLeaveRequestDoc[];
+  requestOpener?: React.Ref<(request: UnitLeaveRequestDoc) => boolean>;
   onAdminSession: (session: AdminSession | null) => void;
   exit: () => void;
 }) {
@@ -247,7 +249,17 @@ export function DelegationBar({
     ? requests.filter((r) => r.unitId === unit.id &&
         (person || (mode && (decision(mode, unit, r, actor.uid) || decision(mode, unit, r, actor.uid, true)))))
     : [];
-  const req = options.find((r) => r.id === requestId) ?? (options.length === 1 ? options[0] : undefined);
+  React.useImperativeHandle(requestOpener, () => (request: UnitLeaveRequestDoc) => {
+    const modal = dialog.current;
+    if (!actor || actor.uid !== auth.currentUser?.uid || !person || !unit ||
+        !modal || modal.open || busy || pending || !options.includes(request)) return false;
+    setRequestId(request.id);
+    modal.showModal();
+    return true;
+  });
+  // Never substitute a different request if the selected one disappears during authentication.
+  const req = requestId ? options.find((r) => r.id === requestId)
+    : options.length === 1 ? options[0] : undefined;
   const step = actor && mode && unit && req ? decision(mode, unit, req, actor.uid) : null;
   const direct = actor && mode && unit && req ? decision(mode, unit, req, actor.uid, true) : null;
   const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
@@ -404,6 +416,7 @@ export function DelegationBar({
           ) : (
             <>
               <strong className="block">Bekleyen izin ve nöbet değişimleri</strong>
+              {requestId && !req && <p role="status">Seçtiğiniz talep artık onay bekleyenler arasında değil.</p>}
               {!options.length ? (
                 <p>{mode.personnel && mode.targetUid && !mode.admin
                   ? 'Bu personele bağlı yönetici hesabı bulunamadı. GS atamasını ve sorumlunun güncel uygulamaya kendi hesabıyla giriş yaptığını kontrol edin.'
