@@ -85,6 +85,7 @@ import {
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
+import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
@@ -710,6 +711,21 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isLiveDutyMode, settings, refHistory, notes, triggerShiftToast]);
+
+  // Android ana ekran widget'ı: nöbet bilgisi değişince widget kaydını güncelle
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void syncHomeWidget(settings, refHistory, notes);
+    }, 1500);
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') void syncHomeWidget(settings, refHistory, notes);
+    };
+    document.addEventListener('visibilitychange', handleVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisible);
+    };
+  }, [settings, refHistory, notes]);
 
   // Automatically keep phone's native alarm & notification system synced with personnel shifts
   useEffect(() => {

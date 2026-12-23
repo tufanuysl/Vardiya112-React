@@ -7,6 +7,7 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onCreate(Bundle savedInstanceState) {
     registerPlugin(VardiyaAppUpdatePlugin.class);
+    registerPlugin(VardiyaWidgetPlugin.class);
     super.onCreate(savedInstanceState);
   }
 }
