@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
+import { serverTimestamp, type Firestore } from 'firebase/firestore';
+import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from '../src/types';
+import { canUserSignCurrentStage, getWorkflowStepsForRequest } from '../src/utils/approvalWorkflow';
+import {
+  advanceUnitLeaveRequestStageInCloud,
+  rejectOrDeleteUnitLeaveRequestInCloud,
+  setServiceRuntimeTestContext,
+  submitUnitLeaveRequestToCloud,
+} from '../src/services/institutionUnitService';
+
+let env: RulesTestEnvironment;
+const unit = {
+  id: 'birim1', unitCode: 'A112', city: 'Kütahya', name: 'Merkez', institutionType: 'CAGRI_ALICI',
+  numGroups: 2, groupNames: ['1. Grup', '2. Grup'], groupMembers: ['Ayşe Kaya, Ali Can', 'Ece Işık, Veli Tan'],
+} as InstitutionUnitDoc;
+const technical = {
+  ...unit, id: 'teknik', unitCode: 'T112', institutionType: 'TEKNIK', groupCycleMode: 'TECHNICAL_5_2',
+} as InstitutionUnitDoc;
+const units = [unit, technical, ...[2, 3, 4, 5].map((n) => ({ ...unit, id: 'birim' + n, unitCode: 'B11' + n }))];
+const user = (uid: string) => ({ uid, email: uid + '@example.org', emailVerified: true });
+const admin = (uid: string, name: string, task: object) => ({
+  name, email: user(uid).email,
+  // Four unrelated posts first, so every rule is exercised at the five-assignment maximum.
+  assignments: [...[2, 3, 4, 5].map((n) => ({
+    id: 'other' + n, tier: 'GROUP_ADMIN', adminRole: 'GROUP_SUPERVISOR', unitId: 'birim' + n, unitCode: 'B11' + n,
+    city: unit.city, groupIdx: 1, institutionType: unit.institutionType,
+    permissions: ['leave.approve_gs', 'leave.view'], assignedByEmail: 'owner@example.org',
+  })), {
+    id: 't', tier: 'GROUP_ADMIN', adminRole: 'GROUP_SUPERVISOR', unitId: unit.id, unitCode: unit.unitCode,
+    city: unit.city, groupIdx: 0, institutionType: unit.institutionType,
+    permissions: ['leave.approve_gs', 'leave.view'], assignedByEmail: 'owner@example.org', ...task,
+  }],
+}) as unknown as AuthorizedAdminDoc;
+const office = (adminRole: string, permission: string) => ({
+  tier: 'INSTITUTION_ADMIN', adminRole, groupIdx: -1, permissions: ['admin.panel.access', 'leave.view', permission],
+});
+const admins: Record<string, AuthorizedAdminDoc> = {
+  ayse: admin('ayse', 'Ayşe Kaya', {}),
+  ece: admin('ece', 'Ece Işık', { groupIdx: 1 }),
+  buro: admin('buro', 'Büro Görevlisi', office('BUREAU_ADMIN', 'leave.approve_bureau')),
+  mudur: admin('mudur', 'Kurum Müdürü', office('DIRECTOR', 'leave.approve_director')),
+  teknik: admin('teknik', 'Teknik Sorumlu', {
+    unitId: technical.id, unitCode: technical.unitCode, institutionType: 'TEKNIK', adminRole: 'UNIT_SUPERVISOR', groupIdx: 1,
+  }),
+};
+const people: Record<string, [string, string, number]> = {
+  ayse: ['Ayşe Kaya', 'ayse_kaya', 0], ali: ['Ali Can', 'ali_can', 0],
+  ece: ['Ece Işık', 'ece_isik', 1], veli: ['Veli Tan', 'veli_tan', 1],
+};
+const db = (uid: string) => env.authenticatedContext(uid, { email: user(uid).email, email_verified: true }).firestore();
+const stamp = (signerUid: string) => ({ approved: true, signerUid, signedBy: signerUid, roleLabel: 'Test' });
+const record = (over: object) => ({
+  unitId: unit.id, startDate: '2027-01-02', endDate: '2027-01-02', type: 'İzin / Rapor', personName: 'Ali Can',
+  groupIdx: 0, swapWithPerson: '', swapTargetDate: '', swapShiftType: 'GUNDUZ', desc: '', status: 'PENDING_GS',
+  requesterUid: 'ali', approvals: { applicant: stamp('ali') }, createdAt: new Date(), updatedAt: new Date(), ...over,
+});
+const swap = { type: 'Nöbet Değişimi', swapTargetDate: '2027-01-05' };
+const requests = 'units/birim1/leaveRequests/';
+
+async function seed(id: string, over: object = {}, unitId = unit.id) {
+  const data = record({ unitId, ...over });
+  await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc(`units/${unitId}/leaveRequests/${id}`).set(data));
+  return { ...data, id } as unknown as UnitLeaveRequestDoc;
+}
+async function stored(id: string) {
+  let data: Record<string, any> = {};
+  await env.withSecurityRulesDisabled(async (ctx) => { data = (await ctx.firestore().doc(requests + id).get()).data()!; });
+  return data;
+}
+function act(uid: string) {
+  setServiceRuntimeTestContext({ db: db(uid) as unknown as Firestore, user: user(uid), knownUnits: units });
+}
+const inOffice = (uid: string) => uid === 'buro' || uid === 'mudur';
+function permission(req: UnitLeaveRequestDoc, uid: string, target = unit, known: AuthorizedAdminDoc[] = []) {
+  return canUserSignCurrentStage({
+    req, workerName: admins[uid].name, myAdminDoc: admins[uid], isAuthorizedAdmin: true, isAdminPortal: inOffice(uid),
+    unit: target, authUser: user(uid), knownUnits: units, authorizedAdmins: known,
+  });
+}
+function approve(req: UnitLeaveRequestDoc, uid: string, target = unit) {
+  act(uid);
+  const p = permission(req, uid, target);
+  assert.equal(p.canSign, true, p.reasonLabel);
+  return advanceUnitLeaveRequestStageInCloud({
+    reqDoc: req, unit: target, signerName: admins[uid].name, user: user(uid), myAdminDoc: admins[uid],
+    activeAssignmentId: null, isAdminPortal: inOffice(uid), forceFinalApprove: p.canDirectFinalApprove,
+    overrideNextStatus: p.personalNextStatus, overrideApprovalKey: p.personalApprovalKey,
+  });
+}
+function submit(uid: string, over: object) {
+  act(uid);
+  return submitUnitLeaveRequestToCloud({
+    unitId: unit.id, startDate: '2027-02-01', type: 'İzin / Rapor', personName: people[uid][0], groupIdx: people[uid][2],
+    user: user(uid), ...over,
+  });
+}
+async function rosterNotes(personName: string, type: string) {
+  let rows: Record<string, any>[] = [];
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    rows = (await ctx.firestore().collection('units/birim1/rosterNotes').get()).docs.map((d) => d.data());
+  });
+  return rows.filter((r) => r.personName === personName && r.type === type);
+}
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: 'demo-gs-flow-' + process.pid,
+    firestore: { host: '127.0.0.1', port: 8080, rules: readFileSync('firestore.rules', 'utf8') },
+  });
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const store = ctx.firestore();
+    for (const u of units) await store.doc('units/' + u.id).set(u);
+    for (const a of Object.values(admins)) await store.doc('authorizedAdmins/' + a.email).set(a);
+    for (const [uid, [personName, personKey, group]] of Object.entries(people)) {
+      await store.doc('userProfiles/' + uid).set({
+        ownerUid: uid, activeUnitId: unit.id, personKey, myGroupIdx: group, verificationStatus: 'VERIFIED',
+      });
+      await store.doc('units/birim1/profileLocks/' + personKey).set({
+        ownerUid: uid, unitId: unit.id, personKey, personName, groupIdx: group, verificationStatus: 'VERIFIED',
+      });
+    }
+  });
+});
+after(async () => {
+  setServiceRuntimeTestContext(null);
+  await env.cleanup();
+});
+
+test('Kural: yetkili yalnızca kendi aşamasını kendi hesabıyla imzalar', async () => {
+  await seed('stamp');
+  const ref = db('ayse').doc(requests + 'stamp');
+  const next = { status: 'PENDING_BUREAU', updatedAt: serverTimestamp() };
+  await assertFails(ref.update(next));
+  await assertFails(ref.update({ ...next, 'approvals.gs': stamp('baskasi') }));
+  await assertFails(ref.update({ ...next, 'approvals.gs': stamp('ayse'), 'approvals.quality': stamp('buro') }));
+  await assertFails(ref.update({ ...next, 'approvals.gs': stamp('ayse'), 'approvals.director': stamp('mudur') }));
+  await assertFails(ref.update({ status: 'REJECTED', updatedAt: serverTimestamp(), 'approvals.director': stamp('mudur') }));
+  await assertSucceeds(ref.update({ ...next, 'approvals.gs': stamp('ayse') }));
+
+  await seed('partner', { ...swap, status: 'PENDING_PARTNER', swapWithPerson: 'Veli Tan', partnerUid: 'veli' });
+  const partner = db('veli').doc(requests + 'partner');
+  const forward = { status: 'PENDING_GS', updatedAt: serverTimestamp() };
+  await assertFails(partner.update({ ...forward, 'approvals.partner': stamp('veli'), 'approvals.gs': stamp('ayse') }));
+  await assertSucceeds(partner.update({ ...forward, 'approvals.partner': stamp('veli') }));
+});
+
+test('Kural: personel yalnızca kendi adına ve kendi grubunda talep açar', async () => {
+  const write = (id: string, over: object, uid = 'ali') => db(uid).doc(requests + id).set({
+    ...record({ requesterUid: uid, approvals: { applicant: stamp(uid) }, ...over }),
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  await assertFails(write('n1', { personName: 'Ece Işık', groupIdx: 1 }));
+  await assertFails(write('n2', { groupIdx: 1 }));
+  const pending = { ...swap, status: 'PENDING_PARTNER', swapWithPerson: 'Veli Tan' };
+  await assertFails(write('n3', { ...pending, partnerUid: 'ece' }));
+  await assertSucceeds(write('n4', { ...pending, partnerUid: 'veli' }));
+  await assertSucceeds(write('n5', {}));
+  await assertSucceeds(write('n6', { personName: 'ECE  IŞIK', groupIdx: 1 }, 'ece'));
+});
+
+test('GS kendi talebinde taraf olduğunda aşamayı büro tamamlar', async () => {
+  const own = await seed('own', { personName: 'Ayşe Kaya', requesterUid: 'ayse', approvals: { applicant: stamp('ayse') } });
+  const withGs = await seed('withGs', {
+    ...swap, swapWithPerson: 'Ayşe Kaya', partnerUid: 'ayse', partnerGroupIdx: 0,
+    approvals: { applicant: stamp('ali'), partner: stamp('ayse') },
+  });
+  for (const req of [own, withGs]) {
+    assert.equal(permission(req, 'ayse').canSign, false);
+    assert.equal(permission(req, 'ece').canSign, false);
+    assert.equal((await approve(req, 'buro')).nextStatus, 'PENDING_BUREAU');
+    assert.equal((await stored(req.id)).approvals.gs.signerUid, 'buro');
+    // The bureau officer who stood in cannot also give the bureau approval.
+    assert.equal(permission({ ...req, ...(await stored(req.id)) } as UnitLeaveRequestDoc, 'buro').canSign, false);
+  }
+  assert.equal(permission(await seed('normal'), 'buro').canSign, false);
+  // With known assignments, another supervisor of the same group keeps the stage.
+  const second = admin('ikinci', 'İkinci Sorumlu', {});
+  assert.equal(permission(own, 'buro', unit, [admins.ayse]).canSign, true);
+  assert.equal(permission(own, 'buro', unit, [admins.ayse, second]).canSign, false);
+});
+
+test('İcap talebi yöneticiye gider, büro onayıyla çizelgeye işlenir', async () => {
+  const id = await submit('ali', { type: 'İcap Nöbeti', startDate: '2027-03-01', endDate: '2027-03-03' });
+  const req = { ...(await stored(id)), id } as UnitLeaveRequestDoc;
+  assert.equal(req.status, 'PENDING');
+  assert.deepEqual(await approve(req, 'buro'), { nextStatus: 'APPROVED', addedDays: 3 });
+  assert.equal((await rosterNotes('Ali Can', 'İcap Nöbeti')).length, 3);
+
+  // Requests filed before this change continue through the remaining stages.
+  const old = await seed('oldIcap', { type: 'İcap Nöbeti', status: 'PENDING_BUREAU' });
+  assert.equal((await approve(old, 'buro')).nextStatus, 'PENDING_DIRECTOR');
+  // The bureau still cannot finalize official leave.
+  await seed('official', { status: 'PENDING' });
+  await assertFails(db('buro').doc(requests + 'official').update({
+    status: 'APPROVED', 'approvals.director': stamp('buro'), updatedAt: serverTimestamp(),
+  }));
+});
+
+test('Kişi bazlı birimde sorumlu, atandığı gruptan bağımsız onaylar ve reddeder', async () => {
+  for (const groupIdx of [0, 1]) {
+    const req = await seed('t' + groupIdx, { groupIdx }, technical.id);
+    assert.equal((await approve(req, 'teknik', technical)).nextStatus, 'PENDING_BUREAU');
+  }
+  await seed('tr', {}, technical.id);
+  act('teknik');
+  await rejectOrDeleteUnitLeaveRequestInCloud(technical.id, 'tr', 'Uygun değil', '', 'Teknik Sorumlu', {
+    unit: technical, myAdminDoc: admins.teknik, user: user('teknik'), activeAssignmentId: null,
+  });
+});
+
+test('Gruplar arası değişimi yalnızca talep edenin GS’si onaylar', async () => {
+  const req = await seed('cross', {
+    ...swap, swapWithPerson: 'Veli Tan', partnerUid: 'veli', partnerGroupIdx: 1,
+    approvals: { applicant: stamp('ali'), partner: stamp('veli') },
+  });
+  assert.equal(permission(req, 'ece').canSign, false);
+  assert.equal((await approve(req, 'ayse')).nextStatus, 'PENDING_BUREAU');
+});
+
+test('Nöbet değişimi güncel çizelgedeki gruba gider', async () => {
+  const over = { type: 'Nöbet Değişimi', swapWithPerson: 'Veli Tan', swapTargetDate: '2027-02-03' };
+  const data = await stored(await submit('ali', { ...over, groupIdx: 1, partnerGroupIdx: 0 }));
+  assert.deepEqual([data.groupIdx, data.partnerGroupIdx, data.partnerUid], [0, 1, 'veli']);
+  await assert.rejects(submit('ali', { ...over, personName: 'Ece Işık' }), /eşleşmiyor/);
+});
+
+test('Son onay ve çizelge kaydı birlikte yazılır', async () => {
+  const stage = { status: 'PENDING_DIRECTOR', approvals: { gs: stamp('ayse'), quality: stamp('buro') } };
+  const long = await seed('long', { ...stage, startDate: '2027-04-01', endDate: '2027-05-15', desc: 'Raporlu' });
+  assert.deepEqual(await approve(long, 'mudur'), { nextStatus: 'APPROVED', addedDays: 45 });
+  const rows = await rosterNotes('Ali Can', 'İzin / Rapor');
+  assert.equal(rows.length, 45);
+  assert.equal(rows[0].desc, 'Raporlu');
+
+  const broken = await seed('broken', { ...stage, startDate: '2027-06-31', endDate: '2027-06-31' });
+  await assert.rejects(approve(broken, 'mudur'), /tarih/);
+  assert.equal((await stored('broken')).status, 'PENDING_DIRECTOR');
+  assert.equal((await rosterNotes('Ali Can', 'İzin / Rapor')).length, 45);
+});
+
+test('Ret, onaylanmayan ilk aşamada gösterilir', () => {
+  const steps = (over: object) =>
+    getWorkflowStepsForRequest(record({ status: 'REJECTED', ...over }) as unknown as UnitLeaveRequestDoc)
+      .filter((s) => s.status === 'rejected').map((s) => s.key);
+  assert.deepEqual(steps({}), ['gs']);
+  assert.deepEqual(steps({ approvals: { gs: stamp('ayse') } }), ['quality']);
+  assert.deepEqual(steps({ ...swap, swapWithPerson: 'Veli Tan', approvals: { partner: stamp('veli') } }), ['gs']);
+});

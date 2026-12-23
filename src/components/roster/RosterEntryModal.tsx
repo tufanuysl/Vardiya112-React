@@ -32,7 +32,6 @@ import { isWeekendOrOfficialHoliday } from '../../utils/turkishHolidays';
 import { User } from 'firebase/auth';
 import {
   advanceUnitLeaveRequestStageInCloud,
-  approveUnitLeaveRequestInCloud,
   deleteUnitRosterNoteFromCloud,
   isPreviewReadOnlyLocked,
   rejectOrDeleteUnitLeaveRequestInCloud,
@@ -297,8 +296,6 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
               </div>
               <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                 {pendingLeaveRequests.map((req) => {
-                  const isFormReq =
-                    req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi';
                   const stageMeta = getRequestStageMeta(req);
                   const stagePerm = canUserSignCurrentStage({
                     req,
@@ -425,44 +422,28 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                                     myAdminDoc?.name ||
                                     currentUser?.displayName ||
                                     'Yetkili Yönetici';
-                                  if (isFormReq) {
-                                    const res = await advanceUnitLeaveRequestStageInCloud({
-                                      reqDoc: req,
-                                      signerName: signerLabel,
-                                      isAdminPortal: true,
-                                      unit: activeUnit, myAdminDoc,
-                                      forceFinalApprove: stagePerm.canDirectFinalApprove,
-                                      overrideNextStatus: stagePerm.personalNextStatus,
-                                      overrideApprovalKey: stagePerm.personalApprovalKey,
-                                    });
-                                    if (res.nextStatus === 'APPROVED') {
-                                      onTriggerToast?.(
-                                        'Talep Onaylandı & Ana Takvime İşlendi',
-                                        `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
-                                      );
-                                    } else {
-                                      const nextMeta = getRequestStageMeta({
-                                        ...req,
-                                        status: res.nextStatus,
-                                      });
-                                      onTriggerToast?.(
-                                        'Aşama Onaylandı',
-                                        `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
-                                      );
-                                    }
-                                  } else {
-                                    const daysCount = await approveUnitLeaveRequestInCloud(
-                                      req,
-                                      signerLabel,
-                                      undefined,
-                                      {
-                                        unit: activeUnit,
-                                        myAdminDoc,
-                                      }
-                                    );
+                                  const res = await advanceUnitLeaveRequestStageInCloud({
+                                    reqDoc: req,
+                                    signerName: signerLabel,
+                                    isAdminPortal: true,
+                                    unit: activeUnit, myAdminDoc,
+                                    forceFinalApprove: stagePerm.canDirectFinalApprove,
+                                    overrideNextStatus: stagePerm.personalNextStatus,
+                                    overrideApprovalKey: stagePerm.personalApprovalKey,
+                                  });
+                                  if (res.nextStatus === 'APPROVED') {
                                     onTriggerToast?.(
                                       'Talep Onaylandı & Ana Takvime İşlendi',
-                                      `${req.personName} için ${daysCount} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                      `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                    );
+                                  } else {
+                                    const nextMeta = getRequestStageMeta({
+                                      ...req,
+                                      status: res.nextStatus,
+                                    });
+                                    onTriggerToast?.(
+                                      'Aşama Onaylandı',
+                                      `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
                                     );
                                   }
                                 } catch (e) {
