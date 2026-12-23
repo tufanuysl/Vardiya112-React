@@ -382,13 +382,16 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   // 7-day weekly strip starting from today for the user's own schedule
   const myWeekStrip = useMemo(() => {
     if (!isConfigured) return [];
+    // Şerit her zaman pazartesiden pazara sabit; sorgulanan gün (bugün) içinde vurgulanır.
+    const weekStart = addDays(queryD, -((queryD.getDay() + 6) % 7));
+    const queryISO = toISODate(queryD);
     return Array.from({ length: 7 }, (_, offset) => {
-      const d = addDays(queryD, offset);
+      const d = addDays(weekStart, offset);
       const iso = toISODate(d);
-      const info =
-        offset === 0
-          ? myInfo
-          : querySingleDayForGroup(iso, null, settings, refHistory, securityAwareNotes);
+      const isQueryDay = iso === queryISO;
+      const info = isQueryDay
+        ? myInfo
+        : querySingleDayForGroup(iso, null, settings, refHistory, securityAwareNotes);
 
       let code: 'G' | 'A' | '24' | 'İ' | 'İz' = 'İ';
       let label = 'İstirahat';
@@ -420,7 +423,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         iso,
         dayShort: TR_SHORT_DAYS[d.getDay()],
         dayNum: d.getDate(),
-        isToday: offset === 0,
+        isToday: isQueryDay,
         code,
         label,
         colorVar,
