@@ -3,6 +3,7 @@ import { isSamePersonNameTR, querySingleDayForGroup, toISODate } from '../../shi
 import {
   getNativePlugin,
   isCapacitorNative,
+  isVardiyaShell,
   openExternalSystemUrl,
 } from '../platform/platformService';
 import { saveOrShareFile } from '../files/fileService';
@@ -72,16 +73,6 @@ function parseHHMM(hhmm: string): { h: number; m: number } | null {
 export function isAndroidDevice(): boolean {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   return /Android/i.test(ua);
-}
-
-export function hasVardiyaNativeBridge(): boolean {
-  if (typeof window === 'undefined') return false;
-  const bridge = (
-    window as unknown as {
-      VardiyaNativeBridge?: { openExternalUrl?: (url: string) => void };
-    }
-  ).VardiyaNativeBridge;
-  return Boolean(bridge && typeof bridge.openExternalUrl === 'function');
 }
 
 const SHIFT_ALARM_ID_START = 70000;
@@ -541,7 +532,7 @@ export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
   // Inside our Android WebView APK shell, `intent://` links are not parsed by MainActivity
   // (it uses Uri.parse + ACTION_VIEW), whereas HTTPS Google Calendar opens the real native
   // Calendar app immediately so the user can save a real OS alarm/reminder in 1 tap.
-  if (hasVardiyaNativeBridge() || (isCapacitorNative() && isAndroidDevice())) {
+  if (isVardiyaShell() || (isCapacitorNative() && isAndroidDevice())) {
     void openExternalSystemUrl(googleCalUrl);
 
     savePhoneAlarmSyncState({

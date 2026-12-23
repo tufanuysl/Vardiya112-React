@@ -13,7 +13,7 @@ import {
 
 /** Eski APK bu izinleri Android'e hiç bildirmemiş; istense de pencere açılmaz. */
 export const NEW_APK_NEEDED_MESSAGE =
-  'Yüklü APK bu izni desteklemiyor. Ayarlar > Uygulama Bilgisi bölümünden yeni APK\'yı yükleyin.';
+  'Yüklü APK bu izni desteklemiyor. Ayarlar sayfasından yeni APK\'yı yükleyin.';
 
 export type PermissionKind = 'microphone' | 'camera' | 'geolocation' | 'notifications';
 export type PermissionStateResult = 'granted' | 'denied' | 'prompt' | 'unsupported';
@@ -437,3 +437,45 @@ export async function requestCurrentLocation(
   );
 }
 
+
+async function requestCameraPermission(): Promise<PermissionCheckOutcome> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    return { state: 'unsupported', message: 'Bu tarayıcı kamera izni veremiyor.' };
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    stream.getTracks().forEach((track) => track.stop());
+    return { state: 'granted' };
+  } catch (err: unknown) {
+    const name = err instanceof Error ? err.name : '';
+    return name === 'NotFoundError'
+      ? { state: 'unsupported', message: 'Cihazda kamera bulunamadı.' }
+      : { state: 'denied', message: getPermissionDeniedGuide('camera') };
+  }
+}
+
+/** Ayarlar > Telefon izinleri: ilgili izin penceresini açar ve sonucu döner. */
+export async function requestDevicePermission(kind: PermissionKind): Promise<PermissionCheckOutcome> {
+  if (isOutdatedApkShell()) return { state: 'unsupported', message: NEW_APK_NEEDED_MESSAGE };
+  if (hasModernShell()) {
+    const state = await requestShellPermission(kind);
+    return state === 'granted' ? { state } : { state, message: getPermissionDeniedGuide(kind) };
+  }
+  switch (kind) {
+    case 'microphone':
+      return requestMicrophonePermission();
+    case 'camera':
+      return requestCameraPermission();
+    case 'geolocation':
+      try {
+        await requestCurrentLocation(10_000);
+        return { state: 'granted' };
+      } catch (err: unknown) {
+        return { state: 'denied', message: err instanceof Error ? err.message : undefined };
+      }
+    case 'notifications':
+      if (!('Notification' in window)) return { state: 'unsupported' };
+      await Notification.requestPermission();
+      return queryDevicePermission(kind);
+  }
+}

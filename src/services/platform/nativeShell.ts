@@ -2,7 +2,7 @@
 // dosya paylaşma/kaydetme ve uygulama kapalıyken çalan alarm vardır. Eski APK'larda bu
 // işlevler "yok" döner; ekranlar buna göre yeni APK gerektiğini söyler.
 
-import { isCapacitorNative } from './platformService';
+import { isVardiyaShell } from './platformService';
 
 export type ShellPermissionKind =
   | 'geolocation'
@@ -79,12 +79,7 @@ export function hasModernShell(): boolean {
 
 /** Uygulama APK içinde ama kabuk eski: izin, alarm ve dosya paylaşımı yok. */
 export function isOutdatedApkShell(): boolean {
-  const bridge = getBridge();
-  return (
-    Boolean(bridge && typeof bridge.openExternalUrl === 'function') &&
-    isCapacitorNative() &&
-    !hasModernShell()
-  );
+  return isVardiyaShell() && !hasModernShell();
 }
 
 const pendingReplies = new Map<string, (reply: ShellReply) => void>();

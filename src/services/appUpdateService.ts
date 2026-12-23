@@ -25,6 +25,7 @@ import {
   isElectronDesktop,
   openExternalSystemUrl,
 } from './platform/platformService';
+import { deliverFileWithShell, hasModernShell, isOutdatedApkShell } from './platform/nativeShell';
 import { APP_VERSION_LABEL } from '../components/DeveloperInfoModal';
 import type {
   AppUpdatePlatform,
@@ -60,6 +61,7 @@ import {
   triggerBrowserFileDownload,
   uploadReleasePackageToFirestore,
   type PackageTransferProgress,
+  uint8ToBase64,
 } from './releasePackageStore';
 
 export { compareSemverLabels, formatApkSizeMB };
@@ -1190,6 +1192,14 @@ export async function downloadAndInstallLiveOtaUpdate(options: Parameters<typeof
   return installed;
 }
 
+/** Eski APK dosya kaydedemez: yeni APK telefonun tarayıcısından indirilir. */
+export const APK_VIA_BROWSER_HINT =
+  'Giriş yap, Ayarlar sayfasından "Android uygulamasını indir"e dokun.';
+
+export function openWebAppInBrowser(): Promise<boolean> {
+  return openExternalSystemUrl(window.location.origin);
+}
+
 export async function downloadVerifiedApkToDevice(options: {
   version: string;
   apkPackageId?: string;
@@ -1199,6 +1209,10 @@ export async function downloadVerifiedApkToDevice(options: {
   signal?: AbortSignal;
   onProgress?: (progress: PackageTransferProgress) => void;
 }): Promise<void> {
+  if (isOutdatedApkShell()) {
+    await openWebAppInBrowser();
+    throw new Error(`Bu APK dosya kaydedemiyor, tarayıcı açıldı. ${APK_VIA_BROWSER_HINT}`);
+  }
   const directUrl = options.apkDownloadUrl
     ? options.apkDownloadUrl.startsWith('/')
       ? toAbsoluteApiUrl(options.apkDownloadUrl)
@@ -1215,7 +1229,19 @@ export async function downloadVerifiedApkToDevice(options: {
   });
 
   const safeVer = options.version.replace(/[^a-zA-Z0-9._-]/g, '');
-  triggerBrowserFileDownload(bytes, `Vardiya112-${safeVer || 'guncel'}.apk`, ANDROID_APK_MIME_TYPE);
+  const fileName = `Vardiya112-${safeVer || 'guncel'}.apk`;
+  if (hasModernShell()) {
+    const saved = await deliverFileWithShell({
+      base64: uint8ToBase64(bytes),
+      fileName,
+      mimeType: ANDROID_APK_MIME_TYPE,
+      title: 'Vardiya 112',
+      action: 'save',
+    });
+    if (!saved) throw new Error('APK İndirilenler klasörüne kaydedilemedi.');
+    return;
+  }
+  triggerBrowserFileDownload(bytes, fileName, ANDROID_APK_MIME_TYPE);
 }
 
 // ============================================================================
@@ -1235,7 +1261,18 @@ export function onServiceWorkerNeedRefresh(listener: () => void): () => void {
 
 export async function initServiceWorkerUpdater(): Promise<void> {
   if (swInitialized || typeof window === 'undefined' || import.meta.env.DEV) return;
-  if (!('serviceWorker' in navigator) || isCapacitorNative()) return;
+  if (!('serviceWorker' in navigator)) return;
+  if (isCapacitorNative()) {
+    // APK kendi dosyalarını taşır. Eski sürümlerin kaydettiği service worker yeni dosyaların
+    // yerine önbellektekileri vermesin.
+    try {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(registrations.map((registration) => registration.unregister()));
+    } catch {
+      // Kayıt okunamazsa yapılacak bir şey yok.
+    }
+    return;
+  }
   swInitialized = true;
 
   try {

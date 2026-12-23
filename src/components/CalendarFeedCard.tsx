@@ -90,7 +90,9 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
   return (
     <section>
       <div className="flex items-center justify-between mb-1.5 px-1">
-        <span className="text-xs font-semibold text-slate-400">Takvim Linki</span>
+        <h3 className={`text-[13px] font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+          Kendini güncelleyen takvim linki
+        </h3>
         <span className={`text-[11px] font-semibold ${isOn ? 'text-sky-500' : 'text-slate-400'}`}>
           {isOn ? 'Açık' : 'Kapalı'}
         </span>

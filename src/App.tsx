@@ -75,7 +75,7 @@ import {
   ToastMessage,
   SwipeableTimedTopPill,
 } from './components/ToastNotification';
-import { OfflineIndicator } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { MainAppSkeleton } from './components/AppSkeletonScreen';
 import { BOOT_THEME_KEY } from './boot/bootScreen';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
@@ -270,6 +270,7 @@ export const App: React.FC = () => {
   const [isAdminWideViewport, setIsAdminWideViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
+  const settingsBackRef = React.useRef<(() => boolean) | null>(null);
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsSubPage>('main');
   const openDelegatedRequest = React.useRef<((request: UnitLeaveRequestDoc) => boolean) | null>(null);
   const [showAnnouncementModal, setShowAnnouncementModal] = useState<boolean>(false);
@@ -3069,6 +3070,7 @@ export const App: React.FC = () => {
         return true;
       }
       if (showSettingsModal) {
+        if (settingsBackRef.current?.()) return true;
         setShowSettingsModal(false);
         return true;
       }
@@ -4267,6 +4269,7 @@ export const App: React.FC = () => {
               activeProfileId={activeProfileId}
               defaultDate={singleQueryDate}
               initialPage={settingsInitialPage}
+              backRef={settingsBackRef}
               activeUnit={activeUnit}
               currentUser={currentUser}
               isAuthorizedAdmin={effectiveIsAdmin}
