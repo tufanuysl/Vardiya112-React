@@ -390,11 +390,17 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           ? myInfo
           : querySingleDayForGroup(iso, null, settings, refHistory, securityAwareNotes);
 
-      let code: 'G' | 'A' | '24' | 'İ' = 'İ';
+      let code: 'G' | 'A' | '24' | 'İ' | 'İz' = 'İ';
       let label = 'İstirahat';
       let colorVar = 'var(--week-rest)';
 
-      if (!info.statusText.startsWith('🟪 İzinli')) {
+      if (info.statusText.startsWith('🟪 İzinli')) {
+        // İzin günü önceden "İstirahat" görünüyordu; artık izin olarak ayrı renkte gösterilir.
+        const isReport = info.statusText.toLocaleLowerCase('tr-TR').includes('rapor');
+        code = 'İz';
+        label = isReport ? 'Raporlu' : 'İzinli';
+        colorVar = 'var(--week-leave, #C084FC)';
+      } else {
         if (info.dayShift && settings.is24HourSystem) {
           code = '24';
           label = '24 Saat Nöbeti';
@@ -1330,7 +1336,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 {isPersonBasedUnit && personNameLines ? (
                   <>
                     {isHighlighted && (
-                      <span className="absolute -top-2 right-1.5 px-1.5 py-[1.5px] rounded-full text-[8px] font-extrabold leading-none shadow-xs bg-[var(--self-badge-bg)] text-[var(--self-badge-text)]">
+                      <span className="absolute -top-2 right-1.5 px-1.5 py-[2px] rounded-full text-[10px] font-extrabold leading-none shadow-xs bg-[var(--self-badge-bg)] text-[var(--self-badge-text)]">
                         Sen
                       </span>
                     )}
@@ -1375,7 +1381,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       {shortHeader}
                     </span>
                     {isHighlighted && (
-                      <span className="px-1 py-[1.5px] rounded text-[8.5px] font-extrabold leading-none bg-[var(--self-badge-bg)] text-[var(--self-badge-text)] shrink-0">
+                      <span className="px-1 py-[2px] rounded text-[10px] font-extrabold leading-none bg-[var(--self-badge-bg)] text-[var(--self-badge-text)] shrink-0">
                         Sen
                       </span>
                     )}
@@ -1708,7 +1714,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     className={`leading-none ${
                       day.isToday
                         ? 'text-[11px] font-black text-[var(--highlight-text,var(--accent))]'
-                        : 'text-[10px] font-semibold text-[var(--text-muted)] opacity-75'
+                        : 'text-[11px] font-semibold text-[var(--text-muted)]'
                     }`}
                   >
                     {day.dayShort}

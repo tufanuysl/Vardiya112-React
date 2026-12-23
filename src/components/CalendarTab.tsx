@@ -1678,8 +1678,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     <div
                       className={`flex-1 w-full flex items-center justify-center gap-0.5 px-0.5 border-t transition ${
                         isLight
-                          ? 'bg-rose-100/85 text-rose-900 border-rose-200/60'
-                          : 'bg-rose-500/20 text-rose-200 border-white/5'
+                          ? 'bg-indigo-100/85 text-indigo-900 border-indigo-200/60'
+                          : 'bg-indigo-500/25 text-indigo-200 border-white/5'
                       } ${dimNight ? 'opacity-35' : 'opacity-100'}`}
                     >
                       <span className="text-[8px] leading-none shrink-0" aria-hidden="true">🌙</span>

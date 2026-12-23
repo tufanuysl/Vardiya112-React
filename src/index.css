@@ -25,6 +25,7 @@
   --week-night: #A5B4FC;
   --week-24: #34D399;
   --week-rest: #CBD5E1;
+  --week-leave: #D8B4FE;
   --bg-primary: var(--bg);
   --text-primary: var(--text);
   --sat: env(safe-area-inset-top, 0px);
@@ -50,6 +51,7 @@
   --week-night: #A5B4FC;
   --week-24: #34D399;
   --week-rest: #CBD5E1;
+  --week-leave: #D8B4FE;
   --dock-bg: rgba(17, 22, 34, 0.95);
   --dock-border: rgba(30, 41, 59, 0.90);
   --dock-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.50), 0 4px 6px -4px rgba(0, 0, 0, 0.50);
@@ -87,6 +89,7 @@
   --week-night: #4338CA;
   --week-24: #047857;
   --week-rest: #475569;
+  --week-leave: #7E22CE;
   --dock-bg: rgba(255, 255, 255, 0.95);
   --dock-border: rgba(226, 232, 240, 0.90);
   --dock-shadow: 0 10px 15px -3px rgba(226, 232, 240, 0.50), 0 4px 6px -4px rgba(226, 232, 240, 0.50);
