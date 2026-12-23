@@ -1,4 +1,5 @@
 import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
+import { copyTextToClipboard } from '../services/share/shareService';
 import React, {
   useMemo,
   useState,
@@ -173,6 +174,8 @@ interface ShiftRosterTableModalProps {
   onOpenNoteForDate: (isoDate: string) => void;
   allUnits?: InstitutionUnitDoc[];
   unitsLoaded?: boolean;
+  unitsUnreachable?: boolean;
+  onRetryUnits?: () => void;
   activeUnit?: InstitutionUnitDoc | null;
   isAdminBureauMode?: boolean;
   readOnlyPreview?: boolean;
@@ -215,6 +218,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   onOpenNoteForDate,
   allUnits = [],
   unitsLoaded = true,
+  unitsUnreachable = false,
+  onRetryUnits,
   activeUnit = null,
   isAdminBureauMode = false,
   readOnlyPreview = false,
@@ -3751,10 +3756,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       const code = cell?.code || 'İstirahat';
       return `${item.row.displayLabel} · ${trDateFormatter(item.day.isoDate)} (${item.day.weekdayUpper}): ${code}`;
     });
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+    if (await copyTextToClipboard(lines.join('\n'))) {
       onTriggerToast?.('Seçim Kopyalandı', `${lines.length} bölme panoya kopyalandı.`);
-    } catch {
+    } else {
       onTriggerToast?.('Kopyalanamadı', 'Tarayıcı pano erişimine izin vermedi.');
     }
   };
@@ -5463,8 +5467,19 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               : 'shadow-[4px_0_10px_-3px_rgba(15,23,42,0.18)]'
             : '';
 
-        if (!unitsLoaded && allUnits.length === 0 && !isConfigured) {
-          return <RosterTableSkeleton isLight={isLight} />;
+        // Yöneticide kayıtlı ayar olsa da kurumlar gelmeden "çizelge yok" denmemeli.
+        if (
+          allUnits.length === 0 &&
+          (!unitsLoaded || unitsUnreachable) &&
+          (!isConfigured || (isAdminBureauMode && showAdminWelcome))
+        ) {
+          return (
+            <RosterTableSkeleton
+              isLight={isLight}
+              unreachable={unitsUnreachable}
+              onRetry={onRetryUnits}
+            />
+          );
         }
 
         if (isAdminBureauMode && showAdminWelcome) {

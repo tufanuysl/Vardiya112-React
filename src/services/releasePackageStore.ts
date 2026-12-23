@@ -37,7 +37,7 @@ export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
     .join('');
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
+export function uint8ToBase64(bytes: Uint8Array): string {
   const SLICE = 0x8000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += SLICE) {

@@ -3,6 +3,7 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { renderBootIntoHtml } from './src/boot/bootScreen'
 
 const DEFAULT_APP_VERSION_LABEL = 'v3.9.7'
 const DEFAULT_APP_RELEASE_TITLE = 'Firebase ile uygulama içi güncelleme'
@@ -157,6 +158,10 @@ export default defineConfig(({ command }) => {
       __APP_BUILT_AT__: JSON.stringify(stamp.builtAt),
     },
     plugins: [
+      {
+        name: 'vardiya112-boot-screen',
+        transformIndexHtml: { order: 'pre', handler: renderBootIntoHtml },
+      },
       react(),
       tailwindcss(),
       appVersionManifestPlugin({

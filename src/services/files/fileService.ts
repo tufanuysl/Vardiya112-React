@@ -10,6 +10,7 @@ import {
   isCapacitorNative,
   openExternalSystemUrl,
 } from '../platform/platformService';
+import { deliverFileWithShell, isOutdatedApkShell } from '../platform/nativeShell';
 
 export interface FileDeliveryOptions {
   fileName: string;
@@ -32,6 +33,9 @@ export interface FileDeliveryResult {
   method:
     | 'capacitor-file-opener'
     | 'capacitor-share'
+    | 'shell-saved'
+    | 'shell-opened'
+    | 'shell-shared'
     | 'native-sheet'
     | 'web-share'
     | 'server-download'
@@ -263,7 +267,6 @@ export async function shareOrOpenNativeFile(options: {
 
 interface VardiyaFileBridgeWindow extends Window {
   VardiyaNativeBridge?: {
-    shareFile?: (base64: string, fileName: string, mimeType: string, title: string) => void;
     shareText?: (title: string, text: string, url: string) => void;
   };
 }
@@ -446,24 +449,17 @@ export async function saveOrShareFile(options: FileDeliveryOptions): Promise<Fil
 
     // 1. Native Android/iOS APK path
     if (platform.isNative) {
-      // 1a. Optional native file bridge (if compiled into APK shell)
-      if (typeof window !== 'undefined') {
-        const bridge = (window as VardiyaFileBridgeWindow).VardiyaNativeBridge;
-        if (mode === 'share' && bridge && typeof bridge.shareFile === 'function') {
-          try {
-            bridge.shareFile(
-              await ensureBase64(),
-              options.fileName,
-              cleanMime,
-              options.title || options.fileName
-            );
-            return { ok: true, method: 'capacitor-share' };
-          } catch {
-            // Fall through
-          }
-        }
+      // 1a. Android kabuğu (android-shell): internet gerekmeden paylaşır, açar veya kaydeder.
+      const shellMethod = await deliverFileWithShell({
+        base64: await ensureBase64(),
+        fileName: options.fileName,
+        mimeType: cleanMime,
+        title: options.title || options.fileName,
+        action: mode === 'share' ? 'share' : cleanMime === 'text/calendar' ? 'open' : 'save',
+      });
+      if (shellMethod) {
+        return { ok: true, method: `shell-${shellMethod}` as const };
       }
-
       // 1b. Capacitor Filesystem + FileOpener / Share plugin
       const nativeRes = await shareOrOpenNativeFile({
         fileName: options.fileName,
@@ -527,7 +523,7 @@ export async function saveOrShareFile(options: FileDeliveryOptions): Promise<Fil
             textContent: resolvedText,
             base64Content: typeof resolvedText === 'string' ? undefined : await ensureBase64(),
           },
-          10_000
+          isOutdatedApkShell() ? 5_000 : 10_000
         );
         if (uploaded) {
           const target =

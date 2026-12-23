@@ -41,6 +41,7 @@ import {
   getCapacitorPlugins,
   getPlatformInfo,
   isCapacitorNative,
+  isVardiyaShell,
   isElectronDesktop,
 } from './services/platform/platformService';
 
@@ -178,7 +179,7 @@ async function loadCapacitorFirebaseAppCheck(): Promise<{ plugin: {
   if (injected?.FirebaseAppCheck) {
     return { plugin: injected.FirebaseAppCheck };
   }
-  if (!isCapacitorNative()) return null;
+  if (!isCapacitorNative() || isVardiyaShell()) return null;
   try {
     const mod = await import('@capacitor-firebase/app-check');
     return mod?.FirebaseAppCheck ? { plugin: mod.FirebaseAppCheck as any } : null;
@@ -201,7 +202,7 @@ async function loadCapacitorFirebaseAuth(): Promise<{ plugin: {
   if (injected?.FirebaseAuthentication) {
     return { plugin: injected.FirebaseAuthentication };
   }
-  if (!isCapacitorNative()) return null;
+  if (!isCapacitorNative() || isVardiyaShell()) return null;
   try {
     const mod = await import('@capacitor-firebase/authentication');
     return mod?.FirebaseAuthentication ? { plugin: mod.FirebaseAuthentication as any } : null;
@@ -651,7 +652,7 @@ export async function signInBureauWithGoogle(): Promise<UserCredential | null> {
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
     if (
-      (isCapacitorNative() || isElectronDesktop()) &&
+      ((isCapacitorNative() && !isVardiyaShell()) || isElectronDesktop()) &&
       (code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment' ||
         code === 'auth/cancelled-popup-request')

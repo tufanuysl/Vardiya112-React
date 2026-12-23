@@ -75,13 +75,15 @@ import {
   ToastMessage,
   SwipeableTimedTopPill,
 } from './components/ToastNotification';
-import { OfflineIndicator } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { MainAppSkeleton } from './components/AppSkeletonScreen';
+import { BOOT_THEME_KEY } from './boot/bootScreen';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { useAppUpdate } from './hooks/useAppUpdate';
 import { getThemePreset, normalizeThemeId, resolveEffectiveThemeId } from './themes';
 import { isDesktopAdminOnlyMode, syncSystemChrome } from './services/platform/platformService';
 import {
+  clearAllNativeAlarms,
   syncEveningReminderNotifications,
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
@@ -268,6 +270,7 @@ export const App: React.FC = () => {
   const [isAdminWideViewport, setIsAdminWideViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
+  const settingsBackRef = React.useRef<(() => boolean) | null>(null);
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsSubPage>('main');
   const openDelegatedRequest = React.useRef<((request: UnitLeaveRequestDoc) => boolean) | null>(null);
   const [showAnnouncementModal, setShowAnnouncementModal] = useState<boolean>(false);
@@ -290,6 +293,9 @@ export const App: React.FC = () => {
   }, []);
   const [allUnits, setAllUnits] = useState<InstitutionUnitDoc[]>([]);
   const [unitsLoaded, setUnitsLoaded] = useState<boolean>(false);
+  // Sunucuya ulaşılamadan gelen boş liste "kurum yok" demek değildir.
+  const [unitsUnreachable, setUnitsUnreachable] = useState(false);
+  const [unitsRetry, setUnitsRetry] = useState(0);
   const [activeUnit, setActiveUnit] = useState<InstitutionUnitDoc | null>(null);
   const [activeUnitCloudNotes, setActiveUnitCloudNotes] = useState<UnitRosterNoteDoc[]>([]);
   const [leaveReadError, setLeaveReadError] = useState('');
@@ -725,22 +731,6 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isLiveDutyMode, settings, refHistory, notes, triggerShiftToast]);
-
-  // Automatically keep phone's native alarm & notification system synced with personnel shifts
-  useEffect(() => {
-    void syncNativeLocalNotificationsForShifts(settings, refHistory, notes);
-  }, [
-    settings.appRoleMode,
-    settings.reminderMinutesBefore,
-    settings.autoPhoneAlarmSync,
-    settings.is24HourSystem,
-    settings.dayStart,
-    settings.nightStart,
-    settings.shift24Start,
-    settings.activeUnitId,
-    refHistory,
-    notes,
-  ]);
 
   const persistUserCloudProfile = useCallback(
     (
@@ -1309,17 +1299,27 @@ export const App: React.FC = () => {
     };
   }, [settings.autoThemeEnabled, settings.autoThemeLat, settings.autoThemeLng]);
 
+  const retryUnits = useCallback(() => {
+    setUnitsUnreachable(false);
+    setUnitsLoaded(false);
+    setUnitsRetry((n) => n + 1);
+  }, []);
+
   // 1. Subscribe to all published InstitutionUnits in Firestore
   useEffect(() => {
-    const unsub = subscribeToAllUnits((units) => {
-      setAllUnits(units);
-      setUnitsLoaded(true);
-      if (units.length > 0) {
-        markShiftDataSynced();
-      }
-    });
+    const unsub = subscribeToAllUnits(
+      (units, fromCache) => {
+        setAllUnits(units);
+        setUnitsLoaded(true);
+        setUnitsUnreachable(fromCache && units.length === 0);
+        if (units.length > 0) {
+          markShiftDataSynced();
+        }
+      },
+      () => setUnitsUnreachable(true)
+    );
     return () => unsub();
-  }, [markShiftDataSynced]);
+  }, [markShiftDataSynced, unitsRetry]);
 
   // 2. Subscribe to the worker's currently active InstitutionUnit & its official bureau roster notes + leave requests + announcements
   useEffect(() => {
@@ -1829,6 +1829,7 @@ export const App: React.FC = () => {
       setShowFirstLaunchAuth(true);
 
       if (shouldSignOut) {
+        void clearAllNativeAlarms();
         try {
           await signOutBureau();
         } catch {
@@ -2968,8 +2969,21 @@ export const App: React.FC = () => {
     return () => window.removeEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
   }, []);
 
+  // Nöbet alarmları: onaylı izin ve takaslar dahil edilir, izinli günde alarm çalmaz.
   useEffect(() => {
-    if (previewOnly) return;
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
+    const timer = window.setTimeout(() => {
+      void syncNativeLocalNotificationsForShifts(
+        effectiveSettings,
+        refHistory,
+        personalCombinedNotes
+      );
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  useEffect(() => {
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
     const timer = window.setTimeout(() => {
       void syncEveningReminderNotifications(
         effectiveSettings,
@@ -2979,7 +2993,7 @@ export const App: React.FC = () => {
       );
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [previewOnly, eveningPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, eveningPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
 
   useEffect(() => {
     if (previewOnly) return;
@@ -3018,6 +3032,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', themePreset.id);
+    try {
+      localStorage.setItem(BOOT_THEME_KEY, themePreset.id);
+    } catch {
+      // Depolama kapalıysa açılış ekranı ayarlardaki temayı kullanır.
+    }
     if (themePreset.isLight) {
       root.classList.add('light');
       root.classList.remove('dark');
@@ -3051,6 +3070,7 @@ export const App: React.FC = () => {
         return true;
       }
       if (showSettingsModal) {
+        if (settingsBackRef.current?.()) return true;
         setShowSettingsModal(false);
         return true;
       }
@@ -3272,7 +3292,12 @@ export const App: React.FC = () => {
 
       {/* FIRST-LAUNCH FULL-SCREEN LOGIN & ROLE SELECTION GATE (Strict Fail-Closed Guard) */}
       {isAuthSessionChecking && !isAndroidAuthBridge ? (
-        <MainAppSkeleton isLight={isLight} label="Oturum ve nöbet verileri hazırlanıyor..." />
+        <MainAppSkeleton
+          isLight={isLight}
+          label="Oturum açılıyor"
+          variant={isAdminBureauMode ? 'admin' : 'personnel'}
+          groupCount={effectiveSettings.numGroups}
+        />
       ) : !isSessionVerifiedForMainUI && !isAndroidAuthBridge ? (
         <FirstLaunchAuthScreen
           settings={effectiveSettings}
@@ -3549,6 +3574,8 @@ export const App: React.FC = () => {
                   onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
                   allUnits={accessibleAdminUnits}
                   unitsLoaded={unitsLoaded}
+                  unitsUnreachable={unitsUnreachable}
+                  onRetryUnits={retryUnits}
                   activeUnit={activeUnit}
                   isAdminBureauMode={true}
                   readOnlyPreview={isReadOnlyPreview}
@@ -3725,6 +3752,8 @@ export const App: React.FC = () => {
                     onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
                     allUnits={allUnits}
                     unitsLoaded={unitsLoaded}
+                    unitsUnreachable={unitsUnreachable}
+                    onRetryUnits={retryUnits}
                     activeUnit={activeUnit}
                     isAdminBureauMode={false}
                     readOnlyPreview={isReadOnlyPreview}
@@ -3839,6 +3868,7 @@ export const App: React.FC = () => {
               {/* Slide 2: Takvim (Personnel Mode) */}
               <div className="w-1/2 h-full px-2.5 pt-3 safe-pt flex flex-col justify-center overflow-hidden flex-shrink-0">
                 <CalendarTab
+                  onNotify={(title, message) => triggerShiftToast(title, message, 'custom')}
                   settings={effectiveSettings}
                   refHistory={refHistory}
                   notes={personalCombinedNotes}
@@ -4239,6 +4269,7 @@ export const App: React.FC = () => {
               activeProfileId={activeProfileId}
               defaultDate={singleQueryDate}
               initialPage={settingsInitialPage}
+              backRef={settingsBackRef}
               activeUnit={activeUnit}
               currentUser={currentUser}
               isAuthorizedAdmin={effectiveIsAdmin}

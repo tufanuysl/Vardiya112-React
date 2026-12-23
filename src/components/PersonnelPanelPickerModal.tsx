@@ -11,6 +11,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { ListSkeleton } from './AppSkeletonScreen';
 import {
   AdminAuthorityRole,
   AdminHierarchyTier,
@@ -879,11 +880,7 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
                 </div>
 
                 {loadingAdmins ? (
-                  <div
-                    className={`p-6 rounded-2xl border text-center text-xs ${subtleBorder} ${mutedText}`}
-                  >
-                    Kayıtlı yöneticiler yükleniyor...
-                  </div>
+                  <ListSkeleton rows={4} label="Kayıtlı yöneticiler yükleniyor" />
                 ) : normalizedRegisteredAdmins.length === 0 ? (
                   <div
                     className={`p-6 rounded-2xl border text-center space-y-1 ${subtleBorder} ${mutedText}`}

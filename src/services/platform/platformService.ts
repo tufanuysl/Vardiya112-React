@@ -79,8 +79,21 @@ export function getNativePlugin<T = Record<string, any>>(pluginName: string): T 
   return (plugins[pluginName] as T | undefined) || null;
 }
 
+/**
+ * Android kabuğunun (android-shell) içinde miyiz? Kabukta gerçek Capacitor eklentisi yoktur.
+ * @capacitor/core yüklenince kabuğun koyduğu isNativePlatform() cevabını "web" diye ezer;
+ * bu yüzden köprünün varlığına bakılır.
+ */
+export function isVardiyaShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  const bridge = (window as unknown as { VardiyaNativeBridge?: { openExternalUrl?: unknown } })
+    .VardiyaNativeBridge;
+  return Boolean(bridge && typeof bridge.openExternalUrl === 'function');
+}
+
 export function isCapacitorNative(): boolean {
   if (typeof window === 'undefined') return false;
+  if (isVardiyaShell()) return true;
   const cap = (window as CapacitorWindow).Capacitor;
   if (cap && typeof cap.isNativePlatform === 'function') {
     try {

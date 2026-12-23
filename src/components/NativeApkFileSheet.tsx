@@ -21,6 +21,7 @@ import {
 } from '../services/files/fileService';
 import { copyTextToClipboard, shareTextOrCopy } from '../services/share/shareService';
 import { openExternalSystemUrl } from '../services/platform/platformService';
+import { isOutdatedApkShell } from '../services/platform/nativeShell';
 import { toAbsoluteApiUrl } from '../services/api/apiClient';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -189,7 +190,9 @@ export const NativeApkFileSheet: React.FC<NativeApkFileSheetProps> = ({
         }
       }
       setErrorMessage(
-        'Çevrimdışı veya sunucuya ulaşılamıyor. İnternet bağlantısını kontrol edip tekrar deneyin.'
+        isOutdatedApkShell()
+          ? 'Yüklü APK dosya paylaşamıyor. Yeni APK\'yı yükleyince bu düğme çalışır.'
+          : 'Çevrimdışı veya sunucuya ulaşılamıyor. İnternet bağlantısını kontrol edip tekrar deneyin.'
       );
     } catch {
       setErrorMessage('Paylaşım başlatılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.');
@@ -221,6 +224,13 @@ export const NativeApkFileSheet: React.FC<NativeApkFileSheetProps> = ({
           handleClose();
           return;
         }
+      }
+
+      if (isOutdatedApkShell()) {
+        setErrorMessage(
+          'Yüklü APK dosya kaydedemiyor. Yeni APK\'yı yükleyince bu düğme çalışır.'
+        );
+        return;
       }
 
       // Local anchor fallback

@@ -26,6 +26,8 @@ const SIGNING_DIR = path.join(APK_DIR, '.signing');
 const KEY_PATH = path.join(SIGNING_DIR, 'vardiya112-release.key');
 const CERT_PATH = path.join(SIGNING_DIR, 'vardiya112-release.crt');
 
+// Depoda tutulan derlenmiş kabuk; kaynağı android-shell/src, derleyicisi android-shell/build.sh.
+const PREBUILT_SHELL_DIR = path.join(ROOT_DIR, 'android-shell', 'prebuilt');
 const RELEASE_META_PATH = path.join(APK_DIR, 'Vardiya112.release.json');
 const ANDROID_APPLICATION_ID = 'com.tufanuysal.vardiya112';
 const ANDROID_APK_MIME_TYPE = 'application/vnd.android.package-archive';
@@ -132,7 +134,7 @@ function parseVersionInfoFromDist() {
   return parseVersionInfoFromManifest(meta);
 }
 
-function patchBinaryAndroidManifest(axmlBuf, targetVersionCode, targetVersionName5) {
+function patchBinaryAndroidManifest(axmlBuf, targetVersionCode, targetVersionName) {
   const out = Buffer.from(axmlBuf);
   const spSize = out.readUInt32LE(12);
   const strCount = out.readUInt32LE(16);
@@ -171,9 +173,11 @@ function patchBinaryAndroidManifest(axmlBuf, targetVersionCode, targetVersionNam
           } else if (attrName === 'versionName') {
             const strIdx = out.readInt32LE(aoff + 8);
             const strEntry = strings[strIdx];
-            if (strEntry && strEntry.len === targetVersionName5.length) {
-              const encoded = Buffer.from(targetVersionName5, 'utf16le');
-              encoded.copy(out, strEntry.off + 2);
+            // Metin yerinde değişir: kabuktaki yer tutucu uzunsa kalan kısım boş bırakılır.
+            const fitted = strEntry ? targetVersionName.slice(0, strEntry.len) : '';
+            if (strEntry && fitted) {
+              out.writeUInt16LE(fitted.length, strEntry.off);
+              Buffer.from(`${fitted}\0`, 'utf16le').copy(out, strEntry.off + 2);
               patchedName = true;
             }
           }
@@ -880,6 +884,34 @@ export function createApkReleaseMetadata({
   };
 }
 
+const REQUIRED_SHELL_NAMES = [
+  'AndroidManifest.xml',
+  'res/mipmap-hdpi-v4/ic_launcher.png',
+  'res/mipmap-xxxhdpi-v4/ic_launcher.png',
+  'resources.arsc',
+  'classes.dex',
+];
+
+export function readShellEntries(templateEntries, prebuiltDir = PREBUILT_SHELL_DIR) {
+  if (fs.existsSync(path.join(prebuiltDir, 'classes.dex'))) {
+    const entries = walkDirFiles(prebuiltDir).map(({ rel, abs }) => ({
+      name: rel,
+      data: fs.readFileSync(abs),
+    }));
+    for (const name of REQUIRED_SHELL_NAMES) {
+      if (!entries.some((entry) => entry.name === name)) {
+        throw new Error(`Missing required shell file: ${path.join(prebuiltDir, name)}`);
+      }
+    }
+    return entries;
+  }
+  return REQUIRED_SHELL_NAMES.map((name) => {
+    const entry = templateEntries.get(name);
+    if (!entry) throw new Error(`Missing required template shell entry: ${name}`);
+    return { name, data: entry.data };
+  });
+}
+
 function main() {
   if (!fs.existsSync(APK_PATH)) {
     throw new Error(`Template APK not found at ${APK_PATH}`);
@@ -909,28 +941,16 @@ function main() {
   const templateBuf = fs.readFileSync(APK_PATH);
   const templateEntries = readZipEntries(templateBuf);
 
-  const shellNames = [
-    'AndroidManifest.xml',
-    'res/mipmap-hdpi-v4/ic_launcher.png',
-    'res/mipmap-xxxhdpi-v4/ic_launcher.png',
-    'resources.arsc',
-    'classes.dex',
-  ];
-
-  const payloadEntries = [];
-  for (const name of shellNames) {
-    const entry = templateEntries.get(name);
-    if (!entry) throw new Error(`Missing required template shell entry: ${name}`);
-    const data =
+  // Android kabuğu (izinler, kamera, alarm) depodaki android-shell/prebuilt klasöründen gelir.
+  // Klasör yoksa eski davranış sürer: kabuk mevcut APK'dan alınır.
+  const payloadEntries = readShellEntries(templateEntries).map(({ name, data }) => ({
+    name,
+    data:
       name === 'AndroidManifest.xml'
-        ? patchBinaryAndroidManifest(entry.data, versionCode, versionName5)
-        : entry.data;
-    payloadEntries.push({
-      name,
-      data,
-      store: UNCOMPRESSED_ALIGNED_NAMES.has(name),
-    });
-  }
+        ? patchBinaryAndroidManifest(data, versionCode, versionName)
+        : data,
+    store: UNCOMPRESSED_ALIGNED_NAMES.has(name),
+  }));
 
   const distFiles = walkDirFiles(DIST_DIR);
   for (const f of distFiles) {

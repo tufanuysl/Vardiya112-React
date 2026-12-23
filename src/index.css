@@ -267,6 +267,41 @@
   animation: tileStatusIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Bekleme iskeletleri: ışık tek dalga halinde yukarıdan aşağı geçer (--i sıra numarası) */
+.sk {
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.2);
+}
+
+.sk-row {
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.sk-doc {
+  border-radius: 4px;
+  background: #e2e8f0;
+}
+
+@keyframes skWave {
+  0%,
+  55%,
+  100% {
+    opacity: 0.5;
+  }
+  18% {
+    opacity: 1;
+  }
+}
+
+.sk-wave {
+  animation: skWave 2s ease-in-out infinite;
+  animation-delay: calc(var(--i, 0) * 0.13s);
+}
+
+.sk-late {
+  animation: fadeIn 0.2s ease-out 0.15s both;
+}
+
 /* Siren ışığıyla yenileme */
 .siren-bar {
   background: linear-gradient(90deg, #ef4444, #ef4444 30%, #3b82f6 70%, #3b82f6);

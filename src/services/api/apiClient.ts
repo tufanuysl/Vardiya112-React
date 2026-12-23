@@ -11,6 +11,7 @@ import { getAuthHeaders } from '../../firebase';
 import {
   getNativePlugin,
   isCapacitorNative,
+  isVardiyaShell,
 } from '../platform/platformService';
 
 export type ApiErrorCode =
@@ -43,7 +44,8 @@ export class ApiError extends Error {
 }
 
 export function getApiBaseUrl(): string {
-  return resolveApiBaseUrl(isCapacitorNative());
+  // Kabuk sayfayı sunucunun kendi adresinde açar; göreli adres doğru sunucuya gider.
+  return resolveApiBaseUrl(isCapacitorNative() && !isVardiyaShell());
 }
 
 export function apiUrl(path: string): string {

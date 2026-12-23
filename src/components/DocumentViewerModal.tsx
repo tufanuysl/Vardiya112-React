@@ -25,6 +25,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { DocumentSkeleton } from './AppSkeletonScreen';
 import { saveOrShareFile } from '../services/files/fileService';
 
 // Configure local Vite-bundled PDF.js worker once
@@ -962,10 +963,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
           {docKind === 'pdf' && (
             <div ref={zoomLayerRef} className="min-h-full min-w-full w-max flex flex-col gap-4">
               {loadingPdf ? (
-                <div className="my-auto mx-auto flex flex-col items-center gap-3 py-12 text-center">
-                  <Loader2 className="w-8 h-8 text-amber-500 animate-spin" />
-                  <div className="text-xs font-bold">PDF belgesi hazırlanıyor...</div>
-                </div>
+                <DocumentSkeleton label="PDF belgesi hazırlanıyor" />
               ) : pdfError ? (
                 <div
                   className={`my-auto mx-auto max-w-md w-full p-5 rounded-2xl border text-center space-y-3 ${

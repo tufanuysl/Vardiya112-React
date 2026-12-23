@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CalendarClock, CalendarPlus, CheckCircle2, UserCheck, X, XCircle } from 'lucide-react';
+import { ListSkeleton } from './AppSkeletonScreen';
 import { collection, doc, limit, onSnapshot, orderBy, query, runTransaction, where } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import type { InstitutionUnitDoc } from '../types';
@@ -122,7 +123,7 @@ export function DelegationHistoryCard({ uid, units, isLight }: { uid: string; un
         </p>
       </div>
       {!entries ? (
-        <p role="status" className={`text-xs ${muted}`}>Kayıtlar yükleniyor…</p>
+        <ListSkeleton label="Kayıtlar yükleniyor" />
       ) : failed ? (
         <p role="alert" className="text-xs text-rose-500">Vekâlet geçmişi okunamadı. Bağlantınızı kontrol edip sayfayı yeniden açın.</p>
       ) : entries.length ? (

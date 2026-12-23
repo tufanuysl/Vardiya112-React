@@ -65,4 +65,8 @@ async function bootstrapApplication(): Promise<void> {
   }
 }
 
-void bootstrapApplication();
+void bootstrapApplication().catch((err) => {
+  console.error('Uygulama başlatılamadı:', err);
+  // index.html'deki açılış ekranı "Yeniden dene" düğmesini gösterir.
+  (window as unknown as { __VARDIYA_BOOT_FAILED__?: () => void }).__VARDIYA_BOOT_FAILED__?.();
+});
