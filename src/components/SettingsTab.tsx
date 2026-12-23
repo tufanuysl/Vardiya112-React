@@ -61,6 +61,7 @@ import {
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AnnualLeaveCard } from './AnnualLeaveCard';
 import { saveOrShareFile } from '../services/files/fileService';
 import { copyTextToClipboard } from '../services/share/shareService';
 import { requestCurrentLocation } from '../services/permissions/permissionService';
@@ -4709,6 +4710,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
         return (
           <div className="flex flex-col gap-3.5 pb-8 animate-fade-in">
+            {/* Kalan izin sayacı */}
+            <AnnualLeaveCard notes={notes} leaveRequests={approvedPetitions} isLight={isLight} />
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="text-xs text-slate-400">
                 Yalnızca kendi hesabınıza ait resmi izin, rapor ve nöbet değişimi dilekçeleriniz burada listelenir.

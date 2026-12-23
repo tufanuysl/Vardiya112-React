@@ -27,6 +27,7 @@ import {
 } from '../shiftEngine';
 import { formatTitleCaseTR } from '../storage';
 import { isLightTheme } from '../themes';
+import { getRemainingAnnualLeave } from '../utils/annualLeave';
 import {
   addUnitRosterNoteRangeToCloud,
   isPreviewReadOnlyLocked,
@@ -1180,6 +1181,43 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Kalan izin sayacı: yıllık izin seçiliyken kalan hak ve seçilen gün sayısı */}
+          {!isAdminBureauMode && noteType === 'İzin / Rapor' && leaveSubType === 'Yıllık İzin' && (() => {
+            const leaveYear = parseInt(dateISO.slice(0, 4), 10) || new Date().getFullYear();
+            const remaining = getRemainingAnnualLeave(notes, leaveYear);
+            const endISO = endDateISO && endDateISO >= dateISO ? endDateISO : dateISO;
+            const [ys, ms, ds] = dateISO.split('-').map(Number);
+            const [ye, me, de] = endISO.split('-').map(Number);
+            const selectedDays = Math.max(
+              1,
+              Math.round((Date.UTC(ye, me - 1, de) - Date.UTC(ys, ms - 1, ds)) / 86400000) + 1
+            );
+            if (remaining === null) {
+              return (
+                <p className={`text-[11px] leading-snug ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                  Kalan yıllık izin gününü görmek için Ayarlar &gt; Dilekçelerim bölümünde izin hakkını girebilirsin.
+                </p>
+              );
+            }
+            const over = selectedDays > remaining;
+            return (
+              <div
+                className={`px-3 py-2 rounded-xl border text-xs font-bold ${
+                  over
+                    ? isLight
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                    : isLight
+                    ? 'bg-purple-50 border-purple-200 text-purple-900'
+                    : 'bg-purple-500/15 border-purple-500/35 text-purple-200'
+                }`}
+              >
+                {leaveYear} yılı kalan yıllık iznin: {remaining} gün · Seçtiğin: {selectedDays} gün
+                {over ? ' (kalan hakkından fazla)' : ''}
+              </div>
+            );
+          })()}
 
           {/* Admin Group Picker when recording directly to official server */}
           {isAdminBureauMode && (
