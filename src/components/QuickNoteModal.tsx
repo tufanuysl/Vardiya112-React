@@ -1,3 +1,4 @@
+import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -28,7 +29,6 @@ import { formatTitleCaseTR } from '../storage';
 import { isLightTheme } from '../themes';
 import {
   addUnitRosterNoteRangeToCloud,
-  submitUnitLeaveRequestToCloud,
 } from '../services/institutionUnitService';
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import {
@@ -134,9 +134,11 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   const [leaveSubType, setLeaveSubType] = useState<LeaveSubType>('Yıllık İzin');
   const [noteDesc, setNoteDesc] = useState('');
   const [endDateISO, setEndDateISO] = useState<string>('');
-  const [sendForAdminApproval, setSendForAdminApproval] = useState<boolean>(() =>
+  const { submitLeave, personnelPreview } = useLeaveSubmission();
+  const [approvalSelected, setSendForAdminApproval] = useState<boolean>(() =>
     Boolean(activeUnit)
   );
+  const sendForAdminApproval = personnelPreview || approvalSelected;
   useEffect(() => {
     if (activeUnit?.id) {
       setSendForAdminApproval(true);
@@ -152,9 +154,10 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
       return 'Çağrı Karşılama Personeli';
     }
   });
-  const [applicantSignature, setApplicantSignature] = useState<string>(() =>
-    getSavedSignatureFromStorage(settings.activeWorkerName)
+  const [savedSignature, setApplicantSignature] = useState<string>(() =>
+    personnelPreview ? '' : getSavedSignatureFromStorage(settings.activeWorkerName)
   );
+  const applicantSignature = personnelPreview ? '' : savedSignature;
   const [showLiveOfficialForm, setShowLiveOfficialForm] = useState<boolean>(true);
   const [selectedRequestForModal, setSelectedRequestForModal] =
     useState<UnitLeaveRequestDoc | null>(null);
@@ -296,7 +299,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
 
   useEffect(() => {
     const activeName = swapMyPerson || defaultMyPerson || settings.activeWorkerName || '';
-    setApplicantSignature(getSavedSignatureFromStorage(activeName));
+    setApplicantSignature(personnelPreview ? '' : getSavedSignatureFromStorage(activeName));
   }, [swapMyPerson, defaultMyPerson, settings.activeWorkerName]);
 
   // Karşılık gününde ve vardiyasında nöbetçi olan hedef grup ve personelleri
@@ -527,7 +530,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
             ? '24 Saat Nöbet (Tam Gün)'
             : noteType);
 
-    if (!isAdminBureauMode && cleanMy && cleanMy !== 'Personel') {
+    if (!personnelPreview && !isAdminBureauMode && cleanMy && cleanMy !== 'Personel') {
       onRememberWorkerName?.(cleanMy);
     }
 
@@ -613,7 +616,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
       setSubmittingApproval(true);
       try {
         try {
-          if (applicantTitle.trim()) {
+          if (!personnelPreview && applicantTitle.trim()) {
             localStorage.setItem(APPLICANT_TITLE_STORAGE_KEY, applicantTitle.trim());
           }
         } catch {
@@ -627,7 +630,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         );
         const resolvedApplicantGroupIdx =
           resolvedApplicantGroups.length > 0 ? resolvedApplicantGroups[0] : myGroupIdx;
-        await submitUnitLeaveRequestToCloud({
+        if (!await submitLeave({
           unitId: activeUnit.id,
           startDate: effectiveSourceDate,
           endDate: effectiveEndForRange,
@@ -647,7 +650,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           attachmentName: activeAttachment?.attachmentName,
           attachmentType: activeAttachment?.attachmentType,
           attachmentDataUrl: activeAttachment?.attachmentDataUrl,
-        });
+        })) return;
         const nextFlowMessage =
           noteType === 'Nöbet Değişimi' && cleanWith
             ? `${cleanWith} personeline karşı onay için gönderildi (Sıra: Karşı Personel → GS → İdari Büro → Müdür).`
@@ -663,7 +666,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         onDismiss();
       } catch (err) {
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-        if (!isOffline) {
+        if (personnelPreview || !isOffline) {
           const reason =
             err instanceof Error && err.message.trim()
               ? err.message.trim()
@@ -1803,7 +1806,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
               )}
 
               {/* Applicant Signature Capture when submitting to approval workflow */}
-              {activeUnit && !isAdminBureauMode && sendForAdminApproval && (
+              {!personnelPreview && activeUnit && !isAdminBureauMode && sendForAdminApproval && (
                 <SignaturePadBox
                   value={applicantSignature}
                   onChange={setApplicantSignature}
@@ -1819,7 +1822,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           )}
 
           {/* Admin Direct Server Notice OR Personnel Approval Switcher */}
-          {activeUnit && isAdminBureauMode ? (
+          {personnelPreview ? (
+            <p className="text-xs">Vekâleten izin talebini gerekçe girerek GS onayına gönderebilirsiniz. Personel imzası kullanılmaz.</p>
+          ) : activeUnit && isAdminBureauMode ? (
             <div
               className={`p-3 rounded-2xl border flex items-start gap-2.5 ${
                 isLight

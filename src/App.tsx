@@ -1,3 +1,4 @@
+import { PersonnelLeaveContext, type LeaveConfirmation } from './hooks/useLeaveSubmission';
 import { DelegationBar, DelegationInbox } from './components/DelegationBar';
 import { setPreviewReadOnly } from './services/institutionUnitService';
 import { activeAdminView, normalizeAuthorizedAdminDoc } from './utils/adminPermissions';
@@ -1838,6 +1839,7 @@ export const App: React.FC = () => {
   const isTestAdminUser = isTestAdminRole(isSuperAdmin, myAdminDoc);
   const canInspectPersonnelPanels = Boolean(isSuperAdmin || isTestAdminUser);
   const isImpersonatingPersonnel = Boolean(impersonatedPersonnel && canInspectPersonnelPanels);
+  const leaveConfirmation = React.useRef<LeaveConfirmation | null>(null);
   const previewOnly = isImpersonatingPersonnel || isPreviewingAdminPanel;
   React.useLayoutEffect(() => {
     setPreviewReadOnly(previewOnly);
@@ -3115,6 +3117,7 @@ export const App: React.FC = () => {
   });
 
   return (
+    <PersonnelLeaveContext.Provider value={isImpersonatingPersonnel ? leaveConfirmation : null}>
     <div
       className={`relative w-full h-dvh max-h-screen ${
         isPersonnelHomeSkyVisible ? '' : 'safe-pt'
@@ -4320,5 +4323,6 @@ export const App: React.FC = () => {
         />
       )}
     </div>
+    </PersonnelLeaveContext.Provider>
   );
 };

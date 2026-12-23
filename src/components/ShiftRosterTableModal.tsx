@@ -1,3 +1,4 @@
+import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
 import React, {
   useMemo,
   useState,
@@ -109,7 +110,6 @@ import {
   KUTAHYA_TECHNICAL_DEFAULT_STAFF,
   resolveSlotPersonnelList,
   saveUnitTableMetaToCloud,
-  submitUnitLeaveRequestToCloud,
   subscribeToMyAdminDoc,
   subscribeToUnitTableMeta,
   updateUnitRosterStructureInCloud,
@@ -610,6 +610,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [entryRoleMode, setEntryRoleMode] = useState<EntryRoleMode>(() =>
     isAdminBureauMode ? 'admin' : 'user'
   );
+  const { submitLeave } = useLeaveSubmission();
   const [entryType, setEntryType] = useState<RosterRecordType>('İzin / Rapor');
   const [entryLeaveSubType, setEntryLeaveSubType] = useState<
     'Yıllık İzin' | 'İdari İzin' | 'Ücretsiz İzin' | 'Raporlu' | 'Mazeret İzni'
@@ -2979,7 +2980,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu'
             ? entryReportPhoto
             : null;
-        await submitUnitLeaveRequestToCloud({
+        if (!await submitLeave({
           unitId: activeUnit.id,
           startDate: entryStartDate,
           endDate:
@@ -2999,7 +3000,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           attachmentName: activeEntryAttachment?.attachmentName,
           attachmentType: activeEntryAttachment?.attachmentType,
           attachmentDataUrl: activeEntryAttachment?.attachmentDataUrl,
-        });
+        })) return;
         setEntryDesc('');
         setEntryEndDate('');
         setEntryReportPhoto(null);

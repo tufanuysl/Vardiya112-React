@@ -1,3 +1,4 @@
+import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
 import React, { useState, useRef, useEffect } from 'react';
 import { User } from 'firebase/auth';
 import {
@@ -56,7 +57,6 @@ import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
 import {
   addUnitRosterNoteRangeToCloud,
-  submitUnitLeaveRequestToCloud,
 } from '../services/institutionUnitService';
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
@@ -526,9 +526,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [noteType, setNoteType] = useState('İzin / Rapor');
   const [leaveSubType, setLeaveSubType] = useState<LeaveSubType>('Yıllık İzin');
   const [noteDesc, setNoteDesc] = useState('');
-  const [sendForAdminApproval, setSendForAdminApproval] = useState<boolean>(() =>
+  const { submitLeave, personnelPreview } = useLeaveSubmission();
+  const [approvalSelected, setSendForAdminApproval] = useState<boolean>(() =>
     Boolean(activeUnit)
   );
+  const sendForAdminApproval = personnelPreview || approvalSelected;
   const [submittingNoteApproval, setSubmittingNoteApproval] = useState<boolean>(false);
   const [isNewRef, setIsNewRef] = useState(false);
   const [newRefGroup, setNewRefGroup] = useState(
@@ -1311,7 +1313,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         );
         const resolvedApplicantGroupIdx =
           resolvedApplicantGroups.length > 0 ? resolvedApplicantGroups[0] : curGroupIdx;
-        await submitUnitLeaveRequestToCloud({
+        if (!await submitLeave({
           unitId: activeUnit.id,
           startDate: noteDate,
           endDate: effectiveEnd,
@@ -1322,11 +1324,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
           swapShiftType,
           desc: finalDesc,
-          applicantSignatureDataUrl: getSavedSignatureFromStorage(applicantPersonName) || undefined,
+          applicantSignatureDataUrl: personnelPreview ? undefined : getSavedSignatureFromStorage(applicantPersonName) || undefined,
           attachmentName: activeAttachment?.attachmentName,
           attachmentType: activeAttachment?.attachmentType,
           attachmentDataUrl: activeAttachment?.attachmentDataUrl,
-        });
+        })) return;
         onTriggerToast?.(
           'Onay Süreci Başlatıldı',
           totalDays > 1
@@ -1344,7 +1346,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         return;
       } catch (err) {
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-        if (!isOffline) {
+        if (personnelPreview || !isOffline) {
           const reason =
             err instanceof Error && err.message.trim()
               ? err.message.trim()
@@ -4126,12 +4128,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       Yönetici Onayına Gönder ({activeUnit.name})
                     </div>
                     <div className="text-[10.5px] text-slate-400">
-                      Açık olduğunda izin/değişim talebiniz resmi kurum çizelgesi için yönetici onayına iletilir. Kapatırsanız yalnızca kişisel takviminize kaydedilir.
+                      {personnelPreview ? 'Vekâleten izin talebi gerekçe ve onayınızla GS’ye iletilir.' : 'Açık olduğunda izin/değişim talebiniz resmi kurum çizelgesi için yönetici onayına iletilir. Kapatırsanız yalnızca kişisel takviminize kaydedilir.'}
                     </div>
                   </div>
                   <button
                     type="button"
                     role="switch"
+                    disabled={personnelPreview}
                     aria-checked={sendForAdminApproval}
                     aria-label="Yönetici Onayına Gönder"
                     onClick={() => setSendForAdminApproval(!sendForAdminApproval)}

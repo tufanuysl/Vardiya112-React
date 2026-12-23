@@ -182,6 +182,8 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
       ...input,
       action: 'leave',
       record: 'leave',
+      desc: 'Mazeret İzni · Aile',
+      applicantTitle: 'Tekniker',
       start: '2027-02-01',
       end: '2027-02-03',
     });
@@ -189,6 +191,12 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
       (await ref.collection('leaveRequests').doc('leave').get()).get('requesterUid'),
       'ayse',
     );
+    const petition = (await ref.collection('leaveRequests').doc('leave').get()).data()!;
+    assert.equal(petition.desc, 'Mazeret İzni · Aile');
+    assert.equal(petition.applicantTitle, 'Tekniker');
+    assert.equal(petition.status, 'PENDING_GS');
+    assert.equal(petition.approvals.applicant.signerUid, actor.uid);
+    assert.equal(petition.approvals.applicant.signatureDataUrl, undefined);
     await ref.collection('leaveRequests').doc('reject').set(swap);
     await call({ ...input, action: 'reject', record: 'reject' });
     assert.equal(

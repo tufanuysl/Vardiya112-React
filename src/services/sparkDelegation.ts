@@ -225,6 +225,12 @@ export async function delegateSpark(
         startDate <= endDate && Date.parse(endDate) - Date.parse(startDate) < 31 * 86400000,
         'İzin tarihlerini kontrol edin (en fazla 31 gün).',
       );
+      const desc = body.desc ?? 'Yıllık İzin';
+      const applicantTitle = body.applicantTitle ?? '';
+      check(typeof desc === 'string' && desc.trim() && desc.length <= 240,
+        'İzin türü ve açıklama toplam 240 karakteri geçemez.');
+      check(typeof applicantTitle === 'string' && applicantTitle.length <= 80,
+        'Unvan en fazla 80 karakter olabilir.');
       label = 'İzin talebi oluşturuldu';
       subject = person;
       after = 'PENDING_GS';
@@ -239,7 +245,8 @@ export async function delegateSpark(
         swapWithPerson: '',
         swapTargetDate: '',
         swapShiftType: 'GUNDUZ',
-        desc: 'Yıllık İzin',
+        desc,
+        ...(applicantTitle ? { applicantTitle } : {}),
         status: after,
         requesterUid: user.uid,
         verificationCode: code,

@@ -1,3 +1,4 @@
+import { PersonnelLeaveContext, type LeaveConfirmation } from '../hooks/useLeaveSubmission';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   GoogleAuthProvider,
@@ -75,6 +76,36 @@ export function DelegationBar({
     label: string;
     data: Record<string, unknown>;
   } | null>(null);
+  const confirmation = React.useContext(PersonnelLeaveContext);
+  const complete = useRef<((saved: boolean) => void) | null>(null);
+  function finishForm(saved: boolean) {
+    complete.current?.(saved);
+    complete.current = null;
+  }
+  React.useImperativeHandle(confirmation, (): LeaveConfirmation => async (draft) => {
+    if (!actor || actor.uid !== auth.currentUser?.uid || !person || !unit || !mode?.personnel ||
+        mode.expires <= Date.now()) {
+      throw new Error('Önce üst çubuktan “Vekâleten işlem yap” ile kimliğinizi doğrulayın.');
+    }
+    const normalize = (s: string) => s.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+    if (unit.id !== draft.unitId || mode.name !== person ||
+        normalize(draft.personName) !== normalize(person) || draft.groupIdx !== mode.rosterGroup) {
+      throw new Error('İzin formundaki kişi, grup veya kurum vekâlet oturumuyla eşleşmiyor.');
+    }
+    if (busy || complete.current || !dialog.current || dialog.current.open) {
+      throw new Error('Önce bekleyen vekâlet işlemini tamamlayın.');
+    }
+    const start = draft.startDate;
+    const end = draft.endDate || start;
+    const desc = draft.desc?.trim() || 'Yıllık İzin';
+    const applicantTitle = draft.applicantTitle?.trim() || '';
+    const data = { record: crypto.randomUUID(), start, end, desc, applicantTitle };
+    dialog.current.showModal();
+    setReason('');
+    setMessage('');
+    setPending({ action: 'leave', label: [desc, applicantTitle, start + ' – ' + end].filter(Boolean).join(' • '), data });
+    return new Promise<boolean>((resolve) => { complete.current = resolve; });
+  });
   const password = useRef<HTMLInputElement>(null);
   const [assignment, setAssignment] = useState(target?.adminDoc.assignments?.[0]?.id || '');
   const alive = useRef(true);
@@ -82,9 +113,11 @@ export function DelegationBar({
     alive.current = true;
     return () => {
       alive.current = false;
+      finishForm(false);
     };
   }, []);
   function stop() {
+    finishForm(false);
     setMode(null);
     setReason('');
     setPending(null);
@@ -168,9 +201,13 @@ export function DelegationBar({
       setReason('');
       setPending(null);
       setRequestId('');
+      if (complete.current) {
+        finishForm(true);
+        dialog.current?.close();
+      }
     } catch (e) {
       setMessage(e instanceof Error ? e.message : 'İşlem kaydedilemedi.');
-      setPending(null);
+      if (!complete.current) setPending(null);
     } finally {
       setBusy(false);
     }
@@ -220,7 +257,13 @@ export function DelegationBar({
         ref={dialog}
         className="m-auto w-[94vw] max-w-lg rounded-2xl bg-white text-slate-900 max-h-[90dvh] p-5 backdrop:bg-black/60"
         aria-label="Vekâleten işlem"
+        onCancel={(e) => { if (busy) e.preventDefault(); }}
         onClose={() => {
+          if (dialog.current?.open) return;
+          finishForm(false);
+          setPending(null);
+          setReason('');
+          setMessage('');
           if (password.current) password.current.value = '';
         }}
       >
@@ -229,7 +272,7 @@ export function DelegationBar({
             <strong className="text-base">
               {mode ? 'Vekâlet • ' + time : 'Kimliğini doğrula'}
             </strong>
-            <button className={button} type="button" onClick={() => dialog.current?.close()}>
+            <button className={button} disabled={busy} type="button" onClick={() => dialog.current?.close()}>
               Kapat
             </button>
           </div>
@@ -239,7 +282,7 @@ export function DelegationBar({
           <p className="rounded-lg p-3 bg-orange-50 text-orange-900">
             İşlemler kendi hesabınızla kaydedilir.{' '}
             {mode && !mode.targetUid
-              ? 'Bu personelin bağlı hesabı yok. Yalnızca yıllık izin talebi ve kendisine yöneltilen nöbet değişimi işlemleri yapılabilir. Bildirim gönderilemez.'
+              ? 'Bu personelin bağlı hesabı yok. Yalnızca izin talebi ve kendisine yöneltilen nöbet değişimi işlemleri yapılabilir. Bildirim gönderilemez.'
               : 'Bağlı hesabı olan kişiye bildirim gider.'}
             Başkasının imzası kullanılmaz.
           </p>
@@ -309,6 +352,7 @@ export function DelegationBar({
                   disabled={busy}
                   className={button}
                   onClick={() => {
+                    if (complete.current) dialog.current?.close();
                     setPending(null);
                     setReason('');
                   }}
