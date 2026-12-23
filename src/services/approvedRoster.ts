@@ -4,7 +4,8 @@ import { buildPersonLockKey } from '../utils/rosterIdentity';
 
 // The decision and every public/private roster record must commit together.
 export function writeApprovedRoster(tx: Transaction, unitRef: DocumentReference,
-  unit: InstitutionUnitDoc, r: UnitLeaveRequestDoc, actorUid: string) {
+  unit: InstitutionUnitDoc, r: UnitLeaveRequestDoc, actorUid: string,
+  { maxDays = 31, publicDesc = '' }: { maxDays?: number; publicDesc?: string } = {}) {
   const swap = r.type === 'Nöbet Değişimi';
   const parse = (iso: string) => {
     const ms = Date.parse(iso);
@@ -14,9 +15,9 @@ export function writeApprovedRoster(tx: Transaction, unitRef: DocumentReference,
   };
   const start = parse(r.startDate);
   const end = swap ? start : parse(r.endDate || r.startDate);
-  if (swap) parse(r.swapTargetDate);
+  if (swap && r.swapTargetDate) parse(r.swapTargetDate);
   const count = (end - start) / 86400000 + 1;
-  if (count < 1 || count > 31) throw new Error('Onaylanacak tarih aralığı 1–31 gün olmalı.');
+  if (count < 1 || count > maxDays) throw new Error(`Onaylanacak tarih aralığı 1–${maxDays} gün olmalı.`);
   const base = {
     unitId: unitRef.id, groupIdx: r.groupIdx, personName: r.personName,
     ownerUid: r.requesterUid || '', authorUid: actorUid,
@@ -37,7 +38,7 @@ export function writeApprovedRoster(tx: Transaction, unitRef: DocumentReference,
       attachmentDataUrl: attached && !r.attachmentStoragePath ? (r.attachmentDataUrl || '').slice(0, 750000) : '',
     });
     tx.set(note, {
-      ...base, date, type: r.type, desc: '', hasPrivateDetail,
+      ...base, date, type: r.type, desc: publicDesc, hasPrivateDetail,
       swapWithPerson: swap ? (r.swapWithPerson || '').slice(0, 100) : '',
       swapTargetDate: swap ? (r.swapTargetDate || '') : '',
       swapShiftType: r.swapShiftType || 'GUNDUZ',

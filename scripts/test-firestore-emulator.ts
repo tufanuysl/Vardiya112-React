@@ -726,6 +726,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
         doc(directorDb, 'units', 'kutahya-112-merkez', 'leaveRequests', 'req-director-stage'),
         {
           status: 'APPROVED',
+          'approvals.director': { approved: true, signerUid: 'prov-kutahya-uid' },
           updatedAt: serverTimestamp(),
         }
       );
@@ -848,6 +849,7 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
         doc(gsDb, 'units', 'kutahya-112-merkez', 'leaveRequests', 'req-gs-stage-grp0'),
         {
           status: 'PENDING_BUREAU',
+          'approvals.gs': { approved: true, signerUid: 'gs-grp0-uid' },
           updatedAt: serverTimestamp(),
         }
       );

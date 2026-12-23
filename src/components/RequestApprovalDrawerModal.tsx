@@ -64,11 +64,13 @@ interface RequestApprovalDrawerModalProps {
   onClose: () => void;
 }
 
+const NO_ADMINS: AuthorizedAdminDoc[] = [];
+
 export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProps> = ({
   requestDoc,
   unit = null,
   knownUnits,
-  authorizedAdmins = [],
+  authorizedAdmins = NO_ADMINS,
   tableMeta = null,
   isLight,
   currentSignerName,
@@ -123,6 +125,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         knownUnits: effectiveKnownUnits,
         fallbackGroupMembers,
         fallbackGroupNames,
+        authorizedAdmins,
       }),
     [
       requestDoc,
@@ -136,6 +139,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
       effectiveKnownUnits,
       fallbackGroupMembers,
       fallbackGroupNames,
+      authorizedAdmins,
     ]
   );
 

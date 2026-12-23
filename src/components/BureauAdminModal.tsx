@@ -44,7 +44,6 @@ import {
   addUnitAnnouncementToCloud,
   addUnitRosterNoteRangeToCloud,
   advanceUnitLeaveRequestStageInCloud,
-  approveUnitLeaveRequestInCloud,
   canAccessAdminPortal,
   canAdminCreateInstitutionCategory,
   canManageSubordinateAdmins,
@@ -7363,6 +7362,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 knownUnits: allUnits,
                                 fallbackGroupMembers: settings.groupMembers,
                                 fallbackGroupNames: settings.groupNames,
+                                authorizedAdmins: allAuthorizedAdmins,
                               });
 
                               return (
@@ -7645,47 +7645,30 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                     myAdminDoc?.name ||
                                                     currentUser?.displayName ||
                                                     'Yetkili Yönetici';
-                                                  if (isFormReq) {
-                                                    const res = await advanceUnitLeaveRequestStageInCloud({
-                                                      reqDoc: req,
-                                                      signerName: signerLabel,
-                                                      forceFinalApprove: false,
-                                                      overrideNextStatus: stagePerm.personalNextStatus,
-                                                      overrideApprovalKey: stagePerm.personalApprovalKey,
-                                                      isAdminPortal: true,
-                                                      unit: activeUnit,
-                                                      myAdminDoc,
-                                                      activeAssignmentId: activeAssignmentIdState,
-                                                    });
-                                                    if (res.nextStatus === 'APPROVED') {
-                                                      onTriggerToast(
-                                                        'Talep Onaylandı',
-                                                        `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
-                                                      );
-                                                    } else {
-                                                      const nextMeta = getRequestStageMeta({
-                                                        ...req,
-                                                        status: res.nextStatus,
-                                                      });
-                                                      onTriggerToast(
-                                                        'Aşama Onaylandı',
-                                                        `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
-                                                      );
-                                                    }
-                                                  } else {
-                                                    const addedDays = await approveUnitLeaveRequestInCloud(
-                                                      req,
-                                                      signerLabel,
-                                                      undefined,
-                                                      {
-                                                        unit: activeUnit,
-                                                        myAdminDoc,
-                                                        activeAssignmentId: activeAssignmentIdState,
-                                                      }
-                                                    );
+                                                  const res = await advanceUnitLeaveRequestStageInCloud({
+                                                    reqDoc: req,
+                                                    signerName: signerLabel,
+                                                    forceFinalApprove: false,
+                                                    overrideNextStatus: stagePerm.personalNextStatus,
+                                                    overrideApprovalKey: stagePerm.personalApprovalKey,
+                                                    isAdminPortal: true,
+                                                    unit: activeUnit,
+                                                    myAdminDoc,
+                                                    activeAssignmentId: activeAssignmentIdState,
+                                                  });
+                                                  if (res.nextStatus === 'APPROVED') {
                                                     onTriggerToast(
                                                       'Talep Onaylandı',
-                                                      `${req.personName} için ${addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
+                                                      `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
+                                                    );
+                                                  } else {
+                                                    const nextMeta = getRequestStageMeta({
+                                                      ...req,
+                                                      status: res.nextStatus,
+                                                    });
+                                                    onTriggerToast(
+                                                      'Aşama Onaylandı',
+                                                      `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
                                                     );
                                                   }
                                                 } catch (err) {

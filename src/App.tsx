@@ -3171,13 +3171,13 @@ export const App: React.FC = () => {
             if (group === null) return null;
             return (
               <div key={r.id} className="bg-amber-100 text-amber-950 px-3 py-2 text-xs">
-                {r.personName} · {r.startDate} · İzin {r.groupIdx + 1}. grupta bekliyor.
+                {r.personName} · {r.startDate} · {r.type} {r.groupIdx + 1}. grupta bekliyor.
                 <button type="button" disabled={correctingLeave} className="ml-2 font-bold underline"
                   onClick={async () => {
                     setCorrectingLeave(true);
                     try {
                       await correctPendingLeaveGroup(r, group);
-                      triggerShiftToast('Grup düzeltildi', 'İzin güncel grubun GS onayına iletildi.', 'custom');
+                      triggerShiftToast('Grup düzeltildi', 'Talep güncel grubun GS onayına iletildi.', 'custom');
                     } catch (err) {
                       triggerShiftToast('Grup düzeltilemedi', err instanceof Error ? err.message : 'İşlem başarısız.', 'custom');
                     } finally {
