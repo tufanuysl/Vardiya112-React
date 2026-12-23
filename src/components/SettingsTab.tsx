@@ -53,6 +53,7 @@ import {
 } from '../services/notifications/shiftAlarmService';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
+import { CalendarFeedCard } from './CalendarFeedCard';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
 import { EveningReminderCard } from './EveningReminderCard';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
@@ -2606,6 +2607,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
               </div>
             </section>
+
+            {settings.appRoleMode !== 'admin' && (
+              <CalendarFeedCard
+                settings={settings}
+                refHistory={refHistory}
+                notes={notes}
+                isLight={isLight}
+                isSignedIn={Boolean(currentUser)}
+                onFeedback={showTemporaryFeedback}
+              />
+            )}
 
             {/* =================================================================
                 3. NÖBET HATIRLATICI VE TELEFON ALARMI (PERSONEL MODU)

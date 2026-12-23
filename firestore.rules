@@ -1802,7 +1802,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && docId == 'release';
     }
 
-    // 16-18. Server-Only Collections (securityRateLimits, securityReplayNonces, ephemeralCalendarExports) denied by global safety net.
+    // 16-18. Server-Only Collections (securityRateLimits, securityReplayNonces, ephemeralCalendarExports, calendarFeeds, calendarFeedOwners) denied by global safety net.
 
     // 19. Collection: /registeredDevices/{deviceId} (Signed-In Device Registry & Targeted Update Delivery)
     match /registeredDevices/{deviceId} {
