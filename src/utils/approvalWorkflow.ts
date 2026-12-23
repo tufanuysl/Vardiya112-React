@@ -743,6 +743,7 @@ export function canUserSignCurrentStage(params: {
   authorizedAdmins?: readonly AuthorizedAdminDoc[];
 }): {
   canSign: boolean;
+  canAdvanceCurrentStage?: boolean;
   canDirectFinalApprove: boolean;
   isSelfBlocked?: boolean;
   waitingForLabel?: string;
@@ -1069,24 +1070,71 @@ export function canUserSignCurrentStage(params: {
     };
   }
 
-  if (directStage(req) && canSignDirectorStageInAdminPortal && unit?.id === req.unitId &&
-      effectiveAuthUser?.uid && effectiveAuthUser.uid !== req.requesterUid &&
-      !Object.values(req.approvals ?? {}).some(a => a?.approved && a.signerUid === effectiveAuthUser.uid)) {
-    return {
-      canSign: true, canDirectFinalApprove: true, personalActionRole: 'ADMIN',
-      personalNextStatus: 'APPROVED', personalApprovalKey: 'director',
-      personalButtonLabel: 'Doğrudan müdür onayı',
-      reasonLabel: 'Talep kesinleşir. GS ve idari büroya bilgi verilir.',
-    };
-  }
+  const isVerifiedSuperInAdminPortal = Boolean(
+    isAdminPortal &&
+      isSuperAdmin &&
+      effectiveAuthUser?.uid &&
+      effectiveAuthUser.emailVerified !== false &&
+      (!effectiveAuthUser.email || isRootSuperAdminEmail(effectiveAuthUser.email))
+  );
 
-  // 3. STAGE 2: PENDING_GS (Strictly verified leave.approve_gs permission and group scope)
+  const canDirectApproveThisReq = Boolean(
+    directStage(req) &&
+      canSignDirectorStageInAdminPortal &&
+      unit?.id === req.unitId &&
+      effectiveAuthUser?.uid &&
+      effectiveAuthUser.uid !== req.requesterUid &&
+      !Object.values(req.approvals ?? {}).some(
+        (a) => a?.approved && a.signerUid === effectiveAuthUser.uid
+      )
+  );
+
+  // 3. STAGE 2: PENDING_GS (Verified GS on personal page, or verified Super Admin in own admin panel)
   if (req.status === 'PENDING_GS') {
+    if (isVerifiedSuperInAdminPortal) {
+      return {
+        canSign: true,
+        canAdvanceCurrentStage: true,
+        canDirectFinalApprove: canDirectApproveThisReq,
+        reasonLabel: isPersonBasedUnit
+          ? canDirectApproveThisReq
+            ? 'Süper yönetici yetkisiyle Birim Sorumlusu onayı verebilir veya doğrudan müdür onayıyla kesinleştirebilirsiniz'
+            : 'Süper yönetici yetkisiyle Birim Sorumlusu onayı verip İdari Büroya iletebilirsiniz'
+          : canDirectApproveThisReq
+          ? 'Süper yönetici yetkisiyle GS onayı verebilir veya doğrudan müdür onayıyla kesinleştirebilirsiniz'
+          : 'Süper yönetici yetkisiyle Grup Sorumlusu (GS) onayı verip İdari Büroya iletebilirsiniz',
+        personalActionRole: 'GS',
+        personalNextStatus: 'PENDING_BUREAU',
+        personalApprovalKey: 'gs',
+        personalButtonLabel: isPersonBasedUnit
+          ? req.type === 'Nöbet Değişimi'
+            ? 'Birim Sorumlusu Onayı Ver (İdari Büroya İlet)'
+            : 'Birim Sorumlusu Onayı Ver (Kalite / Büroya İlet)'
+          : req.type === 'Nöbet Değişimi'
+          ? 'GS Onayı Ver (İdari Büroya İlet)'
+          : 'GS Onayı Ver (Kalite / Büroya İlet)',
+      };
+    }
+
+    if (canDirectApproveThisReq) {
+      return {
+        canSign: true,
+        canAdvanceCurrentStage: false,
+        canDirectFinalApprove: true,
+        personalActionRole: 'ADMIN',
+        personalNextStatus: 'APPROVED',
+        personalApprovalKey: 'director',
+        personalButtonLabel: 'Doğrudan müdür onayı',
+        reasonLabel: 'Talep kesinleşir. GS ve idari büroya bilgi verilir.',
+      };
+    }
+
     const canActAsGs = !isAdminPortal && isGsForThisRequest;
 
     if (canActAsGs) {
       return {
         canSign: true,
+        canAdvanceCurrentStage: true,
         canDirectFinalApprove: false,
         reasonLabel: isPersonBasedUnit
           ? 'Birim Sorumlusu onayınız bekleniyor (Doğrulanmış Birim Sorumlusu Yetkiniz)'
@@ -1107,6 +1155,7 @@ export function canUserSignCurrentStage(params: {
     if (isAdminPortal && isSupervisorConflicted && canSignBureauStageInAdminPortal) {
       return {
         canSign: true,
+        canAdvanceCurrentStage: true,
         canDirectFinalApprove: false,
         reasonLabel: isPersonBasedUnit
           ? 'Birim Sorumlusu talebin tarafı olduğu için bu aşamayı İdari Büro tamamlar'
@@ -1146,6 +1195,7 @@ export function canUserSignCurrentStage(params: {
 
     return {
       canSign: false,
+      canAdvanceCurrentStage: false,
       canDirectFinalApprove: false,
       waitingForLabel: isPersonBasedUnit
         ? `${expectedGsLabel} Kendi Hesabından Onaylamalı`
@@ -1160,11 +1210,12 @@ export function canUserSignCurrentStage(params: {
     };
   }
 
-  // 4. STAGE 3: PENDING_BUREAU (Strictly in Admin Portal: requires leave.approve_bureau)
+  // 4. STAGE 3: PENDING_BUREAU (Strictly in Admin Portal: requires leave.approve_bureau or direct director)
   if (req.status === 'PENDING_BUREAU') {
     if (!isAdminPortal) {
       return {
         canSign: false,
+        canAdvanceCurrentStage: false,
         canDirectFinalApprove: false,
         waitingForLabel:
           req.type === 'Nöbet Değişimi'
@@ -1178,19 +1229,38 @@ export function canUserSignCurrentStage(params: {
     if (canSignBureauStageInAdminPortal) {
       return {
         canSign: true,
-        canDirectFinalApprove: false,
-        reasonLabel:
-          req.type === 'Nöbet Değişimi'
-            ? 'İdari Büro inceleme ve Kurum Müdürüne iletme onayı bekleniyor'
-            : 'Kalite Koordinasyon / İdari Büro kontrol onayı bekleniyor',
+        canAdvanceCurrentStage: true,
+        canDirectFinalApprove: canDirectApproveThisReq,
+        reasonLabel: canDirectApproveThisReq
+          ? req.type === 'Nöbet Değişimi'
+            ? 'İdari Büro onayı verip Kurum Müdürüne iletebilir veya doğrudan müdür onayıyla kesinleştirebilirsiniz'
+            : 'Kalite / İdari Büro onayı verip Kurum Müdürüne iletebilir veya doğrudan müdür onayıyla kesinleştirebilirsiniz'
+          : req.type === 'Nöbet Değişimi'
+          ? 'İdari Büro inceleme ve Kurum Müdürüne iletme onayı bekleniyor'
+          : 'Kalite Koordinasyon / İdari Büro kontrol onayı bekleniyor',
         personalActionRole: 'ADMIN',
         personalNextStatus: 'PENDING_DIRECTOR',
         personalApprovalKey: req.type === 'Nöbet Değişimi' ? 'bureau' : 'quality',
         personalButtonLabel: 'Uygun Gör ve Kurum Müdürüne İlet',
       };
     }
+
+    if (canDirectApproveThisReq) {
+      return {
+        canSign: true,
+        canAdvanceCurrentStage: false,
+        canDirectFinalApprove: true,
+        personalActionRole: 'ADMIN',
+        personalNextStatus: 'APPROVED',
+        personalApprovalKey: 'director',
+        personalButtonLabel: 'Doğrudan müdür onayı',
+        reasonLabel: 'Talep kesinleşir. GS ve idari büroya bilgi verilir.',
+      };
+    }
+
     return {
       canSign: false,
+      canAdvanceCurrentStage: false,
       canDirectFinalApprove: false,
       waitingForLabel:
         req.type === 'Nöbet Değişimi'

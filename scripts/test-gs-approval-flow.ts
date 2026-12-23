@@ -250,3 +250,37 @@ test('Ret, onaylanmayan ilk aşamada gösterilir', () => {
   assert.deepEqual(steps({ approvals: { gs: stamp('ayse') } }), ['quality']);
   assert.deepEqual(steps({ ...swap, swapWithPerson: 'Veli Tan', approvals: { partner: stamp('veli') } }), ['gs']);
 });
+
+test('Süper yönetici GS onayı veya doğrudan müdür onayı verir, aynı talebi ikinci kez imzalayamaz', async () => {
+  const previous = process.env.SUPER_ADMIN_EMAIL;
+  process.env.SUPER_ADMIN_EMAIL = user('root').email;
+  try {
+    await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('admins/root').set({ uid: 'root' }));
+    act('root');
+    const check = (req: UnitLeaveRequestDoc) => canUserSignCurrentStage({
+      req, workerName: 'Süper Yönetici', isSuperAdmin: true, isAuthorizedAdmin: true, isAdminPortal: true,
+      unit, authUser: user('root'), knownUnits: units,
+    });
+    const send = (req: UnitLeaveRequestDoc, forceFinalApprove: boolean) => advanceUnitLeaveRequestStageInCloud({
+      reqDoc: req, unit, signerName: 'Süper Yönetici', user: user('root'), isAdminPortal: true, forceFinalApprove,
+    });
+
+    const staged = await seed('superGs', { startDate: '2027-05-01', endDate: '2027-05-01' });
+    assert.equal(check(staged).canAdvanceCurrentStage, true);
+    assert.equal(check(staged).canDirectFinalApprove, true);
+    assert.equal((await send(staged, false)).nextStatus, 'PENDING_BUREAU');
+    const signed = { ...staged, ...(await stored('superGs')) } as UnitLeaveRequestDoc;
+    assert.equal(signed.approvals?.gs?.signerUid, 'root');
+    assert.equal(signed.approvals?.director, undefined);
+    assert.equal(check(signed).canSign, false);
+    await assert.rejects(send(signed, true));
+
+    const direct = await seed('superDirect', { startDate: '2027-05-10', endDate: '2027-05-10' });
+    assert.equal((await send(direct, true)).nextStatus, 'APPROVED');
+    assert.equal((await stored('superDirect')).approvals.gs, undefined);
+    assert.ok((await rosterNotes('Ali Can', 'İzin / Rapor')).some((note) => note.dateStr === '2027-05-10' || note.date === '2027-05-10'));
+  } finally {
+    if (previous === undefined) delete process.env.SUPER_ADMIN_EMAIL;
+    else process.env.SUPER_ADMIN_EMAIL = previous;
+  }
+});

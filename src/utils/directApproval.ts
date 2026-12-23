@@ -1,5 +1,5 @@
-import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from '../types';
-import { hasAdminPermission, normalizeAuthorizedAdminDoc } from './adminPermissions';
+import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from '../types.ts';
+import { hasAdminPermission, normalizeAuthorizedAdminDoc } from './adminPermissions.ts';
 
 export const DIRECT_LABEL = 'Doğrudan Müdür Onayı';
 
