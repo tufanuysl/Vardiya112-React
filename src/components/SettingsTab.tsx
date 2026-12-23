@@ -54,6 +54,7 @@ import {
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
+import { EveningReminderCard } from './EveningReminderCard';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
 import {
   addUnitRosterNoteRangeToCloud,
@@ -2957,6 +2958,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </section>
               );
             })()}
+
+            {settings.appRoleMode !== 'admin' && (
+              <EveningReminderCard
+                settings={settings}
+                refHistory={refHistory}
+                notes={notes}
+                isLight={isLight}
+              />
+            )}
 
             {/* =================================================================
                 4. VERİ, SENKRONİZASYON VE HESAP İŞLEMLERİ
