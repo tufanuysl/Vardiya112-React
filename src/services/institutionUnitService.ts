@@ -194,6 +194,7 @@ export function isUserSuperAdmin(email?: string | null): boolean {
 // CENTRAL PERMISSION ENGINE RUNTIME & TEST CONTEXT
 // ============================================================================
 let cachedLoadedUnits: InstitutionUnitDoc[] = [];
+const cachedUnitsListeners = new Set<() => void>();
 let activeAdminAssignmentIdCache: string | null = null;
 // Preview traffic is read-only. Delegated writes use the authenticated server endpoint.
 let previewLocked = false;
@@ -218,6 +219,13 @@ let runtimeTestUserOverride: (PermissibleAuthUser & { displayName?: string | nul
 
 export function setCachedLoadedUnitsForPermissions(units: ReadonlyArray<InstitutionUnitDoc>): void {
   cachedLoadedUnits = Array.isArray(units) ? [...units] : [];
+  for (const listener of cachedUnitsListeners) {
+    try {
+      listener();
+    } catch {
+      // Non-fatal listener callback error
+    }
+  }
 }
 
 export function getCachedLoadedUnitsForPermissions(): ReadonlyArray<InstitutionUnitDoc> {
@@ -240,6 +248,14 @@ export function setActiveAdminAssignmentId(assignmentId: string | null | undefin
 }
 
 export function getActiveAdminAssignmentId(): string | null {
+  return activeAdminAssignmentIdCache;
+}
+
+function resolveRequestedAssignmentId(explicitAssignmentId?: string | null): string | null {
+  if (explicitAssignmentId !== undefined) {
+    const trimmed = (explicitAssignmentId || '').trim();
+    return trimmed || null;
+  }
   return activeAdminAssignmentIdCache;
 }
 
@@ -383,7 +399,7 @@ export function canAccessAdminPortal(
 ): boolean {
   const user = resolveHelperAuthUser(isSuperAdmin, myAdminDoc, options?.user);
   const knownUnits = options?.knownUnits ?? cachedLoadedUnits;
-  const requestedAssignId = options?.activeAssignmentId ?? activeAdminAssignmentIdCache;
+  const requestedAssignId = resolveRequestedAssignmentId(options?.activeAssignmentId);
 
   const primaryRes = resolveEffectivePermissions({
     user,
@@ -402,7 +418,7 @@ export function canAccessAdminPortal(
   }
 
   // If no explicit activeAssignmentId was forced, check if ANY non-GROUP_ADMIN valid assignment on a multi-assignment doc grants admin.panel.access
-  if (!options?.activeAssignmentId && myAdminDoc) {
+  if (!requestedAssignId && myAdminDoc) {
     const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
     if (!normalized.needsReview && normalized.assignments.length > 1) {
       for (const assign of normalized.assignments) {
@@ -471,7 +487,7 @@ export function isGroupSupervisorOnlyAdmin(
   const res = resolveEffectivePermissions({
     user,
     adminDoc: myAdminDoc,
-    activeAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+    activeAssignmentId: resolveRequestedAssignmentId(options?.activeAssignmentId),
     knownUnits,
   });
   if (res.hierarchyTier === 'GROUP_ADMIN' && !canAccessAdminPortal(false, myAdminDoc, options)) {
@@ -513,7 +529,7 @@ export function hasAllUnitsAdminAccess(
   const res = resolveEffectivePermissions({
     user,
     adminDoc: myAdminDoc,
-    activeAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+    activeAssignmentId: resolveRequestedAssignmentId(options?.activeAssignmentId),
     knownUnits,
   });
 
@@ -549,7 +565,7 @@ export function canManageSubordinateAdmins(
 ): boolean {
   const user = resolveHelperAuthUser(isSuperAdmin, myAdminDoc, options?.user);
   const knownUnits = options?.knownUnits ?? cachedLoadedUnits;
-  const requestedAssignId = options?.activeAssignmentId ?? activeAdminAssignmentIdCache;
+  const requestedAssignId = resolveRequestedAssignmentId(options?.activeAssignmentId);
 
   const primaryRes = resolveEffectivePermissions({
     user,
@@ -568,7 +584,7 @@ export function canManageSubordinateAdmins(
     return true;
   }
 
-  if (!options?.activeAssignmentId && myAdminDoc) {
+  if (!requestedAssignId && myAdminDoc) {
     const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
     if (!normalized.needsReview && normalized.assignments.length > 1) {
       for (const assign of normalized.assignments) {
@@ -709,7 +725,7 @@ export function canAdminManageUnit(
         'settings.edit',
       ];
 
-  const requestedAssignId = options?.activeAssignmentId ?? activeAdminAssignmentIdCache;
+  const requestedAssignId = resolveRequestedAssignmentId(options?.activeAssignmentId);
 
   const checkSingleResolution = (res: EffectiveAdminPermissionResolution): boolean => {
     if (res.isSuperAdmin) return true;
@@ -749,7 +765,7 @@ export function canAdminManageUnit(
   }
 
   // If no explicit activeAssignmentId was forced, evaluate each matching assignment atomically (never merging permissions across assignments)
-  if (!options?.activeAssignmentId && primaryRes.matchedAssignments.length > 1) {
+  if (!requestedAssignId && primaryRes.matchedAssignments.length > 1) {
     for (const assign of primaryRes.matchedAssignments) {
       const assignRes = resolveEffectivePermissions({
         user,
@@ -1226,15 +1242,16 @@ export function hasSensitiveRosterNoteContent(params: {
   return raw.toLocaleLowerCase('tr-TR') !== publicLabel.toLocaleLowerCase('tr-TR');
 }
 
-function resolveViewerPrivateQueryScope(params: {
+export function resolveViewerPrivateQueryScope(params: {
   unitId: string;
   unit?: InstitutionUnitDoc | null;
   user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
   myAdminDoc?: AuthorizedAdminDoc | null;
   isSuperAdmin?: boolean;
   activeAssignmentId?: string | null;
+  knownUnits?: ReadonlyArray<InstitutionUnitDoc>;
   requiredPerms: AdminPermissionKey[];
-}): { mode: 'none' | 'unit_admin' | 'group_admin' | 'self'; groupIdx?: number; uid?: string } {
+}): { mode: 'none' | 'unit_admin' | 'group_admin' | 'self'; groupIdx?: number; groupIdxs?: number[]; uid?: string } {
   const user = params.user;
   if (!user || !user.uid) {
     return { mode: 'none' };
@@ -1242,12 +1259,18 @@ function resolveViewerPrivateQueryScope(params: {
   if (params.isSuperAdmin || isVerifiedSuperAdminUser(user)) {
     return { mode: 'unit_admin', uid: user.uid };
   }
+  const baseKnownUnits = params.knownUnits ?? cachedLoadedUnits;
   const targetUnit =
-    params.unit || cachedLoadedUnits.find((u) => u.id === params.unitId) || null;
+    params.unit || baseKnownUnits.find((u) => u.id === params.unitId) || null;
   if (params.myAdminDoc && targetUnit) {
+    const knownUnitsForScope = baseKnownUnits.some((u) => u.id === targetUnit.id)
+      ? baseKnownUnits
+      : [targetUnit, ...baseKnownUnits];
+    const requestedAssignId = resolveRequestedAssignmentId(params.activeAssignmentId);
     const unitWideAllowed = canAdminManageUnit(targetUnit, params.myAdminDoc, false, {
       user,
-      activeAssignmentId: params.activeAssignmentId,
+      activeAssignmentId: requestedAssignId,
+      knownUnits: knownUnitsForScope,
       requiredPermission: params.requiredPerms,
     });
     if (unitWideAllowed) {
@@ -1255,55 +1278,78 @@ function resolveViewerPrivateQueryScope(params: {
         user,
         adminDoc: params.myAdminDoc,
         targetUnit,
-        activeAssignmentId: params.activeAssignmentId,
+        activeAssignmentId: requestedAssignId,
+        knownUnits: knownUnitsForScope,
       });
       if (
         resolved.effectiveTier === 'GROUP_ADMIN' &&
         resolved.matchedAssignment &&
-        isValidGroupIndex(resolved.matchedAssignment.groupIdx)
+        isValidGroupIndex(resolved.matchedAssignment.groupIdx, targetUnit.numGroups)
       ) {
         return {
           mode: 'group_admin',
           groupIdx: resolved.matchedAssignment.groupIdx,
+          groupIdxs: [resolved.matchedAssignment.groupIdx],
           uid: user.uid,
         };
       }
       if (
         resolved.effectiveTier === 'GROUP_ADMIN' &&
         typeof params.myAdminDoc.assignedGroupIdx === 'number' &&
-        isValidGroupIndex(params.myAdminDoc.assignedGroupIdx)
+        isValidGroupIndex(params.myAdminDoc.assignedGroupIdx, targetUnit.numGroups)
       ) {
         return {
           mode: 'group_admin',
           groupIdx: params.myAdminDoc.assignedGroupIdx,
+          groupIdxs: [params.myAdminDoc.assignedGroupIdx],
           uid: user.uid,
         };
       }
       return { mode: 'unit_admin', uid: user.uid };
     }
-    // Check group-specific access if caller is a GROUP_ADMIN
+    // Check group-specific access across all supervised groups if caller is a GROUP_ADMIN
     const candidateGroupIdxs = new Set<number>();
     if (
       typeof params.myAdminDoc.assignedGroupIdx === 'number' &&
-      isValidGroupIndex(params.myAdminDoc.assignedGroupIdx)
+      isValidGroupIndex(params.myAdminDoc.assignedGroupIdx, targetUnit.numGroups)
     ) {
       candidateGroupIdxs.add(params.myAdminDoc.assignedGroupIdx);
     }
     for (const a of params.myAdminDoc.assignments || []) {
-      if (a.tier === 'GROUP_ADMIN' && isValidGroupIndex(a.groupIdx)) {
+      if (a.tier === 'GROUP_ADMIN' && isValidGroupIndex(a.groupIdx, targetUnit.numGroups)) {
         candidateGroupIdxs.add(a.groupIdx);
       }
     }
+    const normalizedForCandidates = normalizeAuthorizedAdminDoc(
+      params.myAdminDoc,
+      knownUnitsForScope
+    );
+    for (const a of normalizedForCandidates.effectiveAssignments) {
+      if (a.tier === 'GROUP_ADMIN' && isValidGroupIndex(a.groupIdx, targetUnit.numGroups)) {
+        candidateGroupIdxs.add(a.groupIdx);
+      }
+    }
+    const allowedGroups: number[] = [];
     for (const gIdx of candidateGroupIdxs) {
       const groupAllowed = canAdminManageUnit(targetUnit, params.myAdminDoc, false, {
         user,
-        activeAssignmentId: params.activeAssignmentId,
+        activeAssignmentId: requestedAssignId,
+        knownUnits: knownUnitsForScope,
         requiredPermission: params.requiredPerms,
         targetGroupIdx: gIdx,
       });
       if (groupAllowed) {
-        return { mode: 'group_admin', groupIdx: gIdx, uid: user.uid };
+        allowedGroups.push(gIdx);
       }
+    }
+    if (allowedGroups.length > 0) {
+      allowedGroups.sort((a, b) => a - b);
+      return {
+        mode: 'group_admin',
+        groupIdx: allowedGroups[0],
+        groupIdxs: allowedGroups,
+        uid: user.uid,
+      };
     }
   }
   return { mode: 'self', uid: user.uid };
@@ -1351,6 +1397,24 @@ export function mergeRosterNotesWithPrivateDetails(
   });
 }
 
+function getScopeSignature(scope: {
+  mode: 'none' | 'unit_admin' | 'group_admin' | 'self';
+  groupIdx?: number;
+  groupIdxs?: number[];
+  uid?: string;
+}): string {
+  if (scope.mode === 'group_admin') {
+    const groups =
+      scope.groupIdxs && scope.groupIdxs.length > 0
+        ? scope.groupIdxs
+        : typeof scope.groupIdx === 'number'
+          ? [scope.groupIdx]
+          : [];
+    return `group_admin:${groups.join(',')}:${scope.uid || ''}`;
+  }
+  return `${scope.mode}:${scope.uid || ''}`;
+}
+
 /**
  * Subscribes to a single InstitutionUnit document, its sanitized `/rosterNotes` shift markers,
  * and (ONLY when signed in with verified scope) protected `/rosterNoteDetails`, `/leaveRequests`,
@@ -1383,6 +1447,9 @@ export function subscribeToActiveUnit(
 
   let latestPublicNotes: UnitRosterNoteDoc[] = [];
   let latestPrivateDetails: RosterNotePrivateDetailDoc[] = [];
+  let resolvedUnitForScope: InstitutionUnitDoc | null =
+    cachedLoadedUnits.find((u) => u.id === unitId) || null;
+  let disposed = false;
 
   const emitMergedNotes = () => {
     const merged = mergeRosterNotesWithPrivateDetails(
@@ -1393,79 +1460,113 @@ export function subscribeToActiveUnit(
     onNotesChange(merged);
   };
 
-  const unsubUnit = onSnapshot(
-    doc(activeDb, 'units', unitId),
-    (snap) => {
-      if (!snap.exists()) {
-        onUnitChange(null);
-        return;
-      }
-      const data = snap.data() as Omit<InstitutionUnitDoc, 'id'>;
-      const normalizedUnit = normalizeInstitutionUnitDoc(data, snap.id);
-      upsertCachedUnit(normalizedUnit);
-      onUnitChange(normalizedUnit);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.GET, unitPath);
-      } catch {
-        // Non-fatal fallback
-      }
-    }
-  );
-
   // Scoped subscription to protected `/units/{unitId}/rosterNoteDetails`
-  // Lazily attached ONLY when the viewer is authenticated AND at least one rosterNote has `hasPrivateDetail === true`,
-  // avoiding unnecessary read quota usage and preventing permission errors before Stage 5 Firestore rules are deployed live.
   let unsubPrivateDetails = () => {};
-  let disposed = false;
-  let privateDetailsAttached = false;
+  let privateDetailsScopeSig = '';
   let privateDetailsPermissionBlocked = false;
-  const detailsScope = resolveViewerPrivateQueryScope({
-    unitId,
-    user: activeUser,
-    myAdminDoc: viewerContext?.myAdminDoc,
-    isSuperAdmin: viewerContext?.isSuperAdmin,
-    activeAssignmentId: viewerContext?.activeAssignmentId,
-    requiredPerms: [
-      'report.view',
-      'leave.view',
-      'shift.view',
-      'shift.edit',
-      'leave.approve_gs',
-      'leave.approve_bureau',
-      'leave.approve_director',
-      'leave.approve',
-    ],
-  });
 
-  const ensurePrivateDetailsSubscription = () => {
-    if (
-      disposed ||
-      privateDetailsAttached ||
-      privateDetailsPermissionBlocked ||
-      detailsScope.mode === 'none'
-    ) {
+  const syncPrivateDetailsSubscription = (forceAttach = false) => {
+    if (disposed || privateDetailsPermissionBlocked) return;
+    if (!forceAttach && !latestPublicNotes.some((n) => n.hasPrivateDetail === true)) {
       return;
     }
-    privateDetailsAttached = true;
+    const detailsScope = resolveViewerPrivateQueryScope({
+      unitId,
+      unit: resolvedUnitForScope,
+      user: activeUser,
+      myAdminDoc: viewerContext?.myAdminDoc,
+      isSuperAdmin: viewerContext?.isSuperAdmin,
+      activeAssignmentId: viewerContext?.activeAssignmentId,
+      requiredPerms: [
+        'report.view',
+        'leave.view',
+        'shift.view',
+        'shift.edit',
+        'leave.approve_gs',
+        'leave.approve_bureau',
+        'leave.approve_director',
+        'leave.approve',
+      ],
+    });
+    const nextSig = getScopeSignature(detailsScope);
+    if (nextSig === privateDetailsScopeSig) return;
+    privateDetailsScopeSig = nextSig;
+    unsubPrivateDetails();
+    unsubPrivateDetails = () => {};
+
+    if (detailsScope.mode === 'none') {
+      latestPrivateDetails = [];
+      emitMergedNotes();
+      return;
+    }
+
+    if (detailsScope.mode === 'group_admin') {
+      const targetGroups =
+        detailsScope.groupIdxs && detailsScope.groupIdxs.length > 0
+          ? detailsScope.groupIdxs
+          : typeof detailsScope.groupIdx === 'number'
+            ? [detailsScope.groupIdx]
+            : [];
+      const perGroupLists = new Map<number, RosterNotePrivateDetailDoc[]>();
+      const emitGroupedDetails = () => {
+        const byId = new Map<string, RosterNotePrivateDetailDoc>();
+        for (const grpList of perGroupLists.values()) {
+          for (const d of grpList) byId.set(d.id, d);
+        }
+        latestPrivateDetails = Array.from(byId.values());
+        emitMergedNotes();
+      };
+      const unsubs = targetGroups.map((gIdx) =>
+        onSnapshot(
+          query(
+            collection(activeDb, 'units', unitId, 'rosterNoteDetails'),
+            where('unitId', '==', unitId),
+            where('groupIdx', '==', gIdx)
+          ),
+          (snap) => {
+            const list: RosterNotePrivateDetailDoc[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<RosterNotePrivateDetailDoc, 'id'>;
+              list.push({ ...data, id: d.id });
+            });
+            perGroupLists.set(gIdx, list);
+            emitGroupedDetails();
+          },
+          (error) => {
+            const code = (error as { code?: string })?.code || '';
+            const msg = error instanceof Error ? error.message : String(error);
+            if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+              privateDetailsPermissionBlocked = true;
+              console.warn(`[Vardiya112] ${detailsPath} erişimi henüz aktif değil veya kapsam dışı.`);
+            } else {
+              try {
+                handleFirestoreError(error, OperationType.LIST, detailsPath);
+              } catch {
+                // Non-fatal fallback when viewer lacks private access
+              }
+            }
+            perGroupLists.set(gIdx, []);
+            emitGroupedDetails();
+          }
+        )
+      );
+      unsubPrivateDetails = () => {
+        for (const u of unsubs) u();
+      };
+      return;
+    }
+
     const detailsQuery =
       detailsScope.mode === 'unit_admin'
         ? query(
             collection(activeDb, 'units', unitId, 'rosterNoteDetails'),
             where('unitId', '==', unitId)
           )
-        : detailsScope.mode === 'group_admin' && typeof detailsScope.groupIdx === 'number'
-          ? query(
-              collection(activeDb, 'units', unitId, 'rosterNoteDetails'),
-              where('unitId', '==', unitId),
-              where('groupIdx', '==', detailsScope.groupIdx)
-            )
-          : query(
-              collection(activeDb, 'units', unitId, 'rosterNoteDetails'),
-              where('unitId', '==', unitId),
-              where('ownerUid', '==', detailsScope.uid || '')
-            );
+        : query(
+            collection(activeDb, 'units', unitId, 'rosterNoteDetails'),
+            where('unitId', '==', unitId),
+            where('ownerUid', '==', detailsScope.uid || '')
+          );
 
     unsubPrivateDetails = onSnapshot(
       detailsQuery,
@@ -1497,42 +1598,15 @@ export function subscribeToActiveUnit(
     );
   };
 
-  const notesQuery = query(
-    collection(activeDb, 'units', unitId, 'rosterNotes'),
-    where('unitId', '==', unitId)
-  );
-  const unsubNotes = onSnapshot(
-    notesQuery,
-    (snap) => {
-      const list: UnitRosterNoteDoc[] = [];
-      snap.forEach((d) => {
-        const data = d.data() as Omit<UnitRosterNoteDoc, 'id'>;
-        list.push({ ...data, id: d.id });
-      });
-      list.sort((a, b) => b.id.localeCompare(a.id));
-      latestPublicNotes = list;
-      if (list.some((n) => n.hasPrivateDetail === true)) {
-        ensurePrivateDetailsSubscription();
-      }
-      emitMergedNotes();
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, notesPath);
-      } catch {
-        // Non-fatal fallback
-      }
-      latestPublicNotes = [];
-      emitMergedNotes();
-    }
-  );
-
   // Scoped subscription to protected `/units/{unitId}/personnelDirectory` (when requested by caller)
   let unsubDirectory = () => {};
-  if (viewerContext?.onPersonnelDirectoryChange) {
+  let directoryScopeSig = '';
+  const syncDirectorySubscription = () => {
+    if (disposed || !viewerContext?.onPersonnelDirectoryChange) return;
     const onDir = viewerContext.onPersonnelDirectoryChange;
     const dirScope = resolveViewerPrivateQueryScope({
       unitId,
+      unit: resolvedUnitForScope,
       user: activeUser,
       myAdminDoc: viewerContext?.myAdminDoc,
       isSuperAdmin: viewerContext?.isSuperAdmin,
@@ -1546,59 +1620,117 @@ export function subscribeToActiveUnit(
         'institution.view',
       ],
     });
+    const nextSig = getScopeSignature(dirScope);
+    if (nextSig === directoryScopeSig) return;
+    directoryScopeSig = nextSig;
+    unsubDirectory();
+    unsubDirectory = () => {};
+
     if (dirScope.mode === 'none') {
       onDir([]);
-    } else {
-      const dirQuery =
-        dirScope.mode === 'unit_admin'
-          ? query(
-              collection(activeDb, 'units', unitId, 'personnelDirectory'),
-              where('unitId', '==', unitId)
-            )
-          : dirScope.mode === 'group_admin' && typeof dirScope.groupIdx === 'number'
-            ? query(
-                collection(activeDb, 'units', unitId, 'personnelDirectory'),
-                where('unitId', '==', unitId),
-                where('groupIdx', '==', dirScope.groupIdx)
-              )
-            : query(
-                collection(activeDb, 'units', unitId, 'personnelDirectory'),
-                where('unitId', '==', unitId),
-                where('ownerUid', '==', dirScope.uid || '')
-              );
-      unsubDirectory = onSnapshot(
-        dirQuery,
-        (snap) => {
-          const list: PersonnelDirectoryDoc[] = [];
-          snap.forEach((d) => {
-            const data = d.data() as Omit<PersonnelDirectoryDoc, 'id'>;
-            list.push({ ...data, id: d.id });
-          });
-          onDir(list);
-        },
-        (error) => {
-          const code = (error as { code?: string })?.code || '';
-          const msg = error instanceof Error ? error.message : String(error);
-          if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
-            console.warn(`[Vardiya112] ${directoryPath} erişimi henüz aktif değil veya kapsam dışı.`);
-          } else {
-            try {
-              handleFirestoreError(error, OperationType.LIST, directoryPath);
-            } catch {
-              // Non-fatal fallback
-            }
-          }
-          onDir([]);
-        }
-      );
+      return;
     }
-  }
+
+    if (dirScope.mode === 'group_admin') {
+      const targetGroups =
+        dirScope.groupIdxs && dirScope.groupIdxs.length > 0
+          ? dirScope.groupIdxs
+          : typeof dirScope.groupIdx === 'number'
+            ? [dirScope.groupIdx]
+            : [];
+      const perGroupLists = new Map<number, PersonnelDirectoryDoc[]>();
+      const emitMergedDir = () => {
+        const byId = new Map<string, PersonnelDirectoryDoc>();
+        for (const grpList of perGroupLists.values()) {
+          for (const rec of grpList) byId.set(rec.id, rec);
+        }
+        onDir(Array.from(byId.values()));
+      };
+      const unsubs = targetGroups.map((gIdx) =>
+        onSnapshot(
+          query(
+            collection(activeDb, 'units', unitId, 'personnelDirectory'),
+            where('unitId', '==', unitId),
+            where('groupIdx', '==', gIdx)
+          ),
+          (snap) => {
+            const list: PersonnelDirectoryDoc[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<PersonnelDirectoryDoc, 'id'>;
+              list.push({ ...data, id: d.id });
+            });
+            perGroupLists.set(gIdx, list);
+            emitMergedDir();
+          },
+          (error) => {
+            const code = (error as { code?: string })?.code || '';
+            const msg = error instanceof Error ? error.message : String(error);
+            if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+              console.warn(`[Vardiya112] ${directoryPath} erişimi henüz aktif değil veya kapsam dışı.`);
+            } else {
+              try {
+                handleFirestoreError(error, OperationType.LIST, directoryPath);
+              } catch {
+                // Non-fatal fallback
+              }
+            }
+            perGroupLists.set(gIdx, []);
+            emitMergedDir();
+          }
+        )
+      );
+      unsubDirectory = () => {
+        for (const u of unsubs) u();
+      };
+      return;
+    }
+
+    const dirQuery =
+      dirScope.mode === 'unit_admin'
+        ? query(
+            collection(activeDb, 'units', unitId, 'personnelDirectory'),
+            where('unitId', '==', unitId)
+          )
+        : query(
+            collection(activeDb, 'units', unitId, 'personnelDirectory'),
+            where('unitId', '==', unitId),
+            where('ownerUid', '==', dirScope.uid || '')
+          );
+    unsubDirectory = onSnapshot(
+      dirQuery,
+      (snap) => {
+        const list: PersonnelDirectoryDoc[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Omit<PersonnelDirectoryDoc, 'id'>;
+          list.push({ ...data, id: d.id });
+        });
+        onDir(list);
+      },
+      (error) => {
+        const code = (error as { code?: string })?.code || '';
+        const msg = error instanceof Error ? error.message : String(error);
+        if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+          console.warn(`[Vardiya112] ${directoryPath} erişimi henüz aktif değil veya kapsam dışı.`);
+        } else {
+          try {
+            handleFirestoreError(error, OperationType.LIST, directoryPath);
+          } catch {
+            // Non-fatal fallback
+          }
+        }
+        onDir([]);
+      }
+    );
+  };
 
   let unsubReqs = () => {};
   let unsubPartnerReqs = () => {};
-  if (onLeaveRequestsChange) {
+  let reqsScopeSig = '';
+  const syncLeaveRequestsSubscription = () => {
+    if (disposed || !onLeaveRequestsChange) return;
     const reqScope = resolveViewerPrivateQueryScope({
       unitId,
+      unit: resolvedUnitForScope,
       user: activeUser,
       myAdminDoc: viewerContext?.myAdminDoc,
       isSuperAdmin: viewerContext?.isSuperAdmin,
@@ -1613,9 +1745,20 @@ export function subscribeToActiveUnit(
         'shift.view',
       ],
     });
+    const nextSig = getScopeSignature(reqScope);
+    if (nextSig === reqsScopeSig) return;
+    reqsScopeSig = nextSig;
+    unsubReqs();
+    unsubReqs = () => {};
+    unsubPartnerReqs();
+    unsubPartnerReqs = () => {};
+
     if (reqScope.mode === 'none') {
       onLeaveRequestsChange([]);
-    } else if (reqScope.mode === 'unit_admin') {
+      return;
+    }
+
+    if (reqScope.mode === 'unit_admin') {
       const reqsQuery = query(
         collection(activeDb, 'units', unitId, 'leaveRequests'),
         where('unitId', '==', unitId)
@@ -1639,32 +1782,92 @@ export function subscribeToActiveUnit(
           onLeaveRequestsChange([]);
         }
       );
-    } else {
-      // Strictly scoped listener for either verified GROUP_ADMIN (only their assigned groupIdx)
-      // or regular personnel (only their own requesterUid), merged with PENDING_PARTNER swap
-      // requests explicitly addressed to their verified partnerUid.
-      let primaryList: UnitLeaveRequestDoc[] = [];
-      let partnerList: UnitLeaveRequestDoc[] = [];
-      const emitMergedRequests = () => {
-        const byId = new Map<string, UnitLeaveRequestDoc>();
-        for (const r of primaryList) byId.set(r.id, r);
-        for (const r of partnerList) byId.set(r.id, r);
-        onLeaveRequestsChange(Array.from(byId.values()));
+      return;
+    }
+
+    // Strictly scoped listener for either verified GROUP_ADMIN (all assigned groups + own requests)
+    // or regular personnel (only their own requesterUid), merged with PENDING_PARTNER swap
+    // requests explicitly addressed to their verified partnerUid.
+    const perGroupLists = new Map<number, UnitLeaveRequestDoc[]>();
+    let selfList: UnitLeaveRequestDoc[] = [];
+    let partnerList: UnitLeaveRequestDoc[] = [];
+    const emitMergedRequests = () => {
+      const byId = new Map<string, UnitLeaveRequestDoc>();
+      for (const grpList of perGroupLists.values()) {
+        for (const r of grpList) byId.set(r.id, r);
+      }
+      for (const r of selfList) byId.set(r.id, r);
+      for (const r of partnerList) byId.set(r.id, r);
+      onLeaveRequestsChange(Array.from(byId.values()));
+    };
+
+    if (reqScope.mode === 'group_admin') {
+      const targetGroups =
+        reqScope.groupIdxs && reqScope.groupIdxs.length > 0
+          ? reqScope.groupIdxs
+          : typeof reqScope.groupIdx === 'number'
+            ? [reqScope.groupIdx]
+            : [];
+      const groupUnsubs = targetGroups.map((gIdx) =>
+        onSnapshot(
+          query(
+            collection(activeDb, 'units', unitId, 'leaveRequests'),
+            where('unitId', '==', unitId),
+            where('groupIdx', '==', gIdx)
+          ),
+          (snap) => {
+            const list: UnitLeaveRequestDoc[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
+              list.push({ ...data, id: d.id });
+            });
+            perGroupLists.set(gIdx, list);
+            emitMergedRequests();
+          },
+          (error) => {
+            try {
+              handleFirestoreError(error, OperationType.LIST, reqsPath);
+            } catch {
+              // Non-fatal fallback
+            }
+            perGroupLists.set(gIdx, []);
+            emitMergedRequests();
+          }
+        )
+      );
+      let unsubSelf = () => {};
+      if (reqScope.uid) {
+        unsubSelf = onSnapshot(
+          query(
+            collection(activeDb, 'units', unitId, 'leaveRequests'),
+            where('unitId', '==', unitId),
+            where('requesterUid', '==', reqScope.uid)
+          ),
+          (snap) => {
+            const list: UnitLeaveRequestDoc[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
+              list.push({ ...data, id: d.id });
+            });
+            selfList = list;
+            emitMergedRequests();
+          },
+          () => {
+            selfList = [];
+            emitMergedRequests();
+          }
+        );
+      }
+      unsubReqs = () => {
+        for (const u of groupUnsubs) u();
+        unsubSelf();
       };
-
-      const primaryQuery =
-        reqScope.mode === 'group_admin' && typeof reqScope.groupIdx === 'number'
-          ? query(
-              collection(activeDb, 'units', unitId, 'leaveRequests'),
-              where('unitId', '==', unitId),
-              where('groupIdx', '==', reqScope.groupIdx)
-            )
-          : query(
-              collection(activeDb, 'units', unitId, 'leaveRequests'),
-              where('unitId', '==', unitId),
-              where('requesterUid', '==', reqScope.uid || '')
-            );
-
+    } else {
+      const primaryQuery = query(
+        collection(activeDb, 'units', unitId, 'leaveRequests'),
+        where('unitId', '==', unitId),
+        where('requesterUid', '==', reqScope.uid || '')
+      );
       unsubReqs = onSnapshot(
         primaryQuery,
         (snap) => {
@@ -1673,7 +1876,7 @@ export function subscribeToActiveUnit(
             const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
             list.push({ ...data, id: d.id });
           });
-          primaryList = list;
+          selfList = list;
           emitMergedRequests();
         },
         (error) => {
@@ -1682,53 +1885,56 @@ export function subscribeToActiveUnit(
           } catch {
             // Non-fatal fallback
           }
-          primaryList = [];
+          selfList = [];
           emitMergedRequests();
         }
       );
-
-      if (reqScope.uid) {
-        const partnerQuery = query(
-          collection(activeDb, 'units', unitId, 'leaveRequests'),
-          where('unitId', '==', unitId),
-          where('partnerUid', '==', reqScope.uid),
-          where('status', '==', 'PENDING_PARTNER')
-        );
-        unsubPartnerReqs = onSnapshot(
-          partnerQuery,
-          (snap) => {
-            const list: UnitLeaveRequestDoc[] = [];
-            snap.forEach((d) => {
-              const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
-              list.push({ ...data, id: d.id });
-            });
-            partnerList = list;
-            emitMergedRequests();
-          },
-          (error) => {
-            const code = (error as { code?: string })?.code || '';
-            const msg = error instanceof Error ? error.message : String(error);
-            if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
-              console.warn(`[Vardiya112] ${reqsPath} partner sorgusu erişim kapsamı dışında.`);
-            } else {
-              try {
-                handleFirestoreError(error, OperationType.LIST, reqsPath);
-              } catch {
-                // Non-fatal fallback
-              }
-            }
-            partnerList = [];
-            emitMergedRequests();
-          }
-        );
-      }
     }
-  }
+
+    if (reqScope.uid) {
+      const partnerQuery = query(
+        collection(activeDb, 'units', unitId, 'leaveRequests'),
+        where('unitId', '==', unitId),
+        where('partnerUid', '==', reqScope.uid),
+        where('status', '==', 'PENDING_PARTNER')
+      );
+      unsubPartnerReqs = onSnapshot(
+        partnerQuery,
+        (snap) => {
+          const list: UnitLeaveRequestDoc[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as Omit<UnitLeaveRequestDoc, 'id'>;
+            list.push({ ...data, id: d.id });
+          });
+          partnerList = list;
+          emitMergedRequests();
+        },
+        (error) => {
+          const code = (error as { code?: string })?.code || '';
+          const msg = error instanceof Error ? error.message : String(error);
+          if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+            console.warn(`[Vardiya112] ${reqsPath} partner sorgusu erişim kapsamı dışında.`);
+          } else {
+            try {
+              handleFirestoreError(error, OperationType.LIST, reqsPath);
+            } catch {
+              // Non-fatal fallback
+            }
+          }
+          partnerList = [];
+          emitMergedRequests();
+        }
+      );
+    }
+  };
 
   let unsubLocks = () => {};
-  if (onProfileLocksChange) {
+  let locksScopeSig = '';
+  const syncProfileLocksSubscription = () => {
+    if (disposed || !onProfileLocksChange) return;
     const lockScope = resolveViewerPrivateQueryScope({
       unitId,
+      unit: resolvedUnitForScope,
       user: activeUser,
       myAdminDoc: viewerContext?.myAdminDoc,
       isSuperAdmin: viewerContext?.isSuperAdmin,
@@ -1743,53 +1949,176 @@ export function subscribeToActiveUnit(
         'institution.view',
       ],
     });
+    const nextSig = getScopeSignature(lockScope);
+    if (nextSig === locksScopeSig) return;
+    locksScopeSig = nextSig;
+    unsubLocks();
+    unsubLocks = () => {};
+
     if (lockScope.mode === 'none') {
       onProfileLocksChange([]);
-    } else {
-      const locksQuery =
-        lockScope.mode === 'unit_admin'
-          ? query(
-              collection(activeDb, 'units', unitId, 'profileLocks'),
-              where('unitId', '==', unitId)
-            )
-          : lockScope.mode === 'group_admin' && typeof lockScope.groupIdx === 'number'
-            ? query(
-                collection(activeDb, 'units', unitId, 'profileLocks'),
-                where('unitId', '==', unitId),
-                where('groupIdx', '==', lockScope.groupIdx)
-              )
-            : query(
-                collection(activeDb, 'units', unitId, 'profileLocks'),
-                where('unitId', '==', unitId),
-                where('ownerUid', '==', lockScope.uid || '')
-              );
-      unsubLocks = onSnapshot(
-        locksQuery,
-        (snap) => {
-          const list: UnitProfileLockDoc[] = [];
-          snap.forEach((d) => {
-            const data = d.data() as Omit<UnitProfileLockDoc, 'id'>;
-            list.push({ ...data, id: d.id });
-          });
-          onProfileLocksChange(list);
-        },
-        (error) => {
-          const code = (error as { code?: string })?.code || '';
-          const msg = error instanceof Error ? error.message : String(error);
-          if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
-            console.warn(`[Vardiya112] ${locksPath} erişimi henüz aktif değil veya kapsam dışı.`);
-          } else {
-            try {
-              handleFirestoreError(error, OperationType.LIST, locksPath);
-            } catch {
-              // Non-fatal fallback
-            }
-          }
-          onProfileLocksChange([]);
-        }
-      );
+      return;
     }
-  }
+
+    if (lockScope.mode === 'group_admin') {
+      const targetGroups =
+        lockScope.groupIdxs && lockScope.groupIdxs.length > 0
+          ? lockScope.groupIdxs
+          : typeof lockScope.groupIdx === 'number'
+            ? [lockScope.groupIdx]
+            : [];
+      const perGroupLists = new Map<number, UnitProfileLockDoc[]>();
+      const emitMergedLocks = () => {
+        const byId = new Map<string, UnitProfileLockDoc>();
+        for (const grpList of perGroupLists.values()) {
+          for (const l of grpList) byId.set(l.id, l);
+        }
+        onProfileLocksChange(Array.from(byId.values()));
+      };
+      const unsubs = targetGroups.map((gIdx) =>
+        onSnapshot(
+          query(
+            collection(activeDb, 'units', unitId, 'profileLocks'),
+            where('unitId', '==', unitId),
+            where('groupIdx', '==', gIdx)
+          ),
+          (snap) => {
+            const list: UnitProfileLockDoc[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<UnitProfileLockDoc, 'id'>;
+              list.push({ ...data, id: d.id });
+            });
+            perGroupLists.set(gIdx, list);
+            emitMergedLocks();
+          },
+          (error) => {
+            const code = (error as { code?: string })?.code || '';
+            const msg = error instanceof Error ? error.message : String(error);
+            if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+              console.warn(`[Vardiya112] ${locksPath} erişimi henüz aktif değil veya kapsam dışı.`);
+            } else {
+              try {
+                handleFirestoreError(error, OperationType.LIST, locksPath);
+              } catch {
+                // Non-fatal fallback
+              }
+            }
+            perGroupLists.set(gIdx, []);
+            emitMergedLocks();
+          }
+        )
+      );
+      unsubLocks = () => {
+        for (const u of unsubs) u();
+      };
+      return;
+    }
+
+    const locksQuery =
+      lockScope.mode === 'unit_admin'
+        ? query(
+            collection(activeDb, 'units', unitId, 'profileLocks'),
+            where('unitId', '==', unitId)
+          )
+        : query(
+            collection(activeDb, 'units', unitId, 'profileLocks'),
+            where('unitId', '==', unitId),
+            where('ownerUid', '==', lockScope.uid || '')
+          );
+    unsubLocks = onSnapshot(
+      locksQuery,
+      (snap) => {
+        const list: UnitProfileLockDoc[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Omit<UnitProfileLockDoc, 'id'>;
+          list.push({ ...data, id: d.id });
+        });
+        onProfileLocksChange(list);
+      },
+      (error) => {
+        const code = (error as { code?: string })?.code || '';
+        const msg = error instanceof Error ? error.message : String(error);
+        if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+          console.warn(`[Vardiya112] ${locksPath} erişimi henüz aktif değil veya kapsam dışı.`);
+        } else {
+          try {
+            handleFirestoreError(error, OperationType.LIST, locksPath);
+          } catch {
+            // Non-fatal fallback
+          }
+        }
+        onProfileLocksChange([]);
+      }
+    );
+  };
+
+  const syncAllScopedSubscriptions = () => {
+    syncPrivateDetailsSubscription(false);
+    syncDirectorySubscription();
+    syncLeaveRequestsSubscription();
+    syncProfileLocksSubscription();
+  };
+
+  const unsubUnit = onSnapshot(
+    doc(activeDb, 'units', unitId),
+    (snap) => {
+      if (!snap.exists()) {
+        resolvedUnitForScope = null;
+        onUnitChange(null);
+        return;
+      }
+      const data = snap.data() as Omit<InstitutionUnitDoc, 'id'>;
+      const normalizedUnit = normalizeInstitutionUnitDoc(data, snap.id);
+      upsertCachedUnit(normalizedUnit);
+      resolvedUnitForScope = normalizedUnit;
+      syncAllScopedSubscriptions();
+      onUnitChange(normalizedUnit);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, unitPath);
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+  );
+
+  // Attach initial scoped subscriptions (and upgrade them seamlessly as soon as normalizedUnit or allUnits arrive)
+  syncAllScopedSubscriptions();
+  const handleCachedUnitsUpdated = () => {
+    syncAllScopedSubscriptions();
+  };
+  cachedUnitsListeners.add(handleCachedUnitsUpdated);
+
+  const notesQuery = query(
+    collection(activeDb, 'units', unitId, 'rosterNotes'),
+    where('unitId', '==', unitId)
+  );
+  const unsubNotes = onSnapshot(
+    notesQuery,
+    (snap) => {
+      const list: UnitRosterNoteDoc[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as Omit<UnitRosterNoteDoc, 'id'>;
+        list.push({ ...data, id: d.id });
+      });
+      list.sort((a, b) => b.id.localeCompare(a.id));
+      latestPublicNotes = list;
+      if (list.some((n) => n.hasPrivateDetail === true)) {
+        syncPrivateDetailsSubscription(true);
+      }
+      emitMergedNotes();
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, notesPath);
+      } catch {
+        // Non-fatal fallback
+      }
+      latestPublicNotes = [];
+      emitMergedNotes();
+    }
+  );
 
   let unsubAnns = () => {};
   if (onAnnouncementsChange) {
@@ -1882,6 +2211,7 @@ export function subscribeToActiveUnit(
 
   return () => {
     disposed = true;
+    cachedUnitsListeners.delete(handleCachedUnitsUpdated);
     unsubUnit();
     unsubNotes();
     unsubPrivateDetails();
@@ -2423,7 +2753,7 @@ export function validateUnitGroupOperation(
       ? input.knownUnits
       : [unit, ...input.knownUnits]
     : [unit, ...cachedLoadedUnits];
-  const requestedAssignId = input.activeAssignmentId ?? activeAdminAssignmentIdCache;
+  const requestedAssignId = resolveRequestedAssignmentId(input.activeAssignmentId);
 
   const res = resolveEffectivePermissions({
     user,
@@ -5212,8 +5542,11 @@ export function subscribeToMyAdminDoc(
       if (rawDoc.suspended || (rawDoc.startsAtMs ?? 0) > now || (rawDoc.endsAtMs ?? Infinity) <= now)
         return onResult(null);
       const normalized = normalizeAuthorizedAdminDoc(rawDoc, cachedLoadedUnits);
-      onResult({ ...rawDoc, needsReview: normalized.needsReview,
-        assignments: rawDoc.assignments?.length ? rawDoc.assignments : normalized.effectiveAssignments });
+      onResult({
+        ...rawDoc,
+        ...(rawDoc.needsReview === true ? { needsReview: true } : {}),
+        assignments: rawDoc.assignments?.length ? rawDoc.assignments : normalized.effectiveAssignments,
+      });
     }
     refresh();
   }, () => { clearTimeout(timer); onResult(null); });
@@ -5238,7 +5571,7 @@ export async function fetchMyAdminDocFromServer(
     const normalized = normalizeAuthorizedAdminDoc(rawDoc, cachedLoadedUnits);
     return {
       ...rawDoc,
-      needsReview: normalized.needsReview,
+      ...(rawDoc.needsReview === true ? { needsReview: true } : {}),
       assignments:
         Array.isArray(rawDoc.assignments) && rawDoc.assignments.length > 0
           ? rawDoc.assignments
@@ -5477,7 +5810,7 @@ export async function addAuthorizedAdminToCloud(
   const callerResolution = resolveEffectivePermissions({
     user,
     adminDoc: authoritativeCallerDoc,
-    activeAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+    activeAssignmentId: resolveRequestedAssignmentId(options?.activeAssignmentId),
     knownUnits: baseKnownUnits,
   });
 
@@ -5685,7 +6018,7 @@ export async function addAuthorizedAdminToCloud(
           callerAdminDoc: authoritativeCallerDoc,
           targetAssignment: candidateAssignment,
           targetUnit: resolvedTargetUnit,
-          activeCallerAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+          activeCallerAssignmentId: resolveRequestedAssignmentId(options?.activeAssignmentId),
           knownUnits: knownUnitsForDelegation,
         });
         if (!delegationRes.allowed) {
@@ -5912,7 +6245,7 @@ export async function removeAuthorizedAdminFromCloud(
   const baseKnownUnits = options?.knownUnits ?? cachedLoadedUnits;
 
   if (!isSuper && !resolveEffectivePermissions({
-    user, adminDoc: authoritativeCallerDoc, activeAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+    user, adminDoc: authoritativeCallerDoc, activeAssignmentId: resolveRequestedAssignmentId(options?.activeAssignmentId),
     knownUnits: baseKnownUnits,
   }).effectivePermissions.includes('admin.delete')) throw new Error('Yönetici kaldırma izniniz yok.');
 
@@ -6000,7 +6333,7 @@ export async function removeAuthorizedAdminFromCloud(
               callerUser: user,
               callerAdminDoc: authoritativeCallerDoc,
               targetAssignment: rem,
-              activeCallerAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+              activeCallerAssignmentId: resolveRequestedAssignmentId(options?.activeAssignmentId),
               knownUnits: baseKnownUnits,
             });
             if (!check.allowed) {
@@ -6035,7 +6368,7 @@ export async function removeAuthorizedAdminFromCloud(
             callerUser: user,
             callerAdminDoc: authoritativeCallerDoc,
             targetAssignment: assign,
-            activeCallerAssignmentId: options?.activeAssignmentId ?? activeAdminAssignmentIdCache,
+            activeCallerAssignmentId: resolveRequestedAssignmentId(options?.activeAssignmentId),
             knownUnits: baseKnownUnits,
           });
           if (!check.allowed) {

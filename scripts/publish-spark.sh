@@ -8,9 +8,10 @@ echo "Çalışma ve yedek dizini $dir"
 cd "$dir"
 git clone --quiet --depth 4 --branch main https://github.com/tufanuysl/Vardiya112-React.git src
 cd src
-echo 'fd23c026f6ba0af9214721fb8d9c4f48e6f6e96c530b6e062776981354b4a9ae  firestore.rules' | sha256sum -c -
+echo 'fb385e973a38c624c699af2e5cf8ea51994e19f72f4eb7d47969a109ead67a9d  firestore.rules' | sha256sum -c -
 cp firestore.rules ../spark.rules
-git show 23b2d7d5406768f90a3aba83136712aacc3f7c77:firestore.rules > ../baseline.rules
+git show 4e0958da969786e386dec2d8a1c8a9fadaab955f:firestore.rules > ../baseline.rules
+git show 23b2d7d5406768f90a3aba83136712aacc3f7c77:firestore.rules > ../previous.rules
 cd ..
 api(){
   local token
@@ -30,7 +31,7 @@ import difflib, sys
 def lines(name):
     return [x.strip() for x in Path(name+'.rules').read_text().splitlines() if x.strip() and not x.strip().startswith('//')]
 live=lines('live')
-if live not in [lines('baseline'),lines('spark')]:
+if live not in [lines('baseline'),lines('previous'),lines('spark')]:
     print('\n'.join(difflib.unified_diff(lines('baseline'),live,'beklenen','canli',lineterm='')))
     sys.exit('Beklenmeyen fark var. Yayın yapılmadı.')
 PY

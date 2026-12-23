@@ -4,6 +4,7 @@ import {
   normalizeUnitCodeKey,
   normalizeUnitIdKey,
   normalizeCityKeyTR,
+  normalizeInstitutionTypeKey,
 } from './adminPermissions';
 import { roster } from './delegationPolicy';
 
@@ -20,15 +21,29 @@ export function inboxGroups(
   unit: InstitutionUnitDoc,
   name: string,
   admin: AuthorizedAdminDoc | null,
+  knownUnits: readonly InstitutionUnitDoc[] = [],
 ) {
   if (!admin || !name || !same(admin.name, name)) return [];
-  const tasks = normalizeAuthorizedAdminDoc(admin, [unit]).effectiveAssignments.filter(
+  const mergedUnits = Array.from(
+    new Map([[unit.id, unit], ...knownUnits.map((u) => [u.id, u] as const)]).values(),
+  );
+  const unitCity = normalizeCityKeyTR(unit.city);
+  const unitCode = normalizeUnitCodeKey(unit.unitCode);
+  const unitId = normalizeUnitIdKey(unit.id);
+  const unitInstType = normalizeInstitutionTypeKey(unit.institutionType);
+  const tasks = normalizeAuthorizedAdminDoc(admin, mergedUnits).effectiveAssignments.filter(
     (t) =>
       (t.adminRole === 'GROUP_SUPERVISOR' || t.adminRole === 'UNIT_SUPERVISOR') &&
       t.permissions.includes('leave.approve_gs') &&
-      t.city === normalizeCityKeyTR(unit.city) &&
-      t.unitCode === normalizeUnitCodeKey(unit.unitCode) &&
-      (!t.unitId || t.unitId === normalizeUnitIdKey(unit.id)),
+      t.city === unitCity &&
+      (t.unitId
+        ? t.unitId === unitId
+        : t.unitCode
+          ? t.unitCode === unitCode
+          : t.tier === 'INSTITUTION_ADMIN' &&
+            t.adminRole === 'UNIT_SUPERVISOR' &&
+            t.institutionType !== 'ALL' &&
+            t.institutionType === unitInstType),
   );
   return Array.from({ length: unit.numGroups }, (_, idx) => idx).filter((idx) =>
     tasks.some((t) =>
@@ -39,7 +54,8 @@ export function inboxGroups(
   );
 }
 function same(a: string | undefined, b: string) {
-  return !!a && !!b && a.trim().toLocaleLowerCase('tr-TR') === b.trim().toLocaleLowerCase('tr-TR');
+  const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+  return !!a && !!b && norm(a) === norm(b);
 }
 export function uniqueGroup(unit: InstitutionUnitDoc, name: string) {
   const matches = roster(unit).filter((p) => same(p.name, name));

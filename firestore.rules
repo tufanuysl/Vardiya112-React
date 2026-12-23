@@ -547,12 +547,11 @@ service cloud.firestore {
     // 8. Collection: /units/{unitId}
     match /units/{unitId} {
       function matchAssign(a, uId, uCity, uCode, gIdx, perms) {
-        return a.permissions.hasAny(perms) && a.city.upper() == uCity && (
-          a.tier == 'PROVINCE_ADMIN' || (
-            (a.unitId == uId || (a.unitId == '' && a.unitCode.upper() == uCode)) &&
-            (a.tier == 'INSTITUTION_ADMIN' || (a.tier == 'GROUP_ADMIN' && (gIdx == -2 || (gIdx >= 0 && a.groupIdx == gIdx))))
-          )
-        );
+        // Reject unrelated units before evaluating group, city and permission checks.
+        return (a.tier == 'PROVINCE_ADMIN' || (
+          (a.unitId == uId || (a.unitId == '' && a.unitCode.upper() == uCode)) &&
+          (a.tier == 'INSTITUTION_ADMIN' || (a.tier == 'GROUP_ADMIN' && (gIdx == -2 || (gIdx >= 0 && a.groupIdx == gIdx))))
+        )) && a.city.upper() == uCity && a.permissions.hasAny(perms);
       }
 
       function doesAdminRecordGrantAnyPermission(d, uId, unitData, reqPerms, gIdx) {
@@ -954,10 +953,16 @@ service cloud.firestore {
         function ordinaryReview(d,b) {
           let a = d.get('approvals',{});
           let old = b.get('approvals',{});
+          let changes = a.diff(old).affectedKeys();
           return (d.get('rejectedBy','') == b.get('rejectedBy','') || !d.get('rejectedBy','').matches('^Vekâleten.*')) &&
-            (a == old || (ordinaryStamp(a,old,'applicant') && ordinaryStamp(a,old,'partner') &&
-             ordinaryStamp(a,old,'gs') && ordinaryStamp(a,old,'partnerGs') &&
-             ordinaryStamp(a,old,'quality') && ordinaryStamp(a,old,'bureau') && ordinaryStamp(a,old,'director')));
+            (changes.hasOnly(['gs']) ? ordinaryStamp(a,old,'gs') :
+            (!('applicant' in changes) || ordinaryStamp(a,old,'applicant')) &&
+            (!('partner' in changes) || ordinaryStamp(a,old,'partner')) &&
+            (!('gs' in changes) || ordinaryStamp(a,old,'gs')) &&
+            (!('partnerGs' in changes) || ordinaryStamp(a,old,'partnerGs')) &&
+            (!('quality' in changes) || ordinaryStamp(a,old,'quality')) &&
+            (!('bureau' in changes) || ordinaryStamp(a,old,'bureau')) &&
+            (!('director' in changes) || ordinaryStamp(a,old,'director')));
         }
         function isValidApprovalsMap(m) {
           return m is map &&
@@ -1037,13 +1042,13 @@ service cloud.firestore {
           let prior = resource.data.get('approvals', {});
           let uid = request.auth.uid;
           return request.resource.data.status == resource.data.status || (
-            prior.get('applicant',{}).get('signerUid','') != uid &&
-            prior.get('partner',{}).get('signerUid','') != uid &&
-            prior.get('gs',{}).get('signerUid','') != uid &&
-            prior.get('partnerGs',{}).get('signerUid','') != uid &&
-            prior.get('bureau',{}).get('signerUid','') != uid &&
-            prior.get('quality',{}).get('signerUid','') != uid &&
-            prior.get('director',{}).get('signerUid','') != uid
+(!('applicant' in prior) || prior.applicant.get('signerUid','') != uid) &&
+            (!('partner' in prior) || prior.partner.get('signerUid','') != uid) &&
+            (!('gs' in prior) || prior.gs.get('signerUid','') != uid) &&
+            (!('partnerGs' in prior) || prior.partnerGs.get('signerUid','') != uid) &&
+            (!('quality' in prior) || prior.quality.get('signerUid','') != uid) &&
+            (!('bureau' in prior) || prior.bureau.get('signerUid','') != uid) &&
+            (!('director' in prior) || prior.director.get('signerUid','') != uid)
           );
         }
         // Tiered Multi-Stage Update Rules (ZERO !hasAuthorizedAdminDoc fallback):
@@ -1056,48 +1061,57 @@ service cloud.firestore {
         //    - PENDING_GS -> PENDING_BUREAU | REJECTED: strictly requires leave.approve_gs / bureau / director for resource.data.groupIdx.
         //    - PENDING_BUREAU -> PENDING_DIRECTOR | REJECTED: strictly requires leave.approve_bureau / director.
         //    - PENDING_DIRECTOR -> APPROVED: strictly requires leave.approve_director.
-        allow update: if (request.auth != null) &&
-          (request.resource.data.diff(resource.data).affectedKeys().hasAny(['delegationId']) ? sparkRecord(request.resource.data.delegationId,unitId,reqId,false) : ordinaryReview(request.resource.data,resource.data)) && independentReviewer() &&
-          isValidId(unitId) && isValidId(reqId) &&
-          request.resource.data.status in ['PENDING', 'PENDING_PARTNER', 'PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR', 'APPROVED', 'REJECTED'] &&
-          (!('desc' in request.resource.data) || (request.resource.data.desc is string && request.resource.data.desc.size() <= 500)) &&
-          (!('approvals' in request.resource.data) || isValidApprovalsMap(request.resource.data.approvals)) &&
-          (!('rejectionReason' in request.resource.data) || (request.resource.data.rejectionReason is string && request.resource.data.rejectionReason.size() <= 300)) &&
-          (!('rejectedBy' in request.resource.data) || (request.resource.data.rejectedBy is string && request.resource.data.rejectedBy.size() <= 120)) &&
-          (!('verificationCode' in request.resource.data) || (request.resource.data.verificationCode is string && request.resource.data.verificationCode.size() <= 64)) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['delegationId','status', 'desc', 'groupIdx', 'approvals', 'rejectionReason', 'rejectedBy', 'verificationCode', 'applicantTitle', 'partnerGroupIdx', 'requesterUid', 'updatedAt']) && (
-            isSuperAdmin() ||
-            (
-              resource.data.status == 'PENDING_PARTNER' &&
-              request.resource.data.status in ['PENDING_GS', 'REJECTED'] &&
-              resource.data.get('partnerUid', '') == request.auth.uid &&
-              resource.data.get('requesterUid', '') != request.auth.uid &&
-              isVerifiedUserInUnit(unitId) &&
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'desc', 'approvals', 'rejectionReason', 'rejectedBy', 'verificationCode', 'updatedAt'])
-            ) ||
-            (
-              (
-                (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupIdx', 'updatedAt']) && request.resource.data.groupIdx is int && request.resource.data.groupIdx >= 0 && exists(/databases/$(database)/documents/units/$(unitId)) && request.resource.data.groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups) ||
-                (
-                  resource.data.get('requesterUid', '') != request.auth.uid &&
-                  request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'desc', 'approvals', 'rejectionReason', 'rejectedBy', 'verificationCode', 'updatedAt']) && (
-                    (resource.data.status in ['PENDING_DIRECTOR', 'PENDING'] && request.resource.data.status == 'APPROVED') ||
-                    (resource.data.status in ['PENDING_BUREAU', 'PENDING'] && request.resource.data.status in ['PENDING_DIRECTOR', 'REJECTED']) ||
-                    (resource.data.status == 'PENDING_DIRECTOR' && request.resource.data.status == 'REJECTED') ||
-                    (resource.data.status in ['PENDING', 'PENDING_GS'] && request.resource.data.status in ['PENDING_BUREAU', 'REJECTED']) ||
-                    (resource.data.status == 'PENDING_PARTNER' && request.resource.data.status == 'REJECTED')
-                  )
-                )
-              ) &&
-              hasExistingUnitAnyPermission(
-                unitId,
-                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupIdx', 'updatedAt'])
-                  ? ['personnel.edit', 'group.edit', 'institution.edit', 'shift.edit']
-                  : (request.resource.data.status == 'APPROVED' ? ['leave.approve_director'] : ((resource.data.status in ['PENDING_BUREAU', 'PENDING_DIRECTOR', 'PENDING_PARTNER'] || request.resource.data.status == 'PENDING_DIRECTOR') ? ['leave.approve_bureau', 'leave.approve_director'] : ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'])),
-                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupIdx', 'updatedAt']) ? -1 : resource.data.groupIdx
-              )
-            )
-          );
+        // Compute the diff and the required permissions once, even for five assignments.
+        function activeReviewPermission(perms,group) {
+          let d = getCallerAdminDoc();
+          let now = request.time.toMillis();
+          let u = get(/databases/$(database)/documents/units/$(unitId)).data;
+          return d.get('suspended',false) == false && d.get('startsAtMs',0) <= now &&
+            d.get('endsAtMs',9007199254740991) > now &&
+            doesAdminRecordGrantAnyPermission(d,unitId,u,perms,group);
+        }
+        function scopedReview(d,b,keys) {
+          let transfer = keys.hasOnly(['groupIdx','updatedAt']);
+          let before = b.status;
+          let after = d.status;
+          let perms = transfer ? ['personnel.edit','group.edit','institution.edit','shift.edit']
+            : after == 'APPROVED' ? ['leave.approve_director']
+            : (before in ['PENDING_BUREAU','PENDING_DIRECTOR','PENDING_PARTNER'] || after == 'PENDING_DIRECTOR')
+              ? ['leave.approve_bureau','leave.approve_director']
+              : ['leave.approve_gs','leave.approve_bureau','leave.approve_director'];
+          return (transfer
+            ? (d.groupIdx is int && d.groupIdx >= 0 &&
+               d.groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups)
+            : (b.get('requesterUid','') != request.auth.uid &&
+               keys.hasOnly(['status','desc','approvals','rejectionReason','rejectedBy','verificationCode','updatedAt']) && (
+                (before in ['PENDING_DIRECTOR','PENDING'] && after == 'APPROVED') ||
+                (before in ['PENDING_BUREAU','PENDING'] && after in ['PENDING_DIRECTOR','REJECTED']) ||
+                (before in ['PENDING_DIRECTOR','PENDING_PARTNER'] && after == 'REJECTED') ||
+                (before in ['PENDING','PENDING_GS'] && after in ['PENDING_BUREAU','REJECTED'])
+              ))) &&
+            isVerifiedUser() && request.auth.token.email is string &&
+            activeReviewPermission(perms,transfer ? -1 : b.groupIdx);
+        }
+        function validReviewUpdate(d,b) {
+          let keys = d.diff(b).affectedKeys();
+          return (keys.hasAny(['delegationId']) ? sparkRecord(d.delegationId,unitId,reqId,false) : ordinaryReview(d,b)) &&
+            independentReviewer() &&
+            d.status in ['PENDING','PENDING_PARTNER','PENDING_GS','PENDING_BUREAU','PENDING_DIRECTOR','APPROVED','REJECTED'] &&
+            (!('desc' in d) || (d.desc is string && d.desc.size() <= 500)) &&
+            (!('approvals' in d) || isValidApprovalsMap(d.approvals)) &&
+            (!('rejectionReason' in d) || (d.rejectionReason is string && d.rejectionReason.size() <= 300)) &&
+            (!('rejectedBy' in d) || (d.rejectedBy is string && d.rejectedBy.size() <= 120)) &&
+            (!('verificationCode' in d) || (d.verificationCode is string && d.verificationCode.size() <= 64)) &&
+            keys.hasOnly(['delegationId','status','desc','groupIdx','approvals','rejectionReason','rejectedBy','verificationCode','applicantTitle','partnerGroupIdx','requesterUid','updatedAt']) &&
+            (isSuperAdmin() ||
+             (b.status == 'PENDING_PARTNER' && d.status in ['PENDING_GS','REJECTED'] &&
+              b.get('partnerUid','') == request.auth.uid && b.get('requesterUid','') != request.auth.uid &&
+              keys.hasOnly(['status','desc','approvals','rejectionReason','rejectedBy','verificationCode','updatedAt']) &&
+              isVerifiedUserInUnit(unitId)) ||
+             scopedReview(d,b,keys));
+        }
+        allow update: if request.auth != null && isValidId(unitId) && isValidId(reqId) &&
+          validReviewUpdate(request.resource.data,resource.data);
 
         allow delete: if isValidId(unitId) && isValidId(reqId) &&
           hasExistingUnitAnyPermission(unitId, ['leave.delete', 'leave.approve_director'], resource.data.groupIdx);

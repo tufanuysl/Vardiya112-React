@@ -14,7 +14,7 @@ import {
   UserCloudProfileDoc,
   UserProfile,
 } from '../types';
-import { isSamePersonNameTR, trDateFormatter } from '../shiftEngine';
+import { isPersonBasedInstitutionUnit, isSamePersonNameTR, trDateFormatter } from '../shiftEngine';
 import { ToastMessage } from '../components/ToastNotification';
 import { saveOrShareFile } from '../services/files/fileService';
 import {
@@ -55,6 +55,7 @@ export interface UsePersonalInboxOptions {
   cloudUserProfileResolved: boolean;
   setShowAnnouncementModal: React.Dispatch<React.SetStateAction<boolean>>;
   triggerShiftToast: (title: string, message: string, type?: ToastMessage['type']) => void;
+  knownUnits?: InstitutionUnitDoc[];
 }
 
 export function usePersonalInbox({
@@ -79,6 +80,7 @@ export function usePersonalInbox({
   cloudUserProfileResolved,
   setShowAnnouncementModal,
   triggerShiftToast,
+  knownUnits = [],
 }: UsePersonalInboxOptions) {
   const cloudUserProfile=preview?null:signedInProfile;
   const cleanedStaleAnnouncementUnitsRef = useRef<Set<string>>(new Set());
@@ -593,7 +595,7 @@ export function usePersonalInbox({
           (data.verificationStatus !== 'VERIFIED' ||
             data.unitId !== preview.unitId ||
             data.groupIdx !== preview.groupIdx ||
-            data.personName !== preview.personName ||
+            !isSamePersonNameTR(data.personName, preview.personName) ||
             !data.ownerUid)
         )
           return;
@@ -606,13 +608,37 @@ export function usePersonalInbox({
           (bindings) => {
             stopAdmin();
             setLinked(base);
-            if (bindings.size !== 1) return;
+            if (bindings.size === 1) {
+              stopAdmin = onSnapshot(
+                doc(db, 'authorizedAdmins', bindings.docs[0].id),
+                (account) => {
+                  const accountData = account.data() as AuthorizedAdminDoc | undefined;
+                  const validAccount =
+                    accountData &&
+                    !accountData.suspended &&
+                    (!accountData.uid || accountData.uid.trim() === uid)
+                      ? accountData
+                      : null;
+                  setLinked({
+                    ...base,
+                    admin: validAccount,
+                  });
+                },
+                () => setLinked(base),
+              );
+              return;
+            }
+            // Fallback for Super Admin preview when delegationAccounts binding is absent: strictly match by verified UID only (never by name alone)
             stopAdmin = onSnapshot(
-              doc(db, 'authorizedAdmins', bindings.docs[0].id),
-              (account) => {
+              collection(db, 'authorizedAdmins'),
+              (adminsSnap) => {
+                const candidates = adminsSnap.docs.map((d) => d.data() as AuthorizedAdminDoc);
+                const byUid = candidates.find(
+                  (c) => (c.uid || '').trim() === uid && !c.suspended,
+                );
                 setLinked({
                   ...base,
-                  admin: (account.data() as AuthorizedAdminDoc | undefined) ?? null,
+                  admin: byUid ?? null,
                 });
               },
               () => setLinked(base),
@@ -633,22 +659,32 @@ export function usePersonalInbox({
     };
   }, [preview, previewKey, activeUnit?.id, isSuperAdmin]);
   const owner = useMemo<InboxOwner | null>(() => {
-    if (!activeUnit || !activePersonnelIdentity || !currentUser?.emailVerified) return null;
-    const group = uniqueGroup(activeUnit, activePersonnelIdentity);
-    if (preview && (!isSuperAdmin || linked?.key !== previewKey || group !== preview.groupIdx))
-      return null;
+    if (!activeUnit || !currentUser?.emailVerified) return null;
     const admin = preview
       ? (linked?.admin ?? null)
-      : myAdminDoc?.email.toLowerCase() === currentUser.email?.toLowerCase()
+      : (myAdminDoc?.email || '').trim().toLowerCase() === (currentUser.email || '').trim().toLowerCase() &&
+        (!myAdminDoc?.uid || myAdminDoc.uid.trim() === currentUser.uid)
         ? myAdminDoc
         : null;
+    const ownerName = activePersonnelIdentity || (!preview && admin?.name ? admin.name.trim() : '');
+    if (!ownerName) return null;
+    const rawGroup = uniqueGroup(activeUnit, ownerName);
+    const group =
+      rawGroup >= 0
+        ? rawGroup
+        : isPersonBasedInstitutionUnit(activeUnit) &&
+            isSamePersonNameTR(activeUnit.unitSupervisorName || '', ownerName)
+          ? 0
+          : -1;
+    if (preview && (!isSuperAdmin || linked?.key !== previewKey || group !== preview.groupIdx))
+      return null;
     return {
-      name: activePersonnelIdentity,
+      name: ownerName,
       uid: preview ? linked!.uid : currentUser.uid,
       group,
       unitId: activeUnit.id,
       preview: !!preview,
-      supervised: inboxGroups(activeUnit, activePersonnelIdentity, admin),
+      supervised: inboxGroups(activeUnit, ownerName, admin, knownUnits),
     };
   }, [
     activeUnit,
@@ -659,6 +695,7 @@ export function usePersonalInbox({
     linked,
     previewKey,
     myAdminDoc,
+    knownUnits,
   ]);
   const userSupervisedGroups = useMemo(() => owner?.supervised ?? [], [owner]);
 
@@ -719,6 +756,7 @@ export function usePersonalInbox({
         authUser: currentUser,
         fallbackGroupMembers: settings.groupMembers,
         fallbackGroupNames: settings.groupNames,
+        knownUnits,
       });
       return (
         perm.canSign && (perm.personalActionRole === 'PARTNER' || perm.personalActionRole === 'GS')
@@ -736,6 +774,7 @@ export function usePersonalInbox({
     settings.groupMembers,
     settings.groupNames,
     activeUnitLeaveRequests,
+    knownUnits,
   ]);
 
   const [busyInboxApprovalId, setBusyInboxApprovalId] = useState<string | null>(null);
@@ -900,6 +939,7 @@ export function usePersonalInbox({
       'custom'
     );
   }, [
+    preview,
     personnelVisibleAnnouncements,
     personnelGroupChangeNotifications,
     personnelVisibleRejectedRequests,
@@ -946,18 +986,23 @@ export function usePersonalInbox({
     async (req: UnitLeaveRequestDoc) => {
       if(preview || !personnelActionableRequests.includes(req))return;
       const signerIdentity =
-        activePersonnelIdentity || myAdminDoc?.name || currentUser?.displayName || 'Yetkili';
+        owner?.name ||
+        activePersonnelIdentity ||
+        myAdminDoc?.name ||
+        currentUser?.displayName ||
+        'Yetkili';
       const perm = canUserSignCurrentStage({
         req,
         workerName: signerIdentity,
         myAdminDoc,
-        isSuperAdmin:false,
-        isAuthorizedAdmin:!!myAdminDoc,
-        authUser:currentUser,
+        isSuperAdmin: false,
+        isAuthorizedAdmin: !!myAdminDoc,
+        authUser: currentUser,
         isAdminPortal: false,
         unit: activeUnit,
         fallbackGroupMembers: settings.groupMembers,
         fallbackGroupNames: settings.groupNames,
+        knownUnits,
       });
       if (!perm.canSign || (perm.personalActionRole !== 'PARTNER' && perm.personalActionRole !== 'GS')) {
         triggerShiftToast(
@@ -977,6 +1022,9 @@ export function usePersonalInbox({
           isAdminPortal: false,
           overrideNextStatus: perm.personalNextStatus,
           overrideApprovalKey: perm.personalApprovalKey,
+          unit: activeUnit,
+          myAdminDoc,
+          activeAssignmentId: null,
         });
         if (perm.personalApprovalKey === 'gs' || res.nextStatus === 'PENDING_BUREAU') {
           triggerShiftToast(
@@ -1008,14 +1056,16 @@ export function usePersonalInbox({
       }
     },
     [
-      preview,personnelActionableRequests,activePersonnelIdentity,
+      preview,
+      personnelActionableRequests,
+      owner?.name,
+      activePersonnelIdentity,
       myAdminDoc,
       currentUser,
-      isSuperAdmin,
-      isAuthorizedAdmin,
       activeUnit,
       settings.groupMembers,
       settings.groupNames,
+      knownUnits,
       triggerShiftToast,
     ]
   );

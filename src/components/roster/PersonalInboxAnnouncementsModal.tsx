@@ -74,6 +74,7 @@ export interface PersonalInboxAnnouncementsModalProps {
   handleClearAllPersonalNotifications: () => void;
   setPreviewDocument: React.Dispatch<React.SetStateAction<PreviewDocumentItem | null>>;
   setSelectedFormRequestModal: React.Dispatch<React.SetStateAction<UnitLeaveRequestDoc | null>>;
+  knownUnits?: InstitutionUnitDoc[];
 }
 
 export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncementsModalProps> = ({
@@ -82,6 +83,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
   onClose,
   isLight,
   isAdminBureauMode,
+  knownUnits = [],
   activeUnit,
   settings,
   currentUser,
@@ -538,8 +540,8 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                       {personnelActionableRequests.map((req) => {
                         const stageInfo = getRequestStageMeta(req);
                         const signerIdentity =
-                          activePersonnelIdentity ||
                           myAdminDoc?.name ||
+                          activePersonnelIdentity ||
                           currentUser?.displayName ||
                           '';
                         const perm = canUserSignCurrentStage({
@@ -552,6 +554,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                           unit: activeUnit,
                           fallbackGroupMembers: settings.groupMembers,
                           fallbackGroupNames: settings.groupNames,
+                          knownUnits,
                         });
                         const isBusyThis = busyInboxApprovalId === req.id;
                         const isRejectingThis = inboxRejectingId === req.id;

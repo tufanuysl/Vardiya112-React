@@ -1,6 +1,6 @@
 import { DelegationBar, DelegationInbox } from './components/DelegationBar';
 import { setPreviewReadOnly } from './services/institutionUnitService';
-import { activeAdminView } from './utils/adminPermissions';
+import { activeAdminView, normalizeAuthorizedAdminDoc } from './utils/adminPermissions';
 import { getAdminRoleMeta } from './utils/approvalWorkflow';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -431,8 +431,18 @@ export const App: React.FC = () => {
     getActiveAdminAssignmentId()
   );
 
-  const myAdminDoc = useMemo(() => activeAdminView(currentAdminSnapshot?.doc ?? null, activeAssignmentId),
-    [currentAdminSnapshot, activeAssignmentId]);
+  const myAdminDoc = useMemo(() => {
+    const raw = currentAdminSnapshot?.doc ?? null;
+    if (!raw) return null;
+    const normalized = normalizeAuthorizedAdminDoc(raw, allUnits);
+    const hydrated =
+      Array.isArray(raw.assignments) && raw.assignments.length > 0
+        ? raw
+        : normalized.effectiveAssignments.length > 0
+          ? { ...raw, assignments: normalized.effectiveAssignments }
+          : raw;
+    return activeAdminView(hydrated, activeAssignmentId);
+  }, [currentAdminSnapshot, activeAssignmentId, allUnits]);
   useEffect(() => {
     if (activeAssignmentId && myAdminDoc?.assignments?.length && !myAdminDoc.assignments.some(a=>a.id===activeAssignmentId)) {
       setActiveAdminAssignmentId(null);
@@ -1475,12 +1485,21 @@ export const App: React.FC = () => {
         user: currentUser,
         myAdminDoc,
         isSuperAdmin,
-        activeAssignmentId,
+        activeAssignmentId: settings.appRoleMode === 'admin' ? activeAssignmentId : null,
       }
     );
 
     return () => unsub();
-  }, [settings.activeUnitId, activeProfileId, currentUser, myAdminDoc, isSuperAdmin, activeAssignmentId]);
+  }, [
+    settings.activeUnitId,
+    settings.appRoleMode,
+    activeProfileId,
+    currentUser,
+    myAdminDoc,
+    isSuperAdmin,
+    activeAssignmentId,
+    unitsLoaded,
+  ]);
 
   const handleSelectActiveUnit = useCallback(
     (unit: InstitutionUnitDoc | null, preferredGroupIdx?: number, preferredWorkerName?: string) => {
@@ -3092,6 +3111,7 @@ export const App: React.FC = () => {
     cloudUserProfileResolved,
     setShowAnnouncementModal,
     triggerShiftToast,
+    knownUnits: allUnits,
   });
 
   return (
@@ -3764,7 +3784,7 @@ export const App: React.FC = () => {
               : ''
           }`}
         >
-          {!showRosterTable && personnelActionableRequests.length > 0 && (
+          {personnelActionableRequests.length > 0 && (
             <button
               type="button"
               onClick={handleOpenAnnouncementModal}
@@ -4227,7 +4247,7 @@ export const App: React.FC = () => {
         currentUser={currentUser}
         myAdminDoc={myAdminDoc}
         isSuperAdmin={isSuperAdmin}
-        isAuthorizedAdmin={isAuthorizedAdmin}
+        isAuthorizedAdmin={Boolean(myAdminDoc)}
         activePersonnelIdentity={activePersonnelIdentity}
         totalPersonnelInboxCount={totalPersonnelInboxCount}
         userSupervisedGroups={userSupervisedGroups}
@@ -4264,6 +4284,7 @@ export const App: React.FC = () => {
         handleClearAllPersonalNotifications={handleClearAllPersonalNotifications}
         setPreviewDocument={setPreviewDocument}
         setSelectedFormRequestModal={setSelectedFormRequestModal}
+        knownUnits={allUnits}
       />
 
       {previewDocument && (
@@ -4283,13 +4304,14 @@ export const App: React.FC = () => {
         <RequestApprovalDrawerModal
           requestDoc={selectedFormRequestModal}
           unit={activeUnit}
+          knownUnits={allUnits}
           isLight={isLight}
           currentSignerName={
             activePersonnelIdentity || myAdminDoc?.name || currentUser?.displayName || 'Personel'
           }
           myAdminDoc={myAdminDoc}
           isSuperAdmin={isSuperAdmin}
-          isAuthorizedAdmin={isAuthorizedAdmin}
+          isAuthorizedAdmin={Boolean(myAdminDoc)}
           isAdminPortal={isAdminBureauMode}
           fallbackGroupMembers={settings.groupMembers}
           fallbackGroupNames={settings.groupNames}

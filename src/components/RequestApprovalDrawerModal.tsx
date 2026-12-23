@@ -47,6 +47,7 @@ import { isCapacitorNative } from '../services/platform/platformService';
 interface RequestApprovalDrawerModalProps {
   requestDoc: UnitLeaveRequestDoc;
   unit?: InstitutionUnitDoc | null;
+  knownUnits?: InstitutionUnitDoc[];
   authorizedAdmins?: AuthorizedAdminDoc[];
   tableMeta?: UnitTableMetaDoc | null;
   isLight: boolean;
@@ -64,6 +65,7 @@ interface RequestApprovalDrawerModalProps {
 export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProps> = ({
   requestDoc,
   unit = null,
+  knownUnits,
   authorizedAdmins = [],
   tableMeta = null,
   isLight,
@@ -91,7 +93,18 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
   const isSwap = requestDoc.type === 'Nöbet Değişimi';
   const stageMeta = useMemo(() => getRequestStageMeta(requestDoc), [requestDoc]);
   const steps = useMemo(() => getWorkflowStepsForRequest(requestDoc), [requestDoc]);
-  const activeAssignmentId = getActiveAdminAssignmentId();
+  const activeAssignmentId = isAdminPortal ? getActiveAdminAssignmentId() : null;
+  const effectiveKnownUnits = useMemo(
+    () =>
+      knownUnits && knownUnits.length > 0
+        ? unit && !knownUnits.some((u) => u.id === unit.id)
+          ? [unit, ...knownUnits]
+          : knownUnits
+        : unit
+          ? [unit]
+          : undefined,
+    [knownUnits, unit]
+  );
   const permission = useMemo(
     () =>
       canUserSignCurrentStage({
@@ -103,7 +116,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         isAdminPortal,
         unit,
         activeAssignmentId,
-        knownUnits: unit ? [unit] : undefined,
+        knownUnits: effectiveKnownUnits,
         fallbackGroupMembers,
         fallbackGroupNames,
       }),
@@ -116,6 +129,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
       isAdminPortal,
       unit,
       activeAssignmentId,
+      effectiveKnownUnits,
       fallbackGroupMembers,
       fallbackGroupNames,
     ]

@@ -1342,8 +1342,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         setNotesTab('list');
         showTemporaryFeedback('Onaya gönderildi');
         return;
-      } catch {
-        // Fallback to local save below if offline
+      } catch (err) {
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (!isOffline) {
+          const reason =
+            err instanceof Error && err.message.trim()
+              ? err.message.trim()
+              : 'Talep kurum sunucusuna iletilemedi.';
+          onTriggerToast?.(
+            'Onay Talebi Gönderilemedi',
+            `${reason} İstek GS/yönetici ekranına düşmedi. Lütfen kontrol edip tekrar deneyin.`
+          );
+          showTemporaryFeedback('Onaya gönderilemedi');
+          return;
+        }
+        onTriggerToast?.(
+          'Çevrimdışı Yerel Kayıt',
+          'İnternet bağlantısı olmadığı için talep yalnızca yerel takvime kaydedildi; GS onayına gönderilmedi.'
+        );
       } finally {
         setSubmittingNoteApproval(false);
       }

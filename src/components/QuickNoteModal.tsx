@@ -661,8 +661,20 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
             : `${cleanMy} · ${nextFlowMessage}`
         );
         onDismiss();
-      } catch {
-        // Fallback to local save if offline
+      } catch (err) {
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (!isOffline) {
+          const reason =
+            err instanceof Error && err.message.trim()
+              ? err.message.trim()
+              : 'Talep kurum sunucusuna iletilemedi.';
+          onTriggerToast?.(
+            'Onay Talebi Gönderilemedi',
+            `${reason} İstek GS/yönetici ekranına düşmedi. Lütfen kontrol edip tekrar deneyin.`
+          );
+          return;
+        }
+        // Fallback to local save only when offline
         const batchNotes = buildLocalNoteRange(
           effectiveSourceDate,
           endDateISO,
@@ -675,6 +687,10 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         } else {
           onSaveNote(batchNotes[0]);
         }
+        onTriggerToast?.(
+          'Çevrimdışı Yerel Kayıt',
+          'İnternet bağlantısı olmadığı için talep yalnızca yerel takvime kaydedildi; GS onayına gönderilmedi.'
+        );
         onDismiss();
       } finally {
         setSubmittingApproval(false);
