@@ -111,6 +111,21 @@ const rawFirebaseConfig = {
     : {}),
 };
 
+// In-app update packages are built in public CI without project settings. The publishing admin's
+// app binds its own public Firebase config to the package (see services/githubOta.ts).
+const boundFirebaseConfig = (globalThis as { __VARDIYA_FIREBASE_CONFIG__?: LocalFirebaseConfig })
+  .__VARDIYA_FIREBASE_CONFIG__;
+if (boundFirebaseConfig) Object.assign(rawFirebaseConfig, boundFirebaseConfig);
+
+// Failing here makes the loader discard the package and start the built-in version instead.
+if (
+  typeof window !== 'undefined' &&
+  (window as { __VARDIYA_OTA_ACTIVE__?: unknown }).__VARDIYA_OTA_ACTIVE__ &&
+  !(rawFirebaseConfig.apiKey && rawFirebaseConfig.projectId && rawFirebaseConfig.authDomain)
+) {
+  throw new Error('Güncelleme paketinde Firebase ayarları eksik.');
+}
+
 const firebaseConfig = {
   ...rawFirebaseConfig,
   projectId: rawFirebaseConfig.projectId || 'demo-vardiya112',
@@ -132,6 +147,12 @@ const app = initializeApp(firebaseConfig);
 const APP_CHECK_RECAPTCHA_SITE_KEY =
   envStr('VITE_FIREBASE_APPCHECK_RECAPTCHA_KEY') ||
   ((firebaseConfig as { recaptchaSiteKey?: string }).recaptchaSiteKey || '').trim();
+
+/** Public web settings of the running app, bound to packages published from it. */
+export const PUBLIC_FIREBASE_CONFIG = {
+  ...rawFirebaseConfig,
+  recaptchaSiteKey: APP_CHECK_RECAPTCHA_SITE_KEY,
+};
 
 export function isStrictAppCheckEnvironment(): boolean {
   const appEnv = envStr('VITE_APP_ENV').toLowerCase();

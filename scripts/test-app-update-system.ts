@@ -2004,19 +2004,21 @@ async function main() {
 
   await runTest('UPD-23', 'GitHub paketi değiştirilmiş veya farklı bir commit için üretilmişse reddedilir', async () => {
     const {prepareGithubArchive} = await import('../src/services/githubOta');
-    const tag = {schemaVersion:1, appId:ANDROID_APPLICATION_ID, commit:'1'.repeat(40),
+    const config = {apiKey:'key',projectId:'vardiya112',authDomain:'vardiya112.firebaseapp.com'};
+    const tag = {schemaVersion:2, appId:ANDROID_APPLICATION_ID, commit:'1'.repeat(40),
       buildId:'gh-'+'1'.repeat(40),builtAt:'2026-12-21T00:00:00.000Z'};
     const source = { ...tag, js:'/* __VARDIYA_OTA_BOOT_OK__ */'.repeat(12), css:'body{}' };
     const bytes = zlib.gzipSync(JSON.stringify(source));
     const manifest = {...tag,revision:'2'.repeat(40),sizeBytes:bytes.length,
       sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
     const next = suggestNextApkVersion('v3.9.7',30907);
-    const packed = await prepareGithubArchive(manifest,bytes,next);
-    assert.deepEqual(JSON.parse(zlib.gunzipSync(packed).toString()),{...source,...next});
-    await assert.rejects(prepareGithubArchive({...manifest,commit:'3'.repeat(40)},bytes,next),/eşleşmiyor/);
+    const packed = await prepareGithubArchive(manifest,bytes,next,config);
+    assert.deepEqual(JSON.parse(zlib.gunzipSync(packed).toString()),{...source,...next,schemaVersion:1,
+      js:'globalThis.__VARDIYA_FIREBASE_CONFIG__='+JSON.stringify(config)+';\n'+source.js});
+    await assert.rejects(prepareGithubArchive({...manifest,commit:'3'.repeat(40)},bytes,next,config),/eşleşmiyor/);
     const broken = Buffer.from(bytes);
     broken[0] ^= 1;
-    await assert.rejects(prepareGithubArchive(manifest,broken,next),/SHA-256/);
+    await assert.rejects(prepareGithubArchive(manifest,broken,next,config),/SHA-256/);
   });
 
   console.log('\n---------------------------------------------------------------------');

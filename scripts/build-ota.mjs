@@ -21,7 +21,7 @@ if (chunks.length !== 1 || chunks[0].imports.length || chunks[0].dynamicImports.
 const js = readFileSync('dist-ota/ota-app.js', 'utf8');
 const css = readFileSync('dist-ota/ota-app.css', 'utf8');
 if (!js.includes('__VARDIYA_OTA_BOOT_OK__') || !css.trim()) throw Error('Eksik OTA içeriği');
-const identity = { schemaVersion: 1, appId: 'com.tufanuysal.vardiya112', commit, buildId, builtAt };
+const identity = { schemaVersion: 2, appId: 'com.tufanuysal.vardiya112', commit, buildId, builtAt };
 const body = JSON.stringify({ ...identity, js, css });
 const bytes = gzipSync(body, { level: 9 });
 if (bytes.length > 16 * 1024 * 1024 || Buffer.byteLength(body) > 48 * 1024 * 1024)
