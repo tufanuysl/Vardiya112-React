@@ -7608,99 +7608,171 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                           Salt okunur önizleme · Vekâlet oturumu açın
                                         </span>
                                       ) : stagePerm.canSign ? (
-                                        <button
-                                          type="button"
-                                          onClick={async () => {
-                                            try {
-                                              if (req.type === 'İzin / Rapor') {
-                                                const reqDates = expandDateRangeISO(
-                                                  req.startDate,
-                                                  req.endDate || req.startDate
-                                                );
-                                                const effSecSettings: AppSettings = {
-                                                  ...settings,
-                                                  groupCycleMode,
-                                                };
-                                                const conflict = findSecurityConcurrentLeaveConflict(
-                                                  reqDates,
-                                                  req.personName,
-                                                  activeUnitCloudNotes.length > 0
-                                                    ? activeUnitCloudNotes
-                                                    : notes || [],
-                                                  effSecSettings
-                                                );
-                                                if (conflict) {
-                                                  setAuthError(
-                                                    `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
-                                                      .slice(0, 3)
-                                                      .map(trDateFormatter)
-                                                      .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
-                                                  );
-                                                  return;
-                                                }
-                                              }
-                                              const signerLabel =
-                                                myAdminDoc?.name ||
-                                                currentUser?.displayName ||
-                                                'Yetkili Yönetici';
-                                              if (isFormReq) {
-                                                const res = await advanceUnitLeaveRequestStageInCloud({
-                                                  reqDoc: req,
-                                                  signerName: signerLabel,
-                                                  forceFinalApprove: stagePerm.canDirectFinalApprove,
-                                                  overrideNextStatus: stagePerm.personalNextStatus,
-                                                  overrideApprovalKey: stagePerm.personalApprovalKey,
-                                                  isAdminPortal: true,
-                                                  unit: activeUnit,
-                                                  myAdminDoc,
-                                                  activeAssignmentId: activeAssignmentIdState,
-                                                });
-                                                if (res.nextStatus === 'APPROVED') {
-                                                  onTriggerToast(
-                                                    'Talep Onaylandı',
-                                                    `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
-                                                  );
-                                                } else {
-                                                  const nextMeta = getRequestStageMeta({
-                                                    ...req,
-                                                    status: res.nextStatus,
-                                                  });
-                                                  onTriggerToast(
-                                                    'Aşama Onaylandı',
-                                                    `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
-                                                  );
-                                                }
-                                              } else {
-                                                const addedDays = await approveUnitLeaveRequestInCloud(
-                                                  req,
-                                                  signerLabel,
-                                                  undefined,
-                                                  {
-                                                    unit: activeUnit,
-                                                    myAdminDoc,
-                                                    activeAssignmentId: activeAssignmentIdState,
+                                        <>
+                                          {stagePerm.canAdvanceCurrentStage !== false && (
+                                            <button
+                                              type="button"
+                                              onClick={async () => {
+                                                try {
+                                                  if (req.type === 'İzin / Rapor') {
+                                                    const reqDates = expandDateRangeISO(
+                                                      req.startDate,
+                                                      req.endDate || req.startDate
+                                                    );
+                                                    const effSecSettings: AppSettings = {
+                                                      ...settings,
+                                                      groupCycleMode,
+                                                    };
+                                                    const conflict = findSecurityConcurrentLeaveConflict(
+                                                      reqDates,
+                                                      req.personName,
+                                                      activeUnitCloudNotes.length > 0
+                                                        ? activeUnitCloudNotes
+                                                        : notes || [],
+                                                      effSecSettings
+                                                    );
+                                                    if (conflict) {
+                                                      setAuthError(
+                                                        `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+                                                          .slice(0, 3)
+                                                          .map(trDateFormatter)
+                                                          .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                                                      );
+                                                      return;
+                                                    }
                                                   }
-                                                );
-                                                onTriggerToast(
-                                                  'Talep Onaylandı',
-                                                  `${req.personName} için ${addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
-                                                );
-                                              }
-                                            } catch (err) {
-                                              setAuthError(
-                                                formatFriendlyError(err, 'Talep onaylanamadı.')
-                                              );
-                                            }
-                                          }}
-                                          className="min-h-[40px] h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
-                                          title={stagePerm.reasonLabel || 'Mevcut aşamayı onayla'}
-                                        >
-                                          <Check className="w-3.5 h-3.5" />
-                                          <span>
-                                            {stagePerm.personalButtonLabel ||
-                                              stageMeta.actionButtonLabel}
-                                          </span>
-                                        </button>
+                                                  const signerLabel =
+                                                    myAdminDoc?.name ||
+                                                    currentUser?.displayName ||
+                                                    'Yetkili Yönetici';
+                                                  if (isFormReq) {
+                                                    const res = await advanceUnitLeaveRequestStageInCloud({
+                                                      reqDoc: req,
+                                                      signerName: signerLabel,
+                                                      forceFinalApprove: false,
+                                                      overrideNextStatus: stagePerm.personalNextStatus,
+                                                      overrideApprovalKey: stagePerm.personalApprovalKey,
+                                                      isAdminPortal: true,
+                                                      unit: activeUnit,
+                                                      myAdminDoc,
+                                                      activeAssignmentId: activeAssignmentIdState,
+                                                    });
+                                                    if (res.nextStatus === 'APPROVED') {
+                                                      onTriggerToast(
+                                                        'Talep Onaylandı',
+                                                        `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
+                                                      );
+                                                    } else {
+                                                      const nextMeta = getRequestStageMeta({
+                                                        ...req,
+                                                        status: res.nextStatus,
+                                                      });
+                                                      onTriggerToast(
+                                                        'Aşama Onaylandı',
+                                                        `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
+                                                      );
+                                                    }
+                                                  } else {
+                                                    const addedDays = await approveUnitLeaveRequestInCloud(
+                                                      req,
+                                                      signerLabel,
+                                                      undefined,
+                                                      {
+                                                        unit: activeUnit,
+                                                        myAdminDoc,
+                                                        activeAssignmentId: activeAssignmentIdState,
+                                                      }
+                                                    );
+                                                    onTriggerToast(
+                                                      'Talep Onaylandı',
+                                                      `${req.personName} için ${addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
+                                                    );
+                                                  }
+                                                } catch (err) {
+                                                  setAuthError(
+                                                    formatFriendlyError(err, 'Talep onaylanamadı.')
+                                                  );
+                                                }
+                                              }}
+                                              className="min-h-[40px] h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
+                                              title={stagePerm.reasonLabel || 'Mevcut aşamayı onayla'}
+                                            >
+                                              <Check className="w-3.5 h-3.5" />
+                                              <span>
+                                                {stagePerm.personalButtonLabel ||
+                                                  stageMeta.actionButtonLabel}
+                                              </span>
+                                            </button>
+                                          )}
+
+                                          {stagePerm.canDirectFinalApprove &&
+                                            stageMeta.nextStatus !== 'APPROVED' && (
+                                              <button
+                                                type="button"
+                                                onClick={async () => {
+                                                  try {
+                                                    if (req.type === 'İzin / Rapor') {
+                                                      const reqDates = expandDateRangeISO(
+                                                        req.startDate,
+                                                        req.endDate || req.startDate
+                                                      );
+                                                      const effSecSettings: AppSettings = {
+                                                        ...settings,
+                                                        groupCycleMode,
+                                                      };
+                                                      const conflict = findSecurityConcurrentLeaveConflict(
+                                                        reqDates,
+                                                        req.personName,
+                                                        activeUnitCloudNotes.length > 0
+                                                          ? activeUnitCloudNotes
+                                                          : notes || [],
+                                                        effSecSettings
+                                                      );
+                                                      if (conflict) {
+                                                        setAuthError(
+                                                          `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+                                                            .slice(0, 3)
+                                                            .map(trDateFormatter)
+                                                            .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                                                        );
+                                                        return;
+                                                      }
+                                                    }
+                                                    const signerLabel =
+                                                      myAdminDoc?.name ||
+                                                      currentUser?.displayName ||
+                                                      'Yetkili Yönetici';
+                                                    const res = await advanceUnitLeaveRequestStageInCloud({
+                                                      reqDoc: req,
+                                                      signerName: signerLabel,
+                                                      forceFinalApprove: true,
+                                                      isAdminPortal: true,
+                                                      unit: activeUnit,
+                                                      myAdminDoc,
+                                                      activeAssignmentId: activeAssignmentIdState,
+                                                    });
+                                                    onTriggerToast(
+                                                      'Doğrudan Müdür Onayı Verildi',
+                                                      `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı çizelgeye işlendi.`
+                                                    );
+                                                  } catch (err) {
+                                                    setAuthError(
+                                                      formatFriendlyError(err, 'Talep onaylanamadı.')
+                                                    );
+                                                  }
+                                                }}
+                                                className={`min-h-[40px] h-10 px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
+                                                  isLight
+                                                    ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                                                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                                                }`}
+                                                title="Ara aşamaları beklemeden doğrudan Kurum Müdürü son onayıyla çizelgeye işle"
+                                              >
+                                                <Check className="w-3.5 h-3.5" />
+                                                <span>Doğrudan Müdür Onayı</span>
+                                              </button>
+                                            )}
+                                        </>
                                       ) : (
                                         <span
                                           className={`min-h-[40px] h-10 px-3 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
@@ -8635,6 +8707,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
         <RequestApprovalDrawerModal
           requestDoc={reviewingLeaveRequest}
           unit={activeUnit}
+          knownUnits={allUnits}
           authorizedAdmins={allAuthorizedAdmins}
           isLight={isLight}
           currentSignerName={myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici'}

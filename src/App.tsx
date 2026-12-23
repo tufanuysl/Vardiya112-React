@@ -4385,7 +4385,7 @@ export const App: React.FC = () => {
           }
           myAdminDoc={previewAdminOverride ? previewAdminOverride.adminDoc : isImpersonatingPersonnel ? null : myAdminDoc}
           isSuperAdmin={isReadOnlyPreview ? false : isSuperAdmin}
-          isAuthorizedAdmin={previewAdminOverride ? true : isImpersonatingPersonnel ? false : Boolean(myAdminDoc)}
+          isAuthorizedAdmin={previewAdminOverride ? true : isImpersonatingPersonnel ? false : isAuthorizedAdmin}
           isAdminPortal={isAdminBureauMode}
           readOnlyPreview={isReadOnlyPreview}
           fallbackGroupMembers={settings.groupMembers}

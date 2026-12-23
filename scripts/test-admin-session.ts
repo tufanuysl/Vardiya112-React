@@ -168,3 +168,173 @@ test('Bağımsız onay kuralı gereği oluşturan veya önceki aşamayı imzalay
   );
 });
 
+test('Süper yönetici kendi panelinde GS, Büro/Kalite, Müdür ve Doğrudan Müdür onayı verebilir', () => {
+  const unit = {
+    id: 'unit-1',
+    numGroups: 2,
+    city: 'Kütahya',
+    unitCode: 'K112',
+    groupMembers: ['Ali Can', 'Ayşe Kaya'],
+  } as InstitutionUnitDoc;
+
+  const baseLeaveReq = {
+    id: 'leave-1',
+    unitId: unit.id,
+    groupIdx: 0,
+    personName: 'Ali Can',
+    requesterUid: 'ali-uid',
+    type: 'İzin / Rapor' as const,
+  } as UnitLeaveRequestDoc;
+
+  const baseSwapReq = {
+    id: 'swap-1',
+    unitId: unit.id,
+    groupIdx: 0,
+    personName: 'Ali Can',
+    swapWithPerson: 'Ayşe Kaya',
+    requesterUid: 'ali-uid',
+    partnerUid: 'ayse-uid',
+    type: 'Nöbet Değişimi' as const,
+    approvals: {
+      partner: {
+        signedBy: 'Ayşe Kaya',
+        signerUid: 'ayse-uid',
+        roleLabel: 'Nöbet Değişen Karşı Personel',
+        signedAtIso: new Date().toISOString(),
+        approved: true,
+      },
+    },
+  } as UnitLeaveRequestDoc;
+
+  // 1) PENDING_GS: hem GS onayı (PENDING_BUREAU) hem Doğrudan Müdür Onayı (APPROVED) açık olmalı
+  const gsLeave = canUserSignCurrentStage({
+    unit,
+    req: { ...baseLeaveReq, status: 'PENDING_GS' },
+    isSuperAdmin: true,
+    isAuthorizedAdmin: true,
+    isAdminPortal: true,
+    authUser: root,
+    workerName: 'Süper Yönetici',
+  });
+  assert.equal(gsLeave.canSign, true);
+  assert.equal(gsLeave.canAdvanceCurrentStage, true);
+  assert.equal(gsLeave.canDirectFinalApprove, true);
+  assert.equal(gsLeave.personalNextStatus, 'PENDING_BUREAU');
+  assert.equal(gsLeave.personalApprovalKey, 'gs');
+
+  const gsSwap = canUserSignCurrentStage({
+    unit,
+    req: { ...baseSwapReq, status: 'PENDING_GS' },
+    isSuperAdmin: true,
+    isAuthorizedAdmin: true,
+    isAdminPortal: true,
+    authUser: root,
+    workerName: 'Süper Yönetici',
+  });
+  assert.equal(gsSwap.canSign, true);
+  assert.equal(gsSwap.canAdvanceCurrentStage, true);
+  assert.equal(gsSwap.canDirectFinalApprove, true);
+  assert.equal(gsSwap.personalNextStatus, 'PENDING_BUREAU');
+  assert.equal(gsSwap.personalApprovalKey, 'gs');
+
+  // 2) PENDING_BUREAU: hem Büro/Kalite onayı (PENDING_DIRECTOR) hem Doğrudan Müdür Onayı açık olmalı
+  const bureauLeave = canUserSignCurrentStage({
+    unit,
+    req: { ...baseLeaveReq, status: 'PENDING_BUREAU' },
+    isSuperAdmin: true,
+    isAuthorizedAdmin: true,
+    isAdminPortal: true,
+    authUser: root,
+    workerName: 'Süper Yönetici',
+  });
+  assert.equal(bureauLeave.canSign, true);
+  assert.equal(bureauLeave.canAdvanceCurrentStage, true);
+  assert.equal(bureauLeave.canDirectFinalApprove, true);
+  assert.equal(bureauLeave.personalNextStatus, 'PENDING_DIRECTOR');
+  assert.equal(bureauLeave.personalApprovalKey, 'quality');
+
+  const bureauSwap = canUserSignCurrentStage({
+    unit,
+    req: { ...baseSwapReq, status: 'PENDING_BUREAU' },
+    isSuperAdmin: true,
+    isAuthorizedAdmin: true,
+    isAdminPortal: true,
+    authUser: root,
+    workerName: 'Süper Yönetici',
+  });
+  assert.equal(bureauSwap.canSign, true);
+  assert.equal(bureauSwap.canAdvanceCurrentStage, true);
+  assert.equal(bureauSwap.canDirectFinalApprove, true);
+  assert.equal(bureauSwap.personalNextStatus, 'PENDING_DIRECTOR');
+  assert.equal(bureauSwap.personalApprovalKey, 'bureau');
+
+  // 3) PENDING_DIRECTOR: Kurum Müdürü son onayı açık olmalı
+  const directorLeave = canUserSignCurrentStage({
+    unit,
+    req: { ...baseLeaveReq, status: 'PENDING_DIRECTOR' },
+    isSuperAdmin: true,
+    isAuthorizedAdmin: true,
+    isAdminPortal: true,
+    authUser: root,
+    workerName: 'Süper Yönetici',
+  });
+  assert.equal(directorLeave.canSign, true);
+  assert.equal(directorLeave.canDirectFinalApprove, false);
+  assert.equal(directorLeave.personalNextStatus, 'APPROVED');
+  assert.equal(directorLeave.personalApprovalKey, 'director');
+
+  // 4) PENDING_PARTNER: Süper yönetici karşı personel onayını atlayamaz
+  const partnerSwap = canUserSignCurrentStage({
+    unit,
+    req: { ...baseSwapReq, status: 'PENDING_PARTNER', approvals: {} },
+    isSuperAdmin: true,
+    isAuthorizedAdmin: true,
+    isAdminPortal: true,
+    authUser: root,
+    workerName: 'Süper Yönetici',
+  });
+  assert.equal(partnerSwap.canSign, false);
+  assert.equal(partnerSwap.canDirectFinalApprove, false);
+
+  // 5) Yalnızca Müdür yetkili normal yönetici GS/Büro aşamasında yalnızca Doğrudan Müdür Onayı alır
+  const directorUser = { uid: 'dir-uid', email: 'mudur@example.org', emailVerified: true };
+  const directorOnlyDoc = {
+    id: 'dir-doc',
+    email: directorUser.email,
+    uid: directorUser.uid,
+    name: 'Kurum Müdürü',
+    adminRole: 'DIRECTOR' as const,
+    assignments: [
+      {
+        id: 'assign-dir',
+        tier: 'INSTITUTION_ADMIN' as const,
+        adminRole: 'DIRECTOR' as const,
+        city: unit.city,
+        unitId: unit.id,
+        unitCode: unit.unitCode,
+        groupIdx: -1,
+        permissions: ['admin.panel.access' as const, 'leave.approve_director' as const],
+      },
+    ],
+  };
+
+  for (const status of ['PENDING_GS', 'PENDING_BUREAU'] as const) {
+    const dirCheck = canUserSignCurrentStage({
+      unit,
+      req: { ...baseLeaveReq, status },
+      isSuperAdmin: false,
+      isAuthorizedAdmin: true,
+      isAdminPortal: true,
+      myAdminDoc: directorOnlyDoc,
+      authUser: directorUser,
+      workerName: 'Kurum Müdürü',
+    });
+    assert.equal(dirCheck.canSign, true);
+    assert.equal(dirCheck.canDirectFinalApprove, true);
+    assert.equal(dirCheck.canAdvanceCurrentStage, false);
+    assert.equal(dirCheck.personalNextStatus, 'APPROVED');
+    assert.equal(dirCheck.personalApprovalKey, 'director');
+  }
+});
+
+

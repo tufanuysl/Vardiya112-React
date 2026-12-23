@@ -701,30 +701,32 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     </button>
                   )}
 
-                  {!permission.canDirectFinalApprove && <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleAdvanceStage(false)}
-                    className="h-9.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
-                  >
-                    {(permission.personalNextStatus || stageMeta.nextStatus) === 'APPROVED' ? (
-                      <CheckCircle2 className="w-4 h-4" />
-                    ) : (
-                      <Send className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {busy
-                        ? 'Kaydediliyor...'
-                        : permission.personalButtonLabel || stageMeta.actionButtonLabel}
-                    </span>
-                  </button>}
+                  {(!permission.canDirectFinalApprove || permission.canAdvanceCurrentStage) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleAdvanceStage(false)}
+                      className="h-9.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+                    >
+                      {(permission.personalNextStatus || stageMeta.nextStatus) === 'APPROVED' ? (
+                        <CheckCircle2 className="w-4 h-4" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {busy
+                          ? 'Kaydediliyor...'
+                          : permission.personalButtonLabel || stageMeta.actionButtonLabel}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
           )}
 
           {/* Notice when pending but current user is NOT authorized for this stage or is blocked by self-approval */}
-          {isPending && !permission.canSign && !isReadOnlyPreview && (
+          {isPending && !permission.canSign && !isReadOnlyPreview && !permission.isSelfBlocked && (
             <div
               className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
                 permission.isSelfBlocked

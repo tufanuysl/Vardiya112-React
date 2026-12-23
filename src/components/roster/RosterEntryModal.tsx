@@ -394,88 +394,149 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                             </span>
                           ) : (<>
                           {stagePerm.canSign ? (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  if (req.type === 'İzin / Rapor') {
-                                    const reqDates = expandDateRangeISO(
-                                      req.startDate,
-                                      req.endDate || req.startDate
-                                    );
-                                    const conflict = findSecurityConcurrentLeaveConflict(
-                                      reqDates,
-                                      req.personName,
-                                      activeUnitCloudNotes.length > 0
-                                        ? activeUnitCloudNotes
-                                        : notes,
-                                      settings
-                                    );
-                                    if (conflict) {
-                                      setEntryError(
-                                        `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
-                                          .slice(0, 3)
-                                          .map(trDateFormatter)
-                                          .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
-                                      );
-                                      return;
-                                    }
-                                  }
-                                  const signerLabel =
-                                    myAdminDoc?.name ||
-                                    currentUser?.displayName ||
-                                    'Yetkili Yönetici';
-                                  if (isFormReq) {
-                                    const res = await advanceUnitLeaveRequestStageInCloud({
-                                      reqDoc: req,
-                                      signerName: signerLabel,
-                                      isAdminPortal: true,
-                                      unit: activeUnit, myAdminDoc,
-                                      forceFinalApprove: stagePerm.canDirectFinalApprove,
-                                      overrideNextStatus: stagePerm.personalNextStatus,
-                                      overrideApprovalKey: stagePerm.personalApprovalKey,
-                                    });
-                                    if (res.nextStatus === 'APPROVED') {
-                                      onTriggerToast?.(
-                                        'Talep Onaylandı & Ana Takvime İşlendi',
-                                        `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
-                                      );
-                                    } else {
-                                      const nextMeta = getRequestStageMeta({
-                                        ...req,
-                                        status: res.nextStatus,
-                                      });
-                                      onTriggerToast?.(
-                                        'Aşama Onaylandı',
-                                        `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
-                                      );
-                                    }
-                                  } else {
-                                    const daysCount = await approveUnitLeaveRequestInCloud(
-                                      req,
-                                      signerLabel,
-                                      undefined,
-                                      {
-                                        unit: activeUnit,
-                                        myAdminDoc,
+                            <>
+                              {stagePerm.canAdvanceCurrentStage !== false && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      if (req.type === 'İzin / Rapor') {
+                                        const reqDates = expandDateRangeISO(
+                                          req.startDate,
+                                          req.endDate || req.startDate
+                                        );
+                                        const conflict = findSecurityConcurrentLeaveConflict(
+                                          reqDates,
+                                          req.personName,
+                                          activeUnitCloudNotes.length > 0
+                                            ? activeUnitCloudNotes
+                                            : notes,
+                                          settings
+                                        );
+                                        if (conflict) {
+                                          setEntryError(
+                                            `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+                                              .slice(0, 3)
+                                              .map(trDateFormatter)
+                                              .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                                          );
+                                          return;
+                                        }
                                       }
-                                    );
-                                    onTriggerToast?.(
-                                      'Talep Onaylandı & Ana Takvime İşlendi',
-                                      `${req.personName} için ${daysCount} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
-                                    );
-                                  }
-                                } catch (e) {
-                                  setEntryError(
-                                    e instanceof Error ? e.message : 'Onaylama başarısız.'
-                                  );
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-extrabold cursor-pointer"
-                              title={stagePerm.reasonLabel || 'Aşamayı onayla'}
-                            >
-                              {stagePerm.personalButtonLabel || stageMeta.actionButtonLabel}
-                            </button>
+                                      const signerLabel =
+                                        myAdminDoc?.name ||
+                                        currentUser?.displayName ||
+                                        'Yetkili Yönetici';
+                                      if (isFormReq) {
+                                        const res = await advanceUnitLeaveRequestStageInCloud({
+                                          reqDoc: req,
+                                          signerName: signerLabel,
+                                          isAdminPortal: true,
+                                          unit: activeUnit, myAdminDoc,
+                                          forceFinalApprove: false,
+                                          overrideNextStatus: stagePerm.personalNextStatus,
+                                          overrideApprovalKey: stagePerm.personalApprovalKey,
+                                        });
+                                        if (res.nextStatus === 'APPROVED') {
+                                          onTriggerToast?.(
+                                            'Talep Onaylandı & Ana Takvime İşlendi',
+                                            `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                          );
+                                        } else {
+                                          const nextMeta = getRequestStageMeta({
+                                            ...req,
+                                            status: res.nextStatus,
+                                          });
+                                          onTriggerToast?.(
+                                            'Aşama Onaylandı',
+                                            `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
+                                          );
+                                        }
+                                      } else {
+                                        const daysCount = await approveUnitLeaveRequestInCloud(
+                                          req,
+                                          signerLabel,
+                                          undefined,
+                                          {
+                                            unit: activeUnit,
+                                            myAdminDoc,
+                                          }
+                                        );
+                                        onTriggerToast?.(
+                                          'Talep Onaylandı & Ana Takvime İşlendi',
+                                          `${req.personName} için ${daysCount} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                        );
+                                      }
+                                    } catch (e) {
+                                      setEntryError(
+                                        e instanceof Error ? e.message : 'Onaylama başarısız.'
+                                      );
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-extrabold cursor-pointer"
+                                  title={stagePerm.reasonLabel || 'Aşamayı onayla'}
+                                >
+                                  {stagePerm.personalButtonLabel || stageMeta.actionButtonLabel}
+                                </button>
+                              )}
+                              {stagePerm.canDirectFinalApprove &&
+                                stageMeta.nextStatus !== 'APPROVED' && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        if (req.type === 'İzin / Rapor') {
+                                          const reqDates = expandDateRangeISO(
+                                            req.startDate,
+                                            req.endDate || req.startDate
+                                          );
+                                          const conflict = findSecurityConcurrentLeaveConflict(
+                                            reqDates,
+                                            req.personName,
+                                            activeUnitCloudNotes.length > 0
+                                              ? activeUnitCloudNotes
+                                              : notes,
+                                            settings
+                                          );
+                                          if (conflict) {
+                                            setEntryError(
+                                              `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+                                                .slice(0, 3)
+                                                .map(trDateFormatter)
+                                                .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+                                            );
+                                            return;
+                                          }
+                                        }
+                                        const signerLabel =
+                                          myAdminDoc?.name ||
+                                          currentUser?.displayName ||
+                                          'Yetkili Yönetici';
+                                        const res = await advanceUnitLeaveRequestStageInCloud({
+                                          reqDoc: req,
+                                          signerName: signerLabel,
+                                          isAdminPortal: true,
+                                          unit: activeUnit,
+                                          myAdminDoc,
+                                          forceFinalApprove: true,
+                                        });
+                                        onTriggerToast?.(
+                                          'Doğrudan Müdür Onayı Verildi',
+                                          `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                        );
+                                      } catch (e) {
+                                        setEntryError(
+                                          e instanceof Error ? e.message : 'Onaylama başarısız.'
+                                        );
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[10.5px] font-extrabold cursor-pointer"
+                                    title="Ara aşamaları beklemeden doğrudan Kurum Müdürü son onayıyla çizelgeye işle"
+                                  >
+                                    Doğrudan Müdür Onayı
+                                  </button>
+                                )}
+                            </>
                           ) : (
                             <span
                               className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
