@@ -70,7 +70,7 @@ test('Salt okunur önizleme kilidi JSON Firestore Error sarmalaması olmadan oku
   }
 });
 
-test('Bağımsız onay kuralı gereği oluşturan veya önceki aşamayı imzalayan yönetici tüm aşamalarda (GS/Büro/Müdür) engellenir', async () => {
+test('Süper yönetici personel adına açtığı veya imzaladığı talebi sonuçlandırır, taraf olduğu talebi onaylayamaz', async () => {
   const unit = {
     id: 'unit',
     numGroups: 2,
@@ -109,18 +109,36 @@ test('Bağımsız onay kuralı gereği oluşturan veya önceki aşamayı imzalay
   for (const status of ['PENDING_GS', 'PENDING_BUREAU', 'PENDING_DIRECTOR'] as const) {
     const check = canUserSignCurrentStage({
       unit,
-      req: { ...delegatedByRoot, status },
+      req: {
+        ...delegatedByRoot,
+        status,
+        approvals: status === 'PENDING_GS' ? { applicant: delegatedByRoot.approvals!.applicant } : delegatedByRoot.approvals,
+      },
       isSuperAdmin: true,
       isAdminPortal: true,
       authUser: root,
       workerName: 'Tufan Uysal',
     });
-    assert.equal(check.canSign, false);
-    assert.equal(check.canDirectFinalApprove, false);
-    assert.equal(check.isSelfBlocked, true);
+    assert.equal(check.canSign, true);
+    assert.ok(!check.isSelfBlocked);
+    for (const party of [
+      { personName: 'Tufan Uysal' },
+      { type: 'Nöbet Değişimi' as const, swapWithPerson: 'Tufan Uysal' },
+    ]) {
+      const own = canUserSignCurrentStage({
+        unit,
+        req: { ...delegatedByRoot, status, ...party },
+        isSuperAdmin: true,
+        isAdminPortal: true,
+        authUser: root,
+        workerName: 'Tufan Uysal',
+      });
+      assert.equal(own.canSign, false);
+      assert.equal(own.isSelfBlocked, true);
+    }
   }
 
-  // requesterUid farklı ama approvals.gs.signerUid=root.uid -> PENDING_BUREAU ve PENDING_DIRECTOR aşamalarında engellenir
+  // Önceki aşamayı imzalamış süper yönetici devam edebilir; diğer yöneticiler engellenir
   const signedAtGs = {
     ...delegatedByRoot,
     requesterUid: 'worker_uid',
@@ -150,8 +168,19 @@ test('Bağımsız onay kuralı gereği oluşturan veya önceki aşamayı imzalay
     authUser: root,
     workerName: 'Tufan Uysal',
   });
-  assert.equal(gsConflictCheck.canSign, false);
-  assert.equal(gsConflictCheck.isSelfBlocked, true);
+  assert.equal(gsConflictCheck.canSign, true);
+
+  const other = { uid: root.uid, email: 'mudur@example.org', emailVerified: true };
+  const otherCheck = canUserSignCurrentStage({
+    unit,
+    req: signedAtGs,
+    isSuperAdmin: false,
+    isAdminPortal: true,
+    authUser: other,
+    workerName: 'Tufan Uysal',
+  });
+  assert.equal(otherCheck.canSign, false);
+  assert.equal(otherCheck.isSelfBlocked, true);
 
   await assert.rejects(
     () =>
@@ -159,7 +188,7 @@ test('Bağımsız onay kuralı gereği oluşturan veya önceki aşamayı imzalay
         reqDoc: signedAtGs,
         signerName: 'Tufan Uysal',
         isAdminPortal: true,
-        user: { ...root, displayName: 'Tufan Uysal' },
+        user: { ...other, displayName: 'Tufan Uysal' },
       }),
     (err: unknown) =>
       err instanceof Error &&

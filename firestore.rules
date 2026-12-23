@@ -1073,7 +1073,9 @@ service cloud.firestore {
             prior.get(['gs','signerUid'],''), prior.get(['partnerGs','signerUid'],''),
             prior.get(['quality','signerUid'],''), prior.get(['bureau','signerUid'],''),
             prior.get(['director','signerUid'],'')
-          ]);
+          ]) ||
+            // The Super Admin may finish requests filed on behalf of staff; delegated sessions may not.
+            (isSuperAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['delegationId']));
         }
         // Tiered Multi-Stage Update Rules (ZERO !hasAuthorizedAdminDoc fallback):
         // 0) Strictly authenticated (`(request.auth != null)`).
@@ -1138,7 +1140,7 @@ service cloud.firestore {
           let prior = b.get('approvals',{});
           let stamp = d.approvals.director;
           return b.status in ['PENDING_GS','PENDING_BUREAU'] &&
-            b.get('requesterUid','') != request.auth.uid &&
+            (b.get('requesterUid','') != request.auth.uid || isSuperAdmin()) &&
             (b.type == 'İzin / Rapor' || (b.type == 'Nöbet Değişimi' && prior.partner.approved == true)) &&
             keys.hasOnly(['status','approvals','updatedAt','verificationCode']) &&
             d.approvals.diff(prior).affectedKeys().hasOnly(['director']) &&

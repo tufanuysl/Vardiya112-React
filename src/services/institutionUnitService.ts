@@ -5219,12 +5219,17 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         (s) => s && typeof s === 'object' && s.signerUid === user.uid
       )
   );
-  if (isSignerSelf || isUidSelf || isGoogleSelf) {
+  // The Super Admin may finish requests filed on behalf of staff, but never one they are a party to.
+  const superMayReview =
+    isAdminPortal &&
+    Boolean(cleanSigner && user && isVerifiedSuperAdminUser(user)) &&
+    !isSamePersonNameTR(cleanSigner, reqDoc.swapWithPerson || '');
+  if (isSignerSelf || isGoogleSelf || (isUidSelf && !superMayReview)) {
     throw new Error(
       'Güvenlik kuralı gereği kendi oluşturduğunuz izin veya nöbet değişimi talebini kendiniz onaylayamazsınız.'
     );
   }
-  if (hasSignedReqBefore) {
+  if (hasSignedReqBefore && !superMayReview) {
     throw new Error(
       'Bağımsız onay kuralı gereği daha önce imzaladığınız bir talepte sonraki aşamayı onaylayamazsınız.'
     );
@@ -5403,7 +5408,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
           'Bu talep zaten sonuçlandırılmış; onaylanmış veya reddedilmiş talepler tekrar onaylanamaz.'
         );
       }
-      if (direct && (!directStage(sourceData) || sourceData.requesterUid === user.uid ||
+      if (direct && (!directStage(sourceData) || (sourceData.requesterUid === user.uid && !superMayReview) ||
           sourceData.unitId !== reqDoc.unitId || sourceData.type !== reqDoc.type ||
           sourceData.groupIdx !== reqDoc.groupIdx || sourceData.personName !== reqDoc.personName)) {
         throw new Error('Talep başka bir yetkili tarafından değiştirildi. Yeniden açın.');
@@ -5423,10 +5428,11 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         );
       }
       if (
-        (sourceData.requesterUid && sourceData.requesterUid === user.uid) ||
-        Object.values(sourceData.approvals || {}).some(
-          (s) => s && typeof s === 'object' && s.signerUid === user.uid
-        )
+        !superMayReview &&
+        ((sourceData.requesterUid && sourceData.requesterUid === user.uid) ||
+          Object.values(sourceData.approvals || {}).some(
+            (s) => s && typeof s === 'object' && s.signerUid === user.uid
+          ))
       ) {
         throw new Error(
           'Bağımsız onay kuralı gereği kendi oluşturduğunuz veya daha önce imzaladığınız talebi onaylayamazsınız.'
@@ -5566,7 +5572,7 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
         (s) => s && typeof s === 'object' && s.signerUid === user.uid
       );
       const isRequesterSelf = Boolean(liveData.requesterUid && liveData.requesterUid === user.uid);
-      if (hasSignedAnyStage || isRequesterSelf) {
+      if (!isSuper && (hasSignedAnyStage || isRequesterSelf)) {
         throw new Error(
           'Bağımsız onay kuralı gereği kendi oluşturduğunuz veya daha önce imzaladığınız talebi reddedemezsiniz; işlemi başka bir yetkili yapmalıdır.'
         );

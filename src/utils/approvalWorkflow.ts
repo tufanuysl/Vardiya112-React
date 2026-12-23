@@ -25,6 +25,7 @@ import {
   PermissibleAuthUser,
   ROOT_SUPER_ADMIN_EMAIL,
   UnitScopeReference,
+  isVerifiedSuperAdminUser,
 } from './adminPermissions';
 
 export interface AdminRoleOption {
@@ -814,7 +815,17 @@ export function canUserSignCurrentStage(params: {
       (myAdminDoc?.name && isSamePersonNameTR(myAdminDoc.name, req.personName)) ||
         (currentUser && verifyGoogleAccountMatchesPerson(req.personName, currentUser).matched)
     );
-  const isApplicantSelf = isWorkerNameSelf || isUidRequesterSelf || isUnidentifiedAccountSelf;
+  // The Super Admin files requests on behalf of staff and must still be able to finish them.
+  // Only a request the Super Admin is personally a party to stays blocked.
+  const superMayReview = Boolean(
+    isAdminPortal &&
+      isSuperAdmin &&
+      cleanWorker &&
+      isVerifiedSuperAdminUser(effectiveAuthUser) &&
+      !isSamePersonNameTR(cleanWorker, req.swapWithPerson || '')
+  );
+  const isApplicantSelf =
+    isWorkerNameSelf || isUnidentifiedAccountSelf || (isUidRequesterSelf && !superMayReview);
 
   if (isApplicantSelf) {
     return {
@@ -833,7 +844,7 @@ export function canUserSignCurrentStage(params: {
         (a) => a && typeof a === 'object' && a.signerUid === effectiveAuthUser.uid
       )
   );
-  if (hasAlreadySignedAnyStage) {
+  if (hasAlreadySignedAnyStage && !superMayReview) {
     return {
       canSign: false,
       canDirectFinalApprove: false,
@@ -1083,10 +1094,11 @@ export function canUserSignCurrentStage(params: {
       canSignDirectorStageInAdminPortal &&
       unit?.id === req.unitId &&
       effectiveAuthUser?.uid &&
-      effectiveAuthUser.uid !== req.requesterUid &&
-      !Object.values(req.approvals ?? {}).some(
-        (a) => a?.approved && a.signerUid === effectiveAuthUser.uid
-      )
+      (superMayReview ||
+        (effectiveAuthUser.uid !== req.requesterUid &&
+          !Object.values(req.approvals ?? {}).some(
+            (a) => a?.approved && a.signerUid === effectiveAuthUser.uid
+          )))
   );
 
   // 3. STAGE 2: PENDING_GS (Verified GS on personal page, or verified Super Admin in own admin panel)
