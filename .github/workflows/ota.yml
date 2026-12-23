@@ -23,7 +23,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run lint
-      - run: node --import tsx scripts/test-app-update-system.ts
+      - if: hashFiles('apk-release/Vardiya112.apk') != ''
+        run: node --import tsx scripts/test-app-update-system.ts
       - run: node scripts/build-ota.mjs
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
@@ -35,6 +36,7 @@ jobs:
           VITE_FIREBASE_OAUTH_CLIENT_ID: ${{ secrets.VITE_FIREBASE_OAUTH_CLIENT_ID }}
           VITE_FIREBASE_DATABASE_ID: ${{ secrets.VITE_FIREBASE_DATABASE_ID }}
           VITE_FIREBASE_APPCHECK_RECAPTCHA_KEY: ${{ secrets.VITE_FIREBASE_APPCHECK_RECAPTCHA_KEY }}
+      - run: node --import tsx scripts/test-ota-candidate.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: ota

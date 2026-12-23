@@ -164,6 +164,8 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
       );
     }
     if (update.hasOtaPackage) {
+      if (update.preparation === 'ready') return 'Hazır · Şimdi uygula';
+      if (update.preparation === 'downloading') return 'İndiriliyor · Şimdi güncelle';
       const desktopLabel = compact
         ? `Uygulamayı Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`
         : `Masaüstü Uygulamasını Güncelle${primarySizeLabel ? ` (${primarySizeLabel})` : ''}`;

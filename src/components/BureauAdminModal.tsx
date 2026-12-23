@@ -216,6 +216,7 @@ export type AdminSection =
   | 'operations'
   | 'announcements'
   | 'security_data'
+  | 'updates'
   | 'app_settings'
   | 'units'
   | 'identity'
@@ -234,6 +235,7 @@ type CanonicalAdminSection =
   | 'operations'
   | 'announcements'
   | 'security_data'
+  | 'updates'
   | 'app_settings';
 
 type StaffSubTab = 'personnel' | 'groups';
@@ -315,6 +317,7 @@ const resolveAdminRoute = (sec?: AdminSection, subTab?: string): ResolvedAdminRo
     };
   }
 
+  if (sec === 'updates') return { section: 'updates' };
   if (sec === 'app_settings') return { section: 'app_settings' };
 
   return { section: 'overview' };
@@ -3104,6 +3107,10 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
           },
         ]
       : []),
+    ...(isSuperAdmin ? [{
+      id: 'updates' as CanonicalAdminSection, label: 'Güncelleme Merkezi', shortLabel: 'Güncelleme',
+      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+    }] : []),
     {
       id: 'app_settings',
       label: 'Uygulama Ayarları',
@@ -3119,6 +3126,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     operations: 'Nöbet İşlemleri',
     announcements: 'Duyuru ve Notlar',
     security_data: 'Veri ve Güvenlik',
+    updates: 'Güncelleme Merkezi',
     app_settings: 'Uygulama Ayarları',
   };
 
@@ -8452,8 +8460,9 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* =========================================================
                     CATEGORY G: UYGULAMA AYARLARI (TEMA, KONUM, GERİ BİLDİRİM)
                    ========================================================= */}
-                {adminSection === 'app_settings' && (
+                {(adminSection === 'app_settings' || (adminSection === 'updates' && isSuperAdmin)) && (
                   <AdminAppSettingsSection
+                    updatesOnly={adminSection === 'updates'}
                     settings={settings}
                     isLight={isLight}
                     senderDefaultName={currentUser?.displayName || settings.activeWorkerName || ''}

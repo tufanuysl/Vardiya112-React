@@ -79,6 +79,7 @@ interface AdminAppSettingsSectionProps {
   isLight: boolean;
   senderDefaultName?: string;
   unitName?: string;
+  updatesOnly?: boolean;
   isSuperAdmin?: boolean;
   appUpdate?: AppUpdateState;
   onUpdateSettings?: (s: AppSettings) => void;
@@ -106,6 +107,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
   isLight,
   senderDefaultName = '',
   unitName = '',
+  updatesOnly = false,
   isSuperAdmin = false,
   appUpdate,
   onUpdateSettings,
@@ -170,7 +172,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     Boolean(buildingApkMode) || uploadingCloudStorageApk || downloadingAdminApk;
 
   const refreshServerDeviceList = useCallback(async () => {
-    if (!isSuperAdmin) return;
+    if (!isSuperAdmin || !updatesOnly) return;
     setRefreshingDevices(true);
     try {
       const list = await fetchServerConnectedDevices();
@@ -178,16 +180,16 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     } finally {
       setRefreshingDevices(false);
     }
-  }, [isSuperAdmin]);
+  }, [isSuperAdmin, updatesOnly]);
 
   useEffect(() => {
-    if (!isSuperAdmin) return;
+    if (!isSuperAdmin || !updatesOnly) return;
     const unsub = subscribeAllRegisteredDevicesForSuperAdmin((list) => {
       setFirestoreDevices(list);
     });
     void refreshServerDeviceList();
     return unsub;
-  }, [isSuperAdmin, refreshServerDeviceList]);
+  }, [isSuperAdmin, updatesOnly, refreshServerDeviceList]);
 
   const mergedDevices = useMemo(
     () => mergeRegisteredAndServerDevices(firestoreDevices, serverDevices),
@@ -637,13 +639,14 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
 
   return (
     <div className="max-w-5xl space-y-3 sm:space-y-5 animate-fade-in">
+      {!updatesOnly && <>
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 className="font-display text-base sm:text-2xl font-bold tracking-tight leading-tight">
             Uygulama Ayarları
           </h2>
           <p className={`hidden sm:block text-sm mt-1 ${mutedText}`}>
-            Görünüm teması, konum ili, merkezi güncellemeler ve geliştirici geri bildirimi.
+            Görünüm teması, konum ili ve geliştirici geri bildirimi.
           </p>
         </div>
         <span
@@ -861,9 +864,40 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </section>
       </div>
 
+      </>}
       {/* 3. UYGULAMA GÜNCELLEMELERİ — SADELEŞTİRİLMİŞ TEK TIKLA APK OLUŞTUR & YAYINLA (Ana Yönetici only) */}
-      {isSuperAdmin && appUpdate && (
+      {updatesOnly && isSuperAdmin && appUpdate && (
         <section className={`p-3.5 sm:p-5 rounded-2xl border space-y-3 ${cardSurface}`}>
+          <h2 className="text-xl font-bold">Güncelleme Merkezi</h2>
+          <p className="text-sm opacity-80">GitHub, main dalındaki değişikliklerden paket hazırlar. Dağıtım yalnızca yayın onayınızla başlar.</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[
+              ['Kurulu sürüm', appUpdate.localVersion],
+              ['Yayındaki sürüm', appUpdate.cloudRelease?.version || '—'],
+              ['Çevrimiçi cihaz', onlineDevicesCount],
+              ['Güncel cihaz', latestPublishedVersionCode && mergedDevices.length
+                ? mergedDevices.filter(d => d.versionCode >= latestPublishedVersionCode).length + ' / ' + mergedDevices.length : '—'],
+            ].map(([label, value]) => <div key={label} className={`p-3 border rounded-xl ${innerSurface}`}>
+              <p className="text-xs opacity-75">{label}</p><strong className="text-lg">{value}</strong>
+            </div>)}
+          </div>
+          {canPublishReleases && (
+            <GithubReleasePanel
+              currentCode={Math.max(latestPublishedVersionCode,appUpdate.localVersionCode)}
+              publishedBuild={appUpdate.cloudRelease?.buildId}
+              disabled={Boolean(buildingApkMode) || uploadingCloudStorageApk || downloadingAdminApk || appUpdate.isChecking}
+              working={githubBusy}
+              setWorking={setGithubBusy}
+            />
+          )}
+          {!canPublishReleases && <p className="text-xs">Yayınlamak için web veya masaüstü panelini açın.</p>}
+          <div className="text-xs leading-6">
+            <p><strong>Web ve Android</strong> · Uyumlu cihazlarda uygulama içi paket. Yeni cihaz izinleri için imzalı APK gerekir.</p>
+            <p><strong>Windows ve Linux</strong> · Uyumlu sürümlerde uygulama içi paket. Kurulum dosyaları için <a className="underline" href="https://github.com/tufanuysl/Vardiya112-React/actions/workflows/desktop-release.yml" target="_blank" rel="noreferrer">masaüstü derlemeleri</a>.</p>
+            <p><strong>iOS</strong> · Planlandı. Henüz dağıtım yapılmıyor.</p>
+          </div>
+          <details className="space-y-3">
+          <summary className="cursor-pointer font-semibold text-sm">APK ve gelişmiş yayın araçları</summary>
           {/* Header + Primary Action */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="min-w-0">
@@ -1043,15 +1077,6 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             />
           )}
 
-          {canPublishReleases && (
-            <GithubReleasePanel
-              currentCode={Math.max(latestPublishedVersionCode,appUpdate.localVersionCode)}
-              publishedBuild={appUpdate.cloudRelease?.buildId}
-              disabled={Boolean(buildingApkMode) || uploadingCloudStorageApk || downloadingAdminApk || appUpdate.isChecking}
-              working={githubBusy}
-              setWorking={setGithubBusy}
-            />
-          )}
           {/* Compact Optional Version & Release Note Row */}
           {canPublishReleases && (
             <div className={`p-3 rounded-xl border space-y-2.5 ${innerSurface}`}>
@@ -1269,6 +1294,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             </div>
           )}
 
+          </details>
           {/* Kayıtlı ve Sunucuya Bağlı Cihazlar Listesi */}
           <div className={`p-3 rounded-xl border space-y-2.5 ${innerSurface}`}>
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1448,14 +1474,14 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
       )}
 
       {/* 4. EMAIL-ONLY DEVELOPER FEEDBACK (NO IN-APP INBOX) */}
-      <DeveloperFeedbackCard
+      {!updatesOnly && <DeveloperFeedbackCard
         isLight={isLight}
         appRole="admin"
         senderDefaultName={senderDefaultName}
         unitName={unitName}
         compact
         onTriggerToast={onTriggerToast}
-      />
+      />}
     </div>
   );
 };

@@ -12,6 +12,7 @@ import {
   cancelNativeApkDownload,
   cleanupNativeOldApks,
   downloadAndInstallLiveOtaUpdate,
+  prepareLiveOtaUpdate,
   downloadVerifiedApkToDevice,
   fetchServerAppVersion,
   getAppliedReleaseId,
@@ -101,6 +102,9 @@ export interface AppUpdateState {
   otaDownloadUrl: string;
   otaSizeBytes: number;
   otaSha256: string;
+  autoDownload: boolean;
+  setAutoDownload: (enabled: boolean) => void;
+  preparation: 'idle' | 'downloading' | 'ready' | 'failed';
   hasOtaPackage: boolean;
   hasApkPackage: boolean;
   iosStoreUrl: string;
@@ -313,6 +317,57 @@ export function useAppUpdate(): AppUpdateState {
   cloudReleaseRef.current = cloudRelease;
   const evalResultRef = useRef(evalResult);
   evalResultRef.current = evalResult;
+
+  function otaOptions(currentEval: typeof evalResult) {
+    return {
+      releaseId: currentEval.releaseId || `ota_${currentEval.latestVersionCode}`,
+      version: currentEval.latestVersionLabel,
+      versionCode: currentEval.latestVersionCode,
+      buildId: currentEval.latestBuildId,
+      otaPackageId: currentEval.otaPackageId || undefined,
+      otaDownloadUrl: currentEval.otaDownloadUrl || undefined,
+      otaSizeBytes: currentEval.otaSizeBytes,
+      otaSha256: currentEval.otaSha256,
+    };
+  }
+  const [autoDownload, setEnabled] = useState(() => {
+    try { return localStorage.getItem('vardiya112.autoDownload') !== 'off'; } catch { return true; }
+  });
+  function setAutoDownload(enabled: boolean) {
+    setEnabled(enabled);
+    try { localStorage.setItem('vardiya112.autoDownload', enabled ? 'on' : 'off'); } catch { /* Session only */ }
+  }
+  const staged = useRef<{key: string; bytes: Awaited<ReturnType<typeof prepareLiveOtaUpdate>>} | null>(null);
+  const background = useRef<AbortController | null>(null);
+  const [preparation, setPreparation] = useState<AppUpdateState['preparation']>('idle');
+  const stageKey = autoDownload && signedInUid && !isNativeIos && evalResult.hasUpdate &&
+    evalResult.hasOtaPackage && !evalResult.blockedReason && evalResult.otaSha256
+    ? JSON.stringify([signedInUid, otaOptions(evalResult)]) : '';
+
+  useEffect(() => {
+    staged.current = null;
+    setPreparation('idle');
+    if (!stageKey) return;
+    const controller = new AbortController();
+    background.current = controller;
+    const timer = window.setTimeout(async () => {
+      if (controller.signal.aborted) return;
+      setPreparation('downloading');
+      try {
+        const bytes = await prepareLiveOtaUpdate({...otaOptions(evalResultRef.current), signal: controller.signal});
+        if (controller.signal.aborted) return;
+        staged.current = { key: stageKey, bytes };
+        setPreparation('ready');
+      } catch {
+        if (!controller.signal.aborted) setPreparation('failed');
+      }
+    }, 800);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      staged.current = null;
+    };
+  }, [stageKey]);
   const installedNativeInfoRef = useRef<NativeInstalledAppInfo | null>(installedNativeInfo);
   installedNativeInfoRef.current = installedNativeInfo;
   const swNeedRefreshRef = useRef(swNeedRefresh);
@@ -676,15 +731,11 @@ export function useAppUpdate(): AppUpdateState {
         setPhaseOverride('downloading');
 
         try {
+          background.current?.abort();
+          if (!staged.current) setPreparation('idle');
           await downloadAndInstallLiveOtaUpdate({
-            releaseId: currentEval.releaseId || `ota_${currentEval.latestVersionCode}`,
-            version: currentEval.latestVersionLabel,
-            versionCode: currentEval.latestVersionCode,
-            buildId: currentEval.latestBuildId,
-            otaPackageId: currentEval.otaPackageId || undefined,
-            otaDownloadUrl: currentEval.otaDownloadUrl || undefined,
-            otaSizeBytes: currentEval.otaSizeBytes,
-            otaSha256: currentEval.otaSha256,
+            ...otaOptions(currentEval),
+            preparedBytes: staged.current?.key === stageKey ? staged.current.bytes : undefined,
             signal: controller.signal,
             onProgress: (p) => {
               setBytesDownloaded(p.bytesTransferred);
@@ -855,7 +906,7 @@ export function useAppUpdate(): AppUpdateState {
     } finally {
       setIsApplying(false);
     }
-  }, [isApplying, isDesktopApp, isNativeAndroid, isNativeIos, syncInstalledAppAndPendingCompletion]);
+  }, [stageKey, isApplying, isDesktopApp, isNativeAndroid, isNativeIos, syncInstalledAppAndPendingCompletion]);
 
   const downloadApkFile = useCallback(async () => {
     if (isApplying || isDownloadingApk) return;
@@ -1010,6 +1061,7 @@ export function useAppUpdate(): AppUpdateState {
     otaDownloadUrl: evalResult.otaDownloadUrl,
     otaSizeBytes: evalResult.otaSizeBytes,
     otaSha256: evalResult.otaSha256,
+    autoDownload, setAutoDownload, preparation,
     hasOtaPackage: evalResult.hasOtaPackage,
     hasApkPackage: evalResult.hasApkPackage,
     iosStoreUrl: evalResult.iosStoreUrl,

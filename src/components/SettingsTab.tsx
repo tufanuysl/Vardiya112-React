@@ -4433,6 +4433,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   : 'bg-slate-900/55 border-slate-800/85 text-white'
               }`}
             >
+              <label className="flex w-full gap-2 text-xs items-center">
+                <input type="checkbox" checked={appUpdate.autoDownload} onChange={e => appUpdate.setAutoDownload(e.target.checked)} />
+                <span>Uygulama açıkken uyumlu güncellemeleri otomatik indir. Kurulum için onayımı bekle.
+                  {appUpdate.preparation === 'downloading' && ' Arka planda indiriliyor…'}
+                  {appUpdate.preparation === 'failed' && ' İndirme başarısız. Elle yeniden deneyebilirsiniz.'}
+                </span>
+              </label>
               <div className="min-w-0">
                 <div className="text-xs font-extrabold flex items-center gap-1.5">
                   <RefreshCw
@@ -4489,7 +4496,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       <Download className="w-3.5 h-3.5" />
                       <span>
                         {appUpdate.hasOtaPackage
-                          ? 'İndir ve Güncelle'
+                          ? appUpdate.preparation === 'ready' ? 'Şimdi uygula' : 'İndir ve Güncelle'
                           : appUpdate.isNativeApk
                           ? 'APK İndir ve Kur'
                           : 'Güncelle'}

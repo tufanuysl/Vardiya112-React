@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
@@ -40,6 +41,7 @@ export type AdminWorkspaceView =
   | 'operations'
   | 'announcements'
   | 'security_data'
+  | 'updates'
   | 'app_settings';
 
 interface AdminWorkspaceShellProps {
@@ -81,6 +83,7 @@ const VIEW_LABELS: Record<AdminWorkspaceView, string> = {
   operations: 'İzin ve Becayiş Onayları',
   announcements: 'Duyurular',
   security_data: 'Yetki ve İşlem Geçmişi',
+  updates: 'Güncelleme Merkezi',
   app_settings: 'Uygulama Ayarları',
 };
 
@@ -118,6 +121,7 @@ export const mapAdminSectionToWorkspaceView = (section?: AdminSection): AdminWor
   if (section === 'operations' || section === 'records') return 'operations';
   if (section === 'announcements') return 'announcements';
   if (section === 'security_data') return 'security_data';
+  if (section === 'updates') return 'updates';
   if (section === 'app_settings') return 'app_settings';
   return 'overview';
 };
@@ -310,6 +314,10 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
         icon: <History className="w-[18px] h-[18px] shrink-0" />,
       });
     }
+    if (uiContext.isSuperAdmin) items.push({
+      id: 'updates', label: 'Güncelleme Merkezi', group: 'sistem',
+      icon: <RefreshCw className="w-[18px] h-[18px] shrink-0" />,
+    });
     items.push({
       id: 'app_settings',
       label: 'Uygulama Ayarları',

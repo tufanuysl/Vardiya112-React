@@ -1139,7 +1139,7 @@ export async function buildAndPublishLiveOtaUpdate(params: {
   };
 }
 
-export async function downloadAndInstallLiveOtaUpdate(options: {
+export async function prepareLiveOtaUpdate(options: {
   releaseId: string;
   version: string;
   versionCode: number;
@@ -1150,7 +1150,7 @@ export async function downloadAndInstallLiveOtaUpdate(options: {
   otaSha256: string;
   signal?: AbortSignal;
   onProgress?: (progress: PackageTransferProgress) => void;
-}): Promise<ActiveOtaRuntimeMeta> {
+}) {
   const directUrl = options.otaDownloadUrl
     ? options.otaDownloadUrl.startsWith('/')
       ? toAbsoluteApiUrl(options.otaDownloadUrl)
@@ -1167,6 +1167,13 @@ export async function downloadAndInstallLiveOtaUpdate(options: {
     onProgress: options.onProgress,
   });
 
+  return bytes;
+}
+
+export async function downloadAndInstallLiveOtaUpdate(options: Parameters<typeof prepareLiveOtaUpdate>[0] & {
+  preparedBytes?: Awaited<ReturnType<typeof prepareLiveOtaUpdate>>;
+}): Promise<ActiveOtaRuntimeMeta> {
+  const bytes = options.preparedBytes ?? await prepareLiveOtaUpdate(options);
   const installed = await installVerifiedOtaArchive(bytes, {
     releaseId: options.releaseId,
     expectedSha256: options.otaSha256,

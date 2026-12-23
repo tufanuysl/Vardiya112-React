@@ -117,4 +117,5 @@ jobs:
             release-artifacts/vardiya112-windows-x64/*.exe
             release-artifacts/vardiya112-linux-x64/*.AppImage
             release-artifacts/vardiya112-linux-x64/*.deb
+          draft: true
           generate_release_notes: true
