@@ -4911,7 +4911,7 @@ function sanitizeApprovalStamp(stamp: FormApprovalStamp): FormApprovalStamp {
 /**
  * Any individual worker can submit a leave, on-call (icap), shift swap, or note request
  * to their connected institution unit. Shift swaps start at PENDING_PARTNER (when partner is chosen),
- * Leave petitions start at PENDING_GS, and other notes start at PENDING.
+ * leave petitions start at PENDING_GS, and other notes (e.g. İcap) start at PENDING for the bureau.
  */
 export async function submitUnitLeaveRequestToCloud(params: {
   unitId: string;
@@ -4952,31 +4952,39 @@ export async function submitUnitLeaveRequestToCloud(params: {
   const routeLeave = params.type === 'İzin / Rapor';
   const unitRef = doc(activeDb, 'units', params.unitId);
   const requestRef = doc(unitRef, 'leaveRequests', reqId);
-  const resolveLeaveGroup = async (tx: Transaction) => {
+  const swapPartner = clampString(params.swapWithPerson, 100, '');
+  // The live roster decides which supervisor receives the request, never a stale local calendar.
+  const resolveRouting = async (tx: Transaction): Promise<{ groupIdx: number; partnerGroupIdx?: number }> => {
     const snapshot = await tx.get(unitRef);
-    if (!snapshot.exists()) throw new Error('İzin talebi için kurum kaydı bulunamadı.');
+    if (!snapshot.exists()) throw new Error('Talep için kurum kaydı bulunamadı.');
     const unit = normalizeInstitutionUnitDoc(snapshot.data() as Omit<InstitutionUnitDoc, 'id'>, params.unitId);
     const groups = findPersonGroupIndicesInRoster(safePerson, unit);
+    const partnerGroups = swapPartner ? findPersonGroupIndicesInRoster(swapPartner, unit) : [];
+    const partner = partnerGroups.length === 1 ? { partnerGroupIdx: partnerGroups[0] } : {};
+    const isSuper = isVerifiedSuperAdminUser(activeUser);
+    if (isSuper && !routeLeave && groups.length !== 1) {
+      return { groupIdx: Math.min(9, Math.max(0, Math.round(params.groupIdx || 0))), ...partner };
+    }
     if (!groups.length) throw new Error('Personel güncel kurum çizelgesinde bulunamadı. Grup kaydını kontrol edin.');
-    if (isVerifiedSuperAdminUser(activeUser)) {
+    if (isSuper) {
       if (groups.length !== 1) throw new Error('Personel birden fazla grupta kayıtlı.');
-      return groups[0];
+      return { groupIdx: groups[0], ...partner };
     }
     const key = buildPersonLockKey(safePerson);
     const lock = (await tx.get(doc(unitRef, 'profileLocks', key))).data();
     if (!lock || lock.ownerUid !== activeUser.uid || lock.unitId !== params.unitId ||
         lock.verificationStatus !== 'VERIFIED' || lock.personKey !== key) {
-      throw new Error('İzin talebindeki personel ile doğrulanmış kurum hesabınız eşleşmiyor.');
+      throw new Error('Talepteki personel ile doğrulanmış kurum hesabınız eşleşmiyor.');
     }
-    if (groups.length === 1) return groups[0];
-    if (groups.includes(lock.groupIdx)) return lock.groupIdx as number;
+    if (groups.length === 1) return { groupIdx: groups[0], ...partner };
+    if (groups.includes(lock.groupIdx)) return { groupIdx: lock.groupIdx as number, ...partner };
     throw new Error('Birden fazla grup kaydı var. Personelin bağlı olduğu grup doğrulanamadı.');
   };
   // Attachments are stored under the same group as the request. Recheck after upload.
-  const safeGroupIdx = routeLeave && params.attachmentDataUrl?.trim()
-    ? await runTransaction(activeDb, resolveLeaveGroup)
+  const safeGroupIdx = params.attachmentDataUrl?.trim()
+    ? (await runTransaction(activeDb, resolveRouting)).groupIdx
     : Math.min(9, Math.max(0, Math.round(params.groupIdx || 0)));
-  const cleanSwapWith = clampString(params.swapWithPerson, 100, '');
+  const cleanSwapWith = swapPartner;
   const cleanTargetDate = params.swapTargetDate?.trim()
     ? ensureISODate(params.swapTargetDate, '')
     : '';
@@ -4985,7 +4993,7 @@ export async function submitUnitLeaveRequestToCloud(params: {
     throw new Error('Rapor fotoğrafı boyutu sunucu sınırını aşıyor.');
   }
 
-  let initialStatus: LeaveRequestStatus = 'PENDING_GS';
+  let initialStatus: LeaveRequestStatus = routeLeave || params.type === 'Nöbet Değişimi' ? 'PENDING_GS' : 'PENDING';
   if (params.type === 'Nöbet Değişimi' && cleanSwapWith) {
     initialStatus = 'PENDING_PARTNER';
   }
@@ -5068,17 +5076,13 @@ export async function submitUnitLeaveRequestToCloud(params: {
   }
 
   try {
-    if (routeLeave) {
-      await runTransaction(activeDb, async tx => {
-        const groupIdx = await resolveLeaveGroup(tx);
-        if (rawAttachmentDataUrl && groupIdx !== safeGroupIdx) {
-          throw new Error('Dosya yüklenirken grup değişti. İzin talebini tekrar gönderin.');
-        }
-        tx.set(requestRef, { ...payload, groupIdx });
-      });
-    } else {
-      await setDoc(requestRef, payload);
-    }
+    await runTransaction(activeDb, async tx => {
+      const routing = await resolveRouting(tx);
+      if (rawAttachmentDataUrl && routing.groupIdx !== safeGroupIdx) {
+        throw new Error('Dosya yüklenirken grup değişti. Talebi tekrar gönderin.');
+      }
+      tx.set(requestRef, { ...payload, ...routing });
+    });
     return reqId;
   } catch (error) {
     if (error instanceof Error && !('code' in error)) throw error;
@@ -5086,9 +5090,10 @@ export async function submitUnitLeaveRequestToCloud(params: {
   }
 }
 
-// Only unreviewed personnel leave requests can move to a verified current group.
+// Only leave and swap requests still waiting for a supervisor can move to a verified current group.
 export function pendingLeaveDestination(unit: InstitutionUnitDoc, r: UnitLeaveRequestDoc) {
-  if (r.unitId !== unit.id || r.status !== 'PENDING_GS' || r.type !== 'İzin / Rapor' ||
+  if (r.unitId !== unit.id || r.status !== 'PENDING_GS' ||
+      (r.type !== 'İzin / Rapor' && r.type !== 'Nöbet Değişimi') ||
       !r.requesterUid || r.approvals?.gs?.approved || r.approvals?.director?.approved) return null;
   const groups = findPersonGroupIndicesInRoster(r.personName, unit);
   return groups.length === 1 && groups[0] !== r.groupIdx ? groups[0] : null;
@@ -5115,6 +5120,13 @@ export async function correctPendingLeaveGroup(r: UnitLeaveRequestDoc, destinati
     }
     tx.update(ref, { groupIdx: destination, updatedAt: serverTimestamp() });
   });
+}
+
+// In person-based units a supervisor of any group reviews the whole unit.
+function supervisorGroupsFor(unit: InstitutionUnitDoc, groupIdx: number): number[] {
+  return isPersonBasedInstitutionUnit(unit)
+    ? Array.from({ length: Math.max(1, unit.numGroups) }, (_, i) => i)
+    : [groupIdx];
 }
 
 async function resolveTargetUnitForLeaveRequest(
@@ -5329,23 +5341,16 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         }
       } else if (reqDoc.status === 'PENDING_GS' || reqDoc.status === 'PENDING') {
         const isPersonBasedTarget = isPersonBasedInstitutionUnit(targetUnit);
-        const canGsPrimary = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
-          user,
-          activeAssignmentId: params.activeAssignmentId,
-          requiredPermission: ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'],
-          targetGroupIdx: isPersonBasedTarget ? 0 : reqDoc.groupIdx,
-        });
-        const canGsPartner =
-          reqDoc.type === 'Nöbet Değişimi' &&
-          typeof reqDoc.partnerGroupIdx === 'number' &&
-          reqDoc.partnerGroupIdx >= 0 &&
+        // Swaps are reviewed by the applicant's supervisor, matching the Firestore rules.
+        const canGsApprove = supervisorGroupsFor(targetUnit, reqDoc.groupIdx).some((targetGroupIdx) =>
           canAdminManageUnit(targetUnit, callerAdminDoc, false, {
             user,
             activeAssignmentId: params.activeAssignmentId,
             requiredPermission: ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'],
-            targetGroupIdx: isPersonBasedTarget ? 0 : reqDoc.partnerGroupIdx,
-          });
-        if (!canGsPrimary && !canGsPartner) {
+            targetGroupIdx,
+          })
+        );
+        if (!canGsApprove) {
           throw new Error(
             isPersonBasedTarget
               ? 'Bu onay aşaması için yetkiniz bulunmuyor: ilgili birim için Birim Sorumlusu (leave.approve_gs) yetkiniz bulunmamaktadır.'
@@ -5367,7 +5372,9 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     roleLabel:
       direct ? DIRECT_LABEL : signerRoleLabel?.trim() ||
       (targetKey === 'director'
-        ? 'Onaylayan · Kurum Müdürü'
+        ? isOfficialForm
+          ? 'Onaylayan · Kurum Müdürü'
+          : 'Onaylayan · Yetkili Yönetici'
         : targetKey === 'gs'
           ? isPersonBasedStampUnit
             ? 'Birim Sorumlusu'
@@ -5439,11 +5446,13 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         updatePayload.verificationCode = generateVerificationCode(reqDoc.id);
       }
 
-      if (direct) {
+      // The decision and its roster records commit together or not at all.
+      if (targetStatus === 'APPROVED') {
         const unitRef = doc(activeDb, 'units', reqDoc.unitId);
         const unitSnap = await transaction.get(unitRef);
         if (!unitSnap.exists()) throw new Error('Kurum bulunamadı.');
-        addedDays = writeApprovedRoster(transaction, unitRef, unitSnap.data() as InstitutionUnitDoc, sourceData, signerUid);
+        addedDays = writeApprovedRoster(transaction, unitRef, unitSnap.data() as InstitutionUnitDoc, sourceData, signerUid,
+          direct ? undefined : { maxDays: 180, publicDesc: sanitizePublicRosterNoteDesc(sourceData.type, sourceData.desc) });
       }
       transaction.update(reqRef, updatePayload);
     });
@@ -5465,28 +5474,6 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-
-  if (!direct && targetStatus === 'APPROVED') {
-    addedDays = await addUnitRosterNoteRangeToCloud({
-      unitId: reqDoc.unitId,
-      startDate: reqDoc.startDate,
-      endDate: reqDoc.endDate,
-      type: reqDoc.type,
-      personName: reqDoc.personName,
-      groupIdx: reqDoc.groupIdx,
-      swapWithPerson: reqDoc.swapWithPerson,
-      swapTargetDate: reqDoc.swapTargetDate,
-      swapShiftType: reqDoc.swapShiftType,
-      desc: reqDoc.desc,
-      ownerUid: reqDoc.requesterUid,
-      attachmentName: reqDoc.attachmentName,
-      attachmentType: reqDoc.attachmentType,
-      attachmentDataUrl: reqDoc.attachmentDataUrl,
-      attachmentStoragePath: reqDoc.attachmentStoragePath,
-      unit: params.unit,
-      user,
-    });
   }
 
   return { nextStatus: targetStatus, addedDays };
@@ -5614,28 +5601,19 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
             liveData.status === 'PENDING_BUREAU' || liveData.status === 'PENDING_DIRECTOR'
               ? ['leave.approve_bureau', 'leave.approve_director']
               : ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'];
-          const isPersonBasedTarget =
-            (liveData.status === 'PENDING_GS' || liveData.status === 'PENDING') &&
-            isPersonBasedInstitutionUnit(targetUnit);
-          const allowedPrimary = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
-            user,
-            activeAssignmentId: options?.activeAssignmentId,
-            requiredPermission: requiredPerms,
-            targetGroupIdx: isPersonBasedTarget ? 0 : liveData.groupIdx,
-          });
-          const allowedPartnerGs =
-            !allowedPrimary &&
-            liveData.status === 'PENDING_GS' &&
-            liveData.type === 'Nöbet Değişimi' &&
-            typeof liveData.partnerGroupIdx === 'number' &&
-            liveData.partnerGroupIdx >= 0 &&
+          const isGsStage = liveData.status === 'PENDING_GS' || liveData.status === 'PENDING';
+          const targetGroups = isGsStage
+            ? supervisorGroupsFor(targetUnit, liveData.groupIdx)
+            : [liveData.groupIdx];
+          const allowed = targetGroups.some((targetGroupIdx) =>
             canAdminManageUnit(targetUnit, callerAdminDoc, false, {
               user,
               activeAssignmentId: options?.activeAssignmentId,
               requiredPermission: requiredPerms,
-              targetGroupIdx: isPersonBasedTarget ? 0 : liveData.partnerGroupIdx,
-            });
-          if (!allowedPrimary && !allowedPartnerGs) {
+              targetGroupIdx,
+            })
+          );
+          if (!allowed) {
             throw new Error('Bu onay aşaması için yetkiniz bulunmuyor.');
           }
         }

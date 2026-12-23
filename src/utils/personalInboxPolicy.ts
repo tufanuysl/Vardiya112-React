@@ -6,6 +6,7 @@ import {
   normalizeUnitIdKey,
   normalizeCityKeyTR,
   normalizeInstitutionTypeKey,
+  type UnitScopeReference,
 } from './adminPermissions';
 import { isPersonBasedInstitutionUnit } from '../shiftEngine';
 import { roster } from './delegationPolicy';
@@ -23,14 +24,14 @@ export function inboxGroups(
   unit: InstitutionUnitDoc,
   name: string,
   admin: AuthorizedAdminDoc | null,
-  knownUnits: readonly InstitutionUnitDoc[] = [],
+  knownUnits: readonly UnitScopeReference[] = [],
   verifiedUid = '',
 ) {
   if (!admin || !name) return [];
   if (verifiedUid && admin.uid && admin.uid.trim() !== verifiedUid) return [];
   if (!same(admin.name, name) && !(verifiedUid && admin.uid?.trim() === verifiedUid)) return [];
   const mergedUnits = Array.from(
-    new Map([[unit.id, unit], ...knownUnits.map((u) => [u.id, u] as const)]).values(),
+    new Map<string, UnitScopeReference>([[unit.id, unit], ...knownUnits.map((u) => [u.id, u] as const)]).values(),
   );
   const unitCity = normalizeCityKeyTR(unit.city);
   const unitCode = normalizeUnitCodeKey(unit.unitCode);

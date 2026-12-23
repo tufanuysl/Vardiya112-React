@@ -20,6 +20,13 @@ service cloud.firestore {
 
 
 
+    // Mirrors buildPersonLockKey in src/utils/rosterIdentity.ts.
+    function personSlug(name) {
+      return name.replace('[çÇ]', 'c').replace('[ğĞ]', 'g').replace('[ıİI]', 'i')
+        .replace('[öÖ]', 'o').replace('[şŞ]', 's').replace('[üÜ]', 'u').lower()
+        .replace('[^a-z0-9]+', '_').replace('^_+|_+$', '');
+    }
+
     function isVerifiedUser() {
       return (request.auth != null) && request.auth.token.email_verified == true;
     }
@@ -949,11 +956,9 @@ service cloud.firestore {
 
         // Ordinary writes may carry existing delegated approvals forward, never issue them.
         function ordinaryStamp(a,b,k) {
-          let current = a.get(k,{});
-          let previous = b.get(k,{});
-          return current == previous ||
-            (!current.get('roleLabel','').matches('^Vekâleten.*') &&
-             !previous.get('roleLabel','').matches('^Vekâleten.*'));
+          return a.get(k,{}) == b.get(k,{}) ||
+            (!a.get([k,'roleLabel'],'').matches('^Vekâleten.*') &&
+             !b.get([k,'roleLabel'],'').matches('^Vekâleten.*'));
         }
         function ordinaryReview(d,b) {
           let a = d.get('approvals',{});
@@ -1024,6 +1029,20 @@ service cloud.firestore {
             )
           );
 
+        // Personnel may only file requests as themselves, in a group they belong to,
+        // and may only name a swap partner together with that person's own account.
+        function isOwnRequest(data) {
+          let p = get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
+          let key = p.get('personnelKey', p.get('personKey', ''));
+          let partnerUid = data.get('partnerUid', '');
+          let u = get(/databases/$(database)/documents/units/$(unitId)).data;
+          return personSlug(data.personName) == key &&
+            (partnerUid == '' ||
+              get(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(personSlug(data.swapWithPerson))).data.ownerUid == partnerUid) &&
+            (p.myGroupIdx == data.groupIdx ||
+              personSlug(u.groupNames[data.groupIdx] + ' ' + u.groupMembers[data.groupIdx]).matches('(.*_)?' + key + '(_.*)?'));
+        }
+
         // Authenticated worker (or Super Admin during restore) can submit a new pending request (anti-spoofing requesterUid & partnerUid)
         allow create: if (request.auth != null) &&
           ('delegationId' in request.resource.data ? sparkRecord(request.resource.data.delegationId,unitId,reqId,false) : ordinaryReview(request.resource.data,{})) &&
@@ -1039,24 +1058,22 @@ service cloud.firestore {
               request.resource.data.get('approvals',{}).keys().hasOnly(['applicant']) &&
               (request.resource.data.type != 'Nöbet Değişimi' || request.resource.data.status == 'PENDING_PARTNER') &&
               isVerifiedUserInUnit(unitId) &&
+              isOwnRequest(request.resource.data) &&
               request.resource.data.get('partnerUid', '') != request.auth.uid &&
               (request.resource.data.status != 'PENDING_PARTNER' || request.resource.data.swapWithPerson.size() >= 2)
             )
           ) &&
           isValidUnitLeaveRequest(request.resource.data, unitId);
 
+        // Path lookups keep reviewers with five assignments under the 1000-expression limit.
         function independentReviewer() {
           let prior = resource.data.get('approvals', {});
-          let uid = request.auth.uid;
-          return request.resource.data.status == resource.data.status || (
-(!('applicant' in prior) || prior.applicant.get('signerUid','') != uid) &&
-            (!('partner' in prior) || prior.partner.get('signerUid','') != uid) &&
-            (!('gs' in prior) || prior.gs.get('signerUid','') != uid) &&
-            (!('partnerGs' in prior) || prior.partnerGs.get('signerUid','') != uid) &&
-            (!('quality' in prior) || prior.quality.get('signerUid','') != uid) &&
-            (!('bureau' in prior) || prior.bureau.get('signerUid','') != uid) &&
-            (!('director' in prior) || prior.director.get('signerUid','') != uid)
-          );
+          return request.resource.data.status == resource.data.status || !(request.auth.uid in [
+            prior.get(['applicant','signerUid'],''), prior.get(['partner','signerUid'],''),
+            prior.get(['gs','signerUid'],''), prior.get(['partnerGs','signerUid'],''),
+            prior.get(['quality','signerUid'],''), prior.get(['bureau','signerUid'],''),
+            prior.get(['director','signerUid'],'')
+          ]);
         }
         // Tiered Multi-Stage Update Rules (ZERO !hasAuthorizedAdminDoc fallback):
         // 0) Strictly authenticated (`(request.auth != null)`).
@@ -1077,19 +1094,37 @@ service cloud.firestore {
             d.get('endsAtMs',9007199254740991) > now &&
             doesAdminRecordGrantAnyPermission(d,unitId,u,perms,group);
         }
+        // A reviewer signs exactly the stage being completed, with their own account.
+        function ownStageStamp(d,b) {
+          let prior = b.get('approvals',{});
+          let next = d.get('approvals',{});
+          let changed = next.diff(prior).affectedKeys();
+          let key = d.status == 'PENDING_GS' ? 'partner'
+            : d.status == 'PENDING_BUREAU' ? 'gs'
+            : d.status == 'APPROVED' ? 'director'
+            : b.type == 'Nöbet Değişimi' ? 'bureau' : 'quality';
+          return d.status == 'REJECTED'
+            ? changed.size() == 0 && !d.get('rejectedBy','').matches('^Vekâleten.*') :
+            !next.get([key,'roleLabel'],'').matches('^Vekâleten.*') &&
+            changed.hasOnly([key]) && prior.get([key,'approved'],false) == false &&
+            next.get([key,'approved'],false) == true &&
+            next.get([key,'signerUid'],'') == request.auth.uid;
+        }
         function scopedReview(d,b,keys) {
           let transfer = keys.hasOnly(['groupIdx','updatedAt']);
           let before = b.status;
           let after = d.status;
           let perms = transfer ? ['personnel.edit','group.edit','institution.edit','shift.edit']
-            : after == 'APPROVED' ? ['leave.approve_director']
+            : after == 'APPROVED'
+              ? (before == 'PENDING' && !(b.type in ['İzin / Rapor','Nöbet Değişimi'])
+                ? ['leave.approve_bureau','leave.approve_director'] : ['leave.approve_director'])
             : (before in ['PENDING_BUREAU','PENDING_DIRECTOR','PENDING_PARTNER'] || after == 'PENDING_DIRECTOR')
               ? ['leave.approve_bureau','leave.approve_director']
               : ['leave.approve_gs','leave.approve_bureau','leave.approve_director'];
           return (transfer
             ? (d.groupIdx is int && d.groupIdx >= 0 &&
                d.groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups)
-            : (b.get('requesterUid','') != request.auth.uid &&
+            : (b.get('requesterUid','') != request.auth.uid && ownStageStamp(d,b) &&
                keys.hasOnly(['status','desc','approvals','rejectionReason','rejectedBy','verificationCode','updatedAt']) && (
                 (before in ['PENDING_DIRECTOR','PENDING'] && after == 'APPROVED') ||
                 (before in ['PENDING_BUREAU','PENDING'] && after in ['PENDING_DIRECTOR','REJECTED']) ||
@@ -1114,23 +1149,27 @@ service cloud.firestore {
         }
         function validReviewUpdate(d,b) {
           let keys = d.diff(b).affectedKeys();
-          return (keys.hasAny(['delegationId']) ? sparkRecord(d.delegationId,unitId,reqId,false) : ordinaryReview(d,b)) &&
-            independentReviewer() &&
+          let direct = d.status == 'APPROVED' && b.status in ['PENDING_PARTNER','PENDING_GS','PENDING_BUREAU'];
+          return independentReviewer() &&
             d.status in ['PENDING','PENDING_PARTNER','PENDING_GS','PENDING_BUREAU','PENDING_DIRECTOR','APPROVED','REJECTED'] &&
-            (!('desc' in d) || (d.desc is string && d.desc.size() <= 500)) &&
-            (!('approvals' in d) || isValidApprovalsMap(d.approvals)) &&
-            (!('rejectionReason' in d) || (d.rejectionReason is string && d.rejectionReason.size() <= 300)) &&
-            (!('rejectedBy' in d) || (d.rejectedBy is string && d.rejectedBy.size() <= 120)) &&
-            (!('verificationCode' in d) || (d.verificationCode is string && d.verificationCode.size() <= 64)) &&
+            (!('desc' in keys) || (d.desc is string && d.desc.size() <= 500)) &&
+            (!('approvals' in keys) || isValidApprovalsMap(d.approvals)) &&
+            (!('rejectionReason' in keys) || (d.rejectionReason is string && d.rejectionReason.size() <= 300)) &&
+            (!('rejectedBy' in keys) || (d.rejectedBy is string && d.rejectedBy.size() <= 120)) &&
+            (!('verificationCode' in keys) || (d.verificationCode is string && d.verificationCode.size() <= 64)) &&
             keys.hasOnly(['delegationId','status','desc','groupIdx','approvals','rejectionReason','rejectedBy','verificationCode','applicantTitle','partnerGroupIdx','requesterUid','updatedAt']) &&
-            (d.status == 'APPROVED' && b.status in ['PENDING_PARTNER','PENDING_GS','PENDING_BUREAU'] && !keys.hasAny(['delegationId'])
-              ? directDirectorReview(d,b,keys)
-              : (isSuperAdmin() ||
-             (b.status == 'PENDING_PARTNER' && d.status in ['PENDING_GS','REJECTED'] &&
-              b.get('partnerUid','') == request.auth.uid && b.get('requesterUid','') != request.auth.uid &&
-              keys.hasOnly(['status','desc','approvals','rejectionReason','rejectedBy','verificationCode','updatedAt']) &&
-              isVerifiedUserInUnit(unitId)) ||
-             scopedReview(d,b,keys)));
+            // Each caller type runs only its own checks, within the 1000-expression limit.
+            ('delegationId' in keys
+              ? isSuperAdmin() && sparkRecord(d.delegationId,unitId,reqId,false)
+              : direct
+                ? ordinaryReview(d,b) && directDirectorReview(d,b,keys)
+                : isSuperAdmin()
+                  ? ordinaryReview(d,b)
+                  : (b.status == 'PENDING_PARTNER' && d.status in ['PENDING_GS','REJECTED'] &&
+                      b.get('partnerUid','') == request.auth.uid && b.get('requesterUid','') != request.auth.uid &&
+                      keys.hasOnly(['status','desc','approvals','rejectionReason','rejectedBy','verificationCode','updatedAt']) &&
+                      ownStageStamp(d,b) && isVerifiedUserInUnit(unitId)) ||
+                    scopedReview(d,b,keys));
         }
         allow update: if request.auth != null && isValidId(unitId) && isValidId(reqId) &&
           validReviewUpdate(request.resource.data,resource.data);

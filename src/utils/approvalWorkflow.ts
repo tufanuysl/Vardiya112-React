@@ -1,5 +1,6 @@
 import { buildPersonLockKey, resolveSlotPersonnelList } from './rosterIdentity';
 import { directStage, directlyApproved } from './directApproval';
+import { inboxGroups } from './personalInboxPolicy';
 import {
   AdminAuthorityRole,
   AdminPermissionKey,
@@ -286,7 +287,11 @@ export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowSt
       APPROVED: 4,
       PENDING: 2,
     };
-    const activeIdx = stageIdxMap[st] ?? 0;
+    // A rejected request stopped at its first unapproved stage.
+    const activeIdx =
+      st === 'REJECTED'
+        ? order.findIndex((item) => !approvals[item.key]?.approved)
+        : stageIdxMap[st] ?? 0;
 
     return order.map((item, idx) => {
       const stamp = approvals[item.key];
@@ -364,11 +369,15 @@ export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowSt
     APPROVED: 3,
     PENDING: 1,
   };
-  const activeIdx = stageIdxMap[st] ?? 0;
+  const stampFor = (key: keyof LeaveRequestApprovalsMap) =>
+    key === 'quality' ? approvals.quality || approvals.bureau : approvals[key];
+  const activeIdx =
+    st === 'REJECTED'
+      ? order.findIndex((item) => !stampFor(item.key)?.approved)
+      : stageIdxMap[st] ?? 0;
 
   return order.map((item, idx) => {
-    const stamp =
-      item.key === 'quality' ? approvals.quality || approvals.bureau : approvals[item.key];
+    const stamp = stampFor(item.key);
     if (directlyApproved(req) && !stamp?.approved && ['gs','quality','bureau'].includes(item.key)) {
       return { ...item, status: 'skipped' as const };
     }
@@ -730,6 +739,8 @@ export function canUserSignCurrentStage(params: {
   authUser?: PermissibleAuthUser | null;
   activeAssignmentId?: string | null;
   knownUnits?: readonly UnitScopeReference[];
+  /** Known assignments, used to tell who can sign as the group's supervisor. */
+  authorizedAdmins?: readonly AuthorizedAdminDoc[];
 }): {
   canSign: boolean;
   canDirectFinalApprove: boolean;
@@ -754,6 +765,7 @@ export function canUserSignCurrentStage(params: {
     authUser,
     activeAssignmentId,
     knownUnits,
+    authorizedAdmins = [],
   } = params;
 
   // 0. TERMINAL STATUS PROTECTION
@@ -953,12 +965,6 @@ export function canUserSignCurrentStage(params: {
     checkStagePermission('leave.approve_gs', effectiveApplicantGroupIdx) ||
     (req.groupIdx !== effectiveApplicantGroupIdx &&
       checkStagePermission('leave.approve_gs', req.groupIdx));
-  const hasEngineGsForPartner =
-    (typeof req.partnerGroupIdx === 'number' &&
-      req.partnerGroupIdx >= 0 &&
-      checkStagePermission('leave.approve_gs', req.partnerGroupIdx)) ||
-    partnerRosterGroups.some((g) => checkStagePermission('leave.approve_gs', g));
-  const hasEngineGsPermission = hasEngineGsForApplicant || hasEngineGsForPartner;
 
   const isPersonBasedUnit = isPersonBasedInstitutionUnit(unit);
   const hasEngineGsForPersonBasedUnit = Boolean(
@@ -989,7 +995,7 @@ export function canUserSignCurrentStage(params: {
       supervisedGroups.includes(req.partnerGroupIdx)) ||
     partnerRosterGroups.some((g) => supervisedGroups.includes(g));
   const isGsForThisRequest =
-    hasEngineGsPermission ||
+    hasEngineGsForApplicant ||
     hasEngineGsForPersonBasedUnit ||
     isDesignatedUnitSupervisor ||
     (isPersonBasedUnit && (isGsForApplicant || isGsForPartner));
@@ -1003,6 +1009,21 @@ export function canUserSignCurrentStage(params: {
   const isApplicantThemselvesGs = Boolean(
     applicantGroupLeader && isSamePersonNameTR(applicantGroupLeader, req.personName)
   );
+
+  // A supervisor who is a party to the request cannot sign it. If nobody else holds the role
+  // for this group, the bureau completes the supervisor stage.
+  const parties = [req.personName, req.type === 'Nöbet Değişimi' ? req.swapWithPerson : ''].filter(
+    (name): name is string => Boolean(name?.trim())
+  );
+  const isParty = (name: string) => parties.some((party) => isSamePersonNameTR(party, name));
+  const assignedSupervisors = unit
+    ? authorizedAdmins
+        .filter((a) => !a.suspended && a.name && inboxGroups(unit, a.name, a, knownUnits).includes(req.groupIdx))
+        .map((a) => a.name)
+    : [];
+  const isSupervisorConflicted = assignedSupervisors.length
+    ? assignedSupervisors.every(isParty)
+    : Boolean(applicantGroupLeader && isParty(applicantGroupLeader));
 
   // 2. STAGE 1: PENDING_PARTNER (Strictly the verified partnerUid owner on their personal page)
   if (req.status === 'PENDING_PARTNER') {
@@ -1083,29 +1104,13 @@ export function canUserSignCurrentStage(params: {
       };
     }
 
-    // Edge-case fallback ONLY if the applicant IS the Group/Unit Supervisor and there is no other GS in the unit
-    const numGroups = Math.max(unit?.numGroups || 0, unit?.groupMembers?.length || 0, 1);
-    let hasAnotherDistinctGs = false;
-    for (let g = 0; g < numGroups; g++) {
-      const leader = getGroupLeaderNameForIndex(g, unit, fallbackGroupMembers, fallbackGroupNames);
-      if (leader && !isSamePersonNameTR(leader, req.personName)) {
-        hasAnotherDistinctGs = true;
-        break;
-      }
-    }
-
-    if (
-      isAdminPortal &&
-      isApplicantThemselvesGs &&
-      !hasAnotherDistinctGs &&
-      canSignBureauStageInAdminPortal
-    ) {
+    if (isAdminPortal && isSupervisorConflicted && canSignBureauStageInAdminPortal) {
       return {
         canSign: true,
         canDirectFinalApprove: false,
         reasonLabel: isPersonBasedUnit
-          ? 'Talep sahibi tek Birim Sorumlusu olduğu için İdari Büro aşamaya devam edebilir'
-          : 'Talep sahibi tek Grup Sorumlusu olduğu için İdari Büro aşamaya devam edebilir',
+          ? 'Birim Sorumlusu talebin tarafı olduğu için bu aşamayı İdari Büro tamamlar'
+          : 'Grup Sorumlusu talebin tarafı olduğu için bu aşamayı İdari Büro tamamlar',
         personalActionRole: 'GS',
         personalNextStatus: 'PENDING_BUREAU',
         personalApprovalKey: 'gs',
@@ -1116,6 +1121,16 @@ export function canUserSignCurrentStage(params: {
           : req.type === 'Nöbet Değişimi'
           ? 'GS Aşamasını Onayla (İdari Büroya İlet)'
           : 'GS Aşamasını Onayla (Kalite / Büroya İlet)',
+      };
+    }
+
+    if (isSupervisorConflicted) {
+      return {
+        canSign: false,
+        canDirectFinalApprove: false,
+        waitingForLabel: 'İdari Büro Onayı Bekleniyor (GS talebin tarafı)',
+        reasonLabel:
+          'Grup / Birim Sorumlusu bu talebin tarafı olduğu için aşamayı İdari Büro onay yetkisine (leave.approve_bureau) sahip bir yönetici tamamlar.',
       };
     }
 
