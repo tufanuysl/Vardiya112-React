@@ -8,16 +8,7 @@ import {
   reauthenticateWithCredential,
   type User,
 } from 'firebase/auth';
-import {
-  doc,
-  runTransaction,
-  collection,
-  query,
-  onSnapshot,
-  where,
-  orderBy,
-  limit,
-} from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { delegateSpark } from '../services/sparkDelegation';
 import type { InstitutionUnitDoc, UnitLeaveRequestDoc } from '../types';
@@ -599,115 +590,6 @@ export function DelegationBar({
             {busy ? 'İşlem sürüyor…' : message}
           </p>
         </div>
-      </dialog>
-    </div>
-  );
-}
-
-export function DelegationInbox({
-  uid,
-  root,
-  manager,
-}: {
-  uid: string;
-  root: boolean;
-  manager: boolean;
-}) {
-  const [bindingError, setBindingError] = useState(false);
-  const email = auth.currentUser?.email?.toLowerCase();
-  useEffect(() => {
-    if (!manager || root || !email || !auth.currentUser?.emailVerified) return;
-    const ref = doc(db, 'delegationAccounts', email);
-    runTransaction(db, async (tx) => {
-      if ((await tx.get(ref)).data()?.uid !== uid) tx.set(ref, { uid });
-    })
-      .then(() => setBindingError(false))
-      .catch(() => setBindingError(true));
-  }, [email, manager, root, uid]);
-  const [events, setEvents] = useState<string[]>([]);
-  const view = useRef<HTMLDialogElement>(null);
-  const key = 'delegation-read-' + uid;
-  const [read, setRead] = useState(() => {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  });
-  const [latest, setLatest] = useState('');
-  useEffect(
-    () =>
-      onSnapshot(
-        root
-          ? query(collection(db, 'delegationHistory'), orderBy('at', 'desc'), limit(100))
-          : query(collection(db, 'delegationNotices'), where('uid', '==', uid)),
-        (snap) => {
-          const list = snap.docs
-            .filter((d) => d.get('at'))
-            .sort((a, b) => b.get('at').toMillis() - a.get('at').toMillis());
-          setLatest(list[0]?.id || '');
-          setEvents(
-            list.map((d) =>
-              [
-                d.get('at').toDate().toLocaleString('tr-TR'),
-                d.get('actor'),
-                d.get('label'),
-                d.get('unitId'),
-                d.get('record'),
-                ...(root
-                  ? [
-                      d.get('name'),
-                      d.get('target'),
-                      d.get('subject'),
-                      d.get('before'),
-                      d.get('after'),
-                      d.get('reason'),
-                    ]
-                  : []),
-              ]
-                .filter(Boolean)
-                .join(' • '),
-            ),
-          );
-        },
-        () => setEvents([]),
-      ),
-    [uid, root],
-  );
-  if (!events.length)
-    return bindingError && manager ? (
-      <span className="text-xs text-center">Vekâlet için hesap bağlantısı kurulamadı.</span>
-    ) : null;
-  return (
-    <div className="shrink-0 text-center text-xs">
-      <button
-        type="button"
-        className="p-1 underline"
-        onClick={() => {
-          view.current?.showModal();
-          try {
-            localStorage.setItem(key, latest);
-          } catch {
-            /* storage disabled */
-          }
-          setRead(latest);
-        }}
-      >
-        {latest !== read ? '● Yeni • ' : ''}
-        {root ? 'Vekâlet geçmişi' : 'Adınıza yapılan işlemler'}
-      </button>
-      <dialog
-        ref={view}
-        className="m-auto w-[94vw] max-w-lg bg-white text-slate-900 p-4 rounded-xl max-h-[80dvh] backdrop:bg-black/60"
-      >
-        <button type="button" className={button} onClick={() => view.current?.close()}>
-          Kapat
-        </button>
-        {events.map((line, i) => (
-          <p key={i} className="text-left py-3 border-b break-words">
-            {line}
-          </p>
-        ))}
       </dialog>
     </div>
   );

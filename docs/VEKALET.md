@@ -5,7 +5,7 @@ Panellerden doğrulanmış personele veya kayıtlı yöneticiye geçin. Önizlem
 - Personel çizelgede tekil olmalıdır. Bağlı hesabı olmayan personel için yalnızca kök süper yönetici yıllık izin talebi oluşturabilir veya o kişiye yöneltilmiş, hesap kimliği bulunmayan nöbet değişimine yanıt verebilir. Mevcut ancak doğrulanmamış ya da uyuşmayan bir bağlantı bu kapsamda kullanılamaz. Yıllık izin talebi en fazla 31 gün olabilir. Nöbet değişiminde karşı tarafın kimliği talep ile eşleşmelidir.
 - Grup sorumlusu, büro, müdür onayları ve vardiya düzenlemeleri için aktif görevde ilgili yetki gerekir. Aynı süper yönetici aynı talebin iki bağımsız aşamasını üstlenemez. Önizlemede görülen her düğme vekâletle kullanılabilir anlamına gelmez.
 - Vekâlet işlemi elektronik imza değildir. Kurumun vekâlet ve imza usullerini ayrıca uygulayın. Müdür onayını yalnızca kurumun izin verdiği durumlarda kullanın.
-- Süper yönetici **Vekâlet geçmişi** ekranında son işlemleri görür. Adına işlem yapılan kişi kendi panelindeki **Adınıza yapılan işlemler** bölümünden bilgilendirilir.
+- Süper yönetici son işlemleri yönetim panelinde **Yetki ve İşlem Geçmişi → Vekâlet Geçmişi** bölümünde görür. Adına işlem yapılan kişiye yeni işlem olduğunda bildirim çıkar, okununca kaybolur.
 
 ## Firebase Spark
 
