@@ -1,3 +1,4 @@
+import { buildPersonLockKey, resolveSlotPersonnelList } from './rosterIdentity';
 import { directStage, directlyApproved } from './directApproval';
 import {
   AdminAuthorityRole,
@@ -543,28 +544,18 @@ export function findPersonGroupIndicesInRoster(
 ): number[] {
   const clean = (personName || '').trim();
   if (!clean) return [];
-  const matches = new Set<number>();
-  const numGroups = Math.max(
-    unit?.numGroups || 0,
-    unit?.groupMembers?.length || 0,
-    fallbackGroupMembers?.length || 0,
-    4
-  );
-  for (let gIdx = 0; gIdx < numGroups; gIdx++) {
-    const unitMembers = parseGroupMembersList(unit?.groupMembers?.[gIdx]);
-    const localMembers = parseGroupMembersList(fallbackGroupMembers?.[gIdx]);
-    const unitNameList = parseGroupMembersList(unit?.groupNames?.[gIdx]).filter(
-      (n) => !/^\d+\s*\.\s*grup$/i.test(n) && !/^grup\s*\d+$/i.test(n)
-    );
-    const localNameList = parseGroupMembersList(fallbackGroupNames?.[gIdx]).filter(
-      (n) => !/^\d+\s*\.\s*grup$/i.test(n) && !/^grup\s*\d+$/i.test(n)
-    );
-    const allInGroup = [...unitMembers, ...localMembers, ...unitNameList, ...localNameList];
-    if (allInGroup.some((m) => isSamePersonNameTR(m, clean))) {
-      matches.add(gIdx);
-    }
+  // A stale local roster must never add an earlier group to a live unit.
+  const members = unit ? unit.groupMembers : fallbackGroupMembers;
+  const names = unit ? unit.groupNames : fallbackGroupNames;
+  const count = unit?.numGroups ?? Math.max(members?.length ?? 0, names?.length ?? 0);
+  const key = buildPersonLockKey(clean);
+  if (!key) return [];
+  const matches: number[] = [];
+  for (let idx = 0; idx < count; idx++) {
+    const people = resolveSlotPersonnelList(names?.[idx], members?.[idx]);
+    if (people.some(person => buildPersonLockKey(person) === key)) matches.push(idx);
   }
-  return Array.from(matches);
+  return matches;
 }
 
 /**

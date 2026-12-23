@@ -89,6 +89,8 @@ import { usePersonalInbox } from './hooks/usePersonalInbox';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
 import { PersonalInboxAnnouncementsModal } from './components/roster/PersonalInboxAnnouncementsModal';
 import {
+  correctPendingLeaveGroup,
+  pendingLeaveDestination,
   applyUnitDocToLocalState,
   canAccessAdminPortal,
   canAdminManageUnit,
@@ -273,6 +275,9 @@ export const App: React.FC = () => {
   const [unitsLoaded, setUnitsLoaded] = useState<boolean>(false);
   const [activeUnit, setActiveUnit] = useState<InstitutionUnitDoc | null>(null);
   const [activeUnitCloudNotes, setActiveUnitCloudNotes] = useState<UnitRosterNoteDoc[]>([]);
+  const [leaveReadError, setLeaveReadError] = useState('');
+  const [correctingLeave, setCorrectingLeave] = useState(false);
+  const [leaveRetry, setLeaveRetry] = useState(0);
   const [activeUnitLeaveRequests, setActiveUnitLeaveRequests] = useState<UnitLeaveRequestDoc[]>([]);
   const [activeUnitAnnouncements, setActiveUnitAnnouncements] = useState<UnitAnnouncementDoc[]>([]);
   const [announcementsLoadedUnitId, setAnnouncementsLoadedUnitId] = useState<string | null>(null);
@@ -1489,6 +1494,7 @@ export const App: React.FC = () => {
         myAdminDoc,
         isSuperAdmin,
         activeAssignmentId: settings.appRoleMode === 'admin' ? activeAssignmentId : null,
+        onLeaveReadError: setLeaveReadError,
       }
     );
 
@@ -1501,6 +1507,7 @@ export const App: React.FC = () => {
     myAdminDoc,
     isSuperAdmin,
     activeAssignmentId,
+    leaveRetry,
     unitsLoaded,
   ]);
 
@@ -3147,6 +3154,41 @@ export const App: React.FC = () => {
             ? bureauNoticeGroups(activeUnit, previewAdminOverride?.adminDoc ?? myAdminDoc, previewAdminOverride ? null : activeAssignmentId)
             : userSupervisedGroups}
         />
+      )}
+      {activeUnit && isSuperAdmin && isAdminBureauMode && !previewOnly && isSessionVerifiedForMainUI && (
+        <div className="shrink-0 max-h-28 overflow-auto">
+          {activeUnitLeaveRequests.map(r => {
+            const group = pendingLeaveDestination(activeUnit, r);
+            if (group === null) return null;
+            return (
+              <div key={r.id} className="bg-amber-100 text-amber-950 px-3 py-2 text-xs">
+                {r.personName} · {r.startDate} · İzin {r.groupIdx + 1}. grupta bekliyor.
+                <button type="button" disabled={correctingLeave} className="ml-2 font-bold underline"
+                  onClick={async () => {
+                    setCorrectingLeave(true);
+                    try {
+                      await correctPendingLeaveGroup(r, group);
+                      triggerShiftToast('Grup düzeltildi', 'İzin güncel grubun GS onayına iletildi.', 'custom');
+                    } catch (err) {
+                      triggerShiftToast('Grup düzeltilemedi', err instanceof Error ? err.message : 'İşlem başarısız.', 'custom');
+                    } finally {
+                      setCorrectingLeave(false);
+                    }
+                  }}>
+                  {group + 1}. grubun GS onayına yönlendir
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {activeUnit && leaveReadError && isSessionVerifiedForMainUI && (
+        <div role="alert" className="shrink-0 px-3 py-2 text-xs bg-amber-100 text-amber-950">
+          {leaveReadError}{' '}
+          <button type="button" className="underline font-bold" onClick={() => setLeaveRetry(n => n + 1)}>
+            Tekrar dene
+          </button>
+        </div>
       )}
       {/* Offline Connection Indicator (Web/PWA & Mobile) */}
       <OfflineIndicator lastUpdatedAt={lastSyncAt} />

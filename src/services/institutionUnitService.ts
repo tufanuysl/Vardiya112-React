@@ -87,6 +87,7 @@ import {
 } from '../utils/adminPermissions';
 import {
   generateVerificationCode,
+  findPersonGroupIndicesInRoster,
   getRequestStageMeta,
 } from '../utils/approvalWorkflow';
 import {
@@ -1444,6 +1445,7 @@ export function subscribeToActiveUnit(
     myAdminDoc?: AuthorizedAdminDoc | null;
     isSuperAdmin?: boolean;
     activeAssignmentId?: string | null;
+    onLeaveReadError?: (message: string) => void;
     onPersonnelDirectoryChange?: (records: PersonnelDirectoryDoc[]) => void;
   }
 ): () => void {
@@ -1760,6 +1762,13 @@ export function subscribeToActiveUnit(
     const nextSig = getScopeSignature(reqScope);
     if (nextSig === reqsScopeSig) return;
     reqsScopeSig = nextSig;
+    viewerContext?.onLeaveReadError?.('');
+    const reportReadFailure = (code: string, group?: number) => {
+      if (disposed || reqsScopeSig !== nextSig) return;
+      const scope = group === undefined ? 'Kurum' : (group + 1) + '. grup';
+      viewerContext?.onLeaveReadError?.(scope + ' izin talepleri yüklenemedi. ' +
+        (code === 'permission-denied' ? 'GS görev kapsamını ve Firebase okuma iznini kontrol edin.' : 'Bağlantınızı kontrol edin.'));
+    };
     unsubReqs();
     unsubReqs = () => {};
     unsubPartnerReqs();
@@ -1786,6 +1795,7 @@ export function subscribeToActiveUnit(
           onLeaveRequestsChange(list);
         },
         (error) => {
+          reportReadFailure(error.code);
           try {
             handleFirestoreError(error, OperationType.LIST, reqsPath);
           } catch {
@@ -1837,6 +1847,7 @@ export function subscribeToActiveUnit(
             emitMergedRequests();
           },
           (error) => {
+            reportReadFailure(error.code, gIdx);
             try {
               handleFirestoreError(error, OperationType.LIST, reqsPath);
             } catch {
@@ -4905,7 +4916,33 @@ export async function submitUnitLeaveRequestToCloud(params: {
       : startISO;
   const cleanPerson = clampString(params.personName, 100, 'Personel');
   const safePerson = cleanPerson.length >= 2 ? cleanPerson : 'Personel';
-  const safeGroupIdx = Math.min(9, Math.max(0, Math.round(params.groupIdx || 0)));
+  const routeLeave = params.type === 'İzin / Rapor';
+  const unitRef = doc(activeDb, 'units', params.unitId);
+  const requestRef = doc(unitRef, 'leaveRequests', reqId);
+  const resolveLeaveGroup = async (tx: Transaction) => {
+    const snapshot = await tx.get(unitRef);
+    if (!snapshot.exists()) throw new Error('İzin talebi için kurum kaydı bulunamadı.');
+    const unit = normalizeInstitutionUnitDoc(snapshot.data() as Omit<InstitutionUnitDoc, 'id'>, params.unitId);
+    const groups = findPersonGroupIndicesInRoster(safePerson, unit);
+    if (!groups.length) throw new Error('Personel güncel kurum çizelgesinde bulunamadı. Grup kaydını kontrol edin.');
+    if (isVerifiedSuperAdminUser(activeUser)) {
+      if (groups.length !== 1) throw new Error('Personel birden fazla grupta kayıtlı.');
+      return groups[0];
+    }
+    const key = buildPersonLockKey(safePerson);
+    const lock = (await tx.get(doc(unitRef, 'profileLocks', key))).data();
+    if (!lock || lock.ownerUid !== activeUser.uid || lock.unitId !== params.unitId ||
+        lock.verificationStatus !== 'VERIFIED' || lock.personKey !== key) {
+      throw new Error('İzin talebindeki personel ile doğrulanmış kurum hesabınız eşleşmiyor.');
+    }
+    if (groups.length === 1) return groups[0];
+    if (groups.includes(lock.groupIdx)) return lock.groupIdx as number;
+    throw new Error('Birden fazla grup kaydı var. Personelin bağlı olduğu grup doğrulanamadı.');
+  };
+  // Attachments are stored under the same group as the request. Recheck after upload.
+  const safeGroupIdx = routeLeave && params.attachmentDataUrl?.trim()
+    ? await runTransaction(activeDb, resolveLeaveGroup)
+    : Math.min(9, Math.max(0, Math.round(params.groupIdx || 0)));
   const cleanSwapWith = clampString(params.swapWithPerson, 100, '');
   const cleanTargetDate = params.swapTargetDate?.trim()
     ? ensureISODate(params.swapTargetDate, '')
@@ -4998,11 +5035,53 @@ export async function submitUnitLeaveRequestToCloud(params: {
   }
 
   try {
-    await setDoc(doc(activeDb, 'units', params.unitId, 'leaveRequests', reqId), payload);
+    if (routeLeave) {
+      await runTransaction(activeDb, async tx => {
+        const groupIdx = await resolveLeaveGroup(tx);
+        if (rawAttachmentDataUrl && groupIdx !== safeGroupIdx) {
+          throw new Error('Dosya yüklenirken grup değişti. İzin talebini tekrar gönderin.');
+        }
+        tx.set(requestRef, { ...payload, groupIdx });
+      });
+    } else {
+      await setDoc(requestRef, payload);
+    }
     return reqId;
   } catch (error) {
+    if (error instanceof Error && !('code' in error)) throw error;
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+}
+
+// Only unreviewed personnel leave requests can move to a verified current group.
+export function pendingLeaveDestination(unit: InstitutionUnitDoc, r: UnitLeaveRequestDoc) {
+  if (r.unitId !== unit.id || r.status !== 'PENDING_GS' || r.type !== 'İzin / Rapor' ||
+      !r.requesterUid || r.approvals?.gs?.approved || r.approvals?.director?.approved) return null;
+  const groups = findPersonGroupIndicesInRoster(r.personName, unit);
+  return groups.length === 1 && groups[0] !== r.groupIdx ? groups[0] : null;
+}
+
+export async function correctPendingLeaveGroup(r: UnitLeaveRequestDoc, destination: number) {
+  const db = getActiveDb();
+  if (!isVerifiedSuperAdminUser(getActiveCloudAuthUser())) throw new Error('Süper yönetici yetkisi gerekiyor.');
+  const unitRef = doc(db, 'units', r.unitId);
+  const ref = doc(unitRef, 'leaveRequests', r.id);
+  const key = buildPersonLockKey(r.personName);
+  await runTransaction(db, async tx => {
+    const unit = await tx.get(unitRef);
+    const current = (await tx.get(ref)).data() as UnitLeaveRequestDoc | undefined;
+    const lock = (await tx.get(doc(unitRef, 'profileLocks', key))).data();
+    if (!current || !unit.exists() || current.personName !== r.personName ||
+        current.requesterUid !== r.requesterUid || current.groupIdx !== r.groupIdx ||
+        pendingLeaveDestination(normalizeInstitutionUnitDoc(unit.data() as Omit<InstitutionUnitDoc, 'id'>, unit.id), current) !== destination) {
+      throw new Error('Talep veya grup bilgisi değişti. Kaydı yeniden kontrol edin.');
+    }
+    if (lock?.ownerUid !== current.requesterUid || lock?.unitId !== unit.id ||
+        lock?.personKey !== key || lock?.verificationStatus !== 'VERIFIED' || lock.groupIdx !== destination) {
+      throw new Error('Doğrulanmış personel kaydı güncel grupla eşleşmiyor. Önce personel bağlantısını kontrol edin.');
+    }
+    tx.update(ref, { groupIdx: destination, updatedAt: serverTimestamp() });
+  });
 }
 
 async function resolveTargetUnitForLeaveRequest(

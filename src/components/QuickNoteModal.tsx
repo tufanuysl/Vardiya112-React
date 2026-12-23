@@ -666,7 +666,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         onDismiss();
       } catch (err) {
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-        if (personnelPreview || !isOffline) {
+        if (noteType === 'İzin / Rapor' || personnelPreview || !isOffline) {
           const reason =
             err instanceof Error && err.message.trim()
               ? err.message.trim()

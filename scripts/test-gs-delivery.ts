@@ -4,8 +4,11 @@ import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
 import type { Firestore } from 'firebase/firestore';
 import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from '../src/types';
+import { canUserSignCurrentStage, findPersonGroupIndicesInRoster } from '../src/utils/approvalWorkflow';
 import { inboxAction, inboxGroups } from '../src/utils/personalInboxPolicy';
 import {
+  correctPendingLeaveGroup,
+  pendingLeaveDestination,
   setCachedLoadedUnitsForPermissions,
   advanceUnitLeaveRequestStageInCloud,
   submitUnitLeaveRequestToCloud,
@@ -26,7 +29,7 @@ test('Soğuk başlangıçta personel izni yalnızca görevli GS’ye ulaşır ve
   const unit = {
     id: unitId,
     unitCode: 'A112',
-    city: 'Ankara',
+    city: 'Kütahya',
     name: 'Merkez',
     institutionType: 'CAGRI_ALICI',
     numGroups: 2,
@@ -122,15 +125,42 @@ test('Soğuk başlangıçta personel izni yalnızca görevli GS’ye ulaşır ve
     user: user('ali'),
     knownUnits: [],
   });
+  assert.deepEqual(findPersonGroupIndicesInRoster('Ece Can', unit, ['Ece Can', '']), [1]);
+  assert.deepEqual(findPersonGroupIndicesInRoster('Ali', unit), []);
+  await assert.rejects(submitUnitLeaveRequestToCloud({
+    unitId, personName: 'Ayşe Kaya', groupIdx: 0, type: 'İzin / Rapor', startDate: '2027-01-01',
+  }), /eşleşmiyor/);
   const id = await submitUnitLeaveRequestToCloud({
     unitId,
     personName: 'Ali Can',
-    groupIdx: 0,
+    groupIdx: 1, // stale personal calendar, the verified roster places Ali in group 0
     type: 'İzin / Rapor',
     startDate: '2027-01-02',
     desc: 'Yıllık İzin',
   });
+  assert.equal((await client('ali').doc('units/' + unitId + '/leaveRequests/' + id).get()).get('groupIdx'), 0);
+  const stale = { id: 'misrouted', unitId, type: 'İzin / Rapor', groupIdx: 1, status: 'PENDING_GS',
+    personName: 'Ali Can', requesterUid: 'ali' } as UnitLeaveRequestDoc;
+  assert.equal(pendingLeaveDestination(unit, stale), 0);
+  assert.equal(pendingLeaveDestination(unit, {...stale, status: 'APPROVED'}), null);
+  await assert.rejects(correctPendingLeaveGroup(stale, 0), /Süper yönetici/);
+  await env.withSecurityRulesDisabled(async ctx => {
+    await ctx.firestore().doc('admins/chief').set({ enabled: true });
+    await ctx.firestore().doc('units/' + unitId + '/leaveRequests/' + stale.id).set(stale);
+  });
+  const chief = client('chief');
+  const previousRoot = process.env.SUPER_ADMIN_EMAIL;
+  try {
+    process.env.SUPER_ADMIN_EMAIL = user('chief').email;
+    setServiceRuntimeTestContext({ db: chief as unknown as Firestore, user: user('chief') });
+    await correctPendingLeaveGroup(stale, 0);
+    await assert.rejects(correctPendingLeaveGroup(stale, 0), /değişti/);
+  } finally {
+    if (previousRoot) process.env.SUPER_ADMIN_EMAIL = previousRoot;
+    else delete process.env.SUPER_ADMIN_EMAIL;
+  }
   const gs = client('gs');
+  assert.equal((await gs.doc('units/' + unitId + '/leaveRequests/' + stale.id).get()).get('groupIdx'), 0);
   setServiceRuntimeTestContext({
     db: gs as unknown as Firestore,
     user: user('gs'),
@@ -169,6 +199,12 @@ test('Soğuk başlangıçta personel izni yalnızca görevli GS’ye ulaşır ve
     );
   });
   assert.equal(request.status, 'PENDING_GS');
+  const permission = canUserSignCurrentStage({
+    req: request, workerName: 'Ayşe Kaya', myAdminDoc: admin, authUser: user('gs'),
+    isAdminPortal: false, isAuthorizedAdmin: true, unit, knownUnits: units,
+  });
+  assert.equal(permission.canSign, true, permission.reasonLabel);
+  assert.equal(permission.personalActionRole, 'GS');
   assert.ok(
     inboxAction(
       {

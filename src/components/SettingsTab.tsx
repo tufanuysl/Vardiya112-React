@@ -1346,7 +1346,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         return;
       } catch (err) {
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-        if (personnelPreview || !isOffline) {
+        if (isLeave || personnelPreview || !isOffline) {
           const reason =
             err instanceof Error && err.message.trim()
               ? err.message.trim()
