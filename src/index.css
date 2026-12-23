@@ -247,6 +247,26 @@
   animation: calSlidePrev 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Nöbet değişim geçişi: grup kutucuğunda yeni durum simgesi ve yazısı */
+@keyframes tileStatusIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.7);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(0) scale(1.08);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.tile-status-in {
+  animation: tileStatusIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .animate-bounce-short {
   animation: bounceShort 0.35s ease-out;
 }

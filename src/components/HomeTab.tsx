@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../types';
 import {
   parseHM,
@@ -959,6 +959,19 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     [effectiveQueryDate, settings, refHistory, allNotes, notes]
   );
 
+  // Nöbet değişim geçişi: ilk açılışta oynamaz. Bir grubun durumu değişince (ör. 09:00 / 19:00 devri)
+  // simge ve durum yazısı yeni anahtarla yeniden oluşur ve kısa bir canlanmayla gelir.
+  const prevGroupStatusRef = useRef<Record<number, string>>({});
+  const animatedGroupStatusRef = useRef<Set<string>>(new Set());
+  const getShiftChangeAnimClass = (groupIdx: number, status: string) => {
+    const prev = prevGroupStatusRef.current[groupIdx];
+    if (prev !== undefined && prev !== status) {
+      animatedGroupStatusRef.current.add(`${groupIdx}|${status}`);
+    }
+    prevGroupStatusRef.current[groupIdx] = status;
+    return animatedGroupStatusRef.current.has(`${groupIdx}|${status}`) ? 'tile-status-in' : '';
+  };
+
   const pctNum = Math.round(Math.min(100, Math.max(0, progressFrac * 100)));
 
   if (isAdminBureauMode) {
@@ -1308,6 +1321,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               }
             }
 
+            const shiftChangeAnimClass = getShiftChangeAnimClass(i, statusLabel);
+
             const highlightFrameClass = isHighlighted
               ? 'border-2 !border-[var(--highlight-border,var(--accent))] ring-1 ring-[var(--highlight-ring,var(--accent-soft))] [box-shadow:var(--highlight-shadow,0_0_15px_var(--accent-soft))]'
               : 'border';
@@ -1334,7 +1349,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 aria-expanded={selectedGroupIdx === i}
                 className={`relative ${
                   isPersonBasedUnit ? 'pt-3 pb-2 px-1.5 min-h-[96px]' : 'py-2 px-1 min-h-[88px]'
-                } rounded-2xl flex flex-col items-center justify-between min-w-[44px] transition-all duration-150 active:scale-95 cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
+                } rounded-2xl flex flex-col items-center justify-between min-w-[44px] [transition:transform_150ms_ease,background-color_700ms_ease,border-color_700ms_ease,box-shadow_700ms_ease] active:scale-95 cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
               >
                 {isPersonBasedUnit && personNameLines ? (
                   <>
@@ -1392,18 +1407,20 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 )}
 
                 <span
+                  key={`icon-${statusLabel}`}
                   className={`${
                     isPersonBasedUnit ? 'text-xl my-0.5' : 'text-2xl my-1'
-                  } leading-none select-none`}
+                  } leading-none select-none inline-block ${shiftChangeAnimClass}`}
                   aria-hidden="true"
                 >
                   {iconEmoji}
                 </span>
 
                 <span
+                  key={`label-${statusLabel}`}
                   className={`${
                     isPersonBasedUnit ? 'text-[9.5px] sm:text-[10px]' : 'text-[10px]'
-                  } font-semibold leading-none tracking-[-0.01em] whitespace-nowrap ${labelColorClass}`}
+                  } font-semibold leading-none tracking-[-0.01em] whitespace-nowrap ${labelColorClass} ${shiftChangeAnimClass}`}
                 >
                   {statusLabel}
                 </span>
