@@ -29,6 +29,24 @@ import { getThemePreset } from '../themes';
 import { getInstitutionMeta } from '../services/institutionUnitService';
 import { saveOrShareFile } from '../services/files/fileService';
 
+// Takvim hücresinde gösterilen kısa, okunur etiket (veri değişmez, yalnızca görünüm).
+const getCellDisplayLabel = (label: string): string => {
+  switch (label) {
+    case 'İZİNLİ':
+      return 'İzinli';
+    case 'RAPOR':
+      return 'Rapor';
+    case 'İDARİ':
+      return 'İdari';
+    case 'ÜCR.İZ':
+      return 'Ücr.İz';
+    case '24 Saat':
+      return '24 Sa';
+    default:
+      return label.replace(/^İcap \((.+)\)$/, 'İcap $1');
+  }
+};
+
 interface CalendarTabProps {
   settings: AppSettings;
   refHistory: RefRecord[];
@@ -1514,7 +1532,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           {WEEKDAYS.map((wd, i) => (
             <div
               key={wd}
-              className={`text-[10px] font-extrabold uppercase tracking-wider ${
+              className={`text-[11px] font-extrabold uppercase tracking-wider ${
                 i >= 5
                   ? isLight
                     ? 'text-rose-700'
@@ -1537,6 +1555,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         >
           <div className="w-full grid grid-cols-7 gap-1">
             {cells.map((cell, idx) => {
+              // Seçili gün, hiçbir nöbet rengiyle (gece = gül rengi) karışmayan nötr ve kalın bir çerçeveyle gösterilir.
+              const selectedDayRingClass = isLight
+                ? 'ring-2 ring-slate-900 border-slate-900'
+                : 'ring-2 ring-white border-white';
               const cellHeightClass = embeddedInAdminHome
                 ? 'h-[44px] min-h-[44px]'
                 : 'h-[46px] sm:h-[48px] min-h-[44px]';
@@ -1584,13 +1606,13 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       cell.isToday
                         ? 'ring-2 ring-sky-500 border-sky-500 shadow-[0_0_10px_rgba(14,165,233,0.25)]'
                         : isSelectedDay
-                        ? 'ring-2 ring-rose-500 border-rose-500'
+                        ? selectedDayRingClass
                         : adminEventFilter !== 'all' && matchesAdminEventFilter
                         ? 'ring-1.5 ring-purple-400 border-purple-400'
                         : ''
                     } ${
                       adminEventFilter !== 'all' && !matchesAdminEventFilter
-                        ? 'opacity-20'
+                        ? 'opacity-35'
                         : 'opacity-100'
                     }`}
                   >
@@ -1606,19 +1628,19 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                           : 'bg-slate-900/90 text-slate-200'
                       }`}
                     >
-                      <span className="text-[9px] font-black leading-none mx-auto">
+                      <span className="text-[10px] font-black leading-none mx-auto tabular-nums">
                         {cell.dayNum}
                       </span>
                       {isAdminBureauMode && cell.dayShift24Count > 0 ? (
                         <span
-                          className="px-0.5 rounded bg-orange-500 text-white text-[6.5px] font-black leading-none shrink-0"
+                          className="px-0.5 rounded bg-orange-500 text-white text-[8px] font-black leading-none shrink-0"
                           title={`${cell.dayShift24Count} personel 24 Saat Nöbet`}
                         >
                           24s
                         </span>
                       ) : isAdminBureauMode && cell.dayLeaveCount > 0 ? (
                         <span
-                          className={`px-0.5 rounded text-white text-[6.5px] font-black leading-none shrink-0 ${
+                          className={`px-0.5 rounded text-white text-[8px] font-black leading-none shrink-0 ${
                             cell.dayIdariUcretsizCount > 0 ? 'bg-fuchsia-600' : 'bg-purple-600'
                           }`}
                           title={`${cell.dayLeaveCount} personel izinli/raporlu`}
@@ -1627,7 +1649,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         </span>
                       ) : isAdminBureauMode && cell.dayIcapSwapCount > 0 ? (
                         <span
-                          className="px-0.5 rounded bg-amber-500 text-slate-950 text-[6.5px] font-black leading-none shrink-0"
+                          className="px-0.5 rounded bg-amber-500 text-slate-950 text-[8px] font-black leading-none shrink-0"
                           title={`${cell.dayIcapSwapCount} icap/değişim kaydı`}
                         >
                           {cell.dayIcapSwapCount}D
@@ -1641,10 +1663,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         isLight
                           ? 'bg-amber-100/85 text-amber-900'
                           : 'bg-amber-500/20 text-amber-300'
-                      } ${dimMorning ? 'opacity-20' : 'opacity-100'}`}
+                      } ${dimMorning ? 'opacity-35' : 'opacity-100'}`}
                     >
-                      <span className="text-[6.5px] leading-none shrink-0">☀️</span>
-                      <span className="text-[7.5px] font-extrabold leading-none tracking-tighter truncate">
+                      <span className="text-[8px] leading-none shrink-0" aria-hidden="true">☀️</span>
+                      <span className="text-[9.5px] font-extrabold leading-none tracking-tight truncate">
                         {cell.dayGroupLabel}
                       </span>
                     </div>
@@ -1653,12 +1675,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     <div
                       className={`flex-1 w-full flex items-center justify-center gap-0.5 px-0.5 border-t transition ${
                         isLight
-                          ? 'bg-indigo-100/85 text-indigo-900 border-indigo-200/60'
-                          : 'bg-indigo-500/25 text-indigo-200 border-white/5'
-                      } ${dimNight ? 'opacity-20' : 'opacity-100'}`}
+                          ? 'bg-rose-100/85 text-rose-900 border-rose-200/60'
+                          : 'bg-rose-500/20 text-rose-200 border-white/5'
+                      } ${dimNight ? 'opacity-35' : 'opacity-100'}`}
                     >
-                      <span className="text-[6.5px] leading-none shrink-0">🌙</span>
-                      <span className="text-[7.5px] font-extrabold leading-none tracking-tighter truncate">
+                      <span className="text-[8px] leading-none shrink-0" aria-hidden="true">🌙</span>
+                      <span className="text-[9.5px] font-extrabold leading-none tracking-tight truncate">
                         {cell.nightGroupLabel}
                       </span>
                     </div>
@@ -1716,20 +1738,6 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 badgeColor = isLight ? 'text-sky-700' : 'text-sky-300';
               }
 
-              const modeBIcon =
-                cell.shiftKind === 'day'
-                  ? '☀️'
-                  : cell.shiftKind === 'night'
-                  ? '🌙'
-                  : cell.shiftKind === '24h'
-                  ? '⏰'
-                  : cell.shiftKind === 'leave'
-                  ? '🟪'
-                  : cell.shiftKind === 'icap'
-                  ? '🟨'
-                  : cell.shiftKind === 'note'
-                  ? '📝'
-                  : '';
               const modeBStatusText = cell.shortLabel || 'İstirahat';
 
               return (
@@ -1748,17 +1756,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     cell.isToday
                       ? 'ring-2 ring-sky-500 border-sky-500 shadow-[0_0_10px_rgba(14,165,233,0.25)]'
                       : isSelectedDay
-                      ? 'ring-2 ring-rose-500 border-rose-500'
+                      ? selectedDayRingClass
                       : ''
                   } ${
                     cell.hasPersonalNote && cell.shiftKind !== 'note'
                       ? 'border-b-2 border-b-sky-400'
                       : ''
-                  } ${isDimmed ? 'opacity-20' : 'opacity-100'}`}
+                  } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
                 >
                   {/* Day Number */}
                   <span
-                    className={`text-xs leading-none ${
+                    className={`text-[13px] leading-none tabular-nums ${
                       cell.isToday
                         ? isLight
                           ? 'font-black text-sky-800'
@@ -1771,22 +1779,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     {cell.dayNum}
                   </span>
 
-                  {/* Shift Label with Non-Color Icon/Letter Indicator */}
+                  {/* Nöbet etiketi: renk dışında yazıyla da ayırt edilir */}
                   {cell.shortLabel ? (
                     <span
-                      className={`text-[7.5px] sm:text-[8px] font-bold tracking-tight leading-none max-w-full truncate inline-flex items-center gap-0.5 ${badgeColor}`}
+                      className={`text-[10px] sm:text-[11px] font-bold tracking-tight leading-none max-w-full truncate ${badgeColor}`}
                     >
-                      {modeBIcon && (
-                        <span className="text-[7px] leading-none shrink-0" aria-hidden="true">
-                          {modeBIcon}
-                        </span>
-                      )}
-                      <span className="truncate">{cell.shortLabel}</span>
+                      {getCellDisplayLabel(cell.shortLabel)}
                     </span>
                   ) : (
                     <span
-                      className={`text-[8px] font-semibold leading-none ${
-                        isLight ? 'text-slate-600' : 'text-slate-300'
+                      className={`text-[10px] font-semibold leading-none ${
+                        isLight ? 'text-slate-600' : 'text-slate-400'
                       }`}
                     >
                       İst.
@@ -2340,15 +2343,15 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             ) : (
               <>
                 <div className="flex items-center gap-1">
-                  <span>📅</span>
+                  <span aria-hidden="true">📅</span>
                   <span>Nöbet: {dayCount + nightCount} gün</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <span>🛋️</span>
+                  <span aria-hidden="true">🛋️</span>
                   <span>Dinlenme: {restCount} gün</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <span>🕗</span>
+                  <span aria-hidden="true">🕗</span>
                   <span>Toplam: {totalHours} sa</span>
                 </div>
               </>

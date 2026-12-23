@@ -3912,6 +3912,7 @@ export const App: React.FC = () => {
               }}
               onClick={() => switchPersonnelTab('home')}
               title="Nöbet Ana Ekranı"
+              aria-current={!showRosterTable && activeTab === 'home' ? 'page' : undefined}
               className={`flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
                 !showRosterTable && activeTab === 'home'
                   ? 'bg-[var(--dock-active-bg,var(--accent))] text-[var(--dock-active-text,var(--bg))] shadow-xs'
@@ -3963,6 +3964,7 @@ export const App: React.FC = () => {
               }}
               onClick={() => switchPersonnelTab('calendar')}
               title="Takvim Ekranı (Ana sayfa yapmak için basılı tutun)"
+              aria-current={!showRosterTable && activeTab === 'calendar' ? 'page' : undefined}
               className={`flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer ${
                 !showRosterTable && activeTab === 'calendar'
                   ? 'bg-[var(--dock-active-bg,var(--accent))] text-[var(--dock-active-text,var(--bg))] shadow-xs'
