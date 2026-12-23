@@ -1306,7 +1306,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onGroupChange(-1)}
-                    className={`h-7 px-3 rounded-lg text-[11px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
+                    aria-pressed={!isGuestAllGroups}
+                    className={`h-8 px-3.5 rounded-lg text-[11px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
                       !isGuestAllGroups
                         ? 'bg-rose-600 text-white shadow-2xs'
                         : isLight
@@ -1321,9 +1322,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onGroupChange(-2)}
-                    className={`h-7 px-3 rounded-lg text-[11px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
+                    aria-pressed={isGuestAllGroups}
+                    className={`h-8 px-3.5 rounded-lg text-[11px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
                       isGuestAllGroups
-                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        ? 'bg-rose-600 text-white shadow-2xs'
                         : isLight
                         ? 'text-slate-700 hover:text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -1344,7 +1346,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       onSingleDateChange(toISODate(now));
                       onResetLive();
                     }}
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       isCurrentMonth && isLiveDutyMode && isTodaySelected
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-400/80'
@@ -1367,7 +1369,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={handleCopyMonthText}
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       copiedSchedule
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
@@ -1385,7 +1387,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={handleExportICS}
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       icsExported
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
@@ -1414,7 +1416,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         }
                       }
                     }}
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       shareDone
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
@@ -1485,7 +1487,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onMonthChange(calendarYear - 1, calendarMonth)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-extrabold cursor-pointer"
+                  aria-label={`${calendarYear - 1} yılına geç`}
+                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      : 'bg-slate-800 hover:bg-slate-700 text-white'
+                  }`}
                 >
                   ‹ {calendarYear - 1}
                 </button>
@@ -1493,7 +1500,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onMonthChange(calendarYear + 1, calendarMonth)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-extrabold cursor-pointer"
+                  aria-label={`${calendarYear + 1} yılına geç`}
+                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      : 'bg-slate-800 hover:bg-slate-700 text-white'
+                  }`}
                 >
                   {calendarYear + 1} ›
                 </button>
@@ -1509,7 +1521,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         onMonthChange(calendarYear, mIdx + 1);
                         setShowMonthPicker(false);
                       }}
-                      className={`py-1.5 rounded-xl text-[11px] font-extrabold transition cursor-pointer ${
+                      aria-pressed={activeM}
+                      className={`min-h-[40px] py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
                         activeM
                           ? 'bg-rose-600 text-white shadow-xs'
                           : isLight
@@ -2270,7 +2283,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   ? 'Sabah'
                   : settings.is24HourSystem
                   ? `24s (${dayCount})`
-                  : `Gündüz (${dayCount})`}
+                  : `Sabah (${dayCount})`}
               </span>
             </button>
 
