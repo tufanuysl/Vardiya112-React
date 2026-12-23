@@ -10,6 +10,7 @@ import {
   isSamePersonNameTR,
   isSecurityNwhMode,
 } from '../shiftEngine';
+import { getTurkishOfficialHolidayName } from '../utils/turkishHolidays';
 import {
   ChevronLeft,
   ChevronRight,
@@ -28,6 +29,28 @@ import { AdminSection } from './BureauAdminModal';
 import { getThemePreset } from '../themes';
 import { getInstitutionMeta } from '../services/institutionUnitService';
 import { saveOrShareFile } from '../services/files/fileService';
+
+// Bir nöbetin, gösterilen aydaki resmi tatil/bayram günlerine denk gelen saatleri (00:00-24:00 dilimleri).
+const holidayOverlapHours = (start: Date, end: Date, year: number, month: number): number => {
+  let total = 0;
+  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  while (cursor.getTime() < end.getTime()) {
+    const dayStart = cursor.getTime();
+    const next = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
+    if (cursor.getFullYear() === year && cursor.getMonth() + 1 === month) {
+      const iso = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(
+        cursor.getDate()
+      ).padStart(2, '0')}`;
+      if (getTurkishOfficialHolidayName(iso)) {
+        const from = Math.max(start.getTime(), dayStart);
+        const to = Math.min(end.getTime(), next.getTime());
+        if (to > from) total += (to - from) / 3600000;
+      }
+    }
+    cursor.setTime(next.getTime());
+  }
+  return total;
+};
 
 // Takvim hücresinde gösterilen kısa, okunur etiket (veri değişmez, yalnızca görünüm).
 const getCellDisplayLabel = (label: string): string => {
@@ -328,6 +351,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     nightCount,
     restCount,
     totalHours,
+    holidayHours,
+    monthHasHoliday,
     monthGeneralLeaveDays,
     monthGeneralIdariUcretsizDays,
     monthGeneralIcapAndSwaps,
@@ -359,6 +384,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       dayShift24Count: number;
       hasPersonalNote: boolean;
       isToday: boolean;
+      holidayName: string;
     }> = [];
 
     for (let i = 0; i < startWeekday; i++) {
@@ -375,10 +401,32 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayShift24Count: 0,
         hasPersonalNote: false,
         isToday: false,
+        holidayName: '',
       });
     }
 
     const isConfigured = refHistory && refHistory.length > 0;
+
+    // Önceki ayın son gecesi bu ayın ilk gününe (ör. 31 Aralık gecesi -> 1 Ocak) taşabilir.
+    let holidayHrs = 0;
+    {
+      const prev = new Date(calendarYear, calendarMonth - 1, 0);
+      const prevIso = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-${String(
+        prev.getDate()
+      ).padStart(2, '0')}`;
+      const prevInfo = querySingleDayForGroup(
+        prevIso,
+        calendarGroupIdx >= 0 ? calendarGroupIdx : null,
+        effectiveSettingsForCalendar,
+        refHistory,
+        effectiveNotesForCalendar
+      );
+      if (!prevInfo.statusText.startsWith('🟪 İzinli')) {
+        for (const sh of [prevInfo.dayShift, prevInfo.nightShift]) {
+          if (sh) holidayHrs += holidayOverlapHours(sh.startDT, sh.endDT, calendarYear, calendarMonth);
+        }
+      }
+    }
 
     for (let d = 1; d <= lastDay; d++) {
       const iso = `${calendarYear}-${String(calendarMonth).padStart(2, '0')}-${String(d).padStart(
@@ -562,6 +610,14 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         }
       }
 
+      // Tatil ve bayram nöbetleri: gün işaretlenir, tatil gününe denk gelen nöbet saatleri ayrıca toplanır.
+      const holidayName = getTurkishOfficialHolidayName(iso) || '';
+      if (shiftKind !== 'leave') {
+        for (const sh of [info.dayShift, info.nightShift]) {
+          if (sh) holidayHrs += holidayOverlapHours(sh.startDT, sh.endDT, calendarYear, calendarMonth);
+        }
+      }
+
       cellList.push({
         dayNum: d,
         isoDate: iso,
@@ -575,6 +631,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayShift24Count: dShift24,
         hasPersonalNote,
         isToday: iso === todayISO,
+        holidayName,
       });
     }
 
@@ -592,6 +649,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayShift24Count: 0,
         hasPersonalNote: false,
         isToday: false,
+        holidayName: '',
       });
     }
 
@@ -601,6 +659,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       nightCount: nightC,
       restCount: restC,
       totalHours: Math.round(hours),
+      holidayHours: Math.round(holidayHrs),
+      monthHasHoliday: cellList.some((c) => Boolean(c.holidayName)),
       monthGeneralLeaveDays: generalLeaves,
       monthGeneralIdariUcretsizDays: generalIdariUcretsiz,
       monthGeneralIcapAndSwaps: generalIcapSwaps,
@@ -1623,7 +1683,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     key={cell.isoDate}
                     type="button"
-                    aria-label={`${trDateFormatter(cell.isoDate)} - Gündüz ${cell.dayGroupLabel}, Gece ${cell.nightGroupLabel}`}
+                    aria-label={`${trDateFormatter(cell.isoDate)}${
+                      cell.holidayName ? ` (${cell.holidayName})` : ''
+                    } - Gündüz ${cell.dayGroupLabel}, Gece ${cell.nightGroupLabel}`}
+                    title={cell.holidayName || undefined}
                     aria-pressed={isSelectedDay}
                     onPointerDown={() => handleDayPointerDown(cell.isoDate)}
                     onPointerUp={handleDayPointerUpOrCancel}
@@ -1662,6 +1725,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       }`}
                     >
                       <span className="text-[10px] font-black leading-none mx-auto tabular-nums">
+                        {cell.holidayName && (
+                          <span className={isLight ? 'text-amber-600' : 'text-amber-300'} aria-hidden="true">
+                            ★
+                          </span>
+                        )}
                         {cell.dayNum}
                       </span>
                       {isAdminBureauMode && cell.dayShift24Count > 0 ? (
@@ -1777,7 +1845,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <button
                   key={cell.isoDate}
                   type="button"
-                  aria-label={`${trDateFormatter(cell.isoDate)} - ${modeBStatusText}`}
+                  aria-label={`${trDateFormatter(cell.isoDate)}${
+                    cell.holidayName ? ` (${cell.holidayName})` : ''
+                  } - ${modeBStatusText}`}
+                  title={cell.holidayName || undefined}
                   aria-pressed={isSelectedDay}
                   onPointerDown={() => handleDayPointerDown(cell.isoDate)}
                   onPointerUp={handleDayPointerUpOrCancel}
@@ -1797,6 +1868,16 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       : ''
                   } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
                 >
+                  {cell.holidayName && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute top-0.5 right-1 text-[9px] leading-none ${
+                        isLight ? 'text-amber-600' : 'text-amber-300'
+                      }`}
+                    >
+                      ★
+                    </span>
+                  )}
                   {/* Day Number */}
                   <span
                     className={`text-[13px] leading-none tabular-nums ${
@@ -2387,6 +2468,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <span aria-hidden="true">🕗</span>
                   <span>Toplam: {totalHours} sa</span>
                 </div>
+                {monthHasHoliday && (
+                  <div className={`flex items-center gap-1 ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
+                    <span aria-hidden="true">★</span>
+                    <span>Tatil: {holidayHours} sa</span>
+                  </div>
+                )}
               </>
             )}
           </div>
