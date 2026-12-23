@@ -726,27 +726,6 @@ export const App: React.FC = () => {
     };
   }, [isLiveDutyMode, settings, refHistory, notes, triggerShiftToast]);
 
-  // Kendini güncelleyen takvim linki: açıksa, nöbet bilgisi değişince sessizce yeniden yükle
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void refreshCalendarFeedIfNeeded(settings, refHistory, notes);
-    }, 4000);
-    return () => window.clearTimeout(timer);
-  // Android ana ekran widget'ı: nöbet bilgisi değişince widget kaydını güncelle
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void syncHomeWidget(settings, refHistory, notes);
-    }, 1500);
-    const handleVisible = () => {
-      if (document.visibilityState === 'visible') void syncHomeWidget(settings, refHistory, notes);
-    };
-    document.addEventListener('visibilitychange', handleVisible);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', handleVisible);
-    };
-  }, [settings, refHistory, notes]);
-
   // Automatically keep phone's native alarm & notification system synced with personnel shifts
   useEffect(() => {
     void syncNativeLocalNotificationsForShifts(settings, refHistory, notes);
@@ -759,29 +738,6 @@ export const App: React.FC = () => {
     settings.nightStart,
     settings.shift24Start,
     settings.activeUnitId,
-    refHistory,
-    notes,
-  ]);
-
-  // Akşam önü hatırlatması: tercih değişince yeniden kur
-  const [eveningPrefsVersion, setEveningPrefsVersion] = useState(0);
-  useEffect(() => {
-    const handleChange = () => setEveningPrefsVersion((v) => v + 1);
-    window.addEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
-    return () => window.removeEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
-  }, []);
-
-  useEffect(() => {
-    void syncEveningReminderNotifications(settings, refHistory, notes, getEveningReminderPrefs());
-  }, [
-    eveningPrefsVersion,
-    settings.appRoleMode,
-    settings.is24HourSystem,
-    settings.dayStart,
-    settings.nightStart,
-    settings.shift24Start,
-    settings.activeUnitId,
-    settings.activeWorkerName,
     refHistory,
     notes,
   ]);
@@ -3002,6 +2958,50 @@ export const App: React.FC = () => {
       activeWorkerName: effectiveWorkerName || settings.activeWorkerName,
     };
   }, [settings, effectiveThemeId, effectiveWorkerName]);
+
+  // Akşam hatırlatması, takvim linki ve ana ekran widget'ı. Sunucuda onaylanan izin ve değişimleri de
+  // içeren kişisel liste kullanılır. Önizlemede çalışmaz, yoksa cihaza başkasının nöbetleri yazılır.
+  const [eveningPrefsVersion, setEveningPrefsVersion] = useState(0);
+  useEffect(() => {
+    const handleChange = () => setEveningPrefsVersion((v) => v + 1);
+    window.addEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
+    return () => window.removeEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
+  }, []);
+
+  useEffect(() => {
+    if (previewOnly) return;
+    const timer = window.setTimeout(() => {
+      void syncEveningReminderNotifications(
+        effectiveSettings,
+        refHistory,
+        personalCombinedNotes,
+        getEveningReminderPrefs()
+      );
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, eveningPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  useEffect(() => {
+    if (previewOnly) return;
+    const timer = window.setTimeout(() => {
+      void refreshCalendarFeedIfNeeded(effectiveSettings, refHistory, personalCombinedNotes);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, currentUser?.uid, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  useEffect(() => {
+    if (previewOnly) return;
+    const sync = () => void syncHomeWidget(effectiveSettings, refHistory, personalCombinedNotes);
+    const timer = window.setTimeout(sync, 1500);
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') sync();
+    };
+    document.addEventListener('visibilitychange', handleVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisible);
+    };
+  }, [previewOnly, effectiveSettings, refHistory, personalCombinedNotes]);
   const themePreset = getThemePreset(effectiveThemeId);
   const isLight = themePreset.isLight;
 
@@ -4281,8 +4281,9 @@ export const App: React.FC = () => {
               }}
               appUpdate={appUpdate}
               onClose={() => setShowSettingsModal(false)}
+              isPreview={previewOnly}
               onOpenSwapBoard={
-                isAdminBureauMode
+                isAdminBureauMode || previewOnly
                   ? undefined
                   : () => {
                       setShowSettingsModal(false);
@@ -4393,7 +4394,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showSwapBoard && !isAdminBureauMode && (
+      {showSwapBoard && !isAdminBureauMode && !previewOnly && (
         <SwapBoardSheet
           unitId={activeUnit?.id || null}
           currentUid={currentUser?.uid || null}

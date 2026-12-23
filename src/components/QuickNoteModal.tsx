@@ -207,7 +207,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     hasOwnShiftOnClickedDate ? dateISO : nearestOwnShiftDate
   );
   const [swapTargetDate, setSwapTargetDate] = useState<string>(() =>
-    hasOwnShiftOnClickedDate ? toISODate(addDays(createLocalDate(dateISO), 1)) : dateISO
+    hasOwnShiftOnClickedDate && !initialSwapWithPerson
+      ? toISODate(addDays(createLocalDate(dateISO), 1))
+      : dateISO
   );
   const [swapShiftType, setSwapShiftType] = useState<'GUNDUZ' | 'AKSAM'>(() => {
     if (initialSwapShiftType) return initialSwapShiftType;
@@ -1191,7 +1193,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           </div>
 
           {/* Kalan izin sayacı: yıllık izin seçiliyken kalan hak ve seçilen gün sayısı */}
-          {!isAdminBureauMode && noteType === 'İzin / Rapor' && leaveSubType === 'Yıllık İzin' && (() => {
+          {!isAdminBureauMode && !personnelPreview && noteType === 'İzin / Rapor' && leaveSubType === 'Yıllık İzin' && (() => {
             const leaveYear = parseInt(dateISO.slice(0, 4), 10) || new Date().getFullYear();
             const remaining = getRemainingAnnualLeave(notes, leaveYear);
             const endISO = endDateISO && endDateISO >= dateISO ? endDateISO : dateISO;

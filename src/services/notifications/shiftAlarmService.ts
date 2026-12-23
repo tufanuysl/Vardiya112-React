@@ -836,8 +836,8 @@ export function buildEveningReminderPlan(
       }
       lines.push(
         weekParts.length > 0
-          ? `Bu hafta ${weekParts.length} nöbet: ${weekParts.join(', ')}.`
-          : 'Bu hafta nöbetin görünmüyor.'
+          ? `Gelecek hafta ${weekParts.length} nöbet: ${weekParts.join(', ')}.`
+          : 'Gelecek hafta nöbetin görünmüyor.'
       );
       plan.push({
         id: nextId++,

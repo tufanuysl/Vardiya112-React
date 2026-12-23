@@ -194,6 +194,8 @@ interface SettingsTabProps {
   appUpdate?: AppUpdateState;
   onClose?: () => void;
   onOpenSwapBoard?: () => void;
+  /** Başka bir kişinin paneli önizleniyor: cihaza ve hesaba bağlı kartlar gizlenir. */
+  isPreview?: boolean;
 }
 
 export type SettingsSubPage =
@@ -282,6 +284,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   appUpdate,
   onClose,
   onOpenSwapBoard,
+  isPreview = false,
 }) => {
   const isAdminMode = settings.appRoleMode === 'admin';
   const isLight = isLightTheme(settings.theme);
@@ -2635,7 +2638,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             </section>
 
-            {settings.appRoleMode !== 'admin' && (
+            {settings.appRoleMode !== 'admin' && !isPreview && (
               <CalendarFeedCard
                 settings={settings}
                 refHistory={refHistory}
@@ -2999,7 +3002,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               );
             })()}
 
-            {settings.appRoleMode !== 'admin' && (
+            {settings.appRoleMode !== 'admin' && !isPreview && (
               <EveningReminderCard
                 settings={settings}
                 refHistory={refHistory}
@@ -4760,7 +4763,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         return (
           <div className="flex flex-col gap-3.5 pb-8 animate-fade-in">
             {/* Kalan izin sayacı */}
-            <AnnualLeaveCard notes={notes} leaveRequests={approvedPetitions} isLight={isLight} />
+            {!isPreview && <AnnualLeaveCard notes={notes} leaveRequests={approvedPetitions} isLight={isLight} />}
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="text-xs text-slate-400">
                 Yalnızca kendi hesabınıza ait resmi izin, rapor ve nöbet değişimi dilekçeleriniz burada listelenir.

@@ -211,7 +211,7 @@ public class ShiftWidgetProvider extends AppWidgetProvider {
     String todayIso = isoOf(today);
     views.setTextViewText(
         R.id.widget_date,
-        DAY_LONG[today.get(Calendar.DAY_OF_WEEK) - 1].substring(0, 3) + " "
+        DAY_SHORT[(today.get(Calendar.DAY_OF_WEEK) + 5) % 7] + " "
             + today.get(Calendar.DAY_OF_MONTH) + " " + MONTHS[today.get(Calendar.MONTH)]);
 
     java.util.List<DayEntry> entries = readEntries(context);

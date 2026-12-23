@@ -10,9 +10,11 @@ import type { AppSettings, NoteItem, RefRecord } from '../../types';
 import { isSamePersonNameTR, querySingleDayForGroup, toISODate } from '../../shiftEngine';
 import { apiRequest, toAbsoluteApiUrl } from '../api/apiClient';
 import { API_ENDPOINTS } from '../../config/appConfig';
+import { auth } from '../../firebase';
 
 export const CALENDAR_FEED_CHANGED_EVENT = 'vardiya112-calendar-feed-changed';
-const STORAGE_KEY = 'vardiya112.calendarFeed.v1';
+// Hesaba bağlıdır: aynı telefonda giren başka biri için kendiliğinden link açılmaz.
+const storageKey = () => `vardiya112.calendarFeed.v1:${auth.currentUser?.uid || 'local'}`;
 
 export interface CalendarFeedState {
   enabled: boolean;
@@ -31,7 +33,7 @@ const EMPTY_STATE: CalendarFeedState = {
 export function getCalendarFeedState(): CalendarFeedState {
   try {
     if (typeof localStorage === 'undefined') return { ...EMPTY_STATE };
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey());
     if (!raw) return { ...EMPTY_STATE };
     const parsed = JSON.parse(raw) as Partial<CalendarFeedState>;
     return {
@@ -48,7 +50,7 @@ export function getCalendarFeedState(): CalendarFeedState {
 function saveCalendarFeedState(state: CalendarFeedState): void {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(storageKey(), JSON.stringify(state));
     }
   } catch {
     // ignore

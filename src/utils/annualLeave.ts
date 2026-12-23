@@ -1,3 +1,4 @@
+import { auth } from '../firebase';
 import { NoteItem, UnitLeaveRequestDoc } from '../types';
 
 /**
@@ -9,12 +10,13 @@ export interface AnnualLeaveSettings {
   carryover: number;
 }
 
-const STORAGE_KEY = 'vardiya112.annualLeave.v1';
+// Ortak kullanılan telefonda bir hesabın izin hakkı diğerine görünmez.
+const storageKey = () => `vardiya112.annualLeave.v1:${auth.currentUser?.uid || 'local'}`;
 export const ANNUAL_LEAVE_CHANGED_EVENT = 'vardiya112:annual-leave-changed';
 
 const readAll = (): Record<string, AnnualLeaveSettings> => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey());
     const parsed = raw ? JSON.parse(raw) : {};
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
@@ -35,7 +37,7 @@ export const saveAnnualLeaveSettings = (year: number, value: AnnualLeaveSettings
   try {
     const all = readAll();
     all[String(year)] = value;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+    localStorage.setItem(storageKey(), JSON.stringify(all));
     window.dispatchEvent(new Event(ANNUAL_LEAVE_CHANGED_EVENT));
   } catch {
     // Depolama kapalıysa sessizce geç
