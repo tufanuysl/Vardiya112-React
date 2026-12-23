@@ -4764,6 +4764,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       ? `Partner: ${req.approvals.partner.signedBy}`
                       : null,
                     req.approvals?.gs?.signedBy ? `GS: ${req.approvals.gs.signedBy}` : null,
+                    req.approvals?.partnerGs?.approved
+                      ? `Karşı GS: ${req.approvals.partnerGs.signedBy}`
+                      : null,
                     req.approvals?.bureau?.signedBy
                       ? `Büro: ${req.approvals.bureau.signedBy}`
                       : null,

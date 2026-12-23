@@ -1888,7 +1888,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
               <p className="text-[10.5px] opacity-90 leading-snug">
                 {sendForAdminApproval
                   ? noteType === 'Nöbet Değişimi'
-                    ? 'Süreç: 1) Karşı Personel Onayı → 2) Grup Sorumlusu (GS) Onayı → 3) İdari Büro Onayı → 4) Kurum Müdürü Son Onayı. Onaylandığında çıktıya hazır form sunulur.'
+                    ? 'Süreç: 1) Karşı Personel Onayı → 2) Grup Sorumlusu (GS) Onayı (farklı gruplarda iki GS) → 3) İdari Büro Onayı → 4) Kurum Müdürü Son Onayı. Onaylandığında çıktıya hazır form sunulur.'
                     : noteType === 'İzin / Rapor'
                     ? 'Süreç: 1) Grup Sorumlusu (GS) Onayı → 2) Kalite Koordinasyon / Büro → 3) Kurum Müdürü Onayı. Onaylandığında çıktıya hazır dilekçe sunulur.'
                     : `Talebiniz ${activeUnit.name} yöneticisine iletilir. Onaylandığında ana kurum çizelgesine işlenir.`

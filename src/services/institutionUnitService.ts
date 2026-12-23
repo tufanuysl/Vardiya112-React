@@ -1,3 +1,4 @@
+import { gsSlotGroup, needsPartnerGs, openGsSlots, signedOutsideGsStage } from '../utils/swapSupervisors';
 import { activeAdminSession, type AdminSession } from '../utils/adminSession';
 import { writeApprovedRoster } from './approvedRoster';
 import { directStage, DIRECT_LABEL } from '../utils/directApproval';
@@ -1890,6 +1891,25 @@ export function subscribeToActiveUnit(
           }
         )
       );
+      // Swaps from other groups that also need this supervisor's signature.
+      const partnerGroupUnsubs = targetGroups.map((gIdx) =>
+        onSnapshot(
+          query(
+            collection(activeDb, 'units', unitId, 'leaveRequests'),
+            where('unitId', '==', unitId),
+            where('type', '==', 'Nöbet Değişimi'),
+            where('partnerGroupIdx', '==', gIdx)
+          ),
+          (snap) => {
+            perGroupLists.set(-1 - gIdx, snap.docs.map((d) => ({ ...(d.data() as Omit<UnitLeaveRequestDoc, 'id'>), id: d.id })));
+            emitMergedRequests();
+          },
+          () => {
+            perGroupLists.delete(-1 - gIdx);
+            emitMergedRequests();
+          }
+        )
+      );
       let unsubSelf = () => {};
       if (reqScope.uid) {
         unsubSelf = onSnapshot(
@@ -1914,7 +1934,7 @@ export function subscribeToActiveUnit(
         );
       }
       unsubReqs = () => {
-        for (const u of groupUnsubs) u();
+        for (const u of [...groupUnsubs, ...partnerGroupUnsubs]) u();
         unsubSelf();
       };
     } else {
@@ -4959,8 +4979,14 @@ export async function submitUnitLeaveRequestToCloud(params: {
     const unit = normalizeInstitutionUnitDoc(snapshot.data() as Omit<InstitutionUnitDoc, 'id'>, params.unitId);
     const groups = findPersonGroupIndicesInRoster(safePerson, unit);
     const partnerGroups = swapPartner ? findPersonGroupIndicesInRoster(swapPartner, unit) : [];
-    const partner = partnerGroups.length === 1 ? { partnerGroupIdx: partnerGroups[0] } : {};
+    const partnerGroupIdx =
+      partnerGroups.length === 1 ? partnerGroups[0] : partnerGroups.find((g) => g === params.partnerGroupIdx);
+    const partner = partnerGroupIdx === undefined ? {} : { partnerGroupIdx };
     const isSuper = isVerifiedSuperAdminUser(activeUser);
+    // The partner's group decides whether a second supervisor must sign.
+    if (!isSuper && params.type === 'Nöbet Değişimi' && swapPartner && partnerGroupIdx === undefined) {
+      throw new Error('Karşı personelin nöbet grubu kurum çizelgesinde belirlenemedi. Grup kaydını kontrol edin.');
+    }
     if (isSuper && !routeLeave && groups.length !== 1) {
       return { groupIdx: Math.min(9, Math.max(0, Math.round(params.groupIdx || 0))), ...partner };
     }
@@ -5213,12 +5239,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
   );
   const isGoogleSelf =
     !cleanSigner && verifyGoogleAccountMatchesPerson(reqDoc.personName, user).matched;
-  const hasSignedReqBefore = Boolean(
-    user?.uid &&
-      Object.values(reqDoc.approvals || {}).some(
-        (s) => s && typeof s === 'object' && s.signerUid === user.uid
-      )
-  );
+  const hasSignedReqBefore = signedOutsideGsStage(reqDoc, user?.uid, Boolean(forceFinalApprove));
   // The Super Admin may finish requests filed on behalf of staff, but never one they are a party to.
   const superMayReview =
     isAdminPortal &&
@@ -5267,13 +5288,16 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     ? 'director'
     : overrideApprovalKey || stageMeta.approvalKey;
 
+  const isGsStep = isOfficialForm && !direct && reqDoc.status === 'PENDING_GS';
+  const gsUnit = isGsStep ? await resolveTargetUnitForLeaveRequest(activeDb, reqDoc.unitId, params.unit) : null;
   if (isOfficialForm && !direct) {
     if (reqDoc.status === 'PENDING_PARTNER') {
       targetStatus = 'PENDING_GS';
       targetKey = 'partner';
     } else if (reqDoc.status === 'PENDING_GS') {
-      targetStatus = 'PENDING_BUREAU';
-      targetKey = 'gs';
+      const open = openGsSlots(reqDoc, gsUnit);
+      targetStatus = open.length > 1 ? 'PENDING_GS' : 'PENDING_BUREAU';
+      targetKey = open.find((slot) => slot === overrideApprovalKey) || open[0] || 'gs';
     } else if (reqDoc.status === 'PENDING_BUREAU') {
       targetStatus = 'PENDING_DIRECTOR';
       targetKey = reqDoc.type === 'Nöbet Değişimi' ? 'bureau' : 'quality';
@@ -5345,8 +5369,9 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         }
       } else if (reqDoc.status === 'PENDING_GS' || reqDoc.status === 'PENDING') {
         const isPersonBasedTarget = isPersonBasedInstitutionUnit(targetUnit);
-        // Swaps are reviewed by the applicant's supervisor, matching the Firestore rules.
-        const canGsApprove = supervisorGroupsFor(targetUnit, reqDoc.groupIdx).some((targetGroupIdx) =>
+        // Each supervisor signs for their own group, matching the Firestore rules.
+        const slotGroup = gsSlotGroup(reqDoc, targetKey === 'partnerGs' ? 'partnerGs' : 'gs');
+        const canGsApprove = supervisorGroupsFor(targetUnit, slotGroup).some((targetGroupIdx) =>
           canAdminManageUnit(targetUnit, callerAdminDoc, false, {
             user,
             activeAssignmentId: params.activeAssignmentId,
@@ -5383,6 +5408,8 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
           ? isPersonBasedStampUnit
             ? 'Birim Sorumlusu'
             : 'Grup Sorumlusu (GS)'
+          : targetKey === 'partnerGs'
+            ? 'Karşı Grup Sorumlusu (GS)'
           : targetKey === 'partner'
             ? 'Nöbet Değişen Karşı Personel'
             : stageMeta.signerRoleLabel),
@@ -5430,9 +5457,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
       if (
         !superMayReview &&
         ((sourceData.requesterUid && sourceData.requesterUid === user.uid) ||
-          Object.values(sourceData.approvals || {}).some(
-            (s) => s && typeof s === 'object' && s.signerUid === user.uid
-          ))
+          signedOutsideGsStage(sourceData, user.uid, direct))
       ) {
         throw new Error(
           'Bağımsız onay kuralı gereği kendi oluşturduğunuz veya daha önce imzaladığınız talebi onaylayamazsınız.'
@@ -5442,11 +5467,22 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         throw new Error('Bu onay aşaması zaten tamamlanmış; çift onay engellendi.');
       }
 
+      // The other supervisor may have signed meanwhile, so the live record decides the next stage.
+      let signedKeys: (keyof LeaveRequestApprovalsMap)[] = [targetKey];
+      if (isGsStep) {
+        const open = openGsSlots(sourceData, gsUnit);
+        // The Super Admin's supervisor approval stands for every missing group signature.
+        if (isSuper) signedKeys = open;
+        else if (!open.some((slot) => slot === targetKey)) {
+          throw new Error('Bu onay aşaması zaten tamamlanmış; aynı aşama ikinci kez onaylanamaz.');
+        }
+        targetStatus = open.length > signedKeys.length ? 'PENDING_GS' : 'PENDING_BUREAU';
+      }
       const updatePayload: Record<string, unknown> = {
         status: targetStatus,
-        [`approvals.${targetKey}`]: stamp,
         updatedAt: serverTimestamp(),
       };
+      for (const key of signedKeys) updatePayload[`approvals.${key}`] = stamp;
       if (!sourceData.verificationCode && !reqDoc.verificationCode) {
         updatePayload.verificationCode = generateVerificationCode(reqDoc.id);
       }
@@ -5568,6 +5604,7 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
         throw new Error('Bu onay aşaması için yetkiniz bulunmuyor: doğrulanmış oturum gereklidir.');
       }
 
+      let refusedByPartnerGs = false;
       const hasSignedAnyStage = Object.values(liveData.approvals || {}).some(
         (s) => s && typeof s === 'object' && s.signerUid === user.uid
       );
@@ -5607,18 +5644,22 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
               ? ['leave.approve_bureau', 'leave.approve_director']
               : ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'];
           const isGsStage = liveData.status === 'PENDING_GS' || liveData.status === 'PENDING';
-          const targetGroups = isGsStage
-            ? supervisorGroupsFor(targetUnit, liveData.groupIdx)
-            : [liveData.groupIdx];
-          const allowed = targetGroups.some((targetGroupIdx) =>
-            canAdminManageUnit(targetUnit, callerAdminDoc, false, {
-              user,
-              activeAssignmentId: options?.activeAssignmentId,
-              requiredPermission: requiredPerms,
-              targetGroupIdx,
-            })
-          );
-          if (!allowed) {
+          const mayReviewGroup = (groupIdx: number) =>
+            (isGsStage ? supervisorGroupsFor(targetUnit, groupIdx) : [groupIdx]).some((targetGroupIdx) =>
+              canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+                user,
+                activeAssignmentId: options?.activeAssignmentId,
+                requiredPermission: requiredPerms,
+                targetGroupIdx,
+              })
+            );
+          const allowed = mayReviewGroup(liveData.groupIdx);
+          refusedByPartnerGs =
+            !allowed &&
+            liveData.status === 'PENDING_GS' &&
+            needsPartnerGs(liveData, targetUnit) &&
+            mayReviewGroup(gsSlotGroup(liveData, 'partnerGs'));
+          if (!allowed && !refusedByPartnerGs) {
             throw new Error('Bu onay aşaması için yetkiniz bulunmuyor.');
           }
         }
@@ -5638,6 +5679,17 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
         rejectedBy: safeRejectedBy,
         updatedAt: serverTimestamp(),
       };
+      // Records which group's supervisor refused; the rules check the matching group.
+      if (refusedByPartnerGs) {
+        payload['approvals.partnerGs'] = sanitizeApprovalStamp({
+          signedBy: safeRejectedBy,
+          signerUid: user.uid,
+          roleLabel: 'Karşı Grup Sorumlusu (GS)',
+          signedAtIso: new Date().toISOString(),
+          verificationCode: generateVerificationCode(),
+          approved: false,
+        });
+      }
 
       if (cleanReason) {
         payload.rejectionReason = clampString(cleanReason, 200, '');

@@ -305,11 +305,11 @@ export async function delegateSpark(
       check(body.direct !== true || action === 'approve');
       const step = decision(m, unit, r, actor.uid, body.direct === true);
       check(step, 'Aşama yetkisi yok veya aynı kişi daha önce işlem yaptı.');
-      groupIdx = r.groupIdx;
+      groupIdx = step.group;
       permission =
         step.key === 'partner'
           ? ''
-          : step.key === 'gs'
+          : step.key === 'gs' || step.key === 'partnerGs'
             ? 'leave.approve_gs'
             : step.key === 'director'
               ? 'leave.approve_director'

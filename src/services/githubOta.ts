@@ -1,4 +1,5 @@
 import { doc, getDocFromServer, runTransaction, serverTimestamp } from 'firebase/firestore';
+import type { RegisteredDeviceDoc } from '../types';
 import { auth, db, FIREBASE_PROJECT_ID } from '../firebase';
 import { ANDROID_APPLICATION_ID, suggestNextApkVersion } from '../utils/appUpdateManifest';
 import {
@@ -11,6 +12,21 @@ import { notifyServerAppReleaseBroadcast } from './appUpdateService';
 
 const repo = 'tufanuysl/Vardiya112-React';
 const limit = 16 * 1024 * 1024;
+/** First Android build able to install packages stored in Firestore. */
+export const FIRST_OTA_ANDROID_CODE = 30907;
+const DAY = 86400000;
+/** Recently used Android devices that a mandatory package would lock out: they cannot install it. */
+export function devicesNeedingApk(
+  devices: readonly Pick<RegisteredDeviceDoc, 'platform' | 'versionCode' | 'userLabel' | 'lastSeenAtMs' | 'online'>[],
+  now = Date.now(),
+) {
+  return devices.filter(
+    (d) =>
+      d.platform === 'android' &&
+      d.versionCode < FIRST_OTA_ANDROID_CODE &&
+      (d.online || !d.lastSeenAtMs || now - d.lastSeenAtMs < 60 * DAY),
+  );
+}
 export interface GithubCandidate {
   schemaVersion: number;
   appId: string;
@@ -121,6 +137,7 @@ export async function publishGithubCandidate(
   baseCode: number,
   notes: string,
   progress: (s: string) => void,
+  mandatory = false,
 ) {
   const user = auth.currentUser;
   if (!user?.emailVerified || FIREBASE_PROJECT_ID !== 'vardiya112')
@@ -181,8 +198,11 @@ export async function publishGithubCandidate(
       releaseId,
       releaseTitle: next.version + ' uygulama güncellemesi',
       releaseNotes: notes.trim().slice(0, 800),
-      minSupportedVersionCode: 0,
-      forceUpdate: false,
+      // Devices that skipped an earlier mandatory release still have to update.
+      minSupportedVersionCode: mandatory
+        ? next.versionCode
+        : Math.min(next.versionCode, current.data()?.minSupportedVersionCode || 0),
+      forceUpdate: mandatory,
       apkDownloadUrl: '',
       apkObjectPath: '',
       apkSizeBytes: 0,

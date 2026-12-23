@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { GitBranch, Loader2 } from 'lucide-react';
+import type { RegisteredDeviceDoc } from '../types';
 import {
+  devicesNeedingApk,
   fetchGithubCandidate,
   publishGithubCandidate,
   type GithubCandidate,
@@ -10,6 +12,7 @@ import { suggestNextApkVersion, formatApkSizeMB } from '../utils/appUpdateManife
 interface Props {
   currentCode: number;
   publishedBuild?: string;
+  devices: readonly RegisteredDeviceDoc[];
   disabled: boolean;
   working: boolean;
   setWorking: (value: boolean) => void;
@@ -18,6 +21,7 @@ interface Props {
 export function GithubReleasePanel({
   currentCode,
   publishedBuild,
+  devices,
   disabled,
   working,
   setWorking,
@@ -26,8 +30,11 @@ export function GithubReleasePanel({
   const [notes, setNotes] = useState('');
   const [status, setStatus] = useState('');
   const [confirm, setConfirm] = useState(false);
+  const [wantsMandatory, setWantsMandatory] = useState(false);
+  const needApk = devicesNeedingApk(devices);
+  const mandatory = wantsMandatory && needApk.length === 0;
   const next = suggestNextApkVersion(null, currentCode);
-  useEffect(() => setConfirm(false), [currentCode, publishedBuild, notes]);
+  useEffect(() => setConfirm(false), [currentCode, publishedBuild, notes, mandatory]);
   const busy = working || disabled;
   async function run(publish: boolean) {
     if (busy) return;
@@ -35,11 +42,15 @@ export function GithubReleasePanel({
     setConfirm(false);
     try {
       if (publish && candidate && confirm) {
-        const version = await publishGithubCandidate(candidate, currentCode, notes, setStatus);
+        const version = await publishGithubCandidate(candidate, currentCode, notes, setStatus, mandatory);
         setCandidate(null);
+        setWantsMandatory(false);
         setNotes('');
         setStatus(
-          version + ' Firebase’de yayında. Uyumlu cihazlar bağlandığında güncelleme önerilecek.',
+          version +
+            (mandatory
+              ? ' Firebase’de yayında. Uyumlu cihazlar açıldığında güncellemek zorunda.'
+              : ' Firebase’de yayında. Uyumlu cihazlar bağlandığında güncelleme önerilecek.'),
         );
       } else {
         setCandidate(null);
@@ -104,9 +115,31 @@ export function GithubReleasePanel({
               placeholder="Personel bu sürümde neler değiştiğini görsün…"
               className="w-full p-3 text-xs bg-transparent border border-slate-400/40 rounded-xl"
             />
+            <label className="flex items-start gap-3 min-h-11 py-2 text-xs leading-relaxed">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0"
+                checked={mandatory}
+                disabled={busy || confirm || needApk.length > 0}
+                onChange={(e) => setWantsMandatory(e.target.checked)}
+              />
+              <span>
+                <strong>Zorunlu güncelleme.</strong> Eski sürümü kullanan herkes güncellemeden devam
+                edemez.
+              </span>
+            </label>
+            {needApk.length > 0 && (
+              <p className="text-xs leading-relaxed">
+                Zorunlu yapılamıyor. {needApk.length} Android cihaz bu paketi kuramaz ve ekranda
+                kilitli kalır. Önce şu cihazlara 3.9.7 veya daha yeni imzalı APK’yı kurun:{' '}
+                {needApk.slice(0, 5).map((d) => d.userLabel || 'Adsız cihaz').join(', ')}
+                {needApk.length > 5 ? ' ve ' + (needApk.length - 5) + ' cihaz daha' : ''}.
+              </p>
+            )}
             {confirm && (
               <p role="alert" className="text-xs font-semibold">
-                {next.version} tüm uyumlu personele ve yöneticilere isteğe bağlı olarak sunulacak.
+                {next.version} tüm uyumlu personele ve yöneticilere{' '}
+                {mandatory ? 'zorunlu' : 'isteğe bağlı'} olarak sunulacak.
                 Onaylıyor musunuz?
               </p>
             )}

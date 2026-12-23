@@ -59,9 +59,12 @@ service cloud.firestore {
       return isVerifiedUser() &&
         request.auth.token.email is string &&
         exists(/databases/$(database)/documents/authorizedAdmins/$(request.auth.token.email.lower())) &&
-        getCallerAdminDoc().get('suspended', false) == false &&
-        getCallerAdminDoc().get('startsAtMs', 0) <= request.time.toMillis() &&
-        getCallerAdminDoc().get('endsAtMs', 9007199254740991) > request.time.toMillis();
+        isActiveAdminRecord(getCallerAdminDoc());
+    }
+
+    function isActiveAdminRecord(d) {
+      let now = request.time.toMillis();
+      return d.get('suspended', false) == false && d.get('startsAtMs', 0) <= now && d.get('endsAtMs', 9007199254740991) > now;
     }
 
     function getCallerAdminDoc() {
@@ -151,6 +154,20 @@ service cloud.firestore {
         sig.signedBy == request.auth.token.email && !('signatureDataUrl' in sig) &&
         sig.roleLabel.matches('^Vekâleten • .+$');
     }
+    // A swap between two shift groups needs both supervisors, except in person-based units.
+    function twoGroupSwap(b,unitId) {
+      return b.type == 'Nöbet Değişimi' && b.get('partnerGroupIdx',-1) >= 0 && b.partnerGroupIdx != b.groupIdx &&
+        !personBasedUnit(get(/databases/$(database)/documents/units/$(unitId)).data);
+    }
+    function personBasedUnit(u) {
+      return u.get('institutionType','') in ['TEKNIK','GUVENLIK'] || u.get('groupCycleMode','') in ['TECHNICAL_5_2','SECURITY_NWH'];
+    }
+    function supervisorReview(s,e,r,b,a) {
+      let two = twoGroupSwap(b,s.unitId);
+      return e.groupIdx == b.groupIdx
+        ? nextReview(e,r,a,'gs',two && !a.get(['partnerGs','approved'],false) ? 'PENDING_GS' : 'PENDING_BUREAU')
+        : two && nextReview(e,r,a,'partnerGs',a.get(['gs','approved'],false) ? 'PENDING_BUREAU' : 'PENDING_GS');
+    }
     function nextReview(e,r,old,key,next) {
       return e.action == 'reject' ?
         (r.status == 'REJECTED' && r.rejectionReason == e.reason && r.rejectedBy == 'Vekâleten • '+e.actor &&
@@ -165,7 +182,7 @@ service cloud.firestore {
         !(b.requesterUid in [s.targetUid,request.auth.uid]) &&
         r.diff(b).affectedKeys().hasOnly(['status','updatedAt','delegationId','approvals','rejectionReason','rejectedBy']) &&
         (s.targetUid == '' || !(s.targetUid in [a.get('applicant',{}).get('signerUid',''),a.get('partner',{}).get('signerUid',''),
-          a.get('gs',{}).get('signerUid',''),a.get('bureau',{}).get('signerUid',''),a.get('quality',{}).get('signerUid','')])) &&
+          a.get('gs',{}).get('signerUid',''),a.get('partnerGs',{}).get('signerUid',''),a.get('bureau',{}).get('signerUid',''),a.get('quality',{}).get('signerUid','')])) &&
         (b.status == 'PENDING_PARTNER' ?
           (swap && s.person != '' && b.get('partnerUid','') == s.targetUid && b.swapWithPerson == s.person &&
            (s.targetUid != '' || (b.personName != s.person && b.get('partnerGroupIdx',-1) in [-1,s.group])) &&
@@ -175,7 +192,7 @@ service cloud.firestore {
               (s.person == '' && taskGrants(s,e,'leave.approve_director') &&
                r.approvals.director.roleLabel == 'Vekâleten • Doğrudan Müdür Onayı' &&
                nextReview(e,r,a,'director','APPROVED')) :
-            b.status == 'PENDING_GS' ? (taskGrants(s,e,'leave.approve_gs') && nextReview(e,r,a,'gs','PENDING_BUREAU')) :
+            b.status == 'PENDING_GS' ? (taskGrants(s,e,'leave.approve_gs') && supervisorReview(s,e,r,b,a)) :
             (a.gs.approved && (b.status == 'PENDING_BUREAU' ?
               (taskGrants(s,e,'leave.approve_bureau') && nextReview(e,r,a,swap?'bureau':'quality','PENDING_DIRECTOR')) :
               (b.status == 'PENDING_DIRECTOR' && a[swap?'bureau':'quality'].approved &&
@@ -186,7 +203,8 @@ service cloud.firestore {
       let path = /databases/$(database)/documents/units/$(s.unitId)/leaveRequests/$(e.record);
       let r = getAfter(path).data;
       return r.delegationId == id && r.updatedAt == request.time && r.unitId == s.unitId &&
-        r.groupIdx == e.groupIdx && r.personName == e.subject && r.status == e.after &&
+        (r.groupIdx == e.groupIdx || (e.action != 'leave' && e.before == 'PENDING_GS' && r.status != 'APPROVED' &&
+          r.get('partnerGroupIdx',-1) == e.groupIdx)) && r.personName == e.subject && r.status == e.after &&
         (e.action == 'leave' ?
           (!exists(path) && s.person != '' && s.person == r.personName && s.group == r.groupIdx &&
            r.requesterUid == s.targetUid && r.type == 'İzin / Rapor' && r.status == 'PENDING_GS' &&
@@ -557,54 +575,56 @@ service cloud.firestore {
 
     // 8. Collection: /units/{unitId}
     match /units/{unitId} {
-      function matchAssign(a, uId, uCity, uCode, gIdx, perms) {
+      function matchAssign(a, uId, uCity, uCode, anyGroup, gIdx, perms) {
         // Reject unrelated units before evaluating group, city and permission checks.
         return (a.tier == 'PROVINCE_ADMIN' || (
           (a.unitId == uId || (a.unitId == '' && a.unitCode.upper() == uCode)) &&
-          (a.tier == 'INSTITUTION_ADMIN' || (a.tier == 'GROUP_ADMIN' && (gIdx == -2 || (gIdx >= 0 && a.groupIdx == gIdx))))
+          (a.tier == 'INSTITUTION_ADMIN' || (a.tier == 'GROUP_ADMIN' && (anyGroup || (gIdx >= 0 && a.groupIdx == gIdx))))
         )) && a.city.upper() == uCity && a.permissions.hasAny(perms) &&
           (!perms.hasOnly(['leave.approve_director']) || a.get('adminRole','') != 'TEST_ADMIN');
+      }
+
+      // Records written before assignments existed.
+      function legacyRecordGrants(d, unitData, uCity, uCode, anyGroup, gIdx, reqPerms) {
+        let role = d.get('adminRole', 'ADMIN');
+        let tier = d.get('hierarchyTier', '');
+        let aCity = d.get('city', '').upper();
+        let aCode = d.get('unitCode', '').upper();
+        return (
+          (tier == 'PROVINCE_ADMIN' && aCity == uCity) || (
+            tier != 'PROVINCE_ADMIN' && (
+              (aCode.size() >= 2 && aCode == uCode && (aCity == '' || aCity == uCity)) ||
+              (aCode == '' && aCity == uCity && d.get('institutionType', 'ALL') != 'ALL' && d.get('institutionType', '').upper() == unitData.institutionType.upper())
+            ) && (
+              (tier == 'GROUP_ADMIN' || role == 'GROUP_SUPERVISOR')
+                ? (anyGroup || (gIdx >= 0 && d.get('assignedGroupIdx', -1) == gIdx))
+                : true
+            )
+          )
+        ) && (
+          ('permissions' in d && d.permissions is list)
+            ? (d.permissions.hasAny(reqPerms) && (role != 'TEST_ADMIN' || !reqPerms.hasOnly(['leave.approve_director'])))
+            : (role == 'DIRECTOR' || (role == 'GROUP_SUPERVISOR' ? reqPerms.hasAny(['leave.approve_gs', 'leave.view', 'shift.view']) : !reqPerms.hasOnly(['leave.approve_director'])))
+        );
       }
 
       function doesAdminRecordGrantAnyPermission(d, uId, unitData, reqPerms, gIdx) {
         let uCity = unitData.city.upper();
         let uCode = unitData.unitCode.upper();
-        let isPersonBased = unitData.get('institutionType', '') in ['TEKNIK', 'GUVENLIK'] ||
-          unitData.get('groupCycleMode', '') in ['TECHNICAL_5_2', 'SECURITY_NWH'];
-        let effectiveGIdx = isPersonBased && gIdx >= 0 ? -2 : gIdx;
+        // -2 means any group. Supervisors of person-based units cover every group.
+        let anyGroup = gIdx == -2 || (gIdx >= 0 && personBasedUnit(unitData));
         let a = d.get('assignments', []);
         let n = a.size();
-        let role = d.get('adminRole', 'ADMIN');
-        let tier = d.get('hierarchyTier', '');
-        let aCity = d.get('city', '').upper();
-        let aCode = d.get('unitCode', '').upper();
         return uCity != 'ALL' && (
           n > 0
             ? (
-              matchAssign(a[0], uId, uCity, uCode, effectiveGIdx, reqPerms) ||
-              (n > 1 && matchAssign(a[1], uId, uCity, uCode, effectiveGIdx, reqPerms)) ||
-              (n > 2 && matchAssign(a[2], uId, uCity, uCode, effectiveGIdx, reqPerms)) ||
-              (n > 3 && matchAssign(a[3], uId, uCity, uCode, effectiveGIdx, reqPerms)) ||
-              (n > 4 && matchAssign(a[4], uId, uCity, uCode, effectiveGIdx, reqPerms))
+              matchAssign(a[0], uId, uCity, uCode, anyGroup, gIdx, reqPerms) ||
+              (n > 1 && matchAssign(a[1], uId, uCity, uCode, anyGroup, gIdx, reqPerms)) ||
+              (n > 2 && matchAssign(a[2], uId, uCity, uCode, anyGroup, gIdx, reqPerms)) ||
+              (n > 3 && matchAssign(a[3], uId, uCity, uCode, anyGroup, gIdx, reqPerms)) ||
+              (n > 4 && matchAssign(a[4], uId, uCity, uCode, anyGroup, gIdx, reqPerms))
             )
-            : (
-              (
-                (tier == 'PROVINCE_ADMIN' && aCity == uCity) || (
-                  tier != 'PROVINCE_ADMIN' && (
-                    (aCode.size() >= 2 && aCode == uCode && (aCity == '' || aCity == uCity)) ||
-                    (aCode == '' && aCity == uCity && d.get('institutionType', 'ALL') != 'ALL' && d.get('institutionType', '').upper() == unitData.institutionType.upper())
-                  ) && (
-                    (tier == 'GROUP_ADMIN' || role == 'GROUP_SUPERVISOR')
-                      ? (effectiveGIdx == -2 || (effectiveGIdx >= 0 && d.get('assignedGroupIdx', -1) == effectiveGIdx))
-                      : true
-                  )
-                )
-              ) && (
-                ('permissions' in d && d.permissions is list)
-                  ? (d.permissions.hasAny(reqPerms) && (role != 'TEST_ADMIN' || !reqPerms.hasOnly(['leave.approve_director'])))
-                  : (role == 'DIRECTOR' || (role == 'GROUP_SUPERVISOR' ? reqPerms.hasAny(['leave.approve_gs', 'leave.view', 'shift.view']) : !reqPerms.hasOnly(['leave.approve_director'])))
-              )
-            )
+            : legacyRecordGrants(d, unitData, uCity, uCode, anyGroup, gIdx, reqPerms)
         );
       }
 
@@ -1017,6 +1037,11 @@ service cloud.firestore {
               ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director', 'report.view', 'shift.view'],
               resource.data.groupIdx
             ) ||
+            // The partner's supervisor also reviews swaps between two groups.
+            (
+              resource.data.type == 'Nöbet Değişimi' && resource.data.partnerGroupIdx >= 0 && isVerifiedUser() &&
+              activeReviewPermission(['leave.approve_gs'], resource.data.partnerGroupIdx)
+            ) ||
             (
               resource.data.get('requesterUid', '') != '' &&
               resource.data.get('requesterUid', '') == request.auth.uid
@@ -1039,6 +1064,10 @@ service cloud.firestore {
           return personSlug(data.personName) == key &&
             (partnerUid == '' ||
               get(/databases/$(database)/documents/units/$(unitId)/profileLocks/$(personSlug(data.swapWithPerson))).data.ownerUid == partnerUid) &&
+            // The partner's real group decides whether a second supervisor must sign.
+            (data.type != 'Nöbet Değişimi' ||
+              personSlug(u.groupNames[data.partnerGroupIdx] + ' ' + u.groupMembers[data.partnerGroupIdx])
+                .matches('(.*_)?' + personSlug(data.swapWithPerson) + '(_.*)?')) &&
             (p.myGroupIdx == data.groupIdx ||
               personSlug(u.groupNames[data.groupIdx] + ' ' + u.groupMembers[data.groupIdx]).matches('(.*_)?' + key + '(_.*)?'));
         }
@@ -1068,12 +1097,19 @@ service cloud.firestore {
         // Path lookups keep reviewers with five assignments under the 1000-expression limit.
         function independentReviewer() {
           let prior = resource.data.get('approvals', {});
-          return request.resource.data.status == resource.data.status || !(request.auth.uid in [
+          // One supervisor may cover both groups, but may not also decide as director.
+          let gsStage = resource.data.status == 'PENDING_GS' && request.resource.data.status != 'APPROVED' &&
+            request.resource.data.get('delegationId','') == resource.data.get('delegationId','');
+          return (request.resource.data.status == resource.data.status && request.resource.data.get('approvals',{}) == prior) ||
+            // Later stages have no signature yet while supervisors are reviewing.
+            !(request.auth.uid in (gsStage ? [
+            prior.get(['applicant','signerUid'],''), prior.get(['partner','signerUid'],'')
+          ] : [
             prior.get(['applicant','signerUid'],''), prior.get(['partner','signerUid'],''),
             prior.get(['gs','signerUid'],''), prior.get(['partnerGs','signerUid'],''),
             prior.get(['quality','signerUid'],''), prior.get(['bureau','signerUid'],''),
             prior.get(['director','signerUid'],'')
-          ]) ||
+          ])) ||
             // The Super Admin may finish requests filed on behalf of staff; delegated sessions may not.
             (isSuperAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['delegationId']));
         }
@@ -1097,25 +1133,36 @@ service cloud.firestore {
             doesAdminRecordGrantAnyPermission(d,unitId,u,perms,group);
         }
         // A reviewer signs exactly the stage being completed, with their own account.
-        function ownStageStamp(d,b) {
+        function ownStageStamp(d,b,changed) {
           let prior = b.get('approvals',{});
           let next = d.get('approvals',{});
-          let changed = next.diff(prior).affectedKeys();
-          let key = d.status == 'PENDING_GS' ? 'partner'
-            : d.status == 'PENDING_BUREAU' ? 'gs'
+          let key = d.status == 'PENDING_GS' && b.status == 'PENDING_PARTNER' ? 'partner'
+            : d.status in ['PENDING_GS','PENDING_BUREAU'] ? ('partnerGs' in changed ? 'partnerGs' : 'gs')
             : d.status == 'APPROVED' ? 'director'
             : b.type == 'Nöbet Değişimi' ? 'bureau' : 'quality';
           return d.status == 'REJECTED'
-            ? changed.size() == 0 && !d.get('rejectedBy','').matches('^Vekâleten.*') :
+            ? (changed.size() == 0 || (b.status == 'PENDING_GS' && changed.hasOnly(['partnerGs']) && twoGroupSwap(b,unitId) &&
+                next.partnerGs.approved == false && next.partnerGs.signerUid == request.auth.uid)) &&
+              !d.get('rejectedBy','').matches('^Vekâleten.*') :
             !next.get([key,'roleLabel'],'').matches('^Vekâleten.*') &&
             changed.hasOnly([key]) && prior.get([key,'approved'],false) == false &&
             next.get([key,'approved'],false) == true &&
             next.get([key,'signerUid'],'') == request.auth.uid;
         }
+        // Both supervisors sign in any order; the last signature moves the request to the bureau.
+        function supervisorsDone(d,b) {
+          let a = d.get('approvals',{});
+          let both = a.get(['gs','approved'],false) && a.get(['partnerGs','approved'],false);
+          return d.status == 'REJECTED' || (d.status == 'PENDING_BUREAU'
+            ? both || (a.get(['gs','approved'],false) && !twoGroupSwap(b,unitId))
+            : !both && twoGroupSwap(b,unitId));
+        }
         function scopedReview(d,b,keys) {
           let transfer = keys.hasOnly(['groupIdx','updatedAt']);
+          let changed = 'approvals' in keys ? d.approvals.diff(b.get('approvals',{})).affectedKeys() : [].toSet();
           let before = b.status;
           let after = d.status;
+          let second = before == 'PENDING_GS' && 'partnerGs' in changed;
           let perms = transfer ? ['personnel.edit','group.edit','institution.edit','shift.edit']
             : after == 'APPROVED'
               ? (before == 'PENDING' && !(b.type in ['İzin / Rapor','Nöbet Değişimi'])
@@ -1126,15 +1173,16 @@ service cloud.firestore {
           return (transfer
             ? (d.groupIdx is int && d.groupIdx >= 0 &&
                d.groupIdx < get(/databases/$(database)/documents/units/$(unitId)).data.numGroups)
-            : (b.get('requesterUid','') != request.auth.uid && ownStageStamp(d,b) &&
+            : (b.get('requesterUid','') != request.auth.uid && ownStageStamp(d,b,changed) &&
                keys.hasOnly(['status','desc','approvals','rejectionReason','rejectedBy','verificationCode','updatedAt']) && (
-                (before in ['PENDING_DIRECTOR','PENDING'] && after == 'APPROVED') ||
-                (before in ['PENDING_BUREAU','PENDING'] && after in ['PENDING_DIRECTOR','REJECTED']) ||
-                (before in ['PENDING_DIRECTOR','PENDING_PARTNER'] && after == 'REJECTED') ||
-                (before in ['PENDING','PENDING_GS'] && after in ['PENDING_BUREAU','REJECTED'])
+                before == 'PENDING_GS' ? after in ['PENDING_GS','PENDING_BUREAU','REJECTED'] && supervisorsDone(d,b) :
+                before == 'PENDING_BUREAU' ? after in ['PENDING_DIRECTOR','REJECTED'] :
+                before == 'PENDING_DIRECTOR' ? after in ['APPROVED','REJECTED'] :
+                before == 'PENDING_PARTNER' ? after == 'REJECTED' :
+                before == 'PENDING' && after in ['PENDING_BUREAU','PENDING_DIRECTOR','APPROVED','REJECTED']
               ))) &&
             isVerifiedUser() && request.auth.token.email is string &&
-            activeReviewPermission(perms,transfer ? -1 : b.groupIdx);
+            activeReviewPermission(perms,transfer ? -1 : second ? b.partnerGroupIdx : b.groupIdx);
         }
         function directDirectorReview(d,b,keys) {
           let prior = b.get('approvals',{});
@@ -1149,28 +1197,32 @@ service cloud.firestore {
             stamp.roleLabel == 'Doğrudan Müdür Onayı' && d.updatedAt == request.time &&
             isVerifiedUser() && (isSuperAdmin() || activeReviewPermission(['leave.approve_director'],b.groupIdx));
         }
+        function validWideWrite(d,keys) {
+          return d.status in ['PENDING','PENDING_PARTNER','PENDING_GS','PENDING_BUREAU','PENDING_DIRECTOR','APPROVED','REJECTED'] &&
+            keys.hasOnly(['delegationId','status','desc','groupIdx','approvals','rejectionReason','rejectedBy','verificationCode','applicantTitle','partnerGroupIdx','requesterUid','updatedAt']) &&
+            (!('approvals' in keys) || isValidApprovalsMap(d.approvals));
+        }
         function validReviewUpdate(d,b) {
           let keys = d.diff(b).affectedKeys();
           let direct = d.status == 'APPROVED' && b.status in ['PENDING_PARTNER','PENDING_GS','PENDING_BUREAU'];
           return independentReviewer() &&
-            d.status in ['PENDING','PENDING_PARTNER','PENDING_GS','PENDING_BUREAU','PENDING_DIRECTOR','APPROVED','REJECTED'] &&
             (!('desc' in keys) || (d.desc is string && d.desc.size() <= 500)) &&
-            (!('approvals' in keys) || isValidApprovalsMap(d.approvals)) &&
             (!('rejectionReason' in keys) || (d.rejectionReason is string && d.rejectionReason.size() <= 300)) &&
             (!('rejectedBy' in keys) || (d.rejectedBy is string && d.rejectedBy.size() <= 120)) &&
             (!('verificationCode' in keys) || (d.verificationCode is string && d.verificationCode.size() <= 64)) &&
-            keys.hasOnly(['delegationId','status','desc','groupIdx','approvals','rejectionReason','rejectedBy','verificationCode','applicantTitle','partnerGroupIdx','requesterUid','updatedAt']) &&
-            // Each caller type runs only its own checks, within the 1000-expression limit.
+            // Direct, partner and scoped reviews verify the single stamp they add, so only wider writes
+            // need validWideWrite. Each caller type runs only its own checks, within the 1000-expression limit.
             ('delegationId' in keys
-              ? isSuperAdmin() && sparkRecord(d.delegationId,unitId,reqId,false)
+              ? isSuperAdmin() && validWideWrite(d,keys) &&
+                sparkRecord(d.delegationId,unitId,reqId,false)
               : direct
                 ? ordinaryReview(d,b) && directDirectorReview(d,b,keys)
                 : isSuperAdmin()
-                  ? ordinaryReview(d,b)
+                  ? ordinaryReview(d,b) && validWideWrite(d,keys)
                   : (b.status == 'PENDING_PARTNER' && d.status in ['PENDING_GS','REJECTED'] &&
                       b.get('partnerUid','') == request.auth.uid && b.get('requesterUid','') != request.auth.uid &&
                       keys.hasOnly(['status','desc','approvals','rejectionReason','rejectedBy','verificationCode','updatedAt']) &&
-                      ownStageStamp(d,b) && isVerifiedUserInUnit(unitId)) ||
+                      ownStageStamp(d,b,d.get('approvals',{}).diff(b.get('approvals',{})).affectedKeys()) && isVerifiedUserInUnit(unitId)) ||
                     scopedReview(d,b,keys));
         }
         allow update: if request.auth != null && isValidId(unitId) && isValidId(reqId) &&

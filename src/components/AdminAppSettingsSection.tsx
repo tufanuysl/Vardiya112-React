@@ -885,6 +885,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             <GithubReleasePanel
               currentCode={Math.max(latestPublishedVersionCode,appUpdate.localVersionCode)}
               publishedBuild={appUpdate.cloudRelease?.buildId}
+              devices={mergedDevices}
               disabled={Boolean(buildingApkMode) || uploadingCloudStorageApk || downloadingAdminApk || appUpdate.isChecking}
               working={githubBusy}
               setWorking={setGithubBusy}

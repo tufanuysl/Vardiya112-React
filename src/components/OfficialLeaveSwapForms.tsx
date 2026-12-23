@@ -726,7 +726,11 @@ export const OfficialShiftSwapPaper = forwardRef<HTMLDivElement, OfficialShiftSw
       data.applicationDateISO || new Date().toISOString().slice(0, 10)
     );
     const approvals = data.approvals || {};
-    const partnerGsStamp = approvals.partnerGs || approvals.gs;
+    const partnerGsStamp = approvals.partnerGs?.approved
+      ? approvals.partnerGs
+      : partnerGroup === data.groupIdx
+        ? approvals.gs
+        : undefined;
 
     const cellBorder = '1px solid #1e293b';
     const fontSizeBase = compactPreview ? 9.5 : 12;

@@ -1384,7 +1384,7 @@ export const AdminHierarchyAssignmentPanel: React.FC<AdminHierarchyAssignmentPan
       }> = [
         { key: 'PARTNER', stamp: approvals.partner },
         { key: 'GS', stamp: approvals.gs },
-        { key: 'PARTNER_GS', stamp: approvals.partnerGs },
+        { key: 'PARTNER_GS', stamp: approvals.partnerGs?.approved ? approvals.partnerGs : undefined },
         { key: 'QUALITY', stamp: approvals.quality },
         { key: 'BUREAU', stamp: approvals.bureau },
         { key: 'DIRECTOR', stamp: approvals.director },

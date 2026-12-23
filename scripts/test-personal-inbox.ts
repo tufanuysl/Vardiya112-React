@@ -81,7 +81,13 @@ test('Grup sorumlusu sadece atandığı grubu görür', () => {
   const supervised = inboxGroups(unit, owner.name, admin);
   assert.deepEqual(supervised, [0]);
   assert.ok(inboxAction({ ...owner, supervised }, gs));
-  assert.ok(!inboxAction({ ...owner, supervised: [1] }, gs));
+  assert.ok(!inboxAction({ ...owner, supervised: [1] }, { ...gs, partnerGroupIdx: 0 }));
+  // A swap between two groups reaches both supervisors until each has signed.
+  const other = { ...gs, partnerUid: 'x', swapWithPerson: 'Veli Tan' };
+  assert.ok(inboxAction({ ...owner, supervised: [1] }, other));
+  const half = { ...other, approvals: { gs: { signerUid: 'x', approved: true } } } as UnitLeaveRequestDoc;
+  assert.ok(inboxAction({ ...owner, supervised: [1] }, half));
+  assert.ok(!inboxAction({ ...owner, supervised: [0] }, half));
   assert.deepEqual(inboxGroups(unit, 'Işıl Çelik', admin), []);
   assert.deepEqual(inboxGroups(unit, owner.name, { ...admin, suspended: true }), []);
   assert.deepEqual(
@@ -602,7 +608,7 @@ test('2. gruptaki yöneticinin bireysel kutusuna 1. grup izinleri düşmez', () 
     for (const preview of [false, true]) {
       const viewer = { ...owner, preview, supervised };
       assert.equal(inboxAction(viewer, leave), false);
-      assert.equal(inboxAction(viewer, gs), false);
+      assert.equal(inboxAction(viewer, { ...gs, partnerGroupIdx: 0 }), false);
       assert.equal(inboxAction(viewer, { ...leave, groupIdx: 1 }), assignments.length === 2);
       assert.ok(inboxAction(viewer, req));
     }
