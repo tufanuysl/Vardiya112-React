@@ -89,8 +89,7 @@ import {
 import {
   generateVerificationCode,
   findPersonGroupIndicesInRoster,
-  getRequestStageMeta,
-} from '../utils/approvalWorkflow';
+  getRequestStageMeta, isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
 import {
   advanceSecuritySlot,
   getSecurityCycleOrder,
@@ -5660,6 +5659,76 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
     }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+/** Whether the signed-in admin may permanently delete a pending request (mirrors the Firestore delete rule). */
+export function canDeletePendingLeaveRequest(
+  unit: InstitutionUnitDoc | null | undefined,
+  req: Pick<UnitLeaveRequestDoc, 'groupIdx'>,
+  myAdminDoc: AuthorizedAdminDoc | null | undefined,
+  isSuperAdmin: boolean,
+  options?: AdminPermissionHelperOptions
+): boolean {
+  return canAdminManageUnit(unit, myAdminDoc, isSuperAdmin, {
+    ...options,
+    requiredPermission: ['leave.delete', 'leave.approve_director'],
+    targetGroupIdx: req.groupIdx,
+  });
+}
+
+/**
+ * Permanently deletes a request that is still waiting for approval, so it stops
+ * notifying its reviewers. Unlike a rejection it is not an approval decision, so
+ * an admin who signed an earlier stage may still clean it up. Finished requests stay.
+ */
+export async function deletePendingLeaveRequestInCloud(
+  unitId: string,
+  reqId: string,
+  options?: {
+    unit?: InstitutionUnitDoc | null;
+    myAdminDoc?: AuthorizedAdminDoc | null;
+    user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
+    activeAssignmentId?: string | null;
+  }
+): Promise<void> {
+  assertPreviewWritable();
+  const activeDb = getActiveDb();
+  const user = getActiveCloudAuthUser(options?.user);
+  if (!user?.uid) throw new Error('Talebi silmek için doğrulanmış oturum gereklidir.');
+  const isSuper = isVerifiedSuperAdminUser(user);
+  const adminDoc = isSuper ? null : await resolveCallerAdminDocForWrite(activeDb, user, options?.myAdminDoc);
+  const unit = isSuper ? null : await resolveTargetUnitForLeaveRequest(activeDb, unitId, options?.unit);
+  const reqRef = doc(activeDb, 'units', unitId, 'leaveRequests', reqId);
+  let attachmentPath = '';
+  let refusal = '';
+
+  try {
+    await runTransaction(activeDb, async (transaction) => {
+      attachmentPath = '';
+      refusal = '';
+      const snap = await transaction.get(reqRef);
+      if (!snap.exists()) return; // Already removed by another admin.
+      const live = snap.data() as UnitLeaveRequestDoc;
+      if (!isLeaveRequestPendingStatus(live.status)) {
+        refusal = 'Bu talep zaten sonuçlandırılmış; yalnızca onay bekleyen talepler silinebilir.';
+      } else if (
+        !isSuper &&
+        !canDeletePendingLeaveRequest(unit, live, adminDoc, false, {
+          user,
+          activeAssignmentId: options?.activeAssignmentId,
+        })
+      ) {
+        refusal = 'Bu talebi silmek için yetkiniz bulunmuyor.';
+      } else {
+        attachmentPath = live.attachmentStoragePath || '';
+        transaction.delete(reqRef);
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `units/${unitId}/leaveRequests/${reqId}`);
+  }
+  if (refusal) throw new Error(refusal);
+  if (attachmentPath) await deletePrivateAttachmentFromStorage(attachmentPath);
 }
 
 /**

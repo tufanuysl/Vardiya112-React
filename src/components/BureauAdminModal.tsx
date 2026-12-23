@@ -46,7 +46,9 @@ import {
   advanceUnitLeaveRequestStageInCloud,
   canAccessAdminPortal,
   canAdminCreateInstitutionCategory,
+  canDeletePendingLeaveRequest,
   canManageSubordinateAdmins,
+  deletePendingLeaveRequestInCloud,
   deleteUnitAnnouncementFromCloud,
   deleteUnitRosterNoteFromCloud,
   getActiveAdminAssignmentId,
@@ -756,6 +758,65 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     }
     return pendingLeaveRequests.filter((r) => r.status === pendingStageFilter);
   }, [pendingStageFilter, pendingLeaveRequests, approvedFormRequests]);
+
+  const deletableRequests = isReadOnlyPreviewMode
+    ? []
+    : filteredWorkflowRequests.filter(
+        (r) =>
+          isLeaveRequestPendingStatus(r.status) &&
+          canDeletePendingLeaveRequest(activeUnit, r, myAdminDoc, isSuperAdmin, {
+            user: currentUser,
+            activeAssignmentId: activeAssignmentIdState,
+            knownUnits: allUnits,
+          })
+      );
+  const deletableRequestIds = new Set(deletableRequests.map((r) => r.id));
+  const todayForRequests = toISODate(new Date());
+  const pastDeletableRequests = deletableRequests.filter((r) =>
+    [r.startDate, r.endDate, r.swapTargetDate].every((d) => !d || d < todayForRequests)
+  );
+
+  const confirmDeleteRequests = (requests: typeof pendingLeaveRequests) => {
+    const shown = requests.slice(0, 5).map(
+      (r) => `${r.personName} · ${r.type} · ${trDateFormatter(r.startDate)}`
+    );
+    setConfirmDialog({
+      title: requests.length === 1 ? 'Bekleyen Talebi Sil' : `${requests.length} Bekleyen Talebi Sil`,
+      description:
+        'Talep sunucudan kalıcı olarak silinir, onay bekleyenlere artık bildirim olarak düşmez. Personele ret bildirimi gitmez ve bu işlem geri alınamaz.',
+      confirmLabel: requests.length === 1 ? 'Kalıcı Olarak Sil' : `${requests.length} Talebi Sil`,
+      variant: 'danger',
+      details: requests.length > 5 ? [...shown, `ve ${requests.length - 5} talep daha`] : shown,
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        let deleted = 0;
+        let firstError: unknown = null;
+        for (const r of requests) {
+          try {
+            await deletePendingLeaveRequestInCloud(r.unitId, r.id, {
+              unit: activeUnit,
+              myAdminDoc,
+              activeAssignmentId: activeAssignmentIdState,
+            });
+            deleted += 1;
+          } catch (err) {
+            firstError ??= err;
+          }
+        }
+        setConfirmBusy(false);
+        setConfirmDialog(null);
+        if (deleted > 0) {
+          onTriggerToast('Bekleyen Talepler Silindi', `${deleted} talep kalıcı olarak silindi.`);
+        }
+        if (firstError) {
+          const reason = formatFriendlyError(firstError, 'Talep silinemedi.');
+          setAuthError(
+            requests.length === 1 ? reason : `${requests.length - deleted} talep silinemedi: ${reason}`
+          );
+        }
+      },
+    });
+  };
 
   const isTestAdmin = isTestAdminRole(isSuperAdmin, myAdminDoc);
   const canManageAdmins = canManageSubordinateAdmins(isSuperAdmin, myAdminDoc, {
@@ -7319,6 +7380,31 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                           })}
                         </div>
 
+                        {deletableRequests.length > 1 && (
+                          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2">
+                            {[
+                              { label: 'Tarihi geçenleri sil', list: pastDeletableRequests },
+                              { label: 'Listedekilerin tümünü sil', list: deletableRequests },
+                            ]
+                              .filter(({ list }) => list.length > 0)
+                              .map(({ label, list }) => (
+                                <button
+                                  key={label}
+                                  type="button"
+                                  onClick={() => confirmDeleteRequests(list)}
+                                  className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
+                                    isLight
+                                      ? 'bg-white hover:bg-rose-50 border-rose-300 text-rose-600'
+                                      : 'bg-rose-950/35 hover:bg-rose-900/55 border-rose-500/40 text-rose-300'
+                                  }`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{label} ({list.length})</span>
+                                </button>
+                              ))}
+                          </div>
+                        )}
+
                         {filteredWorkflowRequests.length === 0 ? (
                           <div
                             className={`p-8 rounded-2xl border text-center space-y-2 ${subtleCardBg}`}
@@ -7566,6 +7652,22 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     >
                                       <X className="w-3.5 h-3.5" />
                                       <span>Reddet</span>
+                                    </button>
+                                  )}
+
+                                  {deletableRequestIds.has(req.id) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => confirmDeleteRequests([req])}
+                                      title="Talebi sunucudan kalıcı olarak sil"
+                                      className={`min-h-[40px] h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 ${
+                                        isLight
+                                          ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-600'
+                                          : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                      }`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Sil</span>
                                     </button>
                                   )}
 
