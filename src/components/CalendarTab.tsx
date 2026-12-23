@@ -1711,8 +1711,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               } else if (cell.shiftKind === 'day') {
                 cellStyle = isLight
                   ? 'bg-amber-50 hover:bg-amber-100/80 border-amber-300 text-amber-950'
-                  : 'bg-[#1f1912] hover:bg-[#292015] border-amber-500/40 text-amber-100';
-                badgeColor = isLight ? 'text-amber-700' : 'text-amber-300';
+                  : 'bg-amber-500/30 hover:bg-amber-500/40 border-amber-400 text-white';
+                badgeColor = isLight ? 'text-amber-700' : 'text-amber-200';
               } else if (cell.shiftKind === 'night') {
                 cellStyle = isLight
                   ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-300 text-indigo-950'
@@ -1723,7 +1723,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 cellStyle = isExplicit24
                   ? isLight
                     ? 'bg-orange-100 hover:bg-orange-200/80 border-orange-400 text-orange-950'
-                    : 'bg-orange-500/25 hover:bg-orange-500/35 border-orange-400/70 text-orange-100'
+                    : 'bg-orange-500/30 hover:bg-orange-500/40 border-orange-400 text-white'
                   : isLight
                   ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-300 text-indigo-950'
                   : 'bg-indigo-500/35 hover:bg-indigo-500/45 border-indigo-400 text-white';
@@ -1737,8 +1737,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               } else if (cell.shiftKind === 'note') {
                 cellStyle = isLight
                   ? 'bg-sky-50/90 hover:bg-sky-100/80 border-sky-300 text-sky-950'
-                  : 'bg-[#0e1b2a] hover:bg-[#132539] border-sky-500/40 text-sky-100';
-                badgeColor = isLight ? 'text-sky-700' : 'text-sky-300';
+                  : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/70 text-sky-50';
+                badgeColor = isLight ? 'text-sky-700' : 'text-sky-200';
               }
 
               const modeBStatusText = cell.shortLabel || 'İstirahat';
