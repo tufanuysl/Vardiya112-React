@@ -2,6 +2,7 @@ import { directStage, DIRECT_LABEL } from './directApproval.ts';
 import type { UnitLeaveRequestDoc, InstitutionUnitDoc, AuthorizedAdminDoc } from '../types.ts';
 import { hasAdminPermission } from './adminPermissions.ts';
 import { resolveSlotPersonnelList } from './rosterIdentity.ts';
+import { gsSlotGroup, openGsSlots } from './swapSupervisors.ts';
 
 export interface DelegateTarget {
   unitId: string;
@@ -77,7 +78,7 @@ export function decision(
   if (direct) {
     if (m.personnel || !m.targetUid || !directStage(r) ||
         !entitled(m, unit, r.groupIdx, 'leave.approve_director')) return null;
-    return { key: 'director' as const, next: 'APPROVED' as const, label: DIRECT_LABEL };
+    return { key: 'director' as const, next: 'APPROVED' as const, label: DIRECT_LABEL, group: r.groupIdx };
   }
   if (r.status === 'PENDING_PARTNER') {
     if (
@@ -99,7 +100,15 @@ export function decision(
     if (!m.targetUid) return null;
     if (swap && !a.partner?.approved) return null;
     if (r.status === 'PENDING_GS') {
-      if (a.gs?.approved || !entitled(m, unit, r.groupIdx, 'leave.approve_gs')) return null;
+      const open = openGsSlots(r, unit);
+      const slot = open.find((s) => entitled(m, unit, gsSlotGroup(r, s), 'leave.approve_gs'));
+      if (!slot) return null;
+      return {
+        key: slot,
+        next: open.length > 1 ? ('PENDING_GS' as const) : ('PENDING_BUREAU' as const),
+        label: slot === 'gs' ? steps.PENDING_GS[2] : 'Karşı grup sorumlusu',
+        group: gsSlotGroup(r, slot),
+      };
     } else if (r.status === 'PENDING_BUREAU') {
       if (
         m.personnel ||
@@ -121,5 +130,5 @@ export function decision(
     } else return null;
   }
   const [key, next, label] = steps[r.status];
-  return { key: key === 'bureau' && !swap ? 'quality' : key, next, label };
+  return { key: key === 'bureau' && !swap ? ('quality' as const) : key, next, label, group: r.groupIdx };
 }

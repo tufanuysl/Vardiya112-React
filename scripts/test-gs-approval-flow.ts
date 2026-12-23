@@ -156,7 +156,7 @@ test('Kural: personel yalnızca kendi adına ve kendi grubunda talep açar', asy
   });
   await assertFails(write('n1', { personName: 'Ece Işık', groupIdx: 1 }));
   await assertFails(write('n2', { groupIdx: 1 }));
-  const pending = { ...swap, status: 'PENDING_PARTNER', swapWithPerson: 'Veli Tan' };
+  const pending = { ...swap, status: 'PENDING_PARTNER', swapWithPerson: 'Veli Tan', partnerGroupIdx: 1 };
   await assertFails(write('n3', { ...pending, partnerUid: 'ece' }));
   await assertSucceeds(write('n4', { ...pending, partnerUid: 'veli' }));
   await assertSucceeds(write('n5', {}));
@@ -213,13 +213,114 @@ test('Kişi bazlı birimde sorumlu, atandığı gruptan bağımsız onaylar ve r
   });
 });
 
-test('Gruplar arası değişimi yalnızca talep edenin GS’si onaylar', async () => {
-  const req = await seed('cross', {
-    ...swap, swapWithPerson: 'Veli Tan', partnerUid: 'veli', partnerGroupIdx: 1,
-    approvals: { applicant: stamp('ali'), partner: stamp('veli') },
+const crossed = {
+  ...swap, swapWithPerson: 'Veli Tan', partnerUid: 'veli', partnerGroupIdx: 1,
+  approvals: { applicant: stamp('ali'), partner: stamp('veli') },
+};
+const reload = async (req: UnitLeaveRequestDoc) => ({ ...(await stored(req.id)), id: req.id }) as unknown as UnitLeaveRequestDoc;
+
+test('Gruplar arası değişim iki GS imzalamadan büroya geçmez, sıra önemli değildir', async () => {
+  for (const [first, second, key] of [['ayse', 'ece', 'gs'], ['ece', 'ayse', 'partnerGs']]) {
+    const req = await seed('cross-' + first, crossed);
+    assert.equal((await approve(req, first)).nextStatus, 'PENDING_GS');
+    const half = await reload(req);
+    assert.equal(half.approvals?.[key as 'gs' | 'partnerGs']?.signerUid, first);
+    assert.equal(permission(half, first).canSign, false);
+    assert.equal(permission(half, 'buro').canSign, false);
+    assert.equal((await approve(half, second)).nextStatus, 'PENDING_BUREAU');
+    assert.equal((await approve(await reload(req), 'buro')).nextStatus, 'PENDING_DIRECTOR');
+  }
+});
+
+test('Aynı anda onaylayan iki GS talebi büroya geçirir', async () => {
+  const req = await seed('race', crossed);
+  await approve(req, 'ayse');
+  // The second supervisor still has the copy from before the first signature.
+  assert.equal((await approve(req, 'ece')).nextStatus, 'PENDING_BUREAU');
+  await seed('race', { ...crossed, approvals: { ...crossed.approvals, partnerGs: stamp('ece') } });
+  await assert.rejects(approve(req, 'ece'), /tamamlanmış/);
+});
+
+test('Kural: tek GS imzası aşamayı bitirmez, her GS yalnızca kendi grubunu imzalar', async () => {
+  await seed('rule', crossed);
+  const on = (uid: string) => db(uid).doc(requests + 'rule');
+  const at = { updatedAt: serverTimestamp() };
+  await assertFails(on('ayse').update({ ...at, status: 'PENDING_BUREAU', 'approvals.gs': stamp('ayse') }));
+  await assertFails(on('ece').update({ ...at, status: 'PENDING_BUREAU', 'approvals.partnerGs': stamp('ece') }));
+  await assertFails(on('ayse').update({ ...at, status: 'PENDING_GS', 'approvals.partnerGs': stamp('ayse') }));
+  await assertFails(on('ece').update({ ...at, status: 'PENDING_GS', 'approvals.gs': stamp('ece') }));
+  await assertFails(on('ece').update({ ...at, status: 'REJECTED' }));
+  await assertSucceeds(on('ece').update({ ...at, status: 'PENDING_GS', 'approvals.partnerGs': stamp('ece') }));
+  await assertFails(on('ayse').update({ ...at, status: 'PENDING_GS', 'approvals.gs': stamp('ayse') }));
+  await assertSucceeds(on('ayse').update({ ...at, status: 'PENDING_BUREAU', 'approvals.gs': stamp('ayse') }));
+  // The same person may not sign as supervisor and then decide as director.
+  await seed('rule', { ...crossed, approvals: { ...crossed.approvals, gs: stamp('mudur') } });
+  await assertFails(on('mudur').update({
+    ...at, status: 'APPROVED', 'approvals.director': { ...stamp('mudur'), roleLabel: 'Doğrudan Müdür Onayı' },
+  }));
+  // Same-group swaps and leave still need a single supervisor.
+  await seed('rule', { ...crossed, partnerGroupIdx: 0 });
+  await assertSucceeds(on('ayse').update({ ...at, status: 'PENDING_BUREAU', 'approvals.gs': stamp('ayse') }));
+});
+
+test('Karşı grubun GS’si talebi listeler ve reddedebilir', async () => {
+  await seed('cross-reject', crossed);
+  const list = (uid: string, group: number) => db(uid).collection('units/birim1/leaveRequests')
+    .where('unitId', '==', unit.id).where('type', '==', 'Nöbet Değişimi').where('partnerGroupIdx', '==', group).get();
+  assert.ok((await list('ece', 1)).docs.some((d) => d.id === 'cross-reject'));
+  await assertFails(list('ayse', 1));
+  const own = (uid: string, group: number) => db(uid).collection('units/birim1/leaveRequests')
+    .where('unitId', '==', unit.id).where('groupIdx', '==', group).get();
+  await assertSucceeds(own('ayse', 0));
+  await assertFails(own('ece', 0));
+  act('ece');
+  await rejectOrDeleteUnitLeaveRequestInCloud(unit.id, 'cross-reject', 'Kadro yetersiz', '', 'Ece Işık', {
+    unit, myAdminDoc: admins.ece, user: user('ece'), activeAssignmentId: null,
   });
+  const saved = await stored('cross-reject');
+  assert.deepEqual([saved.status, saved.approvals.partnerGs.approved], ['REJECTED', false]);
+  const steps = getWorkflowStepsForRequest(saved as unknown as UnitLeaveRequestDoc);
+  assert.deepEqual(steps.filter((s) => s.status === 'rejected').map((s) => s.key), ['partnerGs']);
+});
+
+test('Kişi bazlı birimde gruplar arası değişim tek sorumluyla, iki gruba bakan GS iki imzayla geçer', async () => {
+  const one = await seed('t-swap', crossed, technical.id);
+  assert.equal((await approve(one, 'teknik', technical)).nextStatus, 'PENDING_BUREAU');
+
+  const task = admins.ayse.assignments!.at(-1)!;
+  admins.cift = { ...admins.ayse, name: 'Çift Sorumlu', email: user('cift').email,
+    assignments: [...admins.ayse.assignments!.slice(0, 3), task, { ...task, id: 't2', groupIdx: 1 }] };
+  await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('authorizedAdmins/' + admins.cift.email).set(admins.cift));
+  const req = await seed('cift', crossed);
+  assert.equal((await approve(req, 'cift')).nextStatus, 'PENDING_GS');
+  assert.equal((await approve(await reload(req), 'cift')).nextStatus, 'PENDING_BUREAU');
+  delete admins.cift;
+});
+
+test('Değişimin tarafı olan GS yerine o aşamayı büro tamamlar', async () => {
+  const req = await seed('cross-party', { ...crossed, swapWithPerson: 'Ece Işık', partnerUid: 'ece',
+    approvals: { applicant: stamp('ali'), partner: stamp('ece') } });
   assert.equal(permission(req, 'ece').canSign, false);
-  assert.equal((await approve(req, 'ayse')).nextStatus, 'PENDING_BUREAU');
+  await approve(req, 'ayse');
+  const half = await reload(req);
+  const known = Object.values(admins);
+  const p = permission(half, 'buro', unit, known);
+  assert.deepEqual([p.canSign, p.personalApprovalKey], [true, 'partnerGs']);
+  act('buro');
+  const res = await advanceUnitLeaveRequestStageInCloud({
+    reqDoc: half, unit, signerName: 'Büro Görevlisi', user: user('buro'), myAdminDoc: admins.buro,
+    activeAssignmentId: null, isAdminPortal: true, overrideNextStatus: p.personalNextStatus, overrideApprovalKey: p.personalApprovalKey,
+  });
+  assert.equal(res.nextStatus, 'PENDING_BUREAU');
+});
+
+test('Talep eden karşı personelin grubunu yanlış yazamaz', async () => {
+  const base = record({ ...swap, swapWithPerson: 'Veli Tan', partnerUid: 'veli', status: 'PENDING_PARTNER',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  const at = (id: string) => db('ali').doc(requests + id);
+  await assertFails(at('lie').set({ ...base, partnerGroupIdx: 0 }));
+  await assertFails(at('lie').set(base));
+  await assertSucceeds(at('truth').set({ ...base, partnerGroupIdx: 1 }));
 });
 
 test('Nöbet değişimi güncel çizelgedeki gruba gider', async () => {
@@ -307,6 +408,12 @@ test('Süper yönetici her aşamayı sonuçlandırır, personel adına açtığ�
     await assertFails(db('root').doc(requests + 'vekalet').update({
       status: 'PENDING_BUREAU', updatedAt: serverTimestamp(), delegationId: 'yeni', 'approvals.gs': stamp('root'),
     }));
+
+    // One Super Admin approval completes both supervisor signatures.
+    const both = await seed('superCross', crossed);
+    assert.equal((await send(both, false)).nextStatus, 'PENDING_BUREAU');
+    const signedBoth = (await stored('superCross')).approvals;
+    assert.deepEqual([signedBoth.gs.signerUid, signedBoth.partnerGs.signerUid], ['root', 'root']);
 
     const direct = await seed('superDirect', { startDate: '2027-05-10', endDate: '2027-05-10' });
     assert.equal((await send(direct, true)).nextStatus, 'APPROVED');

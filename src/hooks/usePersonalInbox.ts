@@ -1083,7 +1083,13 @@ export function usePersonalInbox({
           myAdminDoc,
           activeAssignmentId: null,
         });
-        if (perm.personalApprovalKey === 'gs' || res.nextStatus === 'PENDING_BUREAU') {
+        if (perm.personalActionRole === 'GS' && res.nextStatus === 'PENDING_GS') {
+          triggerShiftToast(
+            '👑 Grup Sorumlusu (GS) Onayı Verildi',
+            `${req.personName} (${req.type}) talebini onayladınız. Diğer grubun GS onayı bekleniyor.`,
+            'custom'
+          );
+        } else if (perm.personalApprovalKey === 'gs' || res.nextStatus === 'PENDING_BUREAU') {
           triggerShiftToast(
             '👑 Grup Sorumlusu (GS) Onayı Verildi',
             `${req.personName} (${req.type}) talebi onaylandı ve İdari Büroya iletildi.`,

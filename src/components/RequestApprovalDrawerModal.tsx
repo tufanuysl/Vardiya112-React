@@ -98,7 +98,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
 
   const isSwap = requestDoc.type === 'Nöbet Değişimi';
   const stageMeta = useMemo(() => getRequestStageMeta(requestDoc), [requestDoc]);
-  const steps = useMemo(() => getWorkflowStepsForRequest(requestDoc), [requestDoc]);
+  const steps = useMemo(() => getWorkflowStepsForRequest(requestDoc, unit), [requestDoc, unit]);
   const activeAssignmentId = isAdminPortal ? getActiveAdminAssignmentId() : null;
   const effectiveKnownUnits = useMemo(
     () =>
@@ -372,7 +372,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className={`grid grid-cols-2 gap-2 ${steps.length > 4 ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}`}>
               {steps.map((step, idx) => (
                 <div
                   key={step.key}

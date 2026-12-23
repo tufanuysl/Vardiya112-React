@@ -7431,7 +7431,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                             {filteredWorkflowRequests.map((req) => {
                               const reqDayCount = countInclusiveDays(req.startDate, req.endDate);
                               const stageMeta = getRequestStageMeta(req);
-                              const wfSteps = getWorkflowStepsForRequest(req);
+                              const wfSteps = getWorkflowStepsForRequest(req, activeUnit);
                               const isFormReq =
                                 req.type === 'İzin / Rapor' || req.type === 'Nöbet Değişimi';
                               const isAlreadyApproved = req.status === 'APPROVED';

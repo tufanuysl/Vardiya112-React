@@ -1,3 +1,4 @@
+import { gsSlotGroup, needsPartnerGs, openGsSlots, signedOutsideGsStage, type GsSlot } from './swapSupervisors';
 import { buildPersonLockKey, resolveSlotPersonnelList } from './rosterIdentity';
 import { directStage, directlyApproved } from './directApproval';
 import { inboxGroups } from './personalInboxPolicy';
@@ -167,8 +168,8 @@ export function getRequestStageMeta(
     case 'PENDING_GS':
       return {
         label: isSwap
-          ? '2. Grup Sorumlusu (GS) Onayı Bekliyor'
-          : '1. Grup Sorumlusu (GS) Onayı Bekliyor',
+          ? '2. Aşama: Grup Sorumlusu (GS) Onayı Bekliyor'
+          : '1. Aşama: Grup Sorumlusu (GS) Onayı Bekliyor',
         shortLabel: 'GS Onayı',
         actionButtonLabel: isSwap
           ? 'GS Onayla ve İdari Büroya İlet'
@@ -242,12 +243,19 @@ export interface WorkflowStepItem {
   stamp?: FormApprovalStamp;
 }
 
-export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowStepItem[] {
+export function getWorkflowStepsForRequest(
+  req: UnitLeaveRequestDoc,
+  unit?: InstitutionUnitDoc | null
+): WorkflowStepItem[] {
   const isSwap = req.type === 'Nöbet Değişimi';
   const approvals = req.approvals || {};
   const st = req.status;
 
   if (isSwap && req.swapWithPerson?.trim()) {
+    // Requests decided before both signatures were required keep their single supervisor step.
+    const twoGs =
+      needsPartnerGs(req, unit) &&
+      (Boolean(approvals.partnerGs) || ['PENDING_PARTNER', 'PENDING_GS', 'REJECTED'].includes(st));
     const order: {
       key: keyof LeaveRequestApprovalsMap;
       stageStatus: LeaveRequestStatus;
@@ -263,9 +271,19 @@ export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowSt
       {
         key: 'gs',
         stageStatus: 'PENDING_GS',
-        label: 'Grup Sorumlusu (GS)',
-        shortLabel: 'GS Onayı',
+        label: twoGs ? `${req.groupIdx + 1}. Grup Sorumlusu (GS)` : 'Grup Sorumlusu (GS)',
+        shortLabel: twoGs ? `${req.groupIdx + 1}. Grup GS` : 'GS Onayı',
       },
+      ...(twoGs
+        ? [
+            {
+              key: 'partnerGs' as const,
+              stageStatus: 'PENDING_GS' as const,
+              label: `${req.partnerGroupIdx! + 1}. Grup Sorumlusu (GS)`,
+              shortLabel: `${req.partnerGroupIdx! + 1}. Grup GS`,
+            },
+          ]
+        : []),
       {
         key: 'bureau',
         stageStatus: 'PENDING_BUREAU',
@@ -283,15 +301,18 @@ export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowSt
     const stageIdxMap: Record<string, number> = {
       PENDING_PARTNER: 0,
       PENDING_GS: 1,
-      PENDING_BUREAU: 2,
-      PENDING_DIRECTOR: 3,
-      APPROVED: 4,
-      PENDING: 2,
+      PENDING_BUREAU: order.length - 2,
+      PENDING_DIRECTOR: order.length - 1,
+      APPROVED: order.length,
+      PENDING: order.length - 2,
     };
+    const refusedIdx = order.findIndex((item) => approvals[item.key]?.approved === false);
     // A rejected request stopped at its first unapproved stage.
     const activeIdx =
       st === 'REJECTED'
-        ? order.findIndex((item) => !approvals[item.key]?.approved)
+        ? refusedIdx >= 0
+          ? refusedIdx
+          : order.findIndex((item) => !approvals[item.key]?.approved)
         : stageIdxMap[st] ?? 0;
 
     return order.map((item, idx) => {
@@ -305,7 +326,7 @@ export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowSt
           stamp,
         };
       }
-      if (directlyApproved(req) && !stamp?.approved && ['gs','quality','bureau'].includes(item.key)) {
+      if (directlyApproved(req) && !stamp?.approved && ['gs','partnerGs','quality','bureau'].includes(item.key)) {
         return { ...item, status: 'skipped' as const };
       }
       if (st === 'APPROVED' || idx < activeIdx || stamp?.approved) {
@@ -317,7 +338,7 @@ export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowSt
           stamp,
         };
       }
-      if (idx === activeIdx) {
+      if (idx === activeIdx || (st === 'PENDING_GS' && item.stageStatus === 'PENDING_GS')) {
         return {
           key: item.key,
           label: item.label,
@@ -839,10 +860,7 @@ export function canUserSignCurrentStage(params: {
   }
 
   const hasAlreadySignedAnyStage = Boolean(
-    effectiveAuthUser?.uid &&
-      Object.values(req.approvals ?? {}).some(
-        (a) => a && typeof a === 'object' && a.signerUid === effectiveAuthUser.uid
-      )
+    effectiveAuthUser?.uid && signedOutsideGsStage(req, effectiveAuthUser.uid)
   );
   if (hasAlreadySignedAnyStage && !superMayReview) {
     return {
@@ -864,7 +882,7 @@ export function canUserSignCurrentStage(params: {
       reasonLabel: 'Bu aşama daha önce onaylanmış; aynı aşama iki kez onaylanamaz.',
     };
   }
-  if (req.status === 'PENDING_GS' && req.approvals?.gs?.approved === true) {
+  if (req.status === 'PENDING_GS' && openGsSlots(req, unit).length === 0) {
     return {
       canSign: false,
       canDirectFinalApprove: false,
@@ -1028,14 +1046,21 @@ export function canUserSignCurrentStage(params: {
     (name): name is string => Boolean(name?.trim())
   );
   const isParty = (name: string) => parties.some((party) => isSamePersonNameTR(party, name));
-  const assignedSupervisors = unit
-    ? authorizedAdmins
-        .filter((a) => !a.suspended && a.name && inboxGroups(unit, a.name, a, knownUnits).includes(req.groupIdx))
-        .map((a) => a.name)
-    : [];
-  const isSupervisorConflicted = assignedSupervisors.length
-    ? assignedSupervisors.every(isParty)
-    : Boolean(applicantGroupLeader && isParty(applicantGroupLeader));
+  const openSlots = openGsSlots(req, unit);
+  const groupLeader = (group: number) =>
+    getGroupLeaderNameForIndex(group, unit, fallbackGroupMembers, fallbackGroupNames);
+  const isGsForSlot = (slot: GsSlot) =>
+    slot === 'gs' ? isGsForThisRequest : checkStagePermission('leave.approve_gs', gsSlotGroup(req, slot));
+  const isSlotConflicted = (slot: GsSlot) => {
+    const group = gsSlotGroup(req, slot);
+    const assigned = unit
+      ? authorizedAdmins
+          .filter((a) => !a.suspended && a.name && inboxGroups(unit, a.name, a, knownUnits).includes(group))
+          .map((a) => a.name)
+      : [];
+    const leader = slot === 'gs' ? applicantGroupLeader : groupLeader(group);
+    return assigned.length ? assigned.every(isParty) : Boolean(leader && isParty(leader));
+  };
 
   // 2. STAGE 1: PENDING_PARTNER (Strictly the verified partnerUid owner on their personal page)
   if (req.status === 'PENDING_PARTNER') {
@@ -1117,7 +1142,7 @@ export function canUserSignCurrentStage(params: {
           : 'Süper yönetici yetkisiyle Grup Sorumlusu (GS) onayı verip İdari Büroya iletebilirsiniz',
         personalActionRole: 'GS',
         personalNextStatus: 'PENDING_BUREAU',
-        personalApprovalKey: 'gs',
+        personalApprovalKey: openSlots[0],
         personalButtonLabel: isPersonBasedUnit
           ? req.type === 'Nöbet Değişimi'
             ? 'Birim Sorumlusu Onayı Ver (İdari Büroya İlet)'
@@ -1141,30 +1166,35 @@ export function canUserSignCurrentStage(params: {
       };
     }
 
-    const canActAsGs = !isAdminPortal && isGsForThisRequest;
+    const isSwapReq = req.type === 'Nöbet Değişimi';
+    const lastSignature = openSlots.length === 1;
+    const nextStatus: LeaveRequestStatus = lastSignature ? 'PENDING_BUREAU' : 'PENDING_GS';
+    const forward = !lastSignature
+      ? 'Diğer Grubun GS Onayı Beklenecek'
+      : isSwapReq
+      ? 'İdari Büroya İlet'
+      : 'Kalite / Büroya İlet';
 
-    if (canActAsGs) {
+    const mySlot = isAdminPortal ? undefined : openSlots.find(isGsForSlot);
+    if (mySlot) {
       return {
         canSign: true,
         canAdvanceCurrentStage: true,
         canDirectFinalApprove: false,
         reasonLabel: isPersonBasedUnit
           ? 'Birim Sorumlusu onayınız bekleniyor (Doğrulanmış Birim Sorumlusu Yetkiniz)'
+          : mySlot === 'partnerGs'
+          ? 'Karşı personelin Grup Sorumlusu (GS) olarak onayınız bekleniyor (Doğrulanmış GS Yetkiniz)'
           : 'Grup Sorumlusu (GS) onayınız bekleniyor (Doğrulanmış GS Yetkiniz)',
         personalActionRole: 'GS',
-        personalNextStatus: 'PENDING_BUREAU',
-        personalApprovalKey: 'gs',
-        personalButtonLabel: isPersonBasedUnit
-          ? req.type === 'Nöbet Değişimi'
-            ? 'Birim Sorumlusu Olarak Onayla (İdari Büroya İlet)'
-            : 'Birim Sorumlusu Olarak Onayla (Kalite / Büroya İlet)'
-          : req.type === 'Nöbet Değişimi'
-          ? 'GS Olarak Onayla (İdari Büroya İlet)'
-          : 'GS Olarak Onayla (Kalite / Büroya İlet)',
+        personalNextStatus: nextStatus,
+        personalApprovalKey: mySlot,
+        personalButtonLabel: `${isPersonBasedUnit ? 'Birim Sorumlusu' : 'GS'} Olarak Onayla (${forward})`,
       };
     }
 
-    if (isAdminPortal && isSupervisorConflicted && canSignBureauStageInAdminPortal) {
+    const conflictedSlot = openSlots.find(isSlotConflicted);
+    if (isAdminPortal && conflictedSlot && canSignBureauStageInAdminPortal) {
       return {
         canSign: true,
         canAdvanceCurrentStage: true,
@@ -1173,25 +1203,32 @@ export function canUserSignCurrentStage(params: {
           ? 'Birim Sorumlusu talebin tarafı olduğu için bu aşamayı İdari Büro tamamlar'
           : 'Grup Sorumlusu talebin tarafı olduğu için bu aşamayı İdari Büro tamamlar',
         personalActionRole: 'GS',
-        personalNextStatus: 'PENDING_BUREAU',
-        personalApprovalKey: 'gs',
-        personalButtonLabel: isPersonBasedUnit
-          ? req.type === 'Nöbet Değişimi'
-            ? 'Birim Sorumlusu Aşamasını Onayla (İdari Büroya İlet)'
-            : 'Birim Sorumlusu Aşamasını Onayla (Kalite / Büroya İlet)'
-          : req.type === 'Nöbet Değişimi'
-          ? 'GS Aşamasını Onayla (İdari Büroya İlet)'
-          : 'GS Aşamasını Onayla (Kalite / Büroya İlet)',
+        personalNextStatus: nextStatus,
+        personalApprovalKey: conflictedSlot,
+        personalButtonLabel: `${isPersonBasedUnit ? 'Birim Sorumlusu' : 'GS'} Aşamasını Onayla (${forward})`,
       };
     }
 
-    if (isSupervisorConflicted) {
+    if (conflictedSlot) {
       return {
         canSign: false,
         canDirectFinalApprove: false,
         waitingForLabel: 'İdari Büro Onayı Bekleniyor (GS talebin tarafı)',
         reasonLabel:
           'Grup / Birim Sorumlusu bu talebin tarafı olduğu için aşamayı İdari Büro onay yetkisine (leave.approve_bureau) sahip bir yönetici tamamlar.',
+      };
+    }
+
+    if (openSlots[0] === 'partnerGs') {
+      const group = gsSlotGroup(req, 'partnerGs');
+      const leader = groupLeader(group);
+      const label = `${group + 1}. Grup Sorumlusu${leader ? ` (${leader})` : ' (GS)'}`;
+      return {
+        canSign: false,
+        canAdvanceCurrentStage: false,
+        canDirectFinalApprove: false,
+        waitingForLabel: `${label} Yetkili GS Hesabından Onaylamalı`,
+        reasonLabel: `Gruplar arası değişimde iki grubun GS'si de onaylar. Talep edenin GS onayı tamamlandı, ${label} onayı bekleniyor.`,
       };
     }
 

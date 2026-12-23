@@ -249,6 +249,19 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
     assert.ok(notes.docs.every((n) => !n.get('desc')));
     assert.equal((await ref.collection('rosterNoteDetails').get()).size, 4);
   });
+  await t.test('Vekâlet yalnızca eksik olan GS imzasını atar, tek vekil iki GS yerine geçemez', async () => {
+    const row = ref.collection('leaveRequests').doc('crossGroup');
+    const partner = { approved: true, signerUid: 'ayse' };
+    const base = { ...swap, partnerGroupIdx: 1, status: 'PENDING_GS', approvals: { ...swap.approvals, partner } };
+    const crossJob = { ...job, record: row.id, status: 'PENDING_GS' };
+    await row.set(base);
+    await call(crossJob);
+    assert.deepEqual([(await row.get()).get('status'), (await row.get()).get('approvals.gs.signerUid')], ['PENDING_GS', actor.uid]);
+    await assert.rejects(call(crossJob), /Aşama/);
+    await row.set({ ...base, approvals: { ...base.approvals, gs: { approved: true, signerUid: 'lead' } } });
+    await call(crossJob);
+    assert.deepEqual([(await row.get()).get('status'), (await row.get()).get('approvals.partnerGs.signerUid')], ['PENDING_BUREAU', actor.uid]);
+  });
   await t.test('Doğrudan müdür onayı • zorunlu karşı imza, gerçek müdür damgası ve grup sınırı', async () => {
     const row = ref.collection('leaveRequests').doc('direct');
     const write = (uid: string) => ({

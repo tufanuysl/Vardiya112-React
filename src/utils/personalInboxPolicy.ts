@@ -10,6 +10,7 @@ import {
 } from './adminPermissions';
 import { isPersonBasedInstitutionUnit } from '../shiftEngine';
 import { roster } from './delegationPolicy';
+import { gsSlotGroup, openGsSlots, signedOutsideGsStage } from './swapSupervisors';
 
 export interface InboxOwner {
   name: string;
@@ -110,7 +111,7 @@ export function inboxAction(owner: InboxOwner | null, r: UnitLeaveRequestDoc) {
     same(r.personName, owner.name) ||
     (owner.uid &&
       (r.requesterUid === owner.uid ||
-        Object.values(r.approvals ?? {}).some((a) => a?.approved && a.signerUid === owner.uid)))
+        signedOutsideGsStage(r, owner.uid)))
   )
     return false;
   if (r.status === 'PENDING_PARTNER')
@@ -118,7 +119,6 @@ export function inboxAction(owner: InboxOwner | null, r: UnitLeaveRequestDoc) {
   return (
     !!owner.uid &&
     (r.status === 'PENDING_GS' || r.status === 'PENDING') &&
-    !r.approvals?.gs?.approved &&
-    owner.supervised.includes(r.groupIdx)
+    openGsSlots(r).some((slot) => owner.supervised.includes(gsSlotGroup(r, slot)))
   );
 }
