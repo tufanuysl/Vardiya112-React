@@ -1,6 +1,6 @@
 import { doc, getDocFromServer, runTransaction, serverTimestamp } from 'firebase/firestore';
 import type { RegisteredDeviceDoc } from '../types';
-import { auth, db, FIREBASE_PROJECT_ID } from '../firebase';
+import { auth, db, FIREBASE_PROJECT_ID, PUBLIC_FIREBASE_CONFIG } from '../firebase';
 import { ANDROID_APPLICATION_ID, suggestNextApkVersion } from '../utils/appUpdateManifest';
 import {
   downloadReleasePackageFromFirestore,
@@ -11,6 +11,8 @@ import {
 import { notifyServerAppReleaseBroadcast } from './appUpdateService';
 
 const repo = 'tufanuysl/Vardiya112-React';
+// Version 2 candidates carry no Firebase settings, so panels that cannot bind them must refuse.
+const CANDIDATE_SCHEMA = 2;
 const limit = 16 * 1024 * 1024;
 /** First Android build able to install packages stored in Firestore. */
 export const FIRST_OTA_ANDROID_CODE = 30907;
@@ -69,7 +71,7 @@ export async function fetchGithubCandidate(): Promise<GithubCandidate> {
   if (data.commit !== commit)
     throw Error('Son değişiklikler henüz paketlenmedi. GitHub Actions tamamlandığında tekrar deneyin.');
   if (
-    data.schemaVersion !== 1 ||
+    data.schemaVersion !== CANDIDATE_SCHEMA ||
     data.appId !== ANDROID_APPLICATION_ID ||
     data.buildId !== 'gh-' + commit ||
     !Number.isSafeInteger(data.sizeBytes) ||
@@ -87,7 +89,10 @@ export async function prepareGithubArchive(
   c: GithubCandidate,
   bytes: Uint8Array,
   version: ReturnType<typeof suggestNextApkVersion>,
+  config: { apiKey?: string; projectId?: string; authDomain?: string } = PUBLIC_FIREBASE_CONFIG,
 ) {
+  if (!config.apiKey || !config.authDomain || config.projectId !== 'vardiya112')
+    throw Error('Bu panelde Firebase ayarları eksik. Paket yayınlanmadı.');
   if (
     bytes.length !== c.sizeBytes ||
     bytes.length > limit ||
@@ -114,7 +119,7 @@ export async function prepareGithubArchive(
   }
   const body = JSON.parse(text + decoder.decode());
   if (
-    body.schemaVersion !== 1 ||
+    body.schemaVersion !== CANDIDATE_SCHEMA ||
     body.appId !== ANDROID_APPLICATION_ID ||
     body.commit !== c.commit ||
     body.buildId !== c.buildId ||
@@ -125,8 +130,10 @@ export async function prepareGithubArchive(
   ) {
     throw Error('Paket kaynak sürümü ile eşleşmiyor.');
   }
-  // Bind the next monotonic release number only after approval. JS and CSS stay unchanged.
-  const stream = new Blob([JSON.stringify({ ...body, ...version })])
+  // Bind the release number and Firebase settings only after approval. The code itself is unchanged.
+  // Devices read schema version 1.
+  const js = 'globalThis.__VARDIYA_FIREBASE_CONFIG__=' + JSON.stringify(config) + ';\n' + body.js;
+  const stream = new Blob([JSON.stringify({ ...body, ...version, js, schemaVersion: 1 })])
     .stream()
     .pipeThrough(new CompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());

@@ -9,12 +9,19 @@ const meta = JSON.parse(readFileSync('ota-out/latest.json', 'utf8'));
 const bytes = new Uint8Array(readFileSync('ota-out/candidate.gz'));
 const version = suggestNextApkVersion('3.9.7', 30907);
 if (process.env.GITHUB_SHA) assert.equal(meta.commit, process.env.GITHUB_SHA);
-const archive = await prepareGithubArchive(meta, bytes, version);
+const config = { apiKey: 'test-key', projectId: 'vardiya112', authDomain: 'vardiya112.firebaseapp.com' };
+const archive = await prepareGithubArchive(meta, bytes, version, config);
+// Without real Firebase settings a package would lock every updated device out of sign-in.
+for (const bad of [undefined, {}, { ...config, apiKey: '' }, { ...config, projectId: 'demo-vardiya112' }])
+  await assert.rejects(prepareGithubArchive(meta, bytes, version, bad), /Firebase ayarları/);
 const source = JSON.parse(gunzipSync(bytes));
-assert.deepEqual(JSON.parse(gunzipSync(archive)), { ...source, ...version });
-await assert.rejects(prepareGithubArchive({ ...meta, buildId: 'wrong' }, bytes, version), /kaynak sürümü/);
+const published = JSON.parse(gunzipSync(archive));
+const bound = 'globalThis.__VARDIYA_FIREBASE_CONFIG__=' + JSON.stringify(config) + ';\n';
+assert.deepEqual(published, { ...source, ...version, js: bound + source.js, schemaVersion: 1 });
+assert.ok(source.js.includes('__VARDIYA_FIREBASE_CONFIG__'));
+await assert.rejects(prepareGithubArchive({ ...meta, buildId: 'wrong' }, bytes, version, config), /kaynak sürümü/);
 bytes[0] ^= 1;
-await assert.rejects(prepareGithubArchive(meta, bytes, version), /SHA-256/);
+await assert.rejects(prepareGithubArchive(meta, bytes, version, config), /SHA-256/);
 await assert.rejects(installVerifiedOtaArchive(archive, {
   releaseId: 'test', expectedSha256: '0'.repeat(64),
 }), /bütünlük/);
