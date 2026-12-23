@@ -10,6 +10,7 @@ import {
   isSamePersonNameTR,
   isSecurityNwhMode,
 } from '../shiftEngine';
+import { getTurkishOfficialHolidayName } from '../utils/turkishHolidays';
 import {
   ChevronLeft,
   ChevronRight,
@@ -28,6 +29,49 @@ import { AdminSection } from './BureauAdminModal';
 import { getThemePreset } from '../themes';
 import { getInstitutionMeta } from '../services/institutionUnitService';
 import { saveOrShareFile } from '../services/files/fileService';
+
+// Bir nöbetin, gösterilen aydaki resmi tatil/bayram günlerine denk gelen saatleri (00:00-24:00 dilimleri).
+const holidayOverlapHours = (start: Date, end: Date, year: number, month: number): number => {
+  let total = 0;
+  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  while (cursor.getTime() < end.getTime()) {
+    const dayStart = cursor.getTime();
+    const next = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
+    if (cursor.getFullYear() === year && cursor.getMonth() + 1 === month) {
+      const iso = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(
+        cursor.getDate()
+      ).padStart(2, '0')}`;
+      if (getTurkishOfficialHolidayName(iso)) {
+        const from = Math.max(start.getTime(), dayStart);
+        const to = Math.min(end.getTime(), next.getTime());
+        if (to > from) total += (to - from) / 3600000;
+      }
+    }
+    cursor.setTime(next.getTime());
+  }
+  return total;
+};
+
+// Takvim hücresinde gösterilen kısa, okunur etiket (veri değişmez, yalnızca görünüm).
+const getCellDisplayLabel = (label: string): string => {
+  switch (label) {
+    case 'Gündüz':
+      // "Gündüz" dar telefonlarda hücreye sığmıyor; uygulamanın Tüm gruplar görünümündeki "Sabah" kullanılır.
+      return 'Sabah';
+    case 'İZİNLİ':
+      return 'İzinli';
+    case 'RAPOR':
+      return 'Rapor';
+    case 'İDARİ':
+      return 'İdari';
+    case 'ÜCR.İZ':
+      return 'Ücr.İz';
+    case '24 Saat':
+      return '24 Sa';
+    default:
+      return label.replace(/^İcap \((.+)\)$/, 'İcap $1');
+  }
+};
 
 interface CalendarTabProps {
   settings: AppSettings;
@@ -135,6 +179,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
   // Track initial touch coordinates only to cancel day long-press when user starts swiping
   const dayTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Ay değişince ızgara, gidilen yöne doğru kısa bir kayma ile gelir (ilk açılışta animasyon yok).
+  const monthKey = calendarYear * 12 + calendarMonth;
+  const lastMonthKeyRef = useRef(monthKey);
+  const monthSlideDirRef = useRef<'next' | 'prev' | 'none'>('none');
+  if (lastMonthKeyRef.current !== monthKey) {
+    monthSlideDirRef.current = monthKey > lastMonthKeyRef.current ? 'next' : 'prev';
+    lastMonthKeyRef.current = monthKey;
+  }
+  const monthSlideClass =
+    monthSlideDirRef.current === 'next'
+      ? 'cal-slide-next'
+      : monthSlideDirRef.current === 'prev'
+      ? 'cal-slide-prev'
+      : '';
 
   const handlePrevMonth = () => {
     if (calendarMonth === 1) {
@@ -292,6 +351,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     nightCount,
     restCount,
     totalHours,
+    holidayHours,
+    monthHasHoliday,
     monthGeneralLeaveDays,
     monthGeneralIdariUcretsizDays,
     monthGeneralIcapAndSwaps,
@@ -323,6 +384,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       dayShift24Count: number;
       hasPersonalNote: boolean;
       isToday: boolean;
+      holidayName: string;
     }> = [];
 
     for (let i = 0; i < startWeekday; i++) {
@@ -339,10 +401,32 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayShift24Count: 0,
         hasPersonalNote: false,
         isToday: false,
+        holidayName: '',
       });
     }
 
     const isConfigured = refHistory && refHistory.length > 0;
+
+    // Önceki ayın son gecesi bu ayın ilk gününe (ör. 31 Aralık gecesi -> 1 Ocak) taşabilir.
+    let holidayHrs = 0;
+    {
+      const prev = new Date(calendarYear, calendarMonth - 1, 0);
+      const prevIso = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-${String(
+        prev.getDate()
+      ).padStart(2, '0')}`;
+      const prevInfo = querySingleDayForGroup(
+        prevIso,
+        calendarGroupIdx >= 0 ? calendarGroupIdx : null,
+        effectiveSettingsForCalendar,
+        refHistory,
+        effectiveNotesForCalendar
+      );
+      if (!prevInfo.statusText.startsWith('🟪 İzinli')) {
+        for (const sh of [prevInfo.dayShift, prevInfo.nightShift]) {
+          if (sh) holidayHrs += holidayOverlapHours(sh.startDT, sh.endDT, calendarYear, calendarMonth);
+        }
+      }
+    }
 
     for (let d = 1; d <= lastDay; d++) {
       const iso = `${calendarYear}-${String(calendarMonth).padStart(2, '0')}-${String(d).padStart(
@@ -526,6 +610,14 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         }
       }
 
+      // Tatil ve bayram nöbetleri: gün işaretlenir, tatil gününe denk gelen nöbet saatleri ayrıca toplanır.
+      const holidayName = getTurkishOfficialHolidayName(iso) || '';
+      if (shiftKind !== 'leave') {
+        for (const sh of [info.dayShift, info.nightShift]) {
+          if (sh) holidayHrs += holidayOverlapHours(sh.startDT, sh.endDT, calendarYear, calendarMonth);
+        }
+      }
+
       cellList.push({
         dayNum: d,
         isoDate: iso,
@@ -539,6 +631,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayShift24Count: dShift24,
         hasPersonalNote,
         isToday: iso === todayISO,
+        holidayName,
       });
     }
 
@@ -556,6 +649,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         dayShift24Count: 0,
         hasPersonalNote: false,
         isToday: false,
+        holidayName: '',
       });
     }
 
@@ -565,6 +659,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       nightCount: nightC,
       restCount: restC,
       totalHours: Math.round(hours),
+      holidayHours: Math.round(holidayHrs),
+      monthHasHoliday: cellList.some((c) => Boolean(c.holidayName)),
       monthGeneralLeaveDays: generalLeaves,
       monthGeneralIdariUcretsizDays: generalIdariUcretsiz,
       monthGeneralIcapAndSwaps: generalIcapSwaps,
@@ -952,7 +1048,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               title="Ay ve Yıl Seçmek İçin Dokunun (veya Takvimi Sağa/Sola Kaydırın)"
               aria-expanded={showMonthPicker}
             >
-              {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+              <span key={monthKey} className={`inline-block ${monthSlideClass}`}>
+                {MONTH_NAMES_TR[calendarMonth - 1]} {calendarYear}
+              </span>
             </button>
 
             <button
@@ -1285,7 +1383,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onGroupChange(-1)}
-                    className={`h-7 px-3 rounded-lg text-[11px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
+                    aria-pressed={!isGuestAllGroups}
+                    className={`h-8 px-3.5 rounded-lg text-[11px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
                       !isGuestAllGroups
                         ? 'bg-rose-600 text-white shadow-2xs'
                         : isLight
@@ -1300,9 +1399,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onGroupChange(-2)}
-                    className={`h-7 px-3 rounded-lg text-[11px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
+                    aria-pressed={isGuestAllGroups}
+                    className={`h-8 px-3.5 rounded-lg text-[11px] font-extrabold transition-all duration-150 active:scale-95 cursor-pointer flex items-center whitespace-nowrap ${
                       isGuestAllGroups
-                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        ? 'bg-rose-600 text-white shadow-2xs'
                         : isLight
                         ? 'text-slate-700 hover:text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -1323,7 +1423,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       onSingleDateChange(toISODate(now));
                       onResetLive();
                     }}
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       isCurrentMonth && isLiveDutyMode && isTodaySelected
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-400/80'
@@ -1346,7 +1446,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={handleCopyMonthText}
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       copiedSchedule
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
@@ -1364,7 +1464,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     type="button"
                     onClick={handleExportICS}
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       icsExported
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
@@ -1393,7 +1493,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         }
                       }
                     }}
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       shareDone
                         ? isLight
                           ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
@@ -1464,7 +1564,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onMonthChange(calendarYear - 1, calendarMonth)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-extrabold cursor-pointer"
+                  aria-label={`${calendarYear - 1} yılına geç`}
+                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      : 'bg-slate-800 hover:bg-slate-700 text-white'
+                  }`}
                 >
                   ‹ {calendarYear - 1}
                 </button>
@@ -1472,7 +1577,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onMonthChange(calendarYear + 1, calendarMonth)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-extrabold cursor-pointer"
+                  aria-label={`${calendarYear + 1} yılına geç`}
+                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                    isLight
+                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      : 'bg-slate-800 hover:bg-slate-700 text-white'
+                  }`}
                 >
                   {calendarYear + 1} ›
                 </button>
@@ -1488,7 +1598,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         onMonthChange(calendarYear, mIdx + 1);
                         setShowMonthPicker(false);
                       }}
-                      className={`py-1.5 rounded-xl text-[11px] font-extrabold transition cursor-pointer ${
+                      aria-pressed={activeM}
+                      className={`min-h-[40px] py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
                         activeM
                           ? 'bg-rose-600 text-white shadow-xs'
                           : isLight
@@ -1514,7 +1625,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           {WEEKDAYS.map((wd, i) => (
             <div
               key={wd}
-              className={`text-[10px] font-extrabold uppercase tracking-wider ${
+              className={`text-[11px] font-extrabold uppercase tracking-wider ${
                 i >= 5
                   ? isLight
                     ? 'text-rose-700'
@@ -1535,8 +1646,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             embeddedInAdminHome ? 'min-h-[268px] sm:min-h-[276px]' : 'h-[306px] sm:h-[318px]'
           } w-full flex flex-col justify-center`}
         >
-          <div className="w-full grid grid-cols-7 gap-1">
+          <div key={monthKey} className={`w-full grid grid-cols-7 gap-1 ${monthSlideClass}`}>
             {cells.map((cell, idx) => {
+              // Seçili gün, hiçbir nöbet rengiyle karışmayan nötr ve kalın bir çerçeveyle gösterilir.
+              const selectedDayRingClass = isLight
+                ? 'ring-2 ring-slate-900 border-slate-900'
+                : 'ring-2 ring-white border-white';
               const cellHeightClass = embeddedInAdminHome
                 ? 'h-[44px] min-h-[44px]'
                 : 'h-[46px] sm:h-[48px] min-h-[44px]';
@@ -1568,7 +1683,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <button
                     key={cell.isoDate}
                     type="button"
-                    aria-label={`${trDateFormatter(cell.isoDate)} - Gündüz ${cell.dayGroupLabel}, Gece ${cell.nightGroupLabel}`}
+                    aria-label={`${trDateFormatter(cell.isoDate)}${
+                      cell.holidayName ? ` (${cell.holidayName})` : ''
+                    } - Gündüz ${cell.dayGroupLabel}, Gece ${cell.nightGroupLabel}`}
+                    title={cell.holidayName || undefined}
                     aria-pressed={isSelectedDay}
                     onPointerDown={() => handleDayPointerDown(cell.isoDate)}
                     onPointerUp={handleDayPointerUpOrCancel}
@@ -1584,13 +1702,13 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       cell.isToday
                         ? 'ring-2 ring-sky-500 border-sky-500 shadow-[0_0_10px_rgba(14,165,233,0.25)]'
                         : isSelectedDay
-                        ? 'ring-2 ring-rose-500 border-rose-500'
+                        ? selectedDayRingClass
                         : adminEventFilter !== 'all' && matchesAdminEventFilter
                         ? 'ring-1.5 ring-purple-400 border-purple-400'
                         : ''
                     } ${
                       adminEventFilter !== 'all' && !matchesAdminEventFilter
-                        ? 'opacity-20'
+                        ? 'opacity-35'
                         : 'opacity-100'
                     }`}
                   >
@@ -1606,19 +1724,24 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                           : 'bg-slate-900/90 text-slate-200'
                       }`}
                     >
-                      <span className="text-[9px] font-black leading-none mx-auto">
+                      <span className="text-[10px] font-black leading-none mx-auto tabular-nums">
+                        {cell.holidayName && (
+                          <span className={isLight ? 'text-amber-600' : 'text-amber-300'} aria-hidden="true">
+                            ★
+                          </span>
+                        )}
                         {cell.dayNum}
                       </span>
                       {isAdminBureauMode && cell.dayShift24Count > 0 ? (
                         <span
-                          className="px-0.5 rounded bg-orange-500 text-white text-[6.5px] font-black leading-none shrink-0"
+                          className="px-0.5 rounded bg-orange-500 text-white text-[8px] font-black leading-none shrink-0"
                           title={`${cell.dayShift24Count} personel 24 Saat Nöbet`}
                         >
                           24s
                         </span>
                       ) : isAdminBureauMode && cell.dayLeaveCount > 0 ? (
                         <span
-                          className={`px-0.5 rounded text-white text-[6.5px] font-black leading-none shrink-0 ${
+                          className={`px-0.5 rounded text-white text-[8px] font-black leading-none shrink-0 ${
                             cell.dayIdariUcretsizCount > 0 ? 'bg-fuchsia-600' : 'bg-purple-600'
                           }`}
                           title={`${cell.dayLeaveCount} personel izinli/raporlu`}
@@ -1627,7 +1750,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         </span>
                       ) : isAdminBureauMode && cell.dayIcapSwapCount > 0 ? (
                         <span
-                          className="px-0.5 rounded bg-amber-500 text-slate-950 text-[6.5px] font-black leading-none shrink-0"
+                          className="px-0.5 rounded bg-amber-500 text-slate-950 text-[8px] font-black leading-none shrink-0"
                           title={`${cell.dayIcapSwapCount} icap/değişim kaydı`}
                         >
                           {cell.dayIcapSwapCount}D
@@ -1641,10 +1764,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         isLight
                           ? 'bg-amber-100/85 text-amber-900'
                           : 'bg-amber-500/20 text-amber-300'
-                      } ${dimMorning ? 'opacity-20' : 'opacity-100'}`}
+                      } ${dimMorning ? 'opacity-35' : 'opacity-100'}`}
                     >
-                      <span className="text-[6.5px] leading-none shrink-0">☀️</span>
-                      <span className="text-[7.5px] font-extrabold leading-none tracking-tighter truncate">
+                      <span className="text-[8px] leading-none shrink-0" aria-hidden="true">☀️</span>
+                      <span className="text-[9.5px] font-extrabold leading-none tracking-tight truncate">
                         {cell.dayGroupLabel}
                       </span>
                     </div>
@@ -1655,10 +1778,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         isLight
                           ? 'bg-indigo-100/85 text-indigo-900 border-indigo-200/60'
                           : 'bg-indigo-500/25 text-indigo-200 border-white/5'
-                      } ${dimNight ? 'opacity-20' : 'opacity-100'}`}
+                      } ${dimNight ? 'opacity-35' : 'opacity-100'}`}
                     >
-                      <span className="text-[6.5px] leading-none shrink-0">🌙</span>
-                      <span className="text-[7.5px] font-extrabold leading-none tracking-tighter truncate">
+                      <span className="text-[8px] leading-none shrink-0" aria-hidden="true">🌙</span>
+                      <span className="text-[9.5px] font-extrabold leading-none tracking-tight truncate">
                         {cell.nightGroupLabel}
                       </span>
                     </div>
@@ -1686,57 +1809,46 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               } else if (cell.shiftKind === 'day') {
                 cellStyle = isLight
                   ? 'bg-amber-50 hover:bg-amber-100/80 border-amber-300 text-amber-950'
-                  : 'bg-[#1f1912] hover:bg-[#292015] border-amber-500/40 text-amber-100';
-                badgeColor = isLight ? 'text-amber-700' : 'text-amber-300';
+                  : 'bg-amber-500/30 hover:bg-amber-500/40 border-amber-400 text-white';
+                badgeColor = isLight ? 'text-amber-700' : 'text-amber-200';
               } else if (cell.shiftKind === 'night') {
                 cellStyle = isLight
-                  ? 'bg-rose-50 hover:bg-rose-100/80 border-rose-300 text-rose-950'
-                  : 'bg-[#1c1222] hover:bg-[#25162d] border-rose-500/40 text-rose-100';
-                badgeColor = isLight ? 'text-rose-700' : 'text-rose-300';
+                  ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-300 text-indigo-950'
+                  : 'bg-indigo-500/35 hover:bg-indigo-500/45 border-indigo-400 text-white';
+                badgeColor = isLight ? 'text-indigo-700' : 'text-indigo-200';
               } else if (cell.shiftKind === '24h') {
                 const isExplicit24 = cell.shortLabel === '24 Saat';
                 cellStyle = isExplicit24
                   ? isLight
                     ? 'bg-orange-100 hover:bg-orange-200/80 border-orange-400 text-orange-950'
-                    : 'bg-orange-500/25 hover:bg-orange-500/35 border-orange-400/70 text-orange-100'
+                    : 'bg-orange-500/30 hover:bg-orange-500/40 border-orange-400 text-white'
                   : isLight
-                  ? 'bg-rose-50 hover:bg-rose-100/80 border-rose-300 text-rose-950'
-                  : 'bg-[#1c1222] hover:bg-[#25162d] border-rose-500/40 text-rose-100';
+                  ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-300 text-indigo-950'
+                  : 'bg-indigo-500/35 hover:bg-indigo-500/45 border-indigo-400 text-white';
                 badgeColor = isExplicit24
                   ? isLight
                     ? 'text-orange-800 font-black'
                     : 'text-orange-300 font-black'
                   : isLight
-                  ? 'text-rose-700'
-                  : 'text-rose-300';
+                  ? 'text-indigo-700'
+                  : 'text-indigo-200';
               } else if (cell.shiftKind === 'note') {
                 cellStyle = isLight
                   ? 'bg-sky-50/90 hover:bg-sky-100/80 border-sky-300 text-sky-950'
-                  : 'bg-[#0e1b2a] hover:bg-[#132539] border-sky-500/40 text-sky-100';
-                badgeColor = isLight ? 'text-sky-700' : 'text-sky-300';
+                  : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/70 text-sky-50';
+                badgeColor = isLight ? 'text-sky-700' : 'text-sky-200';
               }
 
-              const modeBIcon =
-                cell.shiftKind === 'day'
-                  ? '☀️'
-                  : cell.shiftKind === 'night'
-                  ? '🌙'
-                  : cell.shiftKind === '24h'
-                  ? '⏰'
-                  : cell.shiftKind === 'leave'
-                  ? '🟪'
-                  : cell.shiftKind === 'icap'
-                  ? '🟨'
-                  : cell.shiftKind === 'note'
-                  ? '📝'
-                  : '';
               const modeBStatusText = cell.shortLabel || 'İstirahat';
 
               return (
                 <button
                   key={cell.isoDate}
                   type="button"
-                  aria-label={`${trDateFormatter(cell.isoDate)} - ${modeBStatusText}`}
+                  aria-label={`${trDateFormatter(cell.isoDate)}${
+                    cell.holidayName ? ` (${cell.holidayName})` : ''
+                  } - ${modeBStatusText}`}
+                  title={cell.holidayName || undefined}
                   aria-pressed={isSelectedDay}
                   onPointerDown={() => handleDayPointerDown(cell.isoDate)}
                   onPointerUp={handleDayPointerUpOrCancel}
@@ -1748,17 +1860,27 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     cell.isToday
                       ? 'ring-2 ring-sky-500 border-sky-500 shadow-[0_0_10px_rgba(14,165,233,0.25)]'
                       : isSelectedDay
-                      ? 'ring-2 ring-rose-500 border-rose-500'
+                      ? selectedDayRingClass
                       : ''
                   } ${
                     cell.hasPersonalNote && cell.shiftKind !== 'note'
                       ? 'border-b-2 border-b-sky-400'
                       : ''
-                  } ${isDimmed ? 'opacity-20' : 'opacity-100'}`}
+                  } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
                 >
+                  {cell.holidayName && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute top-0.5 right-1 text-[9px] leading-none ${
+                        isLight ? 'text-amber-600' : 'text-amber-300'
+                      }`}
+                    >
+                      ★
+                    </span>
+                  )}
                   {/* Day Number */}
                   <span
-                    className={`text-xs leading-none ${
+                    className={`text-[13px] leading-none tabular-nums ${
                       cell.isToday
                         ? isLight
                           ? 'font-black text-sky-800'
@@ -1771,22 +1893,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     {cell.dayNum}
                   </span>
 
-                  {/* Shift Label with Non-Color Icon/Letter Indicator */}
+                  {/* Nöbet etiketi: renk dışında yazıyla da ayırt edilir */}
                   {cell.shortLabel ? (
                     <span
-                      className={`text-[7.5px] sm:text-[8px] font-bold tracking-tight leading-none max-w-full truncate inline-flex items-center gap-0.5 ${badgeColor}`}
+                      className={`text-[10px] sm:text-[11px] font-bold tracking-tight leading-none max-w-full truncate ${badgeColor}`}
                     >
-                      {modeBIcon && (
-                        <span className="text-[7px] leading-none shrink-0" aria-hidden="true">
-                          {modeBIcon}
-                        </span>
-                      )}
-                      <span className="truncate">{cell.shortLabel}</span>
+                      {getCellDisplayLabel(cell.shortLabel)}
                     </span>
                   ) : (
                     <span
-                      className={`text-[8px] font-semibold leading-none ${
-                        isLight ? 'text-slate-600' : 'text-slate-300'
+                      className={`text-[10px] font-semibold leading-none ${
+                        isLight ? 'text-slate-600' : 'text-slate-400'
                       }`}
                     >
                       İst.
@@ -2264,7 +2381,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   ? 'Sabah'
                   : settings.is24HourSystem
                   ? `24s (${dayCount})`
-                  : `Gündüz (${dayCount})`}
+                  : `Sabah (${dayCount})`}
               </span>
             </button>
 
@@ -2275,11 +2392,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 className={`flex-1 min-h-[44px] py-1.5 rounded-xl text-[11px] font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
                   shiftFilter === 'night'
                     ? isLight
-                      ? 'bg-rose-100 text-rose-950 border border-rose-400'
-                      : 'bg-rose-500/25 text-rose-200 border border-rose-500/40'
+                      ? 'bg-indigo-100 text-indigo-950 border border-indigo-400'
+                      : 'bg-indigo-500/25 text-indigo-200 border border-indigo-500/40'
                     : isLight
-                    ? 'text-slate-700 hover:text-rose-900 bg-slate-200/70'
-                    : 'text-slate-300 hover:text-rose-200 bg-black/25'
+                    ? 'text-slate-700 hover:text-indigo-900 bg-slate-200/70'
+                    : 'text-slate-300 hover:text-indigo-200 bg-black/25'
                 }`}
               >
                 <span className="text-[11px] leading-none" aria-hidden="true">🌙</span>
@@ -2329,7 +2446,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       Sabah: {settings.dayStart}-{settings.dayEnd}
                     </span>
                   </div>
-                  <div className={`flex items-center gap-1 ${isLight ? 'text-rose-800' : 'text-rose-300'}`}>
+                  <div className={`flex items-center gap-1 ${isLight ? 'text-indigo-800' : 'text-indigo-300'}`}>
                     <span aria-hidden="true">🌙</span>
                     <span>
                       Gece: {settings.nightStart}-{settings.nightEnd}
@@ -2340,17 +2457,23 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             ) : (
               <>
                 <div className="flex items-center gap-1">
-                  <span>📅</span>
+                  <span aria-hidden="true">📅</span>
                   <span>Nöbet: {dayCount + nightCount} gün</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <span>🛋️</span>
+                  <span aria-hidden="true">🛋️</span>
                   <span>Dinlenme: {restCount} gün</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <span>🕗</span>
+                  <span aria-hidden="true">🕗</span>
                   <span>Toplam: {totalHours} sa</span>
                 </div>
+                {monthHasHoliday && (
+                  <div className={`flex items-center gap-1 ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
+                    <span aria-hidden="true">★</span>
+                    <span>Tatil: {holidayHours} sa</span>
+                  </div>
+                )}
               </>
             )}
           </div>

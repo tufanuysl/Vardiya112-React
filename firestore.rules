@@ -751,6 +751,96 @@ service cloud.firestore {
 
       allow delete: if isSuperAdmin() && isValidId(unitId);
 
+      // 9a. Subcollection: /units/{unitId}/swapOffers/{offerId} (Nöbet takas panosu)
+      // Doğrulanmış personel kendi nöbetini ilan eder; aynı kurumdan başka biri talip olur.
+      // Asıl değişim yine Nöbet Değişimi dilekçesi ve onay zinciriyle yapılır.
+      match /swapOffers/{offerId} {
+        function swapCallerProfile() {
+          return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
+        }
+        function isValidSwapOffer(d) {
+          return d.keys().hasOnly([
+            'unitId', 'ownerUid', 'ownerName', 'groupIdx', 'date', 'shiftType', 'note',
+            'status', 'takerUid', 'takerName', 'takerGroupIdx', 'createdAt', 'updatedAt'
+          ]) &&
+          d.keys().hasAll([
+            'unitId', 'ownerUid', 'ownerName', 'groupIdx', 'date', 'shiftType', 'note',
+            'status', 'takerUid', 'takerName', 'takerGroupIdx', 'createdAt', 'updatedAt'
+          ]) &&
+          d.unitId == unitId &&
+          d.ownerUid is string && d.ownerUid.size() >= 1 && d.ownerUid.size() <= 128 &&
+          d.ownerName is string && d.ownerName.size() >= 1 && d.ownerName.size() <= 100 &&
+          d.groupIdx is int && d.groupIdx >= 0 && d.groupIdx <= 9 &&
+          d.date is string && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+          d.shiftType in ['GUNDUZ', 'AKSAM', '24'] &&
+          d.note is string && d.note.size() <= 120 &&
+          d.status in ['OPEN', 'TAKEN', 'CANCELLED'] &&
+          d.takerUid is string && d.takerUid.size() <= 128 &&
+          d.takerName is string && d.takerName.size() <= 100 &&
+          d.takerGroupIdx is int && d.takerGroupIdx >= -1 && d.takerGroupIdx <= 9 &&
+          ((d.status == 'TAKEN') == (d.takerUid != '')) &&
+          d.createdAt is timestamp && d.updatedAt is timestamp;
+        }
+        function hasNoTaker(d) {
+          return d.takerUid == '' && d.takerName == '' && d.takerGroupIdx == -1;
+        }
+        function keepsOfferCore(d, o) {
+          return d.unitId == o.unitId && d.ownerUid == o.ownerUid && d.ownerName == o.ownerName &&
+            d.groupIdx == o.groupIdx && d.date == o.date && d.shiftType == o.shiftType &&
+            d.note == o.note && d.createdAt == o.createdAt;
+        }
+
+        allow read: if request.auth != null && isValidId(unitId) && (
+          isVerifiedUserInUnit(unitId) ||
+          hasExistingUnitAnyPermission(unitId, ['leave.view', 'leave.approve', 'leave.approve_gs', 'shift.view'], -2)
+        );
+
+        allow create: if isValidId(unitId) && isValidId(offerId) &&
+          isVerifiedUserInUnit(unitId) &&
+          isValidSwapOffer(request.resource.data) &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          request.resource.data.ownerName == swapCallerProfile().get('workerName', '') &&
+          request.resource.data.groupIdx == swapCallerProfile().get('myGroupIdx', -1) &&
+          request.resource.data.status == 'OPEN' &&
+          hasNoTaker(request.resource.data) &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+
+        allow update: if isValidId(unitId) &&
+          isValidSwapOffer(request.resource.data) &&
+          keepsOfferCore(request.resource.data, resource.data) &&
+          request.resource.data.updatedAt == request.time && (
+            // İlan sahibi: ilanı kapatır ya da talibi bırakıp yeniden açar.
+            (
+              resource.data.ownerUid == request.auth.uid &&
+              request.resource.data.status in ['OPEN', 'CANCELLED'] &&
+              hasNoTaker(request.resource.data)
+            ) ||
+            // Başka bir personel açık ilana talip olur.
+            (
+              resource.data.status == 'OPEN' &&
+              resource.data.ownerUid != request.auth.uid &&
+              isVerifiedUserInUnit(unitId) &&
+              request.resource.data.status == 'TAKEN' &&
+              request.resource.data.takerUid == request.auth.uid &&
+              request.resource.data.takerName == swapCallerProfile().get('workerName', '') &&
+              request.resource.data.takerGroupIdx == swapCallerProfile().get('myGroupIdx', -1)
+            ) ||
+            // Talip vazgeçer.
+            (
+              resource.data.status == 'TAKEN' &&
+              resource.data.takerUid == request.auth.uid &&
+              request.resource.data.status == 'OPEN' &&
+              hasNoTaker(request.resource.data)
+            )
+          );
+
+        allow delete: if isValidId(unitId) && request.auth != null && (
+          resource.data.ownerUid == request.auth.uid ||
+          hasExistingUnitAnyPermission(unitId, ['leave.approve', 'leave.approve_gs', 'leave.approve_bureau', 'shift.edit'], resource.data.groupIdx)
+        );
+      }
+
       // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}
       match /rosterNotes/{noteId} {
         function isValidUnitRosterNote(data, uId) {
@@ -1802,7 +1892,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && docId == 'release';
     }
 
-    // 16-18. Server-Only Collections (securityRateLimits, securityReplayNonces, ephemeralCalendarExports) denied by global safety net.
+    // 16-18. Server-Only Collections (securityRateLimits, securityReplayNonces, ephemeralCalendarExports, calendarFeeds, calendarFeedOwners) denied by global safety net.
 
     // 19. Collection: /registeredDevices/{deviceId} (Signed-In Device Registry & Targeted Update Delivery)
     match /registeredDevices/{deviceId} {

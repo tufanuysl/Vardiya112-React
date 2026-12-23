@@ -53,7 +53,9 @@ import {
 } from '../services/notifications/shiftAlarmService';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
+import { CalendarFeedCard } from './CalendarFeedCard';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
+import { EveningReminderCard } from './EveningReminderCard';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
 import {
   addUnitRosterNoteRangeToCloud,
@@ -61,6 +63,7 @@ import {
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AnnualLeaveCard } from './AnnualLeaveCard';
 import { saveOrShareFile } from '../services/files/fileService';
 import { copyTextToClipboard } from '../services/share/shareService';
 import { requestCurrentLocation } from '../services/permissions/permissionService';
@@ -116,6 +119,7 @@ import {
   PenTool,
   Printer,
   Star,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
@@ -189,6 +193,9 @@ interface SettingsTabProps {
   onTriggerTestReminder?: (title: string, message: string) => void;
   appUpdate?: AppUpdateState;
   onClose?: () => void;
+  onOpenSwapBoard?: () => void;
+  /** Başka bir kişinin paneli önizleniyor: cihaza ve hesaba bağlı kartlar gizlenir. */
+  isPreview?: boolean;
 }
 
 export type SettingsSubPage =
@@ -276,6 +283,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onTriggerToast,
   appUpdate,
   onClose,
+  onOpenSwapBoard,
+  isPreview = false,
 }) => {
   const isAdminMode = settings.appRoleMode === 'admin';
   const isLight = isLightTheme(settings.theme);
@@ -285,6 +294,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const [activePage, setActivePage] = useState<SettingsSubPage>(initialPage);
   const [showDiagnosticsTests, setShowDiagnosticsTests] = useState(false);
+  // Onay mührü: onaylanan bir talep bu cihazda ilk kez görüldüğünde mühür basılır gibi iner.
+  const approvalStampAnimRef = useRef<Record<string, boolean>>({});
+  const shouldAnimateApprovalStamp = (id: string): boolean => {
+    if (id in approvalStampAnimRef.current) return approvalStampAnimRef.current[id];
+    let animate = false;
+    try {
+      const key = 'vardiya112.approvalStampSeen';
+      const seen: string[] = JSON.parse(localStorage.getItem(key) || '[]');
+      if (!seen.includes(id)) {
+        animate = true;
+        localStorage.setItem(key, JSON.stringify([...seen, id].slice(-300)));
+      }
+    } catch {
+      animate = false;
+    }
+    approvalStampAnimRef.current[id] = animate;
+    return animate;
+  };
   const [showJsonPasteRestore, setShowJsonPasteRestore] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -2247,6 +2274,30 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       </div>
                     </button>
 
+                    {/* Nöbet Takas Panosu */}
+                    {onOpenSwapBoard && (
+                      <button
+                        type="button"
+                        onClick={onOpenSwapBoard}
+                        className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={iconBoxClass('rose')}>
+                            <ArrowLeftRight className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold">Nöbet Takas Panosu</div>
+                            <div className="text-[10.5px] text-slate-400 truncate">
+                              Devretmek istediğin nöbeti ilan et, ilanlara talip ol
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 text-slate-400 group-hover:text-rose-500 transition shrink-0">
+                          <ChevronRight className="w-4 h-4" />
+                        </div>
+                      </button>
+                    )}
+
                     {/* Kayıtlı İmzalarım */}
                     <button
                       type="button"
@@ -2586,6 +2637,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </div>
               </div>
             </section>
+
+            {settings.appRoleMode !== 'admin' && !isPreview && (
+              <CalendarFeedCard
+                settings={settings}
+                refHistory={refHistory}
+                notes={notes}
+                isLight={isLight}
+                isSignedIn={Boolean(currentUser)}
+                onFeedback={showTemporaryFeedback}
+              />
+            )}
 
             {/* =================================================================
                 3. NÖBET HATIRLATICI VE TELEFON ALARMI (PERSONEL MODU)
@@ -2939,6 +3001,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </section>
               );
             })()}
+
+            {settings.appRoleMode !== 'admin' && !isPreview && (
+              <EveningReminderCard
+                settings={settings}
+                refHistory={refHistory}
+                notes={notes}
+                isLight={isLight}
+              />
+            )}
 
             {/* =================================================================
                 4. VERİ, SENKRONİZASYON VE HESAP İŞLEMLERİ
@@ -4691,6 +4762,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
         return (
           <div className="flex flex-col gap-3.5 pb-8 animate-fade-in">
+            {/* Kalan izin sayacı */}
+            {!isPreview && <AnnualLeaveCard notes={notes} leaveRequests={approvedPetitions} isLight={isLight} />}
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="text-xs text-slate-400">
                 Yalnızca kendi hesabınıza ait resmi izin, rapor ve nöbet değişimi dilekçeleriniz burada listelenir.
@@ -4778,12 +4851,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   return (
                     <div
                       key={req.id}
-                      className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                      className={`relative p-3.5 rounded-2xl border space-y-2.5 ${
                         isLight
                           ? 'bg-white border-slate-200/90'
                           : 'bg-slate-900/60 border-slate-800/90'
                       }`}
                     >
+                      {req.status === 'APPROVED' && (
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute right-3 bottom-3 z-10 px-2 py-1 rounded-lg border-[3px] text-[12px] font-black tracking-[0.08em] -rotate-12 opacity-90 ${
+                            isLight
+                              ? 'border-emerald-600 text-emerald-700'
+                              : 'border-emerald-500 text-emerald-400'
+                          } ${shouldAnimateApprovalStamp(req.id) ? 'approval-stamp-in' : ''}`}
+                        >
+                          ONAYLANDI
+                        </span>
+                      )}
                       <div className="flex items-start justify-between gap-2 flex-wrap">
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">

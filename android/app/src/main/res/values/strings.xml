@@ -4,4 +4,8 @@
     <string name="title_activity_main">Vardiya 112</string>
     <string name="package_name">com.tufanuysal.vardiya112</string>
     <string name="custom_url_scheme">com.tufanuysal.vardiya112</string>
+    <string name="widget_name">Vardiya 112 Nöbet</string>
+    <string name="widget_description">Bugünkü nöbetin, sıradaki nöbet ve haftanın şeridi</string>
+    <string name="widget_brand">VARDİYA 112</string>
+    <string name="widget_loading">Nöbet bilgisi yükleniyor</string>
 </resources>

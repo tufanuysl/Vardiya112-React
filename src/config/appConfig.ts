@@ -39,6 +39,7 @@ export const API_ENDPOINTS = {
   DEVICES_PUSH_UPDATE: '/api/devices/push-update',
   SHIFT_SCHEDULE_ANALYZE: '/api/shift-schedule/analyze',
   CALENDAR_ICS: '/api/calendar/ics',
+  CALENDAR_FEED: '/api/calendar/feed',
   CALENDAR_IMAGE: '/api/calendar/image',
   CALENDAR_PDF: '/api/calendar/pdf',
   VOICE_TRANSCRIBE: '/api/voice/transcribe',

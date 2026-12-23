@@ -82,10 +82,18 @@ import { useAppUpdate } from './hooks/useAppUpdate';
 import { getThemePreset, normalizeThemeId, resolveEffectiveThemeId } from './themes';
 import { isDesktopAdminOnlyMode, syncSystemChrome } from './services/platform/platformService';
 import {
+  syncEveningReminderNotifications,
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
+import {
+  EVENING_REMINDER_CHANGED_EVENT,
+  getEveningReminderPrefs,
+} from './utils/eveningReminder';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
+import { refreshCalendarFeedIfNeeded } from './services/calendar/calendarFeedService';
+import { SwapBoardSheet } from './components/SwapBoardSheet';
+import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
@@ -265,6 +273,12 @@ export const App: React.FC = () => {
   const [showAnnouncementModal, setShowAnnouncementModal] = useState<boolean>(false);
   const [previewDocument, setPreviewDocument] = useState<PreviewDocumentItem | null>(null);
   const [selectedCalendarDateForNote, setSelectedCalendarDateForNote] = useState<string | null>(null);
+  // Nöbet takas panosu ve panodan açılan doldurulmuş değişim formu
+  const [showSwapBoard, setShowSwapBoard] = useState(false);
+  const [swapFormPrefill, setSwapFormPrefill] = useState<{
+    withPerson: string;
+    shiftType: 'GUNDUZ' | 'AKSAM';
+  } | null>(null);
   const [sunClockNow, setSunClockNow] = useState<Date>(() => new Date());
 
   // Multi-Institution Cloud Server State (Firestore) & Role State (Yönetici / Admin / Çalışan)
@@ -2944,6 +2958,50 @@ export const App: React.FC = () => {
       activeWorkerName: effectiveWorkerName || settings.activeWorkerName,
     };
   }, [settings, effectiveThemeId, effectiveWorkerName]);
+
+  // Akşam hatırlatması, takvim linki ve ana ekran widget'ı. Sunucuda onaylanan izin ve değişimleri de
+  // içeren kişisel liste kullanılır. Önizlemede çalışmaz, yoksa cihaza başkasının nöbetleri yazılır.
+  const [eveningPrefsVersion, setEveningPrefsVersion] = useState(0);
+  useEffect(() => {
+    const handleChange = () => setEveningPrefsVersion((v) => v + 1);
+    window.addEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
+    return () => window.removeEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
+  }, []);
+
+  useEffect(() => {
+    if (previewOnly) return;
+    const timer = window.setTimeout(() => {
+      void syncEveningReminderNotifications(
+        effectiveSettings,
+        refHistory,
+        personalCombinedNotes,
+        getEveningReminderPrefs()
+      );
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, eveningPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  useEffect(() => {
+    if (previewOnly) return;
+    const timer = window.setTimeout(() => {
+      void refreshCalendarFeedIfNeeded(effectiveSettings, refHistory, personalCombinedNotes);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, currentUser?.uid, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  useEffect(() => {
+    if (previewOnly) return;
+    const sync = () => void syncHomeWidget(effectiveSettings, refHistory, personalCombinedNotes);
+    const timer = window.setTimeout(sync, 1500);
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') sync();
+    };
+    document.addEventListener('visibilitychange', handleVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisible);
+    };
+  }, [previewOnly, effectiveSettings, refHistory, personalCombinedNotes]);
   const themePreset = getThemePreset(effectiveThemeId);
   const isLight = themePreset.isLight;
 
@@ -3887,6 +3945,16 @@ export const App: React.FC = () => {
             aria-label="Ana gezinme"
             className="w-full max-w-md flex items-center justify-between gap-1 p-1.5 rounded-full border shadow-lg transition-all select-none bg-[var(--dock-bg,var(--surface-2))] border-[var(--dock-border,var(--border))] [box-shadow:var(--dock-shadow,0_10px_15px_-3px_rgba(0,0,0,0.4))]"
           >
+            {/* Nöbet ve Takvim sekmeleri: seçili sekmenin zemini, sayfa kaydırmasıyla aynı hızda kayar */}
+            <div className="relative flex-[2] min-w-0 flex items-center gap-1">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 w-[calc(50%_-_2px)] rounded-full bg-[var(--dock-active-bg,var(--accent))] shadow-xs transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+              style={{
+                transform: activeTab === 'calendar' ? 'translateX(calc(100% + 4px))' : 'none',
+                opacity: showRosterTable ? 0 : 1,
+              }}
+            />
             <button
               type="button"
               onPointerDown={() => {
@@ -3913,9 +3981,10 @@ export const App: React.FC = () => {
               }}
               onClick={() => switchPersonnelTab('home')}
               title="Nöbet Ana Ekranı"
-              className={`flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
+              aria-current={!showRosterTable && activeTab === 'home' ? 'page' : undefined}
+              className={`relative z-10 flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1 transition-all duration-150 active:scale-95 cursor-pointer ${
                 !showRosterTable && activeTab === 'home'
-                  ? 'bg-[var(--dock-active-bg,var(--accent))] text-[var(--dock-active-text,var(--bg))] shadow-xs'
+                  ? 'text-[var(--dock-active-text,var(--bg))]'
                   : isLight
                   ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
@@ -3964,9 +4033,10 @@ export const App: React.FC = () => {
               }}
               onClick={() => switchPersonnelTab('calendar')}
               title="Takvim Ekranı (Ana sayfa yapmak için basılı tutun)"
-              className={`flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer ${
+              aria-current={!showRosterTable && activeTab === 'calendar' ? 'page' : undefined}
+              className={`relative z-10 flex-1 min-h-[44px] min-w-[44px] py-2 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-95 cursor-pointer ${
                 !showRosterTable && activeTab === 'calendar'
-                  ? 'bg-[var(--dock-active-bg,var(--accent))] text-[var(--dock-active-text,var(--bg))] shadow-xs'
+                  ? 'text-[var(--dock-active-text,var(--bg))]'
                   : isLight
                   ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-100'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
@@ -4013,6 +4083,8 @@ export const App: React.FC = () => {
                 </span>
               )}
             </button>
+
+            </div>
 
             <div className={`w-px h-5 ${isLight ? 'bg-slate-200' : 'bg-slate-800'}`} aria-hidden="true" />
 
@@ -4209,6 +4281,15 @@ export const App: React.FC = () => {
               }}
               appUpdate={appUpdate}
               onClose={() => setShowSettingsModal(false)}
+              isPreview={previewOnly}
+              onOpenSwapBoard={
+                isAdminBureauMode || previewOnly
+                  ? undefined
+                  : () => {
+                      setShowSettingsModal(false);
+                      setShowSwapBoard(true);
+                    }
+              }
             />
           </div>
         </div>
@@ -4303,7 +4384,33 @@ export const App: React.FC = () => {
                 }
               : undefined
           }
-          onDismiss={() => setSelectedCalendarDateForNote(null)}
+          onDismiss={() => {
+            setSelectedCalendarDateForNote(null);
+            setSwapFormPrefill(null);
+          }}
+          initialNoteType={swapFormPrefill ? 'Nöbet Değişimi' : undefined}
+          initialSwapWithPerson={swapFormPrefill?.withPerson}
+          initialSwapShiftType={swapFormPrefill?.shiftType}
+        />
+      )}
+
+      {showSwapBoard && !isAdminBureauMode && !previewOnly && (
+        <SwapBoardSheet
+          unitId={activeUnit?.id || null}
+          currentUid={currentUser?.uid || null}
+          settings={effectiveSettings}
+          refHistory={refHistory}
+          notes={personalCombinedNotes}
+          isLight={isLight}
+          onClose={() => setShowSwapBoard(false)}
+          onStartSwapForm={(offer) => {
+            setShowSwapBoard(false);
+            setSwapFormPrefill({
+              withPerson: offer.ownerName,
+              shiftType: offer.shiftType === 'AKSAM' ? 'AKSAM' : 'GUNDUZ',
+            });
+            setSelectedCalendarDateForNote(offer.date);
+          }}
         />
       )}
 
