@@ -38,6 +38,7 @@ import {
 import { getActiveAdminAssignmentId } from '../services/institutionUnitService';
 import { getAdminRoleMeta } from '../utils/approvalWorkflow';
 import { ConfirmDialogState } from './AdminConfirmDialog';
+import { DelegationHistoryCard } from './DelegationHistory';
 import {
   AdminHierarchyAssignmentPanel,
   resolveAdminUiContext,
@@ -455,6 +456,10 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
               </button>
             </div>
           </section>
+
+          {isSuperAdmin && currentUser && (
+            <DelegationHistoryCard uid={currentUser.uid} units={allUnits} isLight={isLight} />
+          )}
 
           <AdminHierarchyAssignmentPanel
             mode="history"

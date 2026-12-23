@@ -2,7 +2,8 @@ import { activeAdminSession, type AdminSession } from './utils/adminSession';
 import { DirectorNotices } from './components/DirectorNotices';
 import { bureauNoticeGroups } from './utils/directApproval';
 import { PersonnelLeaveContext, type LeaveConfirmation } from './hooks/useLeaveSubmission';
-import { DelegationBar, DelegationInbox } from './components/DelegationBar';
+import { DelegationBar } from './components/DelegationBar';
+import { DelegationNotices } from './components/DelegationHistory';
 import { setPreviewReadOnly } from './services/institutionUnitService';
 import { activeAdminView, normalizeAuthorizedAdminDoc } from './utils/adminPermissions';
 import { getAdminRoleMeta } from './utils/approvalWorkflow';
@@ -3139,7 +3140,7 @@ export const App: React.FC = () => {
         isPersonnelHomeSkyVisible ? '' : 'safe-pt'
       } transition-colors duration-200 overflow-hidden flex flex-col justify-between bg-[var(--bg)] text-[var(--text)]`}
     >
-      {currentUser && !previewOnly && <DelegationInbox key={currentUser.uid} uid={currentUser.uid} root={isSuperAdmin} manager={!!myAdminDoc} />}
+      {currentUser && !previewOnly && !isSuperAdmin && <DelegationNotices key={currentUser.uid} uid={currentUser.uid} manager={!!myAdminDoc} units={allUnits} isLight={isLight} />}
       {previewOnly && (
         <DelegationBar
           key={JSON.stringify([currentUser?.uid, activeUnit?.id, previewAdminSession?.key, impersonatedPersonnel?.personName])}
