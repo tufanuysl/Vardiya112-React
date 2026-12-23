@@ -1716,7 +1716,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               } else if (cell.shiftKind === 'night') {
                 cellStyle = isLight
                   ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-300 text-indigo-950'
-                  : 'bg-[#13162b] hover:bg-[#1a1e3a] border-indigo-500/40 text-indigo-100';
+                  : 'bg-indigo-500/25 hover:bg-indigo-500/35 border-indigo-400/60 text-indigo-50';
                 badgeColor = isLight ? 'text-indigo-700' : 'text-indigo-300';
               } else if (cell.shiftKind === '24h') {
                 const isExplicit24 = cell.shortLabel === '24 Saat';
@@ -1726,7 +1726,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     : 'bg-orange-500/25 hover:bg-orange-500/35 border-orange-400/70 text-orange-100'
                   : isLight
                   ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-300 text-indigo-950'
-                  : 'bg-[#13162b] hover:bg-[#1a1e3a] border-indigo-500/40 text-indigo-100';
+                  : 'bg-indigo-500/25 hover:bg-indigo-500/35 border-indigo-400/60 text-indigo-50';
                 badgeColor = isExplicit24
                   ? isLight
                     ? 'text-orange-800 font-black'

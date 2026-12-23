@@ -1329,14 +1329,14 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   isHighlighted ? (isPersonBasedUnit ? ' (Sen)' : ' (Senin grubun)') : ''
                 } - ${statusLabel}`}
                 aria-expanded={selectedGroupIdx === i}
-                className={`relative py-2 ${
-                  isPersonBasedUnit ? 'px-1.5 min-h-[92px]' : 'px-1 min-h-[88px]'
+                className={`relative ${
+                  isPersonBasedUnit ? 'pt-3 pb-2 px-1.5 min-h-[96px]' : 'py-2 px-1 min-h-[88px]'
                 } rounded-2xl flex flex-col items-center justify-between min-w-[44px] transition-all duration-150 active:scale-95 cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
               >
                 {isPersonBasedUnit && personNameLines ? (
                   <>
                     {isHighlighted && (
-                      <span className="absolute -top-2 right-1.5 px-1.5 py-[2px] rounded-full text-[10px] font-extrabold leading-none shadow-xs bg-[var(--self-badge-bg)] text-[var(--self-badge-text)]">
+                      <span className="absolute -top-2.5 right-1.5 px-1.5 py-[2px] rounded-full text-[10px] font-extrabold leading-none shadow-xs bg-[var(--self-badge-bg)] text-[var(--self-badge-text)]">
                         Sen
                       </span>
                     )}
