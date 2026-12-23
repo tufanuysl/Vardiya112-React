@@ -421,6 +421,8 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                                       reqDoc: req,
                                       signerName: signerLabel,
                                       isAdminPortal: true,
+                                      unit: activeUnit, myAdminDoc,
+                                      forceFinalApprove: stagePerm.canDirectFinalApprove,
                                       overrideNextStatus: stagePerm.personalNextStatus,
                                       overrideApprovalKey: stagePerm.personalApprovalKey,
                                     });

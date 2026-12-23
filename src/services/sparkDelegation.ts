@@ -1,3 +1,4 @@
+import { writeApprovedRoster } from './approvedRoster';
 import {
   collection,
   doc,
@@ -301,7 +302,8 @@ export async function delegateSpark(
       const current = await tx.get(request);
       const r = current.data() as UnitLeaveRequestDoc | undefined;
       check(r && r.status === body.status, 'Talep değişti. Listeyi yenileyin.');
-      const step = decision(m, unit, r, actor.uid);
+      check(body.direct !== true || action === 'approve');
+      const step = decision(m, unit, r, actor.uid, body.direct === true);
       check(step, 'Aşama yetkisi yok veya aynı kişi daha önce işlem yaptı.');
       groupIdx = r.groupIdx;
       permission =
@@ -318,46 +320,8 @@ export async function delegateSpark(
       subject = r.personName;
       label = step.label + (approve ? ' onayı' : ' reddi');
       if (after === 'APPROVED') {
-        const start = Date.parse(date(r.startDate)),
-          end = r.type === 'Nöbet Değişimi' ? start : Date.parse(date(r.endDate));
-        check(
-          end >= start &&
-            end - start < 31 * 86400000 &&
-            members.some((p) => p.name === subject && p.groupIdx === r.groupIdx),
-        );
-        for (let t = start; t <= end; t += 86400000) {
-          const day = new Date(t).toISOString().slice(0, 10);
-          const note = doc(notes);
-          const hasPrivateDetail = !!(r.desc || r.attachmentStoragePath || r.attachmentDataUrl);
-          if (hasPrivateDetail)
-            tx.set(doc(unitRef, 'rosterNoteDetails', note.id), {
-              noteId: note.id,
-              unitId,
-              city: unit.city,
-              unitCode: unit.unitCode,
-              groupIdx: r.groupIdx,
-              ownerUid: r.requesterUid,
-              personKey: buildPersonLockKey(subject),
-              personName: subject,
-              recordType: r.type,
-              date: day,
-              privateDesc: r.desc || '',
-              attachmentStoragePath: r.attachmentStoragePath || '',
-              attachmentName: r.attachmentName || '',
-              attachmentType: r.attachmentType || '',
-              attachmentDataUrl: r.attachmentStoragePath ? '' : r.attachmentDataUrl || '',
-              authorUid: actor.uid,
-              createdAt: nowStamp(),
-              updatedAt: nowStamp(),
-            });
-          tx.set(note, {
-            ...marker(day, subject, r.groupIdx, r.type, r.swapShiftType || 'GUNDUZ'),
-            hasPrivateDetail,
-            ownerUid: r.requesterUid,
-            swapWithPerson: r.swapWithPerson || '',
-            swapTargetDate: r.swapTargetDate || '',
-          });
-        }
+        check(members.some((p) => p.name === subject && p.groupIdx === r.groupIdx));
+        writeApprovedRoster(tx, unitRef, unit, r, actor.uid);
       }
       tx.update(request, {
         delegationId: event.id,

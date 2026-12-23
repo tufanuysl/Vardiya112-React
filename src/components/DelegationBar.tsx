@@ -220,10 +220,11 @@ export function DelegationBar({
   // are separate: the actor may already have signed as the applicant.
   const options = actor && unit
     ? requests.filter((r) => r.unitId === unit.id &&
-        (person ? true : mode && decision(mode, unit, r, actor.uid)))
+        (person || (mode && (decision(mode, unit, r, actor.uid) || decision(mode, unit, r, actor.uid, true)))))
     : [];
   const req = options.find((r) => r.id === requestId) ?? (options.length === 1 ? options[0] : undefined);
   const step = actor && mode && unit && req ? decision(mode, unit, req, actor.uid) : null;
+  const direct = actor && mode && unit && req ? decision(mode, unit, req, actor.uid, true) : null;
   const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   const status = mode ? 'Vekâlet • ' + time : 'Salt okunur önizleme';
   return (
@@ -395,7 +396,21 @@ export function DelegationBar({
                   ))}
                 </select>
               )}
-              {req && !step && (
+              {req && direct && (
+                <section className="space-y-2">
+                  <p>{req.personName} · {req.startDate} – {req.endDate} {req.swapWithPerson} {req.swapTargetDate}</p>
+                  <p>Karar kesinleşir. GS ve idari büroya bilgi verilir.</p>
+                  <button type="button" className={button} onClick={() => {
+                    setMessage('');
+                    setPending({
+                      action: 'approve',
+                      label: [direct.label, req.personName, req.type, req.startDate, req.endDate, req.swapWithPerson, req.swapTargetDate].filter(Boolean).join(' • '),
+                      data: { record: req.id, status: req.status, direct: true },
+                    });
+                  }}>{direct.label}</button>
+                </section>
+              )}
+              {req && !step && !direct && (
                 <p role="status" className="rounded-lg bg-amber-50 text-amber-950 p-3">
                   {req.status === 'PENDING_GS' && 'GS onayı bekleniyor. '}
                   {req.requesterUid === actor?.uid || Object.values(req.approvals ?? {}).some(

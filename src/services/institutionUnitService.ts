@@ -1,3 +1,5 @@
+import { writeApprovedRoster } from './approvedRoster';
+import { directStage, DIRECT_LABEL } from '../utils/directApproval';
 import { isGenericGroupLabel, resolveSlotPersonnelList, buildPersonLockKey } from '../utils/rosterIdentity';
 export { isGenericGroupLabel, resolveSlotPersonnelList, buildPersonLockKey };
 import {
@@ -5111,16 +5113,10 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         'Kurum Müdürü son onayı GS veya personel sayfasından verilemez; yalnızca Kurum Müdürü sistemi ile giriş yapılarak onay verilebilir.'
       );
     }
-    if (
-      forceFinalApprove &&
-      (reqDoc.status === 'PENDING_PARTNER' ||
-        reqDoc.status === 'PENDING_GS' ||
-        reqDoc.status === 'PENDING_BUREAU')
-    ) {
-      throw new Error(
-        'Resmi izin ve nöbet değişimi taleplerinde ara onay aşamaları (GS ve Kalite / İdari Büro) atlanarak doğrudan son onay verilemez.'
-      );
-    }
+  }
+  const direct = !!forceFinalApprove && isOfficialForm && reqDoc.status !== 'PENDING_DIRECTOR';
+  if (direct && (!isAdminPortal || !directStage(reqDoc))) {
+    throw new Error('Doğrudan müdür onayı için geçerli bir aşama ve değişimlerde karşı personel onayı gerekir.');
   }
 
   const stageMeta = getRequestStageMeta(reqDoc);
@@ -5131,8 +5127,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     ? 'director'
     : overrideApprovalKey || stageMeta.approvalKey;
 
-  // Guarantee strict sequential progression on official forms
-  if (isOfficialForm) {
+  if (isOfficialForm && !direct) {
     if (reqDoc.status === 'PENDING_PARTNER') {
       targetStatus = 'PENDING_GS';
       targetKey = 'partner';
@@ -5246,7 +5241,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     signedBy: cleanSigner || user?.displayName || user?.email || 'Yetkili',
     signerUid,
     roleLabel:
-      signerRoleLabel?.trim() ||
+      direct ? DIRECT_LABEL : signerRoleLabel?.trim() ||
       (targetKey === 'director'
         ? 'Onaylayan · Kurum Müdürü'
         : targetKey === 'gs'
@@ -5264,6 +5259,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
 
   const path = `units/${reqDoc.unitId}/leaveRequests/${reqDoc.id}`;
   const reqRef = doc(activeDb, 'units', reqDoc.unitId, 'leaveRequests', reqDoc.id);
+  let addedDays = 0;
 
   try {
     await runTransaction(activeDb, async (transaction) => {
@@ -5276,6 +5272,11 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         throw new Error(
           'Bu talep zaten sonuçlandırılmış; onaylanmış veya reddedilmiş talepler tekrar onaylanamaz.'
         );
+      }
+      if (direct && (!directStage(sourceData) || sourceData.requesterUid === user.uid ||
+          sourceData.unitId !== reqDoc.unitId || sourceData.type !== reqDoc.type ||
+          sourceData.groupIdx !== reqDoc.groupIdx || sourceData.personName !== reqDoc.personName)) {
+        throw new Error('Talep başka bir yetkili tarafından değiştirildi. Yeniden açın.');
       }
       if (liveSnap.exists() && sourceData.status !== reqDoc.status) {
         throw new Error(
@@ -5321,13 +5322,19 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
 
       const updatePayload: Record<string, unknown> = {
         status: targetStatus,
-        approvals: existingApprovals,
+        ...(direct ? { 'approvals.director': stamp } : { approvals: existingApprovals }),
         updatedAt: serverTimestamp(),
       };
       if (!sourceData.verificationCode && !reqDoc.verificationCode) {
         updatePayload.verificationCode = generateVerificationCode(reqDoc.id);
       }
 
+      if (direct) {
+        const unitRef = doc(activeDb, 'units', reqDoc.unitId);
+        const unitSnap = await transaction.get(unitRef);
+        if (!unitSnap.exists()) throw new Error('Kurum bulunamadı.');
+        addedDays = writeApprovedRoster(transaction, unitRef, unitSnap.data() as InstitutionUnitDoc, sourceData, signerUid);
+      }
       transaction.update(reqRef, updatePayload);
     });
   } catch (error) {
@@ -5343,8 +5350,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
-  let addedDays = 0;
-  if (targetStatus === 'APPROVED') {
+  if (!direct && targetStatus === 'APPROVED') {
     addedDays = await addUnitRosterNoteRangeToCloud({
       unitId: reqDoc.unitId,
       startDate: reqDoc.startDate,

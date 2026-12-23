@@ -1,3 +1,5 @@
+import { DirectorNotices } from './components/DirectorNotices';
+import { bureauNoticeGroups } from './utils/directApproval';
 import { PersonnelLeaveContext, type LeaveConfirmation } from './hooks/useLeaveSubmission';
 import { DelegationBar, DelegationInbox } from './components/DelegationBar';
 import { setPreviewReadOnly } from './services/institutionUnitService';
@@ -3133,6 +3135,17 @@ export const App: React.FC = () => {
           target={isPreviewingAdminPanel && previewAdminSession?.mode==='registered_admin' ? previewAdminSession : null}
           requests={isImpersonatingPersonnel ? personnelActionableRequests : activeUnitLeaveRequests}
           exit={()=>isPreviewingAdminPanel ? handleExitAdminPreview() : handleSwitchPortalRole('admin')}
+        />
+      )}
+      {activeUnit && currentUser?.emailVerified && isSessionVerifiedForMainUI && (
+        <DirectorNotices
+          key={JSON.stringify([currentUser.uid, activeUnit.id, previewAdminSession?.key, impersonatedPersonnel?.personName, previewOnly])}
+          storageKey={`director-notices:${currentUser.uid}:${activeUnit.id}:${previewOnly ? 'preview' : 'own'}`}
+          preview={previewOnly}
+          requests={activeUnitLeaveRequests.filter(r => r.unitId === activeUnit.id)}
+          groups={isAdminBureauMode
+            ? bureauNoticeGroups(activeUnit, previewAdminOverride?.adminDoc ?? myAdminDoc, previewAdminOverride ? null : activeAssignmentId)
+            : userSupervisedGroups}
         />
       )}
       {/* Offline Connection Indicator (Web/PWA & Mobile) */}

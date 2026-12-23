@@ -6,10 +6,11 @@ project=vardiya112
 dir=$(mktemp -d "$HOME/vardiya112-spark.XXXXXX")
 echo "Çalışma ve yedek dizini $dir"
 cd "$dir"
-git clone --quiet --depth 4 --branch main https://github.com/tufanuysl/Vardiya112-React.git src
+git clone --quiet --depth 32 --branch main https://github.com/tufanuysl/Vardiya112-React.git src
 cd src
-echo 'fb385e973a38c624c699af2e5cf8ea51994e19f72f4eb7d47969a109ead67a9d  firestore.rules' | sha256sum -c -
+echo '6181ea357fd2993208b4ebda459752f42fe379e6fd13d38ffdc568a1dca25d57  firestore.rules' | sha256sum -c -
 cp firestore.rules ../spark.rules
+git show bdc6aa8f298e6f1a310c467f030f0fa8a26343f1:firestore.rules > ../gs.rules
 git show 4e0958da969786e386dec2d8a1c8a9fadaab955f:firestore.rules > ../baseline.rules
 git show 23b2d7d5406768f90a3aba83136712aacc3f7c77:firestore.rules > ../previous.rules
 cd ..
@@ -31,7 +32,7 @@ import difflib, sys
 def lines(name):
     return [x.strip() for x in Path(name+'.rules').read_text().splitlines() if x.strip() and not x.strip().startswith('//')]
 live=lines('live')
-if live not in [lines('baseline'),lines('previous'),lines('spark')]:
+if live not in [lines('baseline'),lines('previous'),lines('gs'),lines('spark')]:
     print('\n'.join(difflib.unified_diff(lines('baseline'),live,'beklenen','canli',lineterm='')))
     sys.exit('Beklenmeyen fark var. Yayın yapılmadı.')
 PY

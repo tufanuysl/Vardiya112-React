@@ -401,7 +401,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     </div>
                   ) : (
                     <div className="text-[10px] opacity-75">
-                      {step.status === 'current'
+                      {step.status === 'skipped' ? 'Doğrudan müdür onayı' : step.status === 'current'
                         ? 'Onay bekleniyor'
                         : step.status === 'rejected'
                         ? 'Reddedildi'
@@ -655,11 +655,11 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                       title="Ara aşamaları beklemeden doğrudan Kurum Müdürü son onayıyla çizelgeye işle"
                     >
                       <Check className="w-3.5 h-3.5" />
-                      <span>Doğrudan Son Onayla</span>
+                      <span>Doğrudan müdür onayı</span>
                     </button>
                   )}
 
-                  <button
+                  {!permission.canDirectFinalApprove && <button
                     type="button"
                     disabled={busy}
                     onClick={() => void handleAdvanceStage(false)}
@@ -675,7 +675,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                         ? 'Kaydediliyor...'
                         : permission.personalButtonLabel || stageMeta.actionButtonLabel}
                     </span>
-                  </button>
+                  </button>}
                 </div>
               </div>
             </div>

@@ -1,3 +1,4 @@
+import { directStage, directlyApproved } from './directApproval';
 import {
   AdminAuthorityRole,
   AdminPermissionKey,
@@ -234,7 +235,7 @@ export interface WorkflowStepItem {
   key: string;
   label: string;
   shortLabel: string;
-  status: 'done' | 'current' | 'upcoming' | 'rejected';
+  status: 'skipped' | 'done' | 'current' | 'upcoming' | 'rejected';
   stamp?: FormApprovalStamp;
 }
 
@@ -296,6 +297,9 @@ export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowSt
           status: stamp?.approved ? 'done' : idx === activeIdx ? 'rejected' : 'upcoming',
           stamp,
         };
+      }
+      if (directlyApproved(req) && !stamp?.approved && ['gs','quality','bureau'].includes(item.key)) {
+        return { ...item, status: 'skipped' as const };
       }
       if (st === 'APPROVED' || idx < activeIdx || stamp?.approved) {
         return {
@@ -364,6 +368,9 @@ export function getWorkflowStepsForRequest(req: UnitLeaveRequestDoc): WorkflowSt
   return order.map((item, idx) => {
     const stamp =
       item.key === 'quality' ? approvals.quality || approvals.bureau : approvals[item.key];
+    if (directlyApproved(req) && !stamp?.approved && ['gs','quality','bureau'].includes(item.key)) {
+      return { ...item, status: 'skipped' as const };
+    }
     if (st === 'REJECTED') {
       return {
         key: item.key,
@@ -1027,6 +1034,17 @@ export function canUserSignCurrentStage(params: {
       reasonLabel: !reqPartnerUid
         ? `Karşı personel (${partnerName || 'Partner'}) için doğrulanmış hesap eşleşmesi bulunamadı; bu aşama doğrulanmış partnerUid olmadan onaylanamaz.`
         : `Bu aşama yalnızca nöbet değişimi yapılacak karşı personel (${partnerName || 'Partner'}) tarafından kendi doğrulanmış kişisel hesabından onaylanabilir.`,
+    };
+  }
+
+  if (directStage(req) && canSignDirectorStageInAdminPortal && unit?.id === req.unitId &&
+      effectiveAuthUser?.uid && effectiveAuthUser.uid !== req.requesterUid &&
+      !Object.values(req.approvals ?? {}).some(a => a?.approved && a.signerUid === effectiveAuthUser.uid)) {
+    return {
+      canSign: true, canDirectFinalApprove: true, personalActionRole: 'ADMIN',
+      personalNextStatus: 'APPROVED', personalApprovalKey: 'director',
+      personalButtonLabel: 'Doğrudan müdür onayı',
+      reasonLabel: 'Talep kesinleşir. GS ve idari büroya bilgi verilir.',
     };
   }
 

@@ -164,6 +164,10 @@ service cloud.firestore {
            (s.targetUid != '' || (b.personName != s.person && b.get('partnerGroupIdx',-1) in [-1,s.group])) &&
            nextReview(e,r,a,'partner','PENDING_GS')) :
           ((!swap || a.partner.approved) && (
+            b.status in ['PENDING_GS','PENDING_BUREAU'] && r.status == 'APPROVED' ?
+              (s.person == '' && taskGrants(s,e,'leave.approve_director') &&
+               r.approvals.director.roleLabel == 'Vekâleten • Doğrudan Müdür Onayı' &&
+               nextReview(e,r,a,'director','APPROVED')) :
             b.status == 'PENDING_GS' ? (taskGrants(s,e,'leave.approve_gs') && nextReview(e,r,a,'gs','PENDING_BUREAU')) :
             (a.gs.approved && (b.status == 'PENDING_BUREAU' ?
               (taskGrants(s,e,'leave.approve_bureau') && nextReview(e,r,a,swap?'bureau':'quality','PENDING_DIRECTOR')) :
@@ -551,7 +555,8 @@ service cloud.firestore {
         return (a.tier == 'PROVINCE_ADMIN' || (
           (a.unitId == uId || (a.unitId == '' && a.unitCode.upper() == uCode)) &&
           (a.tier == 'INSTITUTION_ADMIN' || (a.tier == 'GROUP_ADMIN' && (gIdx == -2 || (gIdx >= 0 && a.groupIdx == gIdx))))
-        )) && a.city.upper() == uCity && a.permissions.hasAny(perms);
+        )) && a.city.upper() == uCity && a.permissions.hasAny(perms) &&
+          (!perms.hasOnly(['leave.approve_director']) || a.get('adminRole','') != 'TEST_ADMIN');
       }
 
       function doesAdminRecordGrantAnyPermission(d, uId, unitData, reqPerms, gIdx) {
@@ -589,7 +594,7 @@ service cloud.firestore {
                 )
               ) && (
                 ('permissions' in d && d.permissions is list)
-                  ? d.permissions.hasAny(reqPerms)
+                  ? (d.permissions.hasAny(reqPerms) && (role != 'TEST_ADMIN' || !reqPerms.hasOnly(['leave.approve_director'])))
                   : (role == 'DIRECTOR' || (role == 'GROUP_SUPERVISOR' ? reqPerms.hasAny(['leave.approve_gs', 'leave.view', 'shift.view']) : !reqPerms.hasOnly(['leave.approve_director'])))
               )
             )
@@ -1031,6 +1036,8 @@ service cloud.firestore {
             isSuperAdmin() ||
             (
               request.resource.data.get('requesterUid', '') == request.auth.uid &&
+              request.resource.data.get('approvals',{}).keys().hasOnly(['applicant']) &&
+              (request.resource.data.type != 'Nöbet Değişimi' || request.resource.data.status == 'PENDING_PARTNER') &&
               isVerifiedUserInUnit(unitId) &&
               request.resource.data.get('partnerUid', '') != request.auth.uid &&
               (request.resource.data.status != 'PENDING_PARTNER' || request.resource.data.swapWithPerson.size() >= 2)
@@ -1092,6 +1099,19 @@ service cloud.firestore {
             isVerifiedUser() && request.auth.token.email is string &&
             activeReviewPermission(perms,transfer ? -1 : b.groupIdx);
         }
+        function directDirectorReview(d,b,keys) {
+          let prior = b.get('approvals',{});
+          let stamp = d.approvals.director;
+          return b.status in ['PENDING_GS','PENDING_BUREAU'] &&
+            b.get('requesterUid','') != request.auth.uid &&
+            (b.type == 'İzin / Rapor' || (b.type == 'Nöbet Değişimi' && prior.partner.approved == true)) &&
+            keys.hasOnly(['status','approvals','updatedAt','verificationCode']) &&
+            d.approvals.diff(prior).affectedKeys().hasOnly(['director']) &&
+            !prior.get('director',{}).get('approved',false) &&
+            stamp.approved == true && stamp.signerUid == request.auth.uid &&
+            stamp.roleLabel == 'Doğrudan Müdür Onayı' && d.updatedAt == request.time &&
+            isVerifiedUser() && (isSuperAdmin() || activeReviewPermission(['leave.approve_director'],b.groupIdx));
+        }
         function validReviewUpdate(d,b) {
           let keys = d.diff(b).affectedKeys();
           return (keys.hasAny(['delegationId']) ? sparkRecord(d.delegationId,unitId,reqId,false) : ordinaryReview(d,b)) &&
@@ -1103,12 +1123,14 @@ service cloud.firestore {
             (!('rejectedBy' in d) || (d.rejectedBy is string && d.rejectedBy.size() <= 120)) &&
             (!('verificationCode' in d) || (d.verificationCode is string && d.verificationCode.size() <= 64)) &&
             keys.hasOnly(['delegationId','status','desc','groupIdx','approvals','rejectionReason','rejectedBy','verificationCode','applicantTitle','partnerGroupIdx','requesterUid','updatedAt']) &&
-            (isSuperAdmin() ||
+            (d.status == 'APPROVED' && b.status in ['PENDING_PARTNER','PENDING_GS','PENDING_BUREAU'] && !keys.hasAny(['delegationId'])
+              ? directDirectorReview(d,b,keys)
+              : (isSuperAdmin() ||
              (b.status == 'PENDING_PARTNER' && d.status in ['PENDING_GS','REJECTED'] &&
               b.get('partnerUid','') == request.auth.uid && b.get('requesterUid','') != request.auth.uid &&
               keys.hasOnly(['status','desc','approvals','rejectionReason','rejectedBy','verificationCode','updatedAt']) &&
               isVerifiedUserInUnit(unitId)) ||
-             scopedReview(d,b,keys));
+             scopedReview(d,b,keys)));
         }
         allow update: if request.auth != null && isValidId(unitId) && isValidId(reqId) &&
           validReviewUpdate(request.resource.data,resource.data);

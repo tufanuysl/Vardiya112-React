@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { createHash } from 'node:crypto';
+import { serverTimestamp } from 'firebase/firestore';
 import type { Firestore } from 'firebase/firestore';
 import {
   initializeTestEnvironment,
@@ -247,6 +248,49 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
     assert.equal(notes.size, 5);
     assert.ok(notes.docs.every((n) => !n.get('desc')));
     assert.equal((await ref.collection('rosterNoteDetails').get()).size, 4);
+  });
+  await t.test('Doğrudan müdür onayı • zorunlu karşı imza, gerçek müdür damgası ve grup sınırı', async () => {
+    const row = ref.collection('leaveRequests').doc('direct');
+    const write = (uid: string) => ({
+      status: 'APPROVED', updatedAt: serverTimestamp(),
+      'approvals.director': { roleLabel: 'Doğrudan Müdür Onayı', approved: true, signerUid: uid },
+    });
+    const ordinary = officeClient.doc(row.path);
+    await row.set(swap);
+    await assertFails(ordinary.update(write('office')));
+    await assertFails(client.doc(row.path).update(write(actor.uid)));
+    await row.update({ status: 'PENDING_GS' });
+    await assertFails(ordinary.update(write('office')));
+    await row.update({ 'approvals.partner': { approved: true, signerUid: 'ayse' } });
+    await assertFails(ordinary.update(write('someone')));
+    await assertFails(ordinary.update({ ...write('office'), 'approvals.gs': {approved:true} }));
+    await assertSucceeds(ordinary.update(write('office')));
+    await row.set({ ...swap, type: 'İzin / Rapor', status: 'PENDING_GS' });
+    await assertSucceeds(ordinary.update(write('office')));
+    assert.equal((await row.get()).get('approvals.gs'), undefined);
+    await row.set({ ...swap, type: 'İzin / Rapor', status: 'PENDING_BUREAU',
+      approvals: { ...swap.approvals, gs: { approved:true, signerUid:'lead' } } });
+    await assertSucceeds(ordinary.update(write('office')));
+    assert.equal((await row.get()).get('approvals.gs.signerUid'), 'lead');
+    await row.update({status:'PENDING_GS', approvals:swap.approvals, requesterUid:'office'});
+    await assertFails(ordinary.update(write('office')));
+    await row.update({requesterUid:'ali'});
+    await admin.update({assignments:[{...task,adminRole:'BUREAU_ADMIN',permissions:['leave.approve_bureau']}]});
+    await assertFails(ordinary.update(write('office')));
+    await admin.update({assignments:[task]});
+  });
+  await t.test('Vekâleten doğrudan müdür onayı ara imzaları üretmez', async () => {
+    const row = ref.collection('leaveRequests').doc('directDelegate');
+    const directJob = { ...job, record: row.id, status: 'PENDING_GS', direct: true };
+    await row.set({ ...swap, status: directJob.status });
+    await assert.rejects(call(directJob), /Aşama/);
+    await row.update({ 'approvals.partner': { approved: true, signerUid: 'ayse' } });
+    await call(directJob);
+    const saved = (await row.get()).data()!;
+    assert.equal(saved.status, 'APPROVED');
+    assert.equal(saved.approvals.director.roleLabel, 'Vekâleten • Doğrudan Müdür Onayı');
+    assert.equal(saved.approvals.gs, undefined);
+    assert.equal(saved.approvals.bureau, undefined);
   });
   await t.test('vardiya ve görev iptali', async () => {
     const edit = {

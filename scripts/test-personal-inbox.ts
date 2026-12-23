@@ -556,3 +556,36 @@ test('getUserSupervisedGroupIndices e-posta doğrulamalı hesap sahibi ve kişi 
   );
 });
 
+
+import { bureauNoticeGroups, DIRECT_LABEL, directlyApproved } from '../src/utils/directApproval';
+import { getWorkflowStepsForRequest } from '../src/utils/approvalWorkflow';
+
+test('Doğrudan müdür onayı sadece yönetici ekranında ve karşı personel onayından sonra açılır', () => {
+  const director = { ...admin, name: 'Müdür', uid: 'director', assignments: [{
+    ...task, tier: 'INSTITUTION_ADMIN', adminRole: 'DIRECTOR', groupIdx: -1,
+    permissions: ['admin.panel.access', 'leave.approve_director'],
+  }] } as AuthorizedAdminDoc;
+  const opts = { workerName: 'Müdür', myAdminDoc: director, isAdminPortal: true, unit,
+    authUser: { uid: 'director', email: admin.email, emailVerified: true }, isAuthorizedAdmin: true };
+  const leave = { ...gs, type: 'İzin / Rapor' as const };
+  assert.ok(canUserSignCurrentStage({ ...opts, req: leave }).canDirectFinalApprove);
+  assert.ok(!canUserSignCurrentStage({ ...opts, req: leave, isAdminPortal: false }).canDirectFinalApprove);
+  assert.ok(!canUserSignCurrentStage({ ...opts, req: gs }).canDirectFinalApprove);
+  assert.ok(!canUserSignCurrentStage({ ...opts, req }).canDirectFinalApprove);
+  const swap = { ...gs, approvals: { partner: { approved: true, signerUid: 'other' } } } as UnitLeaveRequestDoc;
+  assert.ok(canUserSignCurrentStage({ ...opts, req: swap }).canDirectFinalApprove);
+  const approved = { ...swap, status: 'APPROVED', approvals: { ...swap.approvals,
+    director: { approved: true, roleLabel: DIRECT_LABEL, signerUid: 'director' } } } as UnitLeaveRequestDoc;
+  assert.ok(directlyApproved(approved));
+  assert.equal(getWorkflowStepsForRequest(approved).filter(s => s.status === 'skipped').length, 2);
+  assert.ok(!directlyApproved(swap));
+});
+test('Müdür bilgilendirmesi idari büronun kurum ve görevine bağlıdır', () => {
+  const office = { ...admin, assignments: [{ ...task, tier: 'INSTITUTION_ADMIN',
+    adminRole:'BUREAU_ADMIN', groupIdx:-1, permissions:['admin.panel.access','leave.approve_bureau'] }] } as AuthorizedAdminDoc;
+  assert.deepEqual(bureauNoticeGroups(unit,office,null), [0,1]);
+  assert.deepEqual(bureauNoticeGroups(unit,office,'other'), []);
+  assert.deepEqual(bureauNoticeGroups({...unit,id:'other',unitCode:'X112'},office,null), []);
+  assert.deepEqual(bureauNoticeGroups(unit,{...office,suspended:true},null), []);
+  assert.deepEqual(bureauNoticeGroups(unit,admin,null), []);
+});

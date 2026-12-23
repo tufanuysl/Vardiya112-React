@@ -1,3 +1,4 @@
+import { directStage, DIRECT_LABEL } from './directApproval.ts';
 import type { UnitLeaveRequestDoc, InstitutionUnitDoc, AuthorizedAdminDoc } from '../types.ts';
 import { hasAdminPermission } from './adminPermissions.ts';
 import { resolveSlotPersonnelList } from './rosterIdentity.ts';
@@ -57,6 +58,7 @@ export function decision(
   unit: InstitutionUnitDoc,
   r: UnitLeaveRequestDoc,
   actor: string,
+  direct = false,
 ) {
   if (
     r.unitId !== unit.id ||
@@ -72,6 +74,11 @@ export function decision(
   const a = r.approvals ?? {};
   if (Object.values(a).some((s) => s?.approved && [actor, m.targetUid].includes(s.signerUid)))
     return null;
+  if (direct) {
+    if (m.personnel || !m.targetUid || !directStage(r) ||
+        !entitled(m, unit, r.groupIdx, 'leave.approve_director')) return null;
+    return { key: 'director' as const, next: 'APPROVED' as const, label: DIRECT_LABEL };
+  }
   if (r.status === 'PENDING_PARTNER') {
     if (
       !swap ||

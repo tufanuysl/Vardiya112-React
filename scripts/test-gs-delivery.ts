@@ -194,4 +194,28 @@ test('Soğuk başlangıçta personel izni yalnızca görevli GS’ye ulaşır ve
     isAdminPortal: false,
   });
   assert.equal((await gs.doc(path + id).get()).get('status'), 'PENDING_BUREAU');
+
+  stop();
+  const director = { name: 'Kurum Müdürü', email: user('director').email, assignments: [{
+    ...task, id: 'director', tier: 'INSTITUTION_ADMIN', adminRole: 'DIRECTOR', groupIdx: -1,
+    permissions: ['admin.panel.access', 'leave.approve_director', 'leave.view'],
+  }] } as AuthorizedAdminDoc;
+  await env.withSecurityRulesDisabled(async ctx => {
+    await ctx.firestore().doc('authorizedAdmins/' + director.email).set(director);
+  });
+  const directorDb = client('director');
+  setServiceRuntimeTestContext({ db: directorDb as unknown as Firestore,
+    user: user('director'), knownUnits: units, activeAssignmentId: 'director' });
+  const result = await advanceUnitLeaveRequestStageInCloud({
+    reqDoc: { ...request, status: 'PENDING_BUREAU' }, unit,
+    signerName: director.name, user: user('director'), myAdminDoc: director,
+    activeAssignmentId: 'director', isAdminPortal: true, forceFinalApprove: true,
+  });
+  assert.equal(result.addedDays, 1);
+  const finalized = (await gs.doc(path + id).get()).data()!;
+  assert.equal(finalized.status, 'APPROVED');
+  assert.equal(finalized.approvals.gs.signerUid, 'gs');
+  assert.equal(finalized.approvals.director.roleLabel, 'Doğrudan Müdür Onayı');
+  assert.equal(finalized.approvals.quality, undefined);
+  assert.equal((await gs.collection('units/' + unitId + '/rosterNotes').where('unitId','==',unitId).get()).size, 1);
 });

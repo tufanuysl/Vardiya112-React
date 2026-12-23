@@ -7419,7 +7419,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                           }`}
                                         >
                                           {st.status === 'done' ? '✓ ' : `${idx + 1}. `}
-                                          {st.shortLabel}
+                                          {st.shortLabel}{st.status === 'skipped' && ' · Atlandı'}
                                         </span>
                                       ))}
                                     </div>
@@ -7618,6 +7618,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                 const res = await advanceUnitLeaveRequestStageInCloud({
                                                   reqDoc: req,
                                                   signerName: signerLabel,
+                                                  forceFinalApprove: stagePerm.canDirectFinalApprove,
                                                   overrideNextStatus: stagePerm.personalNextStatus,
                                                   overrideApprovalKey: stagePerm.personalApprovalKey,
                                                   isAdminPortal: true,
