@@ -1,4 +1,5 @@
 import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
+import { copyTextToClipboard } from '../services/share/shareService';
 import React, {
   useMemo,
   useState,
@@ -3755,10 +3756,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       const code = cell?.code || 'İstirahat';
       return `${item.row.displayLabel} · ${trDateFormatter(item.day.isoDate)} (${item.day.weekdayUpper}): ${code}`;
     });
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+    if (await copyTextToClipboard(lines.join('\n'))) {
       onTriggerToast?.('Seçim Kopyalandı', `${lines.length} bölme panoya kopyalandı.`);
-    } catch {
+    } else {
       onTriggerToast?.('Kopyalanamadı', 'Tarayıcı pano erişimine izin vermedi.');
     }
   };

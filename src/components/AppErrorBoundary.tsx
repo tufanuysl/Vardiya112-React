@@ -1,4 +1,5 @@
 import React from 'react';
+import { copyTextToClipboard } from '../services/share/shareService';
 
 interface State {
   error: Error | null;
@@ -22,13 +23,12 @@ export class AppErrorBoundary extends React.Component<{ children: React.ReactNod
 
   private copy = async () => {
     const { error } = this.state;
-    try {
-      await navigator.clipboard.writeText(
+    if (
+      await copyTextToClipboard(
         `Vardiya 112 hatası\n${new Date().toLocaleString('tr-TR')}\n${error?.message}\n${(error?.stack || '').slice(0, 1500)}`
-      );
+      )
+    ) {
       this.setState({ copied: true });
-    } catch {
-      // Pano kapalı olabilir; mesaj zaten ekranda yazıyor.
     }
   };
 

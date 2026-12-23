@@ -23,8 +23,11 @@ import {
   Megaphone,
   Settings,
   Building2,
+  Loader2,
 } from 'lucide-react';
 import { useShare } from '../hooks/useShare';
+import { copyTextToClipboard, shareTextOrCopy } from '../services/share/shareService';
+import { isOutdatedApkShell } from '../services/platform/nativeShell';
 import { AdminSection } from './BureauAdminModal';
 import { getThemePreset } from '../themes';
 import { getInstitutionMeta } from '../services/institutionUnitService';
@@ -103,6 +106,7 @@ interface CalendarTabProps {
   onOpenBureauModal?: (section?: AdminSection) => void;
   onOpenAnnouncementModal?: () => void;
   onOpenSettings?: () => void;
+  onNotify?: (title: string, message: string) => void;
 }
 
 const WEEKDAYS = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'];
@@ -146,6 +150,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   onSingleDateChange,
   onDutyDateChange,
   onResetLive,
+  onNotify,
   onOpenRosterTable,
   onOpenBureauModal,
   onOpenAnnouncementModal,
@@ -166,6 +171,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   >('all');
   const [copiedSchedule, setCopiedSchedule] = useState(false);
   const [icsExported, setIcsExported] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [shareDone, setShareDone] = useState(false);
   const [showMonthPicker, setShowMonthPicker] = useState(false);
   const [inspectedGroupPopupIdx, setInspectedGroupPopupIdx] = useState<number | null>(null);
@@ -708,10 +714,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     if (res.ok && res.method !== 'cancelled') {
       setIcsExported(true);
       window.setTimeout(() => setIcsExported(false), 2000);
+    } else if (!res.ok) {
+      onNotify?.('Takvim dosyası hazırlanamadı', res.error || 'Lütfen tekrar deneyin.');
     }
   };
 
-  const handleCopyMonthText = async () => {
+  const buildMonthText = (): string => {
     const lastDay = new Date(calendarYear, calendarMonth, 0).getDate();
 
     if (isGuestAllGroups) {
@@ -736,14 +744,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         }
         lines.push(`${trDateFormatter(iso)} ${wd} -> ☀️ Gündüz: ${dayG} | 🌙 Gece: ${nightG}`);
       }
-      try {
-        await navigator.clipboard.writeText(lines.join('\n'));
-        setCopiedSchedule(true);
-        window.setTimeout(() => setCopiedSchedule(false), 2000);
-      } catch {
-        // ignore
-      }
-      return;
+      return lines.join('\n');
     }
 
     const firstInfo = querySingleDayForGroup(
@@ -783,12 +784,43 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
     lines.push(`Toplam: ${dayCount + nightCount} nöbet (${totalHours} saat)`);
 
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+    return lines.join('\n');
+  };
+
+  const monthTitle = `${MONTH_NAMES_TR[calendarMonth - 1]} ${calendarYear}`;
+
+  const handleCopyMonthText = async () => {
+    if (await copyTextToClipboard(buildMonthText())) {
       setCopiedSchedule(true);
       window.setTimeout(() => setCopiedSchedule(false), 2000);
-    } catch {
-      // ignore
+      onNotify?.('Kopyalandı', `${monthTitle} nöbet listesi panoya kopyalandı.`);
+    } else {
+      onNotify?.('Kopyalanamadı', 'Panoya erişilemedi. Lütfen tekrar deneyin.');
+    }
+  };
+
+  const handleShareMonth = async () => {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      // Eski APK görsel paylaşamaz; aynı listeyi metin olarak paylaşır.
+      const ok = isOutdatedApkShell()
+        ? (await shareTextOrCopy({ title: `${monthTitle} Nöbet Listesi`, text: buildMonthText() })).ok
+        : Boolean(
+            screenRef.current &&
+              (await shareElement(
+                screenRef.current,
+                `vardiya-${calendarYear}-${String(calendarMonth).padStart(2, '0')}.png`
+              ))
+          );
+      if (ok) {
+        setShareDone(true);
+        window.setTimeout(() => setShareDone(false), 2000);
+      } else {
+        onNotify?.('Paylaşılamadı', 'Takvim görseli hazırlanamadı. Lütfen tekrar deneyin.');
+      }
+    } finally {
+      setSharing(false);
     }
   };
 
@@ -1481,18 +1513,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
                   <button
                     type="button"
-                    onClick={async () => {
-                      if (screenRef.current) {
-                        const ok = await shareElement(
-                          screenRef.current,
-                          `vardiya-${calendarYear}-${String(calendarMonth).padStart(2, '0')}.png`
-                        );
-                        if (ok) {
-                          setShareDone(true);
-                          window.setTimeout(() => setShareDone(false), 2000);
-                        }
-                      }
-                    }}
+                    onClick={() => void handleShareMonth()}
+                    disabled={sharing}
                     className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                       shareDone
                         ? isLight
@@ -1505,7 +1527,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     title="Görsel Paylaş"
                     aria-label="Takvim Görselini Paylaş"
                   >
-                    {shareDone ? <Check className="w-4 h-4" aria-hidden="true" /> : <Share2 className="w-4 h-4" aria-hidden="true" />}
+                    {sharing ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : shareDone ? <Check className="w-4 h-4" aria-hidden="true" /> : <Share2 className="w-4 h-4" aria-hidden="true" />}
                   </button>
                 </div>
               </div>

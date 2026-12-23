@@ -6,6 +6,15 @@ import {
   openExternalSystemUrl,
 } from '../platform/platformService';
 import { saveOrShareFile } from '../files/fileService';
+import {
+  getShellPermissionStates,
+  hasModernShell,
+  isOutdatedApkShell,
+  replaceShellAlarms,
+  requestShellPermission,
+  setShellClockAlarm,
+  showShellNotification,
+} from '../platform/nativeShell';
 
 export interface UpcomingShiftAlarmInfo {
   isoDate: string;
@@ -23,6 +32,8 @@ export interface UpcomingShiftAlarmInfo {
   groupName: string;
 }
 
+export type ClockAlarmMethod = 'clock_app' | 'android_intent' | 'google_calendar' | 'ios_ics';
+
 export interface PhoneAlarmSyncState {
   nativeScheduledCount: number;
   isNativeAvailable: boolean;
@@ -30,7 +41,7 @@ export interface PhoneAlarmSyncState {
   lastClockSignature?: string;
   lastClockAlarmHHMM?: string;
   lastClockShiftDate?: string;
-  lastClockMethod?: 'android_intent' | 'google_calendar' | 'ios_ics';
+  lastClockMethod?: ClockAlarmMethod;
   lastClockSyncedAt?: string;
 }
 
@@ -73,10 +84,148 @@ export function hasVardiyaNativeBridge(): boolean {
   return Boolean(bridge && typeof bridge.openExternalUrl === 'function');
 }
 
+const SHIFT_ALARM_ID_START = 70000;
+const SHIFT_ALARM_ID_END = 70200;
+const TEST_ALARM_ID = 70199;
+const AUTO_ASK_KEY = 'vardiya112_bildirim_izni_soruldu';
+
+interface NativeNotificationItem {
+  id: number;
+  at: Date;
+  title: string;
+  body: string;
+}
+
+interface NativeNotificationResult {
+  count: number;
+  isNativeAvailable: boolean;
+}
+
 /**
- * Triggers native Android hardware vibration (permitted via VIBRATE in APK manifest)
- * and system browser Notification when permitted.
+ * Nöbet alarmını/hatırlatmayı telefona kurar. Önce [fromId, toId) aralığındaki eskiler silinir.
+ * Yeni Android kabuğu varsa onun alarm yöneticisi, yoksa Capacitor eklentisi kullanılır;
+ * ikisi de yoksa hiçbir şey kurulmaz ve isNativeAvailable false döner.
  */
+async function installNativeNotifications(
+  fromId: number,
+  toId: number,
+  items: NativeNotificationItem[],
+  channel: { alarm: boolean; id: string; name: string; description: string; importance: number }
+): Promise<NativeNotificationResult> {
+  if (hasModernShell()) {
+    const count = replaceShellAlarms(
+      fromId,
+      toId,
+      items.map((item) => ({ ...item, at: item.at.getTime(), alarm: channel.alarm }))
+    );
+    if (items.length === 0) return { count: 0, isNativeAvailable: true };
+    let state = getShellPermissionStates()?.notifications;
+    // Bildirim izni ilk alarm kurulurken bir kez kendiliğinden istenir; sonrası Ayarlar'dan.
+    if (state === 'prompt' && !hasAutoAskedNotifications()) {
+      markAutoAskedNotifications();
+      state = await requestShellPermission('notifications');
+    }
+    return { count: state === 'granted' ? count || 0 : 0, isNativeAvailable: true };
+  }
+
+  const localNotifications = getNativePlugin<{
+    requestPermissions?: () => Promise<{ display?: string }>;
+    createChannel?: (channel: Record<string, unknown>) => Promise<void>;
+    getPending?: () => Promise<{ notifications?: Array<{ id: number }> }>;
+    cancel?: (opts: { notifications: Array<{ id: number }> }) => Promise<void>;
+    schedule?: (opts: { notifications: Array<Record<string, unknown>> }) => Promise<void>;
+  }>('LocalNotifications');
+  if (!localNotifications || typeof localNotifications.schedule !== 'function') {
+    return { count: 0, isNativeAvailable: false };
+  }
+
+  try {
+    if (
+      typeof localNotifications.getPending === 'function' &&
+      typeof localNotifications.cancel === 'function'
+    ) {
+      const pending = await localNotifications.getPending();
+      const existing = (pending?.notifications || []).filter((n) => n.id >= fromId && n.id < toId);
+      if (existing.length > 0) {
+        await localNotifications.cancel({ notifications: existing });
+      }
+    }
+    if (items.length === 0) return { count: 0, isNativeAvailable: true };
+
+    if (typeof localNotifications.requestPermissions === 'function') {
+      const perm = await localNotifications.requestPermissions();
+      if (perm?.display && perm.display !== 'granted') {
+        return { count: 0, isNativeAvailable: true };
+      }
+    }
+    if (typeof localNotifications.createChannel === 'function') {
+      await localNotifications
+        .createChannel({
+          id: channel.id,
+          name: channel.name,
+          description: channel.description,
+          importance: channel.importance,
+          visibility: 1,
+          vibration: true,
+          lights: true,
+        })
+        .catch(() => {});
+    }
+    await localNotifications.schedule({
+      notifications: items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        body: item.body,
+        channelId: channel.id,
+        schedule: { at: item.at, allowWhileIdle: true },
+      })),
+    });
+    return { count: items.length, isNativeAvailable: true };
+  } catch {
+    return { count: 0, isNativeAvailable: true };
+  }
+}
+
+function hasAutoAskedNotifications(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_ASK_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+function markAutoAskedNotifications(): void {
+  try {
+    window.localStorage.setItem(AUTO_ASK_KEY, '1');
+  } catch {
+    // Kayıt açılamazsa izin yalnız Ayarlar'dan istenir.
+  }
+}
+
+/** Alarmın bu telefonda gerçekten çalıp çalamayacağı. */
+export type AlarmSupport = 'ready' | 'needs-permission' | 'needs-new-apk' | 'browser';
+
+export function getAlarmSupport(): AlarmSupport {
+  if (hasModernShell()) {
+    return getShellPermissionStates()?.notifications === 'granted' ? 'ready' : 'needs-permission';
+  }
+  if (isOutdatedApkShell()) return 'needs-new-apk';
+  return getNativePlugin('LocalNotifications') ? 'ready' : 'browser';
+}
+
+/** Telefonun alarm sesiyle hemen bir deneme alarmı çalar. */
+export function playTestAlarm(title: string, body: string): boolean {
+  return showShellNotification({ id: TEST_ALARM_ID, title, body, alarm: true });
+}
+
+/** Oturum kapanınca o kişinin alarmları telefonda kalmasın. */
+export async function clearAllNativeAlarms(): Promise<void> {
+  if (!hasModernShell()) return;
+  replaceShellAlarms(SHIFT_ALARM_ID_START, EVENING_ID_END, []);
+  savePhoneAlarmSyncState({ nativeScheduledCount: 0 });
+}
+
+/** Tarayıcıda titreşim ve izin varsa bildirim verir. */
 export function triggerShiftAlarmFeedback(title: string, message: string): void {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {
@@ -216,7 +365,7 @@ export function findNextUpcomingShiftForUser(
     const iso = toISODate(checkDate);
     const dayInfo = querySingleDayForGroup(iso, null, settings, refHistory, notes);
 
-    if (!dayInfo.dayShift && !dayInfo.nightShift) {
+    if (!getMyShiftOnDate(iso, settings, refHistory, notes)) {
       continue;
     }
 
@@ -297,158 +446,65 @@ export function findNextUpcomingShiftForUser(
 }
 
 /**
- * Automatically synchronizes upcoming shifts (next 30 days) with the phone's native
- * OS alarm/notification scheduler (Capacitor LocalNotifications) using the device's
- * own built-in alarm & notification sounds (zero in-app audio).
+ * Önümüzdeki 30 günün nöbetlerini telefonun alarm sistemine kurar. İzinli olunan ve
+ * başkasına devredilen günler atlanır. Kapalıysa veya yönetici modundaysa eskileri siler.
  */
 export async function syncNativeLocalNotificationsForShifts(
   settings: AppSettings,
   refHistory: RefRecord[],
   notes: NoteItem[]
 ): Promise<{ syncedCount: number; isNativeAvailable: boolean }> {
-  const localNotifications = getNativePlugin<{
-    requestPermissions?: () => Promise<{ display?: string }>;
-    createChannel?: (channel: Record<string, unknown>) => Promise<void>;
-    getPending?: () => Promise<{ notifications?: Array<{ id: number }> }>;
-    cancel?: (opts: { notifications: Array<{ id: number }> }) => Promise<void>;
-    schedule?: (opts: { notifications: Array<Record<string, unknown>> }) => Promise<void>;
-  }>('LocalNotifications');
+  const leadMin = settings.reminderMinutesBefore || 0;
+  const enabled =
+    settings.appRoleMode !== 'admin' &&
+    settings.autoPhoneAlarmSync !== false &&
+    leadMin > 0 &&
+    Boolean(refHistory && refHistory.length > 0);
 
-  if (!localNotifications || typeof localNotifications.schedule !== 'function') {
-    savePhoneAlarmSyncState({
-      isNativeAvailable: false,
-      nativeScheduledCount: 0,
-    });
-    return { syncedCount: 0, isNativeAvailable: false };
-  }
-
-  try {
-    if (typeof localNotifications.requestPermissions === 'function') {
-      const perm = await localNotifications.requestPermissions();
-      if (perm?.display && perm.display !== 'granted') {
-        savePhoneAlarmSyncState({
-          isNativeAvailable: true,
-          nativeScheduledCount: 0,
-        });
-        return { syncedCount: 0, isNativeAvailable: true };
-      }
-    }
-
-    if (typeof localNotifications.createChannel === 'function') {
-      await localNotifications
-        .createChannel({
-          id: 'vardiya112_alarm_channel',
-          name: 'Nöbet Alarmı ve Hatırlatıcı',
-          description: 'Telefonun kendi alarm ve bildirim sesini kullanan vardiya hatırlatmaları',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-        })
-        .catch(() => {});
-    }
-
-    // Clear previously scheduled shift alarms (IDs 70000 - 70199)
-    if (
-      typeof localNotifications.getPending === 'function' &&
-      typeof localNotifications.cancel === 'function'
-    ) {
-      const pending = await localNotifications.getPending();
-      const existingShiftIds = (pending?.notifications || []).filter(
-        (n) => n.id >= 70000 && n.id < 70200
-      );
-      if (existingShiftIds.length > 0) {
-        await localNotifications.cancel({ notifications: existingShiftIds });
-      }
-    }
-
-    const autoEnabled = settings.autoPhoneAlarmSync !== false;
-    if (
-      settings.appRoleMode === 'admin' ||
-      !autoEnabled ||
-      !refHistory ||
-      refHistory.length === 0 ||
-      !settings.reminderMinutesBefore ||
-      settings.reminderMinutesBefore <= 0
-    ) {
-      savePhoneAlarmSyncState({
-        isNativeAvailable: true,
-        nativeScheduledCount: 0,
-        lastNativeSyncAt: new Date().toISOString(),
-      });
-      return { syncedCount: 0, isNativeAvailable: true };
-    }
-
+  const items: NativeNotificationItem[] = [];
+  if (enabled) {
     const now = new Date();
-    const is24h = Boolean(settings.is24HourSystem);
-    const dayStartStr = is24h ? settings.shift24Start || '08:00' : settings.dayStart || '09:00';
-    const nightStartStr = settings.nightStart || '19:00';
-    const leadMin = settings.reminderMinutesBefore;
-
-    const toSchedule: Array<Record<string, unknown>> = [];
-    let notifId = 70001;
-
     for (let offset = 0; offset <= 30; offset++) {
-      const checkDate = new Date(
-        now.getFullYear(),
-        now.getMonth(),
-        now.getDate() + offset,
-        12,
-        0,
-        0,
-        0
-      );
-      const iso = toISODate(checkDate);
-      const dayInfo = querySingleDayForGroup(iso, null, settings, refHistory, notes);
-      if (!dayInfo.dayShift && !dayInfo.nightShift) continue;
-
-      const isNight = !is24h && Boolean(dayInfo.nightShift && !dayInfo.dayShift);
-      const startHHMM = is24h ? dayStartStr : dayInfo.dayShift ? dayStartStr : nightStartStr;
-      const parsed = parseHHMM(startHHMM) || { h: 9, m: 0 };
-      const shiftStartDT = new Date(
-        checkDate.getFullYear(),
-        checkDate.getMonth(),
-        checkDate.getDate(),
-        parsed.h,
-        parsed.m,
-        0,
-        0
-      );
-      const alarmDT = new Date(shiftStartDT.getTime() - leadMin * 60 * 1000);
-
-      if (alarmDT.getTime() > now.getTime() + 15 * 1000) {
-        const shiftLabel = is24h
-          ? '24 Saat Nöbeti'
-          : isNight
-          ? 'Gece Nöbeti'
-          : 'Gündüz Nöbeti';
-        toSchedule.push({
-          id: notifId++,
-          title: `Nöbet Alarmı — ${shiftLabel}`,
-          body: `${dayInfo.groupName || 'Grubunuz'} vardiyanız ${leadMin} dk sonra (${format2(parsed.h)}:${format2(parsed.m)}) başlayacak.`,
-          channelId: 'vardiya112_alarm_channel',
-          schedule: {
-            at: alarmDT,
-            allowWhileIdle: true,
-          },
-        });
-      }
+      const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 12, 0, 0, 0);
+      const iso = toISODate(day);
+      const shift = getMyShiftOnDate(iso, settings, refHistory, notes);
+      if (!shift) continue;
+      const parsed = parseHHMM(shift.startHHMM) || { h: 9, m: 0 };
+      const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), parsed.h, parsed.m, 0, 0);
+      const at = new Date(start.getTime() - leadMin * 60 * 1000);
+      if (at.getTime() <= now.getTime() + 15 * 1000) continue;
+      const shiftLabel =
+        shift.label === '24 Saat' ? '24 Saat Nöbeti' : shift.label === 'Gece' ? 'Gece Nöbeti' : 'Gündüz Nöbeti';
+      const groupName =
+        querySingleDayForGroup(iso, null, settings, refHistory, notes).groupName || 'Grubunuz';
+      items.push({
+        id: SHIFT_ALARM_ID_START + 1 + items.length,
+        at,
+        title: `Nöbet Alarmı — ${shiftLabel}`,
+        body: `${groupName} vardiyanız ${leadMin} dk sonra (${format2(parsed.h)}:${format2(parsed.m)}) başlayacak.`,
+      });
     }
-
-    if (toSchedule.length > 0) {
-      await localNotifications.schedule({ notifications: toSchedule });
-    }
-
-    savePhoneAlarmSyncState({
-      isNativeAvailable: true,
-      nativeScheduledCount: toSchedule.length,
-      lastNativeSyncAt: new Date().toISOString(),
-    });
-
-    return { syncedCount: toSchedule.length, isNativeAvailable: true };
-  } catch {
-    return { syncedCount: 0, isNativeAvailable: true };
   }
+
+  const res = await installNativeNotifications(SHIFT_ALARM_ID_START, SHIFT_ALARM_ID_END, items, {
+    alarm: true,
+    id: 'vardiya112_alarm_channel',
+    name: 'Nöbet Alarmı ve Hatırlatıcı',
+    description: 'Telefonun kendi alarm ve bildirim sesini kullanan vardiya hatırlatmaları',
+    importance: 5,
+  });
+  savePhoneAlarmSyncState({
+    isNativeAvailable: res.isNativeAvailable,
+    nativeScheduledCount: res.count,
+    lastNativeSyncAt: new Date().toISOString(),
+  });
+  return { syncedCount: res.count, isNativeAvailable: res.isNativeAvailable };
+}
+
+/** Saat uygulamasına kurulacak alarm doğru günde çalar mı (24 saatten yakın mı)? */
+export function isClockAlarmUseful(alarmInfo: UpcomingShiftAlarmInfo, now: Date = new Date()): boolean {
+  const ms = alarmInfo.alarmDT.getTime() - now.getTime();
+  return ms > 0 && ms < 24 * 60 * 60 * 1000;
 }
 
 /**
@@ -459,12 +515,28 @@ export async function syncNativeLocalNotificationsForShifts(
  *   so the device's native Calendar/Alarm system alerts automatically even offline or closed.
  */
 export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
-  method: 'android_intent' | 'google_calendar' | 'ios_ics';
+  method: ClockAlarmMethod;
   alarmHHMM: string;
 } {
   const message = `Vardiya 112: ${alarmInfo.shiftLabel} (${alarmInfo.shiftStartHHMM})`;
   const signature = getShiftAlarmSignature(alarmInfo);
   const googleCalUrl = buildGoogleCalendarShiftUrl(alarmInfo);
+
+  // Saat uygulaması alarmı hep bir sonraki o saate kurar; bu yüzden yalnız 24 saat içindeki
+  // nöbet için kullanılır. Daha ileri nöbetleri uygulamanın kendi alarmı çalar.
+  if (
+    isClockAlarmUseful(alarmInfo) &&
+    setShellClockAlarm(alarmInfo.alarmHour, alarmInfo.alarmMinute, message)
+  ) {
+    savePhoneAlarmSyncState({
+      lastClockSignature: signature,
+      lastClockAlarmHHMM: alarmInfo.alarmHHMM,
+      lastClockShiftDate: alarmInfo.isoDate,
+      lastClockMethod: 'clock_app',
+      lastClockSyncedAt: new Date().toISOString(),
+    });
+    return { method: 'clock_app', alarmHHMM: alarmInfo.alarmHHMM };
+  }
 
   // Inside our Android WebView APK shell, `intent://` links are not parsed by MainActivity
   // (it uses Uri.parse + ACTION_VIEW), whereas HTTPS Google Calendar opens the real native
@@ -665,7 +737,7 @@ export function exportMonthlyShiftsWithNativeAlarmICS(params: {
     const iso = toISODate(dateObj);
     const dayInfo = querySingleDayForGroup(iso, null, settings, refHistory, notes);
 
-    if (!dayInfo.dayShift && !dayInfo.nightShift) {
+    if (!getMyShiftOnDate(iso, settings, refHistory, notes)) {
       continue;
     }
 
@@ -873,69 +945,13 @@ export async function syncEveningReminderNotifications(
   notes: NoteItem[],
   prefs: { enabled: boolean; time: string; weeklySummary: boolean }
 ): Promise<{ scheduledCount: number; isNativeAvailable: boolean }> {
-  const localNotifications = getNativePlugin<{
-    requestPermissions?: () => Promise<{ display?: string }>;
-    createChannel?: (channel: Record<string, unknown>) => Promise<void>;
-    getPending?: () => Promise<{ notifications?: Array<{ id: number }> }>;
-    cancel?: (opts: { notifications: Array<{ id: number }> }) => Promise<void>;
-    schedule?: (opts: { notifications: Array<Record<string, unknown>> }) => Promise<void>;
-  }>('LocalNotifications');
-
-  if (!localNotifications || typeof localNotifications.schedule !== 'function') {
-    return { scheduledCount: 0, isNativeAvailable: false };
-  }
-
-  try {
-    if (
-      typeof localNotifications.getPending === 'function' &&
-      typeof localNotifications.cancel === 'function'
-    ) {
-      const pending = await localNotifications.getPending();
-      const existing = (pending?.notifications || []).filter(
-        (n) => n.id >= EVENING_ID_START && n.id < EVENING_ID_END
-      );
-      if (existing.length > 0) {
-        await localNotifications.cancel({ notifications: existing });
-      }
-    }
-
-    const plan = buildEveningReminderPlan(settings, refHistory, notes, prefs);
-    if (plan.length === 0) {
-      return { scheduledCount: 0, isNativeAvailable: true };
-    }
-
-    if (typeof localNotifications.requestPermissions === 'function') {
-      const perm = await localNotifications.requestPermissions();
-      if (perm?.display && perm.display !== 'granted') {
-        return { scheduledCount: 0, isNativeAvailable: true };
-      }
-    }
-
-    if (typeof localNotifications.createChannel === 'function') {
-      await localNotifications
-        .createChannel({
-          id: 'vardiya112_evening_channel',
-          name: 'Akşam Önü Hatırlatması',
-          description: 'Ertesi gün nöbetin varsa akşam haber verir, pazar akşamı haftanın özetini gönderir',
-          importance: 3,
-          visibility: 1,
-          vibration: true,
-        })
-        .catch(() => {});
-    }
-
-    await localNotifications.schedule({
-      notifications: plan.map((item) => ({
-        id: item.id,
-        title: item.title,
-        body: item.body,
-        channelId: 'vardiya112_evening_channel',
-        schedule: { at: item.at, allowWhileIdle: true },
-      })),
-    });
-
-    return { scheduledCount: plan.length, isNativeAvailable: true };
-  } catch {
-    return { scheduledCount: 0, isNativeAvailable: true };
-  }
+  const plan = buildEveningReminderPlan(settings, refHistory, notes, prefs);
+  const res = await installNativeNotifications(EVENING_ID_START, EVENING_ID_END, plan, {
+    alarm: false,
+    id: 'vardiya112_evening_channel',
+    name: 'Akşam Önü Hatırlatması',
+    description: 'Ertesi gün nöbetin varsa akşam haber verir, pazar akşamı haftanın özetini gönderir',
+    importance: 3,
+  });
+  return { scheduledCount: res.count, isNativeAvailable: res.isNativeAvailable };
 }

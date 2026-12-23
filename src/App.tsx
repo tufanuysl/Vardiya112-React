@@ -83,6 +83,7 @@ import { useAppUpdate } from './hooks/useAppUpdate';
 import { getThemePreset, normalizeThemeId, resolveEffectiveThemeId } from './themes';
 import { isDesktopAdminOnlyMode, syncSystemChrome } from './services/platform/platformService';
 import {
+  clearAllNativeAlarms,
   syncEveningReminderNotifications,
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
@@ -729,22 +730,6 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isLiveDutyMode, settings, refHistory, notes, triggerShiftToast]);
-
-  // Automatically keep phone's native alarm & notification system synced with personnel shifts
-  useEffect(() => {
-    void syncNativeLocalNotificationsForShifts(settings, refHistory, notes);
-  }, [
-    settings.appRoleMode,
-    settings.reminderMinutesBefore,
-    settings.autoPhoneAlarmSync,
-    settings.is24HourSystem,
-    settings.dayStart,
-    settings.nightStart,
-    settings.shift24Start,
-    settings.activeUnitId,
-    refHistory,
-    notes,
-  ]);
 
   const persistUserCloudProfile = useCallback(
     (
@@ -1843,6 +1828,7 @@ export const App: React.FC = () => {
       setShowFirstLaunchAuth(true);
 
       if (shouldSignOut) {
+        void clearAllNativeAlarms();
         try {
           await signOutBureau();
         } catch {
@@ -2982,8 +2968,21 @@ export const App: React.FC = () => {
     return () => window.removeEventListener(EVENING_REMINDER_CHANGED_EVENT, handleChange);
   }, []);
 
+  // Nöbet alarmları: onaylı izin ve takaslar dahil edilir, izinli günde alarm çalmaz.
   useEffect(() => {
-    if (previewOnly) return;
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
+    const timer = window.setTimeout(() => {
+      void syncNativeLocalNotificationsForShifts(
+        effectiveSettings,
+        refHistory,
+        personalCombinedNotes
+      );
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  useEffect(() => {
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
     const timer = window.setTimeout(() => {
       void syncEveningReminderNotifications(
         effectiveSettings,
@@ -2993,7 +2992,7 @@ export const App: React.FC = () => {
       );
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [previewOnly, eveningPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, eveningPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
 
   useEffect(() => {
     if (previewOnly) return;
@@ -3867,6 +3866,7 @@ export const App: React.FC = () => {
               {/* Slide 2: Takvim (Personnel Mode) */}
               <div className="w-1/2 h-full px-2.5 pt-3 safe-pt flex flex-col justify-center overflow-hidden flex-shrink-0">
                 <CalendarTab
+                  onNotify={(title, message) => triggerShiftToast(title, message, 'custom')}
                   settings={effectiveSettings}
                   refHistory={refHistory}
                   notes={personalCombinedNotes}

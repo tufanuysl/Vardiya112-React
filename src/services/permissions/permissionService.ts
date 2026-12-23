@@ -4,6 +4,16 @@
 import { API_ENDPOINTS } from '../../config/appConfig';
 import { toAbsoluteApiUrl } from '../api/apiClient';
 import { getNativePlugin, getPlatformInfo } from '../platform/platformService';
+import {
+  getShellPermissionStates,
+  hasModernShell,
+  isOutdatedApkShell,
+  requestShellPermission,
+} from '../platform/nativeShell';
+
+/** Eski APK bu izinleri Android'e hiç bildirmemiş; istense de pencere açılmaz. */
+export const NEW_APK_NEEDED_MESSAGE =
+  'Yüklü APK bu izni desteklemiyor. Ayarlar > Uygulama Bilgisi bölümünden yeni APK\'yı yükleyin.';
 
 export type PermissionKind = 'microphone' | 'camera' | 'geolocation' | 'notifications';
 export type PermissionStateResult = 'granted' | 'denied' | 'prompt' | 'unsupported';
@@ -36,6 +46,16 @@ export function getPermissionDeniedGuide(kind: PermissionKind): string {
 export async function queryDevicePermission(kind: PermissionKind): Promise<PermissionCheckOutcome> {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return { state: 'unsupported' };
+  }
+
+  const shellState = getShellPermissionStates()?.[kind];
+  if (shellState) {
+    return shellState === 'denied'
+      ? { state: 'denied', message: getPermissionDeniedGuide(kind) }
+      : { state: shellState };
+  }
+  if (isOutdatedApkShell()) {
+    return { state: 'unsupported', message: NEW_APK_NEEDED_MESSAGE };
   }
 
   // Native Capacitor plugins first when available
@@ -112,6 +132,13 @@ export async function queryDevicePermission(kind: PermissionKind): Promise<Permi
 }
 
 export async function requestMicrophonePermission(): Promise<PermissionCheckOutcome> {
+  if (hasModernShell()) {
+    const state = await requestShellPermission('microphone');
+    if (state === 'denied' || state === 'prompt') {
+      return { state: 'denied', message: getPermissionDeniedGuide('microphone') };
+    }
+  }
+
   let NativeSpeech = getNativePlugin('SpeechRecognition');
   if (!NativeSpeech && getPlatformInfo().isNative) {
     try {
@@ -260,6 +287,11 @@ async function fetchApproximateLocationByIp(): Promise<CoordinatesResult | null>
 }
 
 export async function requestLocationPermissionExplicitly(): Promise<'granted' | 'denied' | 'prompt'> {
+  // Android kabuğunda izin penceresini kabuk açar; WebView'in kendi sorgusu hep "denied" der.
+  if (hasModernShell()) {
+    return (await requestShellPermission('geolocation')) === 'granted' ? 'granted' : 'denied';
+  }
+
   const CapGeo = getNativePlugin('Geolocation');
   if (CapGeo) {
     try {
@@ -316,6 +348,12 @@ export async function requestCurrentLocation(
   timeoutMs = 15_000,
   allowIpFallback = false
 ): Promise<CoordinatesResult> {
+  if (isOutdatedApkShell()) {
+    const ipCoords = allowIpFallback ? await fetchApproximateLocationByIp() : null;
+    if (ipCoords) return ipCoords;
+    throw new Error(NEW_APK_NEEDED_MESSAGE);
+  }
+
   const permState = await requestLocationPermissionExplicitly();
   if (permState === 'denied') {
     throw new Error(getPermissionDeniedGuide('geolocation'));

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { hasModernShell, requestShellPermission } from '../services/platform/nativeShell';
 import { Bell, X, CheckCircle2, Sun, Moon, Sunrise, AlertCircle } from 'lucide-react';
 
 export interface ToastMessage {
@@ -17,6 +18,10 @@ interface ToastNotificationProps {
 export const requestSystemNotificationPermission = async (): Promise<
   'granted' | 'denied' | 'unsupported'
 > => {
+  if (hasModernShell()) {
+    const state = await requestShellPermission('notifications');
+    return state === 'granted' ? 'granted' : 'denied';
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
