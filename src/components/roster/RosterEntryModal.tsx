@@ -34,6 +34,7 @@ import {
   advanceUnitLeaveRequestStageInCloud,
   approveUnitLeaveRequestInCloud,
   deleteUnitRosterNoteFromCloud,
+  isPreviewReadOnlyLocked,
   rejectOrDeleteUnitLeaveRequestInCloud,
 } from '../../services/institutionUnitService';
 import { VardiyaGoogleAuthCard } from '../VardiyaGoogleAuthCard';
@@ -60,6 +61,7 @@ export interface RosterEntryModalProps {
   showTableEntryModal: boolean;
   setShowTableEntryModal: React.Dispatch<React.SetStateAction<boolean>>;
   isAdminBureauMode: boolean;
+  readOnlyPreview?: boolean;
   entryRoleMode: EntryRoleMode;
   activeUnit: InstitutionUnitDoc | null;
   canEditReference: boolean;
@@ -124,6 +126,7 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
   showTableEntryModal,
   setShowTableEntryModal,
   isAdminBureauMode,
+  readOnlyPreview = false,
   entryRoleMode,
   activeUnit,
   canEditReference,
@@ -309,6 +312,7 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                     isAuthorizedAdmin,
                     isAdminPortal: true,
                     unit: activeUnit,
+                    authUser: currentUser,
                     fallbackGroupMembers: settings.groupMembers,
                     fallbackGroupNames: settings.groupNames,
                   });
@@ -384,6 +388,11 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                               <span>Rapor</span>
                             </button>
                           )}
+                          {readOnlyPreview || isPreviewReadOnlyLocked() ? (
+                            <span className="px-2 py-1 rounded-lg border border-amber-500/35 bg-amber-950/50 text-amber-300 text-[10px] font-bold">
+                              Salt okunur önizleme
+                            </span>
+                          ) : (<>
                           {stagePerm.canSign ? (
                             <button
                               type="button"
@@ -444,7 +453,12 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                                   } else {
                                     const daysCount = await approveUnitLeaveRequestInCloud(
                                       req,
-                                      signerLabel
+                                      signerLabel,
+                                      undefined,
+                                      {
+                                        unit: activeUnit,
+                                        myAdminDoc,
+                                      }
                                     );
                                     onTriggerToast?.(
                                       'Talep Onaylandı & Ana Takvime İşlendi',
@@ -474,30 +488,38 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                               {stagePerm.waitingForLabel || stageMeta.shortLabel}
                             </span>
                           )}
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await rejectOrDeleteUnitLeaveRequestInCloud(
-                                  req.unitId,
-                                  req.id,
-                                  undefined,
-                                  req.desc
-                                );
-                                onTriggerToast?.(
-                                  'Talep Reddedildi',
-                                  `${req.personName} personeline ret bildirimi gönderildi.`
-                                );
-                              } catch (e) {
-                                setEntryError(
-                                  e instanceof Error ? e.message : 'Reddetme başarısız.'
-                                );
-                              }
-                            }}
-                            className="px-2 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 text-rose-300 text-[10.5px] font-bold cursor-pointer"
-                          >
-                            Reddet
-                          </button>
+                          {!stagePerm.isSelfBlocked && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await rejectOrDeleteUnitLeaveRequestInCloud(
+                                    req.unitId,
+                                    req.id,
+                                    undefined,
+                                    req.desc,
+                                    myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici',
+                                    {
+                                      unit: activeUnit,
+                                      myAdminDoc,
+                                    }
+                                  );
+                                  onTriggerToast?.(
+                                    'Talep Reddedildi',
+                                    `${req.personName} personeline ret bildirimi gönderildi.`
+                                  );
+                                } catch (e) {
+                                  setEntryError(
+                                    e instanceof Error ? e.message : 'Reddetme başarısız.'
+                                  );
+                                }
+                              }}
+                              className="px-2 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 text-rose-300 text-[10.5px] font-bold cursor-pointer"
+                            >
+                              Reddet
+                            </button>
+                          )}
+                          </>)}
                         </div>
                       ) : (
                         <div className="flex items-center gap-1 shrink-0">

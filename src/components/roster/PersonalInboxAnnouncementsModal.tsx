@@ -552,6 +552,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                           isAuthorizedAdmin,
                           isAdminPortal: false,
                           unit: activeUnit,
+                          authUser: currentUser,
                           fallbackGroupMembers: settings.groupMembers,
                           fallbackGroupNames: settings.groupNames,
                           knownUnits,
@@ -662,26 +663,28 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
 
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                               <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={isBusyThis}
-                                  onClick={() => {
-                                    if (isRejectingThis) {
-                                      setInboxRejectingId(null);
-                                      setInboxRejectReason('');
-                                    } else {
-                                      setInboxRejectingId(req.id);
-                                      setInboxRejectReason('');
-                                    }
-                                  }}
-                                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
-                                    isLight
-                                      ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
-                                      : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/35 text-rose-300'
-                                  }`}
-                                >
-                                  Reddet
-                                </button>
+                                {!perm.isSelfBlocked && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusyThis}
+                                    onClick={() => {
+                                      if (isRejectingThis) {
+                                        setInboxRejectingId(null);
+                                        setInboxRejectReason('');
+                                      } else {
+                                        setInboxRejectingId(req.id);
+                                        setInboxRejectReason('');
+                                      }
+                                    }}
+                                    className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+                                      isLight
+                                        ? 'bg-white hover:bg-rose-50 border-rose-200 text-rose-600'
+                                        : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/35 text-rose-300'
+                                    }`}
+                                  >
+                                    Reddet
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={isBusyThis}

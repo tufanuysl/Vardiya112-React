@@ -55,6 +55,7 @@ import {
   INSTITUTION_TYPES,
   isBuiltInInstitutionType,
   isGenericGroupLabel,
+  isPreviewReadOnlyLocked,
   isRemovedExternalInstitutionType,
   isTestAdminRole,
   isUserSuperAdmin,
@@ -202,6 +203,7 @@ interface BureauAdminModalProps {
     email: string;
     displayName: string;
   } | null;
+  readOnlyPreview?: boolean;
   onSwitchToPersonnelMode?: () => void;
   onOpenFirstLaunchScreen?: () => void;
   onSwitchAssignment?: (assignmentId: string) => void;
@@ -350,6 +352,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   onInspectPersonnelPanel,
   canPreviewAdminPanels = false,
   previewAdminOverride = null,
+  readOnlyPreview = false,
   onSwitchToPersonnelMode,
   onOpenFirstLaunchScreen,
   onSwitchAssignment,
@@ -664,6 +667,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   );
 
   const isPreviewingAdmin = Boolean(realIsSuperAdmin && previewAdminOverride);
+  const isReadOnlyPreviewMode = Boolean(readOnlyPreview || isPreviewingAdmin || isPreviewReadOnlyLocked());
   const isSuperAdmin = isPreviewingAdmin ? false : realIsSuperAdmin;
   const myAdminDoc = useMemo(() => isPreviewingAdmin ? previewAdminOverride!.adminDoc : activeAdminView(ownAdminDoc, activeAssignmentIdState),
     [isPreviewingAdmin, previewAdminOverride, ownAdminDoc, activeAssignmentIdState]);
@@ -7354,6 +7358,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                 isAuthorizedAdmin,
                                 isAdminPortal: true,
                                 unit: activeUnit,
+                                authUser: currentUser,
                                 activeAssignmentId: activeAssignmentIdState,
                                 knownUnits: allUnits,
                                 fallbackGroupMembers: settings.groupMembers,
@@ -7503,7 +7508,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
                                 <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200/60 dark:border-slate-800/80 shrink-0 w-full lg:w-auto">
                                   {/* Reddet (solda / ayrılmış — yanlış basmayı önler) */}
-                                  {!isAlreadyApproved && (
+                                  {!isAlreadyApproved && !isReadOnlyPreviewMode && !stagePerm.isSelfBlocked && (
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -7530,7 +7535,12 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                                 req.id,
                                                 reason,
                                                 req.desc,
-                                                myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici'
+                                                myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici',
+                                                {
+                                                  unit: activeUnit,
+                                                  myAdminDoc,
+                                                  activeAssignmentId: activeAssignmentIdState,
+                                                }
                                               );
                                               onTriggerToast(
                                                 'Talep Reddedildi',
@@ -7586,7 +7596,18 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                                     )}
 
                                     {!isAlreadyApproved &&
-                                      (stagePerm.canSign ? (
+                                      (isReadOnlyPreviewMode ? (
+                                        <span
+                                          className={`min-h-[40px] h-10 px-3 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                                            isLight
+                                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                              : 'bg-amber-950/35 border-amber-500/35 text-amber-300'
+                                          }`}
+                                          title="İşlem için üst çubuktan “Vekâleten işlem yap” ile oturum açın."
+                                        >
+                                          Salt okunur önizleme · Vekâlet oturumu açın
+                                        </span>
+                                      ) : stagePerm.canSign ? (
                                         <button
                                           type="button"
                                           onClick={async () => {
@@ -8621,6 +8642,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
           isSuperAdmin={isSuperAdmin}
           isAuthorizedAdmin={isAuthorizedAdmin}
           isAdminPortal={true}
+          readOnlyPreview={isReadOnlyPreviewMode}
           onTriggerToast={onTriggerToast}
           onClose={() => setReviewingLeaveRequest(null)}
         />

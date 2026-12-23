@@ -39,6 +39,7 @@ import { SignaturePadBox, getSavedSignatureFromStorage } from './SignaturePadBox
 import {
   advanceUnitLeaveRequestStageInCloud,
   getActiveAdminAssignmentId,
+  isPreviewReadOnlyLocked,
   rejectOrDeleteUnitLeaveRequestInCloud,
 } from '../services/institutionUnitService';
 import { trDateFormatter } from '../shiftEngine';
@@ -56,6 +57,7 @@ interface RequestApprovalDrawerModalProps {
   isSuperAdmin?: boolean;
   isAuthorizedAdmin?: boolean;
   isAdminPortal?: boolean;
+  readOnlyPreview?: boolean;
   fallbackGroupMembers?: string[] | null;
   fallbackGroupNames?: string[] | null;
   onTriggerToast?: (title: string, message: string) => void;
@@ -74,11 +76,13 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
   isSuperAdmin = false,
   isAuthorizedAdmin = false,
   isAdminPortal = false,
+  readOnlyPreview = false,
   fallbackGroupMembers = null,
   fallbackGroupNames = null,
   onTriggerToast,
   onClose,
 }) => {
+  const isReadOnlyPreview = Boolean(readOnlyPreview || isPreviewReadOnlyLocked());
   const paperRef = useRef<HTMLDivElement | null>(null);
   const [signatureDataUrl, setSignatureDataUrl] = useState<string>(() =>
     getSavedSignatureFromStorage(currentSignerName)
@@ -193,7 +197,12 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
         requestDoc.id,
         rejectReason.trim() || undefined,
         requestDoc.desc,
-        currentSignerName || 'Yetkili'
+        currentSignerName || 'Yetkili',
+        {
+          unit,
+          myAdminDoc,
+          activeAssignmentId,
+        }
       );
       onTriggerToast?.(
         'Talep Reddedildi',
@@ -561,7 +570,40 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
           </div>
 
           {/* Active Stage Sign & Approve Box */}
-          {isPending && permission.canSign && (
+          {isPending && isReadOnlyPreview && (
+            <div
+              className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
+                isLight
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-amber-950/30 border-amber-500/35 text-amber-200'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+              <div className="space-y-0.5">
+                <div className="font-extrabold">Salt Okunur Önizleme</div>
+                <div className="opacity-85 leading-relaxed">
+                  Önizleme modunda onay veya ret işlemi yapılamaz. İşlem için üst çubuktan
+                  “Vekâleten işlem yap” ile oturum açın.
+                </div>
+              </div>
+            </div>
+          )}
+          {isPending && !isReadOnlyPreview && permission.isSelfBlocked && (
+            <div
+              className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
+                isLight
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-rose-950/30 border-rose-500/35 text-rose-200'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+              <div className="space-y-0.5">
+                <div className="font-extrabold">{permission.waitingForLabel}</div>
+                <div className="opacity-85 leading-relaxed">{permission.reasonLabel}</div>
+              </div>
+            </div>
+          )}
+          {isPending && permission.canSign && !isReadOnlyPreview && !permission.isSelfBlocked && (
             <div
               className={`p-4 rounded-xl border space-y-3 ${
                 isLight
@@ -682,7 +724,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
           )}
 
           {/* Notice when pending but current user is NOT authorized for this stage or is blocked by self-approval */}
-          {isPending && !permission.canSign && (
+          {isPending && !permission.canSign && !isReadOnlyPreview && (
             <div
               className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
                 permission.isSelfBlocked

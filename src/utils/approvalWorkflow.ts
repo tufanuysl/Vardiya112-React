@@ -756,7 +756,7 @@ export function canUserSignCurrentStage(params: {
     knownUnits,
   } = params;
 
-  // 0. TERMINAL STATUS & DOUBLE-APPROVAL PROTECTION
+  // 0. TERMINAL STATUS PROTECTION
   if (!isLeaveRequestPendingStatus(req.status)) {
     return {
       canSign: false,
@@ -768,6 +768,70 @@ export function canUserSignCurrentStage(params: {
     };
   }
 
+  const currentUser = auth.currentUser;
+  const cleanWorker = (workerName || '').trim();
+
+  const effectiveAuthUser: PermissibleAuthUser | null =
+    authUser !== undefined
+      ? authUser
+      : currentUser
+      ? currentUser
+      : isSuperAdmin === true
+      ? {
+          uid: 'super-admin-context',
+          email: ROOT_SUPER_ADMIN_EMAIL,
+          emailVerified: true,
+        }
+      : myAdminDoc?.email && isAuthorizedAdmin !== false
+      ? {
+          uid: myAdminDoc.uid || 'admin-doc-context',
+          email: myAdminDoc.email,
+          emailVerified: true,
+        }
+      : null;
+
+  // 1. STRICT ANTI-SELF-APPROVAL & INDEPENDENT REVIEWER CHECK
+  const isWorkerNameSelf = Boolean(cleanWorker && isSamePersonNameTR(cleanWorker, req.personName));
+  const isUidRequesterSelf = Boolean(
+    effectiveAuthUser?.uid && req.requesterUid && effectiveAuthUser.uid === req.requesterUid
+  );
+  const isUnidentifiedAccountSelf =
+    !cleanWorker &&
+    Boolean(
+      (myAdminDoc?.name && isSamePersonNameTR(myAdminDoc.name, req.personName)) ||
+        (currentUser && verifyGoogleAccountMatchesPerson(req.personName, currentUser).matched)
+    );
+  const isApplicantSelf = isWorkerNameSelf || isUidRequesterSelf || isUnidentifiedAccountSelf;
+
+  if (isApplicantSelf) {
+    return {
+      canSign: false,
+      canDirectFinalApprove: false,
+      isSelfBlocked: true,
+      waitingForLabel: '⛔ Kendi Talebinizi Onaylayamazsınız',
+      reasonLabel:
+        'Güvenlik kuralı gereği personel veya yönetici kendi oluşturduğu izin/nöbet değişimi talebini onaylayamaz veya reddedemez.',
+    };
+  }
+
+  const hasAlreadySignedAnyStage = Boolean(
+    effectiveAuthUser?.uid &&
+      Object.values(req.approvals ?? {}).some(
+        (a) => a && typeof a === 'object' && a.signerUid === effectiveAuthUser.uid
+      )
+  );
+  if (hasAlreadySignedAnyStage) {
+    return {
+      canSign: false,
+      canDirectFinalApprove: false,
+      isSelfBlocked: true,
+      waitingForLabel: '⛔ Bu Talebi Daha Önce İmzaladınız',
+      reasonLabel:
+        'Bağımsız onay kuralı gereği aynı talepte birden fazla aşamayı onaylayamaz veya reddedemezsiniz.',
+    };
+  }
+
+  // 1b. DOUBLE-APPROVAL PROTECTION
   if (req.status === 'PENDING_PARTNER' && req.approvals?.partner?.approved === true) {
     return {
       canSign: false,
@@ -802,50 +866,6 @@ export function canUserSignCurrentStage(params: {
       canDirectFinalApprove: false,
       waitingForLabel: 'Kurum Müdürü Son Onayı Tamamlandı',
       reasonLabel: 'Kurum Müdürü son onayı daha önce verilmiş; aynı aşama iki kez onaylanamaz.',
-    };
-  }
-
-  const currentUser = auth.currentUser;
-  const cleanWorker = (workerName || '').trim();
-
-  const effectiveAuthUser: PermissibleAuthUser | null =
-    authUser !== undefined
-      ? authUser
-      : currentUser
-      ? currentUser
-      : isSuperAdmin === true
-      ? {
-          uid: 'super-admin-context',
-          email: ROOT_SUPER_ADMIN_EMAIL,
-          emailVerified: true,
-        }
-      : myAdminDoc?.email && isAuthorizedAdmin !== false
-      ? {
-          uid: myAdminDoc.uid || 'admin-doc-context',
-          email: myAdminDoc.email,
-          emailVerified: true,
-        }
-      : null;
-
-  // 1. STRICT ANTI-SELF-APPROVAL CHECK
-  const isWorkerNameSelf = Boolean(cleanWorker && isSamePersonNameTR(cleanWorker, req.personName));
-  const isUnidentifiedAccountSelf =
-    !cleanWorker &&
-    Boolean(
-      (effectiveAuthUser?.uid && req.requesterUid && effectiveAuthUser.uid === req.requesterUid) ||
-        (myAdminDoc?.name && isSamePersonNameTR(myAdminDoc.name, req.personName)) ||
-        (currentUser && verifyGoogleAccountMatchesPerson(req.personName, currentUser).matched)
-    );
-  const isApplicantSelf = isWorkerNameSelf || isUnidentifiedAccountSelf;
-
-  if (isApplicantSelf) {
-    return {
-      canSign: false,
-      canDirectFinalApprove: false,
-      isSelfBlocked: true,
-      waitingForLabel: '⛔ Kendi Talebinizi Onaylayamazsınız',
-      reasonLabel:
-        'Güvenlik kuralı gereği personel veya yönetici kendi oluşturduğu izin/nöbet değişimi talebini onaylayamaz.',
     };
   }
 

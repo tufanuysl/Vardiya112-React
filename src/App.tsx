@@ -1855,6 +1855,7 @@ export const App: React.FC = () => {
   const isImpersonatingPersonnel = Boolean(impersonatedPersonnel && canInspectPersonnelPanels);
   const leaveConfirmation = React.useRef<LeaveConfirmation | null>(null);
   const previewOnly = isImpersonatingPersonnel || isPreviewingAdminPanel;
+  const isReadOnlyPreview = Boolean(previewOnly && !rootPanel);
   React.useLayoutEffect(() => {
     setPreviewReadOnly(previewOnly, rootPanel ? adminSession : null);
     return () => setPreviewReadOnly(false);
@@ -3489,6 +3490,7 @@ export const App: React.FC = () => {
                   unitsLoaded={unitsLoaded}
                   activeUnit={activeUnit}
                   isAdminBureauMode={true}
+                  readOnlyPreview={isReadOnlyPreview}
                   embeddedAsAdminHome={true}
                   desktopWorkspaceMode={isAdminWideViewport}
                   externalShowLivePanel={showDesktopLivePanel}
@@ -3560,6 +3562,7 @@ export const App: React.FC = () => {
                   }
                   canPreviewAdminPanels={isSuperAdmin}
                   previewAdminOverride={previewAdminOverride}
+                  readOnlyPreview={isReadOnlyPreview}
                   onSwitchToPersonnelMode={
                     canSwitchToPersonnelPortal ? () => handleSwitchPortalRole('personnel') : undefined
                   }
@@ -3663,6 +3666,7 @@ export const App: React.FC = () => {
                     unitsLoaded={unitsLoaded}
                     activeUnit={activeUnit}
                     isAdminBureauMode={false}
+                    readOnlyPreview={isReadOnlyPreview}
                     embeddedInViewport={true}
                     isVisible={showRosterTable}
                     onClose={() => setShowRosterTable(false)}
@@ -4257,11 +4261,12 @@ export const App: React.FC = () => {
           activeProfileName={effectiveWorkerName || activeProfile?.name}
           activeUnit={activeUnit}
           activeUnitLeaveRequests={activeUnitLeaveRequests}
-          myAdminDoc={myAdminDoc}
-          isSuperAdmin={isSuperAdmin}
-          isAuthorizedAdmin={isAuthorizedAdmin}
+          myAdminDoc={previewAdminOverride ? previewAdminOverride.adminDoc : isImpersonatingPersonnel ? null : myAdminDoc}
+          isSuperAdmin={isReadOnlyPreview ? false : isSuperAdmin}
+          isAuthorizedAdmin={previewAdminOverride ? true : isImpersonatingPersonnel ? false : isAuthorizedAdmin}
           currentUserUid={currentUser?.uid}
           isAdminBureauMode={isAdminBureauMode}
+          readOnlyPreview={isReadOnlyPreview}
           onRememberWorkerName={(workerName) => {
             const clean = workerName.trim();
             if (clean && !settings.activeWorkerName?.trim()) {
@@ -4373,10 +4378,11 @@ export const App: React.FC = () => {
           currentSignerName={
             activePersonnelIdentity || myAdminDoc?.name || currentUser?.displayName || 'Personel'
           }
-          myAdminDoc={myAdminDoc}
-          isSuperAdmin={isSuperAdmin}
-          isAuthorizedAdmin={Boolean(myAdminDoc)}
+          myAdminDoc={previewAdminOverride ? previewAdminOverride.adminDoc : isImpersonatingPersonnel ? null : myAdminDoc}
+          isSuperAdmin={isReadOnlyPreview ? false : isSuperAdmin}
+          isAuthorizedAdmin={previewAdminOverride ? true : isImpersonatingPersonnel ? false : Boolean(myAdminDoc)}
           isAdminPortal={isAdminBureauMode}
+          readOnlyPreview={isReadOnlyPreview}
           fallbackGroupMembers={settings.groupMembers}
           fallbackGroupNames={settings.groupNames}
           onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}

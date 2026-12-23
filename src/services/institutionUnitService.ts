@@ -21,7 +21,7 @@ import {
   where,
   writeBatch as cloudwriteBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError as rawHandleFirestoreError, OperationType } from '../firebase';
 import {
   AdminAuthorityRole,
   AdminHierarchyTier,
@@ -203,14 +203,39 @@ let activeAdminAssignmentIdCache: string | null = null;
 // Root panel actions use the actor's own Firebase account. Personnel previews stay locked.
 let previewLocked = false;
 let rootPanelSession: AdminSession | null = null;
+export class PreviewReadOnlyError extends Error {}
+
 export function setPreviewReadOnly(value: boolean, session: AdminSession | null = null) {
   previewLocked = value;
   rootPanelSession = value ? session : null;
 }
+export function isPreviewReadOnlyLocked(): boolean {
+  return Boolean(
+    previewLocked &&
+      !activeAdminSession(
+        rootPanelSession,
+        auth.currentUser,
+        rootPanelSession?.unitId,
+        rootPanelSession?.email
+      )
+  );
+}
+function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  if (
+    error instanceof PreviewReadOnlyError ||
+    (error instanceof Error && error.message.includes('Önizleme salt okunur'))
+  ) {
+    throw error;
+  }
+  return rawHandleFirestoreError(error, operationType, path);
+}
 function assertPreviewWritable() {
-  if (previewLocked && !activeAdminSession(rootPanelSession, auth.currentUser,
-      rootPanelSession?.unitId, rootPanelSession?.email)) {
-    throw new Error('Önizleme salt okunur. İşlem için geçerli bir vekâlet oturumu açın.');
+  if (isPreviewReadOnlyLocked()) {
+    throw new PreviewReadOnlyError('Önizleme salt okunur. İşlem için geçerli bir vekâlet oturumu açın.');
   }
 }
 function guardPreview<T extends (...args: any[])=>any>(write:T):T {
@@ -5142,6 +5167,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
   user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
   activeAssignmentId?: string | null;
 }): Promise<{ nextStatus: LeaveRequestStatus; addedDays: number }> {
+  assertPreviewWritable();
   const activeDb = getActiveDb();
   const user = getActiveCloudAuthUser(params.user);
 
@@ -5176,9 +5202,20 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
   );
   const isGoogleSelf =
     !cleanSigner && verifyGoogleAccountMatchesPerson(reqDoc.personName, user).matched;
+  const hasSignedReqBefore = Boolean(
+    user?.uid &&
+      Object.values(reqDoc.approvals || {}).some(
+        (s) => s && typeof s === 'object' && s.signerUid === user.uid
+      )
+  );
   if (isSignerSelf || isUidSelf || isGoogleSelf) {
     throw new Error(
       'Güvenlik kuralı gereği kendi oluşturduğunuz izin veya nöbet değişimi talebini kendiniz onaylayamazsınız.'
+    );
+  }
+  if (hasSignedReqBefore) {
+    throw new Error(
+      'Bağımsız onay kuralı gereği daha önce imzaladığınız bir talepte sonraki aşamayı onaylayamazsınız.'
     );
   }
 
@@ -5379,37 +5416,23 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
           'Bu onay aşaması için yetkiniz bulunmuyor: doğrulanmış karşı personel (partnerUid) uyuşmuyor.'
         );
       }
-      if (Object.values(sourceData.approvals || {}).some(stamp => stamp.approved && stamp.signerUid === user.uid)) {
-        throw new Error('Aynı kişi bağımsız onay aşamalarını tamamlayamaz.');
+      if (
+        (sourceData.requesterUid && sourceData.requesterUid === user.uid) ||
+        Object.values(sourceData.approvals || {}).some(
+          (s) => s && typeof s === 'object' && s.signerUid === user.uid
+        )
+      ) {
+        throw new Error(
+          'Bağımsız onay kuralı gereği kendi oluşturduğunuz veya daha önce imzaladığınız talebi onaylayamazsınız.'
+        );
       }
       if (sourceData.approvals?.[targetKey]?.approved === true) {
         throw new Error('Bu onay aşaması zaten tamamlanmış; çift onay engellendi.');
       }
 
-      const existingApprovals: LeaveRequestApprovalsMap = {};
-      const validApprovalKeys: Array<keyof LeaveRequestApprovalsMap> = [
-        'applicant',
-        'partner',
-        'gs',
-        'partnerGs',
-        'bureau',
-        'quality',
-        'director',
-      ];
-      const baseApprovals = sourceData.approvals || reqDoc.approvals;
-      if (baseApprovals && typeof baseApprovals === 'object') {
-        for (const k of validApprovalKeys) {
-          const prevStamp = baseApprovals[k];
-          if (prevStamp && typeof prevStamp === 'object') {
-            existingApprovals[k] = sanitizeApprovalStamp(prevStamp);
-          }
-        }
-      }
-      existingApprovals[targetKey] = stamp;
-
       const updatePayload: Record<string, unknown> = {
         status: targetStatus,
-        ...(direct ? { 'approvals.director': stamp } : { approvals: existingApprovals }),
+        [`approvals.${targetKey}`]: stamp,
         updatedAt: serverTimestamp(),
       };
       if (!sourceData.verificationCode && !reqDoc.verificationCode) {
@@ -5427,10 +5450,17 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
   } catch (error) {
     if (
       error instanceof Error &&
+      !('code' in error) &&
       (error.message.includes('zaten sonuçlandırılmış') ||
         error.message.includes('çift onay') ||
         error.message.includes('başka bir yetkili') ||
-        error.message.includes('yetkiniz bulunmuyor'))
+        error.message.includes('yetkiniz bulunmuyor') ||
+        error.message.includes('bağımsız') ||
+        error.message.includes('Bağımsız') ||
+        error.message.includes('Güvenlik kuralı') ||
+        error.message.includes('Kurum bulunamadı') ||
+        error.message.includes('Geçerli bir tarih') ||
+        error.message.includes('Onaylanacak tarih'))
     ) {
       throw error;
     }
@@ -5512,6 +5542,7 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
     activeAssignmentId?: string | null;
   }
 ): Promise<void> {
+  assertPreviewWritable();
   const activeDb = getActiveDb();
   const user = getActiveCloudAuthUser(options?.user);
   const path = `units/${unitId}/leaveRequests/${reqId}`;
@@ -5544,6 +5575,17 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
       if (!user || !user.uid) {
         throw new Error('Bu onay aşaması için yetkiniz bulunmuyor: doğrulanmış oturum gereklidir.');
       }
+
+      const hasSignedAnyStage = Object.values(liveData.approvals || {}).some(
+        (s) => s && typeof s === 'object' && s.signerUid === user.uid
+      );
+      const isRequesterSelf = Boolean(liveData.requesterUid && liveData.requesterUid === user.uid);
+      if (hasSignedAnyStage || isRequesterSelf) {
+        throw new Error(
+          'Bağımsız onay kuralı gereği kendi oluşturduğunuz veya daha önce imzaladığınız talebi reddedemezsiniz; işlemi başka bir yetkili yapmalıdır.'
+        );
+      }
+
       if (!isSuper) {
         if (liveData.status === 'PENDING_PARTNER') {
           const isVerifiedPartner = Boolean(
@@ -5572,25 +5614,45 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
             liveData.status === 'PENDING_BUREAU' || liveData.status === 'PENDING_DIRECTOR'
               ? ['leave.approve_bureau', 'leave.approve_director']
               : ['leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'];
-          const allowed = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+          const isPersonBasedTarget =
+            (liveData.status === 'PENDING_GS' || liveData.status === 'PENDING') &&
+            isPersonBasedInstitutionUnit(targetUnit);
+          const allowedPrimary = canAdminManageUnit(targetUnit, callerAdminDoc, false, {
             user,
             activeAssignmentId: options?.activeAssignmentId,
             requiredPermission: requiredPerms,
-            targetGroupIdx: liveData.groupIdx,
+            targetGroupIdx: isPersonBasedTarget ? 0 : liveData.groupIdx,
           });
-          if (!allowed) {
+          const allowedPartnerGs =
+            !allowedPrimary &&
+            liveData.status === 'PENDING_GS' &&
+            liveData.type === 'Nöbet Değişimi' &&
+            typeof liveData.partnerGroupIdx === 'number' &&
+            liveData.partnerGroupIdx >= 0 &&
+            canAdminManageUnit(targetUnit, callerAdminDoc, false, {
+              user,
+              activeAssignmentId: options?.activeAssignmentId,
+              requiredPermission: requiredPerms,
+              targetGroupIdx: isPersonBasedTarget ? 0 : liveData.partnerGroupIdx,
+            });
+          if (!allowedPrimary && !allowedPartnerGs) {
             throw new Error('Bu onay aşaması için yetkiniz bulunmuyor.');
           }
         }
       }
 
+      const rawRejectedBy = clampString(
+        rejectedByName || user?.displayName || user?.email || 'Yetkili',
+        100,
+        'Yetkili'
+      );
+      const safeRejectedBy = rawRejectedBy.startsWith('Vekâleten')
+        ? rawRejectedBy.replace(/^Vekâleten(?:\s*[•·-]\s*)?/, '').trim() || 'Yetkili'
+        : rawRejectedBy;
+
       const payload: Record<string, unknown> = {
         status: 'REJECTED',
-        rejectedBy: clampString(
-          rejectedByName || user?.displayName || user?.email || 'Yetkili',
-          100,
-          'Yetkili'
-        ),
+        rejectedBy: safeRejectedBy,
         updatedAt: serverTimestamp(),
       };
 
@@ -5608,9 +5670,13 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
   } catch (error) {
     if (
       error instanceof Error &&
+      !('code' in error) &&
       (error.message.includes('zaten sonuçlandırılmış') ||
         error.message.includes('yetkiniz bulunmuyor') ||
-        error.message.includes('bulunamadı'))
+        error.message.includes('bulunamadı') ||
+        error.message.includes('Bağımsız') ||
+        error.message.includes('bağımsız') ||
+        error.message.includes('reddedemezsiniz'))
     ) {
       throw error;
     }

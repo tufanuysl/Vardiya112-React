@@ -29,6 +29,7 @@ import { formatTitleCaseTR } from '../storage';
 import { isLightTheme } from '../themes';
 import {
   addUnitRosterNoteRangeToCloud,
+  isPreviewReadOnlyLocked,
 } from '../services/institutionUnitService';
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import {
@@ -80,6 +81,7 @@ interface QuickNoteModalProps {
   isAuthorizedAdmin?: boolean;
   currentUserUid?: string | null;
   isAdminBureauMode?: boolean;
+  readOnlyPreview?: boolean;
   activeProfileName?: string;
   onSaveNote: (note: NoteItem) => void;
   onSaveNotesBatch?: (notesToAdd: NoteItem[]) => void;
@@ -116,6 +118,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   isAuthorizedAdmin = false,
   currentUserUid = null,
   isAdminBureauMode = false,
+  readOnlyPreview = false,
   activeProfileName,
   onSaveNote,
   onSaveNotesBatch,
@@ -568,6 +571,13 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
 
     // 0. Admin Bureau Mode + Active Unit -> Write directly to official Firestore `/units/{unitId}/rosterNotes`
     if (isAdminBureauMode && activeUnit) {
+      if (readOnlyPreview || isPreviewReadOnlyLocked()) {
+        onTriggerToast?.(
+          'Önizleme Salt Okunur',
+          'İşlem yapmak için üst çubuktan “Vekâleten işlem yap” ile oturum açın.'
+        );
+        return;
+      }
       setSubmittingApproval(true);
       try {
         const addedDays = await addUnitRosterNoteRangeToCloud({
@@ -1964,6 +1974,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           isSuperAdmin={isSuperAdmin}
           isAuthorizedAdmin={isAuthorizedAdmin}
           isAdminPortal={isAdminBureauMode}
+          readOnlyPreview={Boolean(readOnlyPreview || isPreviewReadOnlyLocked())}
           onTriggerToast={onTriggerToast}
           onClose={() => setSelectedRequestForModal(null)}
         />

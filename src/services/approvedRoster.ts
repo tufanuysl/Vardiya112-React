@@ -29,15 +29,17 @@ export function writeApprovedRoster(tx: Transaction, unitRef: DocumentReference,
     const hasPrivateDetail = !!r.desc || attached;
     if (hasPrivateDetail) tx.set(doc(unitRef, 'rosterNoteDetails', note.id), {
       ...base, date, noteId: note.id, city: unit.city, unitCode: unit.unitCode,
-      personKey: buildPersonLockKey(r.personName), recordType: r.type, privateDesc: r.desc || '',
-      attachmentStoragePath: attached ? r.attachmentStoragePath || '' : '',
-      attachmentName: attached ? r.attachmentName || '' : '',
-      attachmentType: attached ? r.attachmentType || '' : '',
-      attachmentDataUrl: attached && !r.attachmentStoragePath ? r.attachmentDataUrl || '' : '',
+      personKey: buildPersonLockKey(r.personName), recordType: r.type,
+      privateDesc: (r.desc || '').slice(0, 500),
+      attachmentStoragePath: attached ? (r.attachmentStoragePath || '').slice(0, 300) : '',
+      attachmentName: attached ? (r.attachmentName || '').slice(0, 160) : '',
+      attachmentType: attached ? (r.attachmentType || '').slice(0, 80) : '',
+      attachmentDataUrl: attached && !r.attachmentStoragePath ? (r.attachmentDataUrl || '').slice(0, 750000) : '',
     });
     tx.set(note, {
       ...base, date, type: r.type, desc: '', hasPrivateDetail,
-      swapWithPerson: swap ? r.swapWithPerson : '', swapTargetDate: swap ? r.swapTargetDate : '',
+      swapWithPerson: swap ? (r.swapWithPerson || '').slice(0, 100) : '',
+      swapTargetDate: swap ? (r.swapTargetDate || '') : '',
       swapShiftType: r.swapShiftType || 'GUNDUZ',
     });
   }

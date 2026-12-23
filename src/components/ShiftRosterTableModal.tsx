@@ -175,6 +175,7 @@ interface ShiftRosterTableModalProps {
   unitsLoaded?: boolean;
   activeUnit?: InstitutionUnitDoc | null;
   isAdminBureauMode?: boolean;
+  readOnlyPreview?: boolean;
   embeddedAsAdminHome?: boolean;
   desktopWorkspaceMode?: boolean;
   externalShowLivePanel?: boolean;
@@ -216,6 +217,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   unitsLoaded = true,
   activeUnit = null,
   isAdminBureauMode = false,
+  readOnlyPreview = false,
   embeddedAsAdminHome = false,
   desktopWorkspaceMode = false,
   externalShowLivePanel = false,
@@ -2815,6 +2817,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const targetPerson = (entryPersonName || cleanActiveProfile || '').trim();
 
     if (entryRoleMode === 'admin') {
+      if (readOnlyPreview) {
+        setEntryError('Önizleme salt okunur. İşlem için üst çubuktan “Vekâleten işlem yap” ile oturum açın.');
+        return;
+      }
       if (!currentUser || !isAuthorizedAdmin) {
         setEntryError(
           'Yönetici olarak tüm kuruma veri girebilmek için Ana Yönetici tarafından yetkilendirilmiş Kurum İdari Büro Sorumlusu hesabıyla giriş yapmalısınız.'
@@ -6791,6 +6797,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         showTableEntryModal={showTableEntryModal}
         setShowTableEntryModal={setShowTableEntryModal}
         isAdminBureauMode={isAdminBureauMode}
+        readOnlyPreview={readOnlyPreview}
         entryRoleMode={entryRoleMode}
         activeUnit={activeUnit}
         canEditReference={canEditReference}

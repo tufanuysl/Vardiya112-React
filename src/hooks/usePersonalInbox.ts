@@ -1135,7 +1135,12 @@ export function usePersonalInbox({
           req.id,
           inboxRejectReason.trim() || undefined,
           req.desc,
-          signerIdentity
+          signerIdentity,
+          {
+            unit: activeUnit,
+            myAdminDoc,
+            activeAssignmentId: null,
+          }
         );
         setInboxRejectingId(null);
         setInboxRejectReason('');
@@ -1155,9 +1160,12 @@ export function usePersonalInbox({
       }
     },
     [
-      preview,personnelActionableRequests,activePersonnelIdentity,
-      myAdminDoc?.name,
+      preview,
+      personnelActionableRequests,
+      activePersonnelIdentity,
+      myAdminDoc,
       currentUser?.displayName,
+      activeUnit,
       inboxRejectReason,
       triggerShiftToast,
     ]
