@@ -116,6 +116,7 @@ import {
   PenTool,
   Printer,
   Star,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
@@ -189,6 +190,7 @@ interface SettingsTabProps {
   onTriggerTestReminder?: (title: string, message: string) => void;
   appUpdate?: AppUpdateState;
   onClose?: () => void;
+  onOpenSwapBoard?: () => void;
 }
 
 export type SettingsSubPage =
@@ -276,6 +278,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onTriggerToast,
   appUpdate,
   onClose,
+  onOpenSwapBoard,
 }) => {
   const isAdminMode = settings.appRoleMode === 'admin';
   const isLight = isLightTheme(settings.theme);
@@ -2264,6 +2267,30 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         <ChevronRight className="w-4 h-4" />
                       </div>
                     </button>
+
+                    {/* Nöbet Takas Panosu */}
+                    {onOpenSwapBoard && (
+                      <button
+                        type="button"
+                        onClick={onOpenSwapBoard}
+                        className="w-full py-3 flex items-center justify-between gap-3 text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={iconBoxClass('rose')}>
+                            <ArrowLeftRight className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold">Nöbet Takas Panosu</div>
+                            <div className="text-[10.5px] text-slate-400 truncate">
+                              Devretmek istediğin nöbeti ilan et, ilanlara talip ol
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 text-slate-400 group-hover:text-rose-500 transition shrink-0">
+                          <ChevronRight className="w-4 h-4" />
+                        </div>
+                      </button>
+                    )}
 
                     {/* Kayıtlı İmzalarım */}
                     <button

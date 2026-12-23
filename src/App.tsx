@@ -85,6 +85,7 @@ import {
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
+import { SwapBoardSheet } from './components/SwapBoardSheet';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
@@ -264,6 +265,12 @@ export const App: React.FC = () => {
   const [showAnnouncementModal, setShowAnnouncementModal] = useState<boolean>(false);
   const [previewDocument, setPreviewDocument] = useState<PreviewDocumentItem | null>(null);
   const [selectedCalendarDateForNote, setSelectedCalendarDateForNote] = useState<string | null>(null);
+  // Nöbet takas panosu ve panodan açılan doldurulmuş değişim formu
+  const [showSwapBoard, setShowSwapBoard] = useState(false);
+  const [swapFormPrefill, setSwapFormPrefill] = useState<{
+    withPerson: string;
+    shiftType: 'GUNDUZ' | 'AKSAM';
+  } | null>(null);
   const [sunClockNow, setSunClockNow] = useState<Date>(() => new Date());
 
   // Multi-Institution Cloud Server State (Firestore) & Role State (Yönetici / Admin / Çalışan)
@@ -4222,6 +4229,14 @@ export const App: React.FC = () => {
               }}
               appUpdate={appUpdate}
               onClose={() => setShowSettingsModal(false)}
+              onOpenSwapBoard={
+                isAdminBureauMode
+                  ? undefined
+                  : () => {
+                      setShowSettingsModal(false);
+                      setShowSwapBoard(true);
+                    }
+              }
             />
           </div>
         </div>
@@ -4316,7 +4331,33 @@ export const App: React.FC = () => {
                 }
               : undefined
           }
-          onDismiss={() => setSelectedCalendarDateForNote(null)}
+          onDismiss={() => {
+            setSelectedCalendarDateForNote(null);
+            setSwapFormPrefill(null);
+          }}
+          initialNoteType={swapFormPrefill ? 'Nöbet Değişimi' : undefined}
+          initialSwapWithPerson={swapFormPrefill?.withPerson}
+          initialSwapShiftType={swapFormPrefill?.shiftType}
+        />
+      )}
+
+      {showSwapBoard && !isAdminBureauMode && (
+        <SwapBoardSheet
+          unitId={activeUnit?.id || null}
+          currentUid={currentUser?.uid || null}
+          settings={effectiveSettings}
+          refHistory={refHistory}
+          notes={personalCombinedNotes}
+          isLight={isLight}
+          onClose={() => setShowSwapBoard(false)}
+          onStartSwapForm={(offer) => {
+            setShowSwapBoard(false);
+            setSwapFormPrefill({
+              withPerson: offer.ownerName,
+              shiftType: offer.shiftType === 'AKSAM' ? 'AKSAM' : 'GUNDUZ',
+            });
+            setSelectedCalendarDateForNote(offer.date);
+          }}
         />
       )}
 
