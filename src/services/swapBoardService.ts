@@ -5,7 +5,6 @@
  * Kayıtlar: units/{unitId}/swapOffers/{offerId}
  */
 import {
-  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -13,6 +12,7 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -70,6 +70,11 @@ async function toSwapError(err: unknown, unitId: string): Promise<SwapBoardError
     'PERMISSION',
     'Takas panosu kurumunda henüz açılmamış. Yöneticinin sunucudaki izin kurallarını yayınlaması gerekiyor.'
   );
+}
+
+/** İlan kimliği: sahip, tarih ve vardiya (firestore.rules > swapOffers create ile aynı). */
+export function swapOfferId(ownerUid: string, date: string, shiftType: SwapOfferShiftType): string {
+  return `${ownerUid}_${date}_${shiftType}`;
 }
 
 function offersCollection(unitId: string) {
@@ -137,7 +142,16 @@ export async function createSwapOffer(
 ): Promise<void> {
   try {
     const me = await readMyIdentity();
-    await addDoc(offersCollection(unitId), {
+    // Kimlik sabit: aynı kişi aynı gün ve vardiya için tek ilan açabilir (kurallar da bunu ister).
+    const ref = doc(offersCollection(unitId), swapOfferId(me.uid, input.date, input.shiftType));
+    const existing = await getDoc(ref).catch(() => null);
+    if (existing?.exists()) {
+      if (existing.data().status !== 'CANCELLED') {
+        throw new SwapBoardError('PERMISSION', 'Bu gün ve vardiya için zaten bir ilanın var.');
+      }
+      await deleteDoc(ref);
+    }
+    await setDoc(ref, {
       unitId,
       ownerUid: me.uid,
       ownerName: me.name,
