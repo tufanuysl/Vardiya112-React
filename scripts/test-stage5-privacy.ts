@@ -20,7 +20,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { getBytes, ref, uploadBytes } from 'firebase/storage';
+import { deleteObject, getBytes, ref, uploadBytes } from 'firebase/storage';
 import {
   addUnitRosterNoteToCloud,
   mergeRosterNotesWithPrivateDetails,
@@ -284,6 +284,38 @@ async function runStage5PrivacySuite(): Promise<void> {
         ],
       })
     );
+
+    // Kurumda görevi olan ama rapor/izin yetkisi olmayan yönetici (yalnız personel listesi)
+    await setDoc(
+      doc(adminDb, 'authorizedAdmins', 'izinsiz-kth@test.local'),
+      makeAdminDoc('izinsiz-kth@test.local', {
+        hierarchyTier: 'INSTITUTION_ADMIN',
+        city: 'Kütahya',
+        unitCode: 'KTH112',
+        institutionType: 'CAGRI_ALICI',
+        adminRole: 'UNIT_SUPERVISOR',
+        permissions: ['admin.panel.access', 'personnel.view'],
+      })
+    );
+
+    // Beş görevli yöneticiler: aranan kurum en sonda. Kural işlem sınırına takılmadan karar vermeli.
+    const filler = Array.from({ length: 4 }, (_, i) => ({
+      id: `baska-${i}`, tier: 'INSTITUTION_ADMIN', adminRole: 'BUREAU_ADMIN', city: 'Kütahya', unitId: '', unitCode: `BSK${i}`,
+      institutionType: 'CAGRI_ALICI', groupIdx: -1, permissions: ['report.view', 'shift.edit', 'shift.delete'], assignedByEmail: 'kok@test.local',
+    }));
+    for (const [email, permissions] of [
+      ['bes-yetkili@test.local', ['report.view', 'shift.edit', 'shift.delete']],
+      ['bes-izinsiz@test.local', ['personnel.view']],
+    ] as const) {
+      await setDoc(
+        doc(adminDb, 'authorizedAdmins', email),
+        makeAdminDoc(email, {
+          hierarchyTier: 'INSTITUTION_ADMIN', city: 'Kütahya', unitCode: 'BSK0', institutionType: 'CAGRI_ALICI', adminRole: 'BUREAU_ADMIN',
+          permissions: ['report.view'],
+          assignments: [...filler, { ...filler[0], id: 'son', unitCode: 'KTH112', permissions: [...permissions] }],
+        })
+      );
+    }
 
     // User cloud profiles
     await setDoc(doc(adminDb, 'userProfiles', 'worker-a'), makeUserProfile('worker-a', 'kutahya-112-merkez', 0, 'Ahmet Yılmaz', 'ahmet_yilmaz'));
@@ -713,6 +745,37 @@ async function runStage5PrivacySuite(): Promise<void> {
     await assertFails(getDoc(doc(group0Db, 'units', 'kutahya-112-merkez', 'rosterNoteDetails', 'note-priv-g1')));
     await assertFails(getDoc(doc(group0Db, 'units', 'kutahya-112-merkez', 'leaveRequests', 'leave-g1')));
     await assertFails(getBytes(ref(group0Storage, 'units/kutahya-112-merkez/groups/1/users/worker-g1/note-priv-g1/rapor-g1.pdf')));
+  });
+
+  await runCase('S5-08b', 'Rapor/izin yetkisi olmayan kurum yöneticisi Storage rapor dosyasını okuyamaz, yükleyemez, silemez', async () => {
+    const noPermStorage = testEnv
+      .authenticatedContext('noperm-admin-uid', { email: 'izinsiz-kth@test.local', email_verified: true })
+      .storage();
+    const file = 'units/kutahya-112-merkez/groups/0/users/worker-a/note-priv-a/rapor.pdf';
+    await assertFails(getBytes(ref(noPermStorage, file)));
+    await assertFails(
+      uploadBytes(ref(noPermStorage, 'units/kutahya-112-merkez/groups/0/admin/noperm-rec/ek.pdf'), new Uint8Array([1, 2, 3]), {
+        contentType: 'application/pdf',
+      })
+    );
+    await assertFails(deleteObject(ref(noPermStorage, file)));
+    // Aynı kurumda rapor yetkisi olan yönetici okumaya devam eder
+    await assertSucceeds(getBytes(ref(instStorage, file)));
+  });
+
+  await runCase('S5-08c', 'Beş görevli yönetici dosyaya yalnız ilgili görevinin izniyle ulaşır', async () => {
+    const as = (uid: string, email: string) => testEnv.authenticatedContext(uid, { email, email_verified: true }).storage();
+    const five = as('bes-yetkili-uid', 'bes-yetkili@test.local');
+    const none = as('bes-izinsiz-uid', 'bes-izinsiz@test.local');
+    const file = 'units/kutahya-112-merkez/groups/0/users/worker-a/note-priv-a/rapor.pdf';
+    const extra = 'units/kutahya-112-merkez/groups/0/admin/bes-rec/ek.pdf';
+    const pdf = { contentType: 'application/pdf' };
+    await assertSucceeds(getBytes(ref(five, file)));
+    await assertFails(getBytes(ref(none, file)));
+    await assertFails(uploadBytes(ref(none, extra), new Uint8Array([1, 2, 3]), pdf));
+    await assertSucceeds(uploadBytes(ref(five, extra), new Uint8Array([1, 2, 3]), pdf));
+    await assertFails(deleteObject(ref(none, extra)));
+    await assertSucceeds(deleteObject(ref(five, extra)));
   });
 
   await runCase('S5-09', 'INSTITUTION_ADMIN (Kütahya Merkez) kendi kurumunun tüm gruplarına erişebilir, Tavşanlı ve Bursa verilerine ERİŞEMEZ', async () => {

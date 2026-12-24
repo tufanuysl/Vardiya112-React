@@ -20,6 +20,8 @@ const offer = (uid: string, over: object = {}) => ({
 const take = (uid: string, over: object = {}) => ({
   status: 'TAKEN', takerUid: uid, takerName: people[uid][0], takerGroupIdx: people[uid][2], updatedAt: now(), ...over,
 });
+// İlan kimliği sabittir: sahip_tarih_vardiya.
+const A = 'ali_2027-01-02_GUNDUZ';
 const free = () => ({ status: 'OPEN', takerUid: '', takerName: '', takerGroupIdx: -1, updatedAt: now() });
 
 before(async () => {
@@ -45,7 +47,12 @@ after(() => env.cleanup());
 
 test('Doğrulanmış personel yalnızca kendi adına ilan açar', async () => {
   const mine = db('ali').collection(offers);
-  await assertSucceeds(mine.doc('a').set(offer('ali')));
+  await assertSucceeds(mine.doc(A).set(offer('ali')));
+  // Aynı nöbet ikinci kez ilan edilemez; kimlik sahip, tarih ve vardiyayla uyuşmalı.
+  await assertFails(mine.doc(A).set(offer('ali')));
+  await assertFails(mine.doc('a').set(offer('ali')));
+  await assertFails(mine.doc('veli_2027-01-02_GUNDUZ').set(offer('ali')));
+  await assertFails(mine.doc('ali_2027-01-03_GUNDUZ').set(offer('ali')));
   await assertFails(mine.doc('b').set({ ...offer('ali'), ownerName: 'Veli Tan' }));
   await assertFails(mine.doc('c').set({ ...offer('ali'), groupIdx: 1 }));
   await assertFails(mine.doc('d').set(offer('veli')));
@@ -63,7 +70,7 @@ test('Panoyu yalnızca aynı kurum okur', async () => {
 });
 
 test('Talip olma, vazgeçme ve kaldırma yetkileri', async () => {
-  const at = (uid: string) => db(uid).doc(offers + '/a');
+  const at = (uid: string) => db(uid).doc(offers + '/' + A);
   await assertFails(at('ali').update(take('ali')));
   await assertFails(at('veli').update(take('veli', { takerName: 'Ece Işık' })));
   await assertFails(at('veli').update(take('veli', { date: '2027-01-09' })));
@@ -76,4 +83,24 @@ test('Talip olma, vazgeçme ve kaldırma yetkileri', async () => {
   await assertSucceeds(at('ali').update(free()));
   await assertFails(at('veli').delete());
   await assertSucceeds(at('ali').delete());
+});
+
+test('Profil adını değiştiren kişi panoda başkasının adını kullanamaz', async () => {
+  // Kişi profilindeki adı kendisi değiştirebilir; kural adı personel anahtarıyla karşılaştırır.
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('userProfiles/ali').update({ workerName: 'Veli Tan' });
+    await ctx.firestore().doc('userProfiles/ece').update({ workerName: 'Veli Tan' });
+  });
+  try {
+    await assertFails(db('ali').collection(offers).doc(A).set({ ...offer('ali'), ownerName: 'Veli Tan' }));
+    await assertSucceeds(db('ali').collection(offers).doc(A).set(offer('ali')));
+    await assertFails(db('ece').doc(offers + '/' + A).update(take('ece', { takerName: 'Veli Tan' })));
+    await assertSucceeds(db('ece').doc(offers + '/' + A).update(take('ece')));
+  } finally {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc('userProfiles/ali').update({ workerName: 'Ali Can' });
+      await ctx.firestore().doc('userProfiles/ece').update({ workerName: 'Ece Işık' });
+      await ctx.firestore().doc(offers + '/' + A).delete();
+    });
+  }
 });

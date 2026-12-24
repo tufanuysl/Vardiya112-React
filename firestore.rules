@@ -37,10 +37,11 @@ service cloud.firestore {
       return (request.auth != null) && request.auth.token.email_verified == true;
     }
 
-    // Ana yönetici /appConfig/access kaydını açınca çizelgeyi yalnız onaylı personel ve yöneticiler okur.
-    // Kayıt yokken oturum açan herkes okur; böylece onaylar tamamlanmadan kimse dışarıda kalmaz.
+    // Varsayılan kapalı: /appConfig/access kaydı yokken ya da ana yönetici "yalnız onaylılar" seçtiğinde
+    // çizelgeyi yalnız onaylı personel ve yöneticiler okur. Çizelge yalnız ana yönetici açıkça açınca
+    // herkese açılır.
     function approvedOnly() {
-      return exists(/databases/$(database)/documents/appConfig/access) &&
+      return !exists(/databases/$(database)/documents/appConfig/access) ||
         get(/databases/$(database)/documents/appConfig/access).data.approvedOnly == true;
     }
 
@@ -51,19 +52,30 @@ service cloud.firestore {
         ownsVerifiedLock(get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data);
     }
 
+    // Eski kayıtlarda anahtar yalnız personKey alanındadır.
+    function profileKey(p) {
+      return p.get('personnelKey', p.get('personKey', ''));
+    }
+
     function ownsVerifiedLock(p) {
+      let key = profileKey(p);
       return p.get('verificationStatus', '') == 'VERIFIED' &&
-        isValidId(p.get('activeUnitId', '')) && isValidPersonKey(p.get('personnelKey', '')) &&
-        exists(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(p.personnelKey)) &&
-        isVerifiedLockOwner(get(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(p.personnelKey)).data);
+        isValidId(p.get('activeUnitId', '')) && isValidPersonKey(key) &&
+        exists(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(key)) &&
+        isVerifiedLockOwner(get(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(key)).data);
     }
 
     function isVerifiedLockOwner(lock) {
       return lock.get('ownerUid', '') == request.auth.uid && lock.get('verificationStatus', '') == 'VERIFIED';
     }
 
+    // Çizelge herkese açıkken bile e-postası doğrulanmamış hesap (ör. kullanıcı adıyla açılan, onaysız hesap)
+    // okuyamaz: Firebase'in açık kayıt adresinden hesap açan biri çizelgeye ulaşmasın.
     function canReadSchedules() {
-      return isSignedIn() && (!approvedOnly() || isApprovedMember() || isSuperAdmin() || hasAuthorizedAdminDoc());
+      return isSignedIn() && (
+        isApprovedMember() || isSuperAdmin() || hasAuthorizedAdminDoc() ||
+        (!approvedOnly() && request.auth.token.get('email_verified', false) == true)
+      );
     }
 
     // İl ayrımı: açıkken personel kendi ilini, yönetici görevli olduğu illeri okur.
@@ -894,6 +906,11 @@ service cloud.firestore {
         function swapCallerProfile() {
           return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
         }
+        // Profildeki ad (workerName) kişinin kendisince değiştirilebilir; panodaki ad,
+        // kişinin değiştiremediği doğrulanmış personel anahtarıyla eşleşmelidir.
+        function swapCallerKey() {
+          return profileKey(swapCallerProfile());
+        }
         function isValidSwapOffer(d) {
           return d.keys().hasOnly([
             'unitId', 'ownerUid', 'ownerName', 'groupIdx', 'date', 'shiftType', 'note',
@@ -931,11 +948,13 @@ service cloud.firestore {
           hasExistingUnitAnyPermission(unitId, ['leave.view', 'leave.approve', 'leave.approve_gs', 'shift.view'], -2)
         );
 
+        // Kimlik sabittir (sahip_tarih_vardiya): aynı kişi aynı nöbeti ikinci kez ilan edemez.
         allow create: if isValidId(unitId) && isValidId(offerId) &&
+          offerId == request.auth.uid + '_' + request.resource.data.date + '_' + request.resource.data.shiftType &&
           isVerifiedUserInUnit(unitId) &&
           isValidSwapOffer(request.resource.data) &&
           request.resource.data.ownerUid == request.auth.uid &&
-          request.resource.data.ownerName == swapCallerProfile().get('workerName', '') &&
+          personSlug(request.resource.data.ownerName) == swapCallerKey() &&
           request.resource.data.groupIdx == swapCallerProfile().get('myGroupIdx', -1) &&
           request.resource.data.status == 'OPEN' &&
           hasNoTaker(request.resource.data) &&
@@ -959,7 +978,7 @@ service cloud.firestore {
               isVerifiedUserInUnit(unitId) &&
               request.resource.data.status == 'TAKEN' &&
               request.resource.data.takerUid == request.auth.uid &&
-              request.resource.data.takerName == swapCallerProfile().get('workerName', '') &&
+              personSlug(request.resource.data.takerName) == swapCallerKey() &&
               request.resource.data.takerGroupIdx == swapCallerProfile().get('myGroupIdx', -1)
             ) ||
             // Talip vazgeçer.
@@ -1474,7 +1493,7 @@ service cloud.firestore {
           // Belgede görünen ad serbest yazılamaz: onaylı personel kaydından ya da yönetici kaydından gelir.
           function isSignerName(d) {
             return (d.identity == 'PERSONEL' && isApprovedMember() && personSlug(d.signerName) ==
-                get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.personnelKey) ||
+                profileKey(get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data)) ||
               (d.identity == 'YETKILI' && hasAuthorizedAdminDoc() && getCallerAdminDoc().name == d.signerName) ||
               (d.identity == 'ANA_YONETICI' && isSuperAdmin());
           }

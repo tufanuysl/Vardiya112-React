@@ -164,6 +164,8 @@ async function runStage641Suite(): Promise<void> {
     const adminDb = ctx.firestore();
     const now = Timestamp.now();
 
+    // Kişinin hesabını kendisinin bağlaması, çizelgenin herkese açık olduğu düzende denenir.
+    await setDoc(doc(adminDb, 'appConfig', 'access'), { approvedOnly: false, provinceOnly: false });
     await setDoc(doc(adminDb, 'units', UNIT_ID), makeUnitDoc());
     await setDoc(
       doc(adminDb, 'units', OTHER_UNIT_ID),

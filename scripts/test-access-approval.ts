@@ -55,7 +55,14 @@ before(async () => {
 after(() => env.cleanup());
 
 test('Anahtarı yalnız ana yönetici açar; açılınca onaysız hesap okuyamaz, yöneticiler okur', async () => {
+  // Varsayılan kapalı: anahtar kaydı yokken onaysız hesap okuyamaz, yöneticiler okur.
+  await readAll(user('isil'), assertFails);
+  await readAll(user('buro'), assertSucceeds);
+  // Ana yönetici çizelgeyi açınca e-postası doğrulanmış hesap okur, doğrulanmamış hesap okuyamaz.
+  await assertFails(setAccessPolicy({ approvedOnly: false, provinceOnly: false }, 'buro', asClient(user('buro'))));
+  await setAccessPolicy({ approvedOnly: false, provinceOnly: false }, 'patron', asClient(user('patron')));
   await readAll(user('isil'), assertSucceeds);
+  await readAll(user('isil', { email_verified: false }), assertFails);
   await assertFails(setAccessPolicy(OPEN_TO_APPROVED, 'buro', asClient(user('buro'))));
   await setAccessPolicy(OPEN_TO_APPROVED, 'patron', asClient(user('patron')));
   await readAll(user('isil'), assertFails);
