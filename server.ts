@@ -2357,7 +2357,7 @@ app.post(
       return;
     }
 
-    const { icsContent, rotate } = req.body || {};
+    const { icsContent, rotate, expectedToken } = req.body || {};
     if (
       typeof icsContent !== 'string' ||
       !icsContent.startsWith('BEGIN:VCALENDAR') ||
@@ -2374,29 +2374,47 @@ app.post(
       return;
     }
 
+    // Otomatik yenileme elindeki linki gönderir: link bu arada başka cihazdan yenilendiyse ya da
+    // kapatıldıysa sunucu eski linki yeniden canlandırmaz.
+    const expected =
+      typeof expectedToken === 'string' && CALENDAR_FEED_TOKEN_RE.test(expectedToken) ? expectedToken : null;
+
     try {
       const ownerRef = adminDb.collection('calendarFeedOwners').doc(uid);
-      const ownerSnap = await ownerRef.get();
-      const existingToken = ownerSnap.exists ? String(ownerSnap.get('token') || '') : '';
-      const hasValidExisting = CALENDAR_FEED_TOKEN_RE.test(existingToken);
-      const token =
-        hasValidExisting && rotate !== true ? existingToken : crypto.randomBytes(32).toString('hex');
+      // Okuma ve yazma tek işlemde: aynı anda gelen "yenile" ve otomatik güncelleme birbirini ezmez,
+      // sahipsiz ya da eski link geride kalmaz.
+      const outcome = await adminDb.runTransaction(async (tx) => {
+        const ownerSnap = await tx.get(ownerRef);
+        const existingToken = ownerSnap.exists ? String(ownerSnap.get('token') || '') : '';
+        const hasValidExisting = CALENDAR_FEED_TOKEN_RE.test(existingToken);
+        if (expected && existingToken !== expected) {
+          return { conflict: true as const };
+        }
+        const token =
+          hasValidExisting && rotate !== true ? existingToken : crypto.randomBytes(32).toString('hex');
 
-      const nowMs = Date.now();
-      const batch = adminDb.batch();
-      if (hasValidExisting && existingToken !== token) {
-        batch.delete(adminDb.collection('calendarFeeds').doc(existingToken));
-      }
-      batch.set(adminDb.collection('calendarFeeds').doc(token), {
-        ownerUid: uid,
-        content: icsContent,
-        sizeBytes: Buffer.byteLength(icsContent, 'utf-8'),
-        updatedAt: nowMs,
+        const nowMs = Date.now();
+        if (hasValidExisting && existingToken !== token) {
+          tx.delete(adminDb.collection('calendarFeeds').doc(existingToken));
+        }
+        tx.set(adminDb.collection('calendarFeeds').doc(token), {
+          ownerUid: uid,
+          content: icsContent,
+          sizeBytes: Buffer.byteLength(icsContent, 'utf-8'),
+          updatedAt: nowMs,
+        });
+        tx.set(ownerRef, { token, updatedAt: nowMs });
+        return { conflict: false as const, token };
       });
-      batch.set(ownerRef, { token, updatedAt: nowMs });
-      await batch.commit();
 
-      res.json({ token, feedPath: `/api/calendar/feed/${token}.ics` });
+      if (outcome.conflict) {
+        res.status(409).json({
+          code: 'FEED_CHANGED',
+          error: 'Takvim linki başka bir cihazdan yenilendi ya da kapatıldı.',
+        });
+        return;
+      }
+      res.json({ token: outcome.token, feedPath: `/api/calendar/feed/${outcome.token}.ics` });
     } catch {
       res.status(500).json({ error: 'Takvim linki kaydedilemedi.' });
     }
@@ -2422,14 +2440,14 @@ app.post(
     }
     try {
       const ownerRef = adminDb.collection('calendarFeedOwners').doc(uid);
-      const ownerSnap = await ownerRef.get();
-      const token = ownerSnap.exists ? String(ownerSnap.get('token') || '') : '';
-      const batch = adminDb.batch();
-      if (CALENDAR_FEED_TOKEN_RE.test(token)) {
-        batch.delete(adminDb.collection('calendarFeeds').doc(token));
-      }
-      batch.delete(ownerRef);
-      await batch.commit();
+      await adminDb.runTransaction(async (tx) => {
+        const ownerSnap = await tx.get(ownerRef);
+        const token = ownerSnap.exists ? String(ownerSnap.get('token') || '') : '';
+        if (CALENDAR_FEED_TOKEN_RE.test(token)) {
+          tx.delete(adminDb.collection('calendarFeeds').doc(token));
+        }
+        tx.delete(ownerRef);
+      });
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Takvim linki kapatılamadı.' });

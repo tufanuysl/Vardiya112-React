@@ -234,15 +234,21 @@ function hashText(text: string): string {
 // Sunucu ile eşitleme
 // ---------------------------------------------------------------------------
 
-async function uploadFeed(ics: string, rotate: boolean): Promise<string> {
+/** Sunucudaki link, bu cihazın bildiği linkten farklı (başka cihazdan yenilendi ya da kapatıldı). */
+class CalendarFeedChangedError extends Error {}
+
+async function uploadFeed(ics: string, rotate: boolean, expectedToken?: string): Promise<string> {
   const res = await apiRequest<{ token?: string }>(API_ENDPOINTS.CALENDAR_FEED, {
     method: 'POST',
-    body: { icsContent: ics, rotate },
+    body: expectedToken ? { icsContent: ics, rotate, expectedToken } : { icsContent: ics, rotate },
     headers: { 'Content-Type': 'application/json' },
   }).catch((err: unknown) => {
     // Eski sunucu bu adresi tanımaz: 404 ya da takvim yerine uygulama sayfası (200) döner.
     if (err instanceof ApiError && (err.code === 'NOT_FOUND' || err.status === 200)) {
       throw new Error('Takvim linki sunucuda henüz açılmamış. Yönetici sunucuyu güncelleyince çalışır; o zamana kadar üstteki düğmeyle ekleyebilirsin.');
+    }
+    if (err instanceof ApiError && err.status === 409) {
+      throw new CalendarFeedChangedError('Takvim linki başka bir cihazdan yenilendi ya da kapatıldı.');
     }
     throw err;
   });
@@ -319,7 +325,7 @@ export async function refreshCalendarFeedIfNeeded(
   if (hash === state.lastHash && !stale) return false;
 
   try {
-    const token = await uploadFeed(ics, false);
+    const token = await uploadFeed(ics, false, state.token);
     saveCalendarFeedState({
       enabled: true,
       token,
@@ -327,7 +333,9 @@ export async function refreshCalendarFeedIfNeeded(
       lastPublishedAt: new Date().toISOString(),
     });
     return true;
-  } catch {
+  } catch (err) {
+    // Link başka cihazdan yenilendi ya da kapatıldı: bu cihaz eski linki yeniden açmaz, kendi kaydını bırakır.
+    if (err instanceof CalendarFeedChangedError) saveCalendarFeedState({ ...EMPTY_STATE });
     return false;
   }
 }
