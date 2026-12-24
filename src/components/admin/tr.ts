@@ -171,16 +171,22 @@ export const recordWord = (r: RecordLike): string => {
   }
 };
 
+/** Takasın günleri: "26 Aralık ve 2 Ocak 2027" */
+export const swapDays = (r: Pick<UnitLeaveRequestDoc, 'startDate' | 'swapTargetDate'>): string =>
+  r.swapTargetDate && r.swapTargetDate !== r.startDate ? `${dayMonth(r.startDate)} ve ${dayMonth(r.swapTargetDate)}` : dayMonth(r.startDate);
+
 /** "Yıllık izin, 1 – 5 Şubat 2027" ya da "Can Su ile takas, 29 Aralık ve 2 Ocak 2027" */
 export const requestLine = (
   r: Pick<UnitLeaveRequestDoc, 'type' | 'desc' | 'startDate' | 'endDate' | 'swapWithPerson' | 'swapTargetDate' | 'swapShiftType'>
-): string => {
-  if (r.type === 'Nöbet Değişimi') {
-    const days =
-      r.swapTargetDate && r.swapTargetDate !== r.startDate ? `${dayMonth(r.startDate)} ve ${dayMonth(r.swapTargetDate)}` : dayMonth(r.startDate);
-    return `${r.swapWithPerson ? `${r.swapWithPerson} ile takas` : 'Nöbet takası'}, ${days}`;
-  }
-  return `${recordWord(r)}, ${dayRange(r.startDate, r.endDate)}`;
+): string =>
+  r.type === 'Nöbet Değişimi'
+    ? `${r.swapWithPerson ? `${r.swapWithPerson} ile takas` : 'Nöbet takası'}, ${swapDays(r)}`
+    : `${recordWord(r)}, ${dayRange(r.startDate, r.endDate)}`;
+
+/** Grup değişikliği bildirimindeki hazır yazının kısa karşılığı */
+export const groupChangeText = (content: string): string => {
+  const movedTo = / grubundan (.+) grubuna değiştirilmiştir/.exec(content)?.[1];
+  return movedTo ? `Artık ${movedTo} ile çalışıyorsun. İzinlerin ve çizelgen yeni grubuna taşındı.` : content;
 };
 
 export const dayCount = (start: string, end?: string): number => countInclusiveDays(start, end || start);

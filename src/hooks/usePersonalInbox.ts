@@ -16,13 +16,11 @@ import {
 } from '../types';
 import { isPersonBasedInstitutionUnit, isSamePersonNameTR } from '../shiftEngine';
 import type { ToastMessage } from '../utils/toast';
-import { dayRange, plainError, recordWord, requestLine, stagePlace } from '../components/admin/tr';
+import { dayRange, groupChangeText, plainError, recordWord, requestLine, stagePlace, swapDays } from '../components/admin/tr';
 import { saveOrShareFile } from '../services/files/fileService';
 import {
-  addUnitAnnouncementToCloud,
   advanceUnitLeaveRequestStageInCloud,
   clearUnitAnnouncementSummaryInCloud,
-  deleteUnitAnnouncementFromCloud,
   parseAnnouncementMeta,
   rejectOrDeleteUnitLeaveRequestInCloud,
   saveUserInboxDeletionsToCloud,
@@ -137,11 +135,6 @@ export function usePersonalInbox({
     announcementsLoadedUnitId,
     activeUnitAnnouncements,
   ]);
-
-  // Real non-group-change announcements for Admin view (subcollection is the single source of truth)
-  const adminNonGroupAnnouncements = useMemo<UnitAnnouncementDoc[]>(() => {
-    return activeUnitAnnouncements.filter((a) => !parseAnnouncementMeta(a).isGroupChange);
-  }, [activeUnitAnnouncements]);
 
   // Build unified list of general public announcements + individual (bireysel) announcements addressed to this personnel
   // Never fabricate synthetic legacy_ announcements from stale unit.announcement banners.
@@ -528,14 +521,6 @@ export function usePersonalInbox({
     [isInboxCloudReady, unifiedAnnouncements, deletedPersonalAnnIds]
   );
 
-  const adminGroupChangeNotifications = useMemo<UnitAnnouncementDoc[]>(
-    () =>
-      activeUnitAnnouncements.filter(
-        (ann) => ann.attachmentType === 'GROUP_CHANGE_NOTIF' && Boolean(ann.attachmentName)
-      ),
-    [activeUnitAnnouncements]
-  );
-
   // Targeted group-change notifications addressed to the logged-in personnel
   // A personal preview must never inherit the inspecting account's full unit feed.
   const personnelGroupChangeNotifications = useMemo<UnitAnnouncementDoc[]>(() => {
@@ -865,11 +850,6 @@ export function usePersonalInbox({
   ]);
 
   const hasUnreadRejectedLeaveRequest = unreadRejectedLeaveRequests.length > 0;
-  const totalPersonnelInboxCount =
-    personnelActionableRequests.length +
-    personnelGroupChangeNotifications.length +
-    personnelVisibleAnnouncements.length +
-    personnelVisibleRejectedRequests.length;
   const totalUnreadPersonalNotifCount =
     personnelActionableRequests.length +
     unreadGroupChangeNotifications.length +
@@ -1189,11 +1169,7 @@ export function usePersonalInbox({
     if (newlyArrived.length > 1) {
       triggerShiftToast(`${newlyArrived.length} talep onayını bekliyor`, newlyArrived.map((r) => r.personName).join(', '), 'inbox');
     } else if (latest.status === 'PENDING_PARTNER') {
-      const swapDays =
-        latest.swapTargetDate && latest.swapTargetDate !== latest.startDate
-          ? `${dayRange(latest.startDate)} ve ${dayRange(latest.swapTargetDate)}`
-          : dayRange(latest.startDate);
-      triggerShiftToast('Seninle nöbet takası isteniyor', `${latest.personName}, ${swapDays}`, 'inbox');
+      triggerShiftToast('Seninle nöbet takası isteniyor', `${latest.personName}, ${swapDays(latest)}`, 'inbox');
     } else {
       triggerShiftToast('Bir talep onayını bekliyor', `${latest.personName}: ${requestLine(latest)}`, 'inbox');
     }
@@ -1218,10 +1194,9 @@ export function usePersonalInbox({
     tokens.forEach((t) => toastedGroupChangeIdsRef.current.add(t));
     markToastedInboxKeys(tokens);
     const latest = newlyChanged[0];
-    const movedTo = / grubundan (.+) grubuna değiştirilmiştir/.exec(latest.content)?.[1];
     triggerShiftToast(
       'Nöbet grubun değişti',
-      movedTo ? `Artık ${movedTo} ile çalışıyorsun. İzinlerin ve çizelgen yeni grubuna taşındı.` : latest.content,
+      groupChangeText(latest.content),
       'inbox'
     );
   }, [
@@ -1308,119 +1283,8 @@ export function usePersonalInbox({
     [triggerShiftToast]
   );
 
-  // Admin Quick Announcement Publisher State
-  const [adminAnnTitle, setAdminAnnTitle] = useState<string>('');
-  const [adminAnnContent, setAdminAnnContent] = useState<string>('');
-  const [adminAnnAttachName, setAdminAnnAttachName] = useState<string>('');
-  const [adminAnnAttachType, setAdminAnnAttachType] = useState<string>('');
-  const [adminAnnAttachDataUrl, setAdminAnnAttachDataUrl] = useState<string>('');
-  const [publishingAdminAnn, setPublishingAdminAnn] = useState<boolean>(false);
-
-  const handleSelectAdminAnnouncementFile = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      if (file.size > 5 * 1024 * 1024) {
-        triggerShiftToast(
-          'Dosya eklenemedi',
-          'Dosya en fazla 5 MB olabilir.',
-          'custom'
-        );
-        e.target.value = '';
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        if (result) {
-          setAdminAnnAttachName(file.name);
-          setAdminAnnAttachType(file.type || 'application/pdf');
-          setAdminAnnAttachDataUrl(result);
-        }
-      };
-      reader.readAsDataURL(file);
-      e.target.value = '';
-    },
-    [triggerShiftToast]
-  );
-
-  const handlePublishAdminAnnouncement = useCallback(async () => {
-    const targetUnitId = activeUnit?.id || settings.activeUnitId;
-    if (!targetUnitId) {
-      triggerShiftToast(
-        'Kurum seçilmedi',
-        'Duyuru yayınlamak için önce bir kurum seç.',
-        'custom'
-      );
-      return;
-    }
-    const cleanContent = adminAnnContent.trim();
-    if (!cleanContent) {
-      triggerShiftToast('Duyuru yayınlanmadı', 'Önce duyuru metnini yaz.', 'custom');
-      return;
-    }
-    setPublishingAdminAnn(true);
-    try {
-      await addUnitAnnouncementToCloud({
-        unitId: targetUnitId,
-        title: adminAnnTitle.trim() || 'Resmi Kurum Duyurusu',
-        content: cleanContent,
-        attachmentName: adminAnnAttachName,
-        attachmentType: adminAnnAttachType,
-        attachmentDataUrl: adminAnnAttachDataUrl,
-      });
-      setAdminAnnTitle('');
-      setAdminAnnContent('');
-      setAdminAnnAttachName('');
-      setAdminAnnAttachType('');
-      setAdminAnnAttachDataUrl('');
-      triggerShiftToast(
-        'Duyuru yayınlandı',
-        'Bütün personelin bildirim kutusuna düştü.',
-        'custom'
-      );
-    } catch (err) {
-      triggerShiftToast(
-        'Duyuru yayınlanamadı',
-        plainError(err, 'Bağlantını kontrol edip yeniden dene.'),
-        'custom'
-      );
-    } finally {
-      setPublishingAdminAnn(false);
-    }
-  }, [
-    activeUnit?.id,
-    settings.activeUnitId,
-    adminAnnTitle,
-    adminAnnContent,
-    adminAnnAttachName,
-    adminAnnAttachType,
-    adminAnnAttachDataUrl,
-    triggerShiftToast,
-  ]);
-
-  const handleDeleteAdminAnnouncement = useCallback(
-    async (annId: string) => {
-      const targetUnitId = activeUnit?.id || settings.activeUnitId;
-      if (!targetUnitId) return;
-      try {
-        await deleteUnitAnnouncementFromCloud(targetUnitId, annId);
-        triggerShiftToast('Duyuru silindi', 'Artık kimse görmüyor.', 'custom');
-      } catch (err) {
-        triggerShiftToast(
-          'Duyuru silinemedi',
-          plainError(err, 'Yeniden dene.'),
-          'custom'
-        );
-      }
-    },
-    [activeUnit?.id, settings.activeUnitId, triggerShiftToast]
-  );
-
   return {
     activePersonnelIdentity,
-    adminNonGroupAnnouncements,
-    adminGroupChangeNotifications,
     personnelVisibleAnnouncements,
     personnelGroupChangeNotifications,
     personnelVisibleRejectedRequests,
@@ -1428,7 +1292,6 @@ export function usePersonalInbox({
     personnelActionableRequests,
     personnelApprovedPetitions,
     hasUnreadRejectedLeaveRequest,
-    totalPersonnelInboxCount,
     totalUnreadPersonalNotifCount,
     hasUnreadPersonalNotif,
     busyInboxApprovalId,
@@ -1436,17 +1299,6 @@ export function usePersonalInbox({
     setInboxRejectingId,
     inboxRejectReason,
     setInboxRejectReason,
-    adminAnnTitle,
-    setAdminAnnTitle,
-    adminAnnContent,
-    setAdminAnnContent,
-    adminAnnAttachName,
-    setAdminAnnAttachName,
-    adminAnnAttachType,
-    setAdminAnnAttachType,
-    adminAnnAttachDataUrl,
-    setAdminAnnAttachDataUrl,
-    publishingAdminAnn,
     handleOpenAnnouncementModal,
     handleDeletePersonalAnnouncement,
     handleDeletePersonalRejectedRequest,
@@ -1454,8 +1306,5 @@ export function usePersonalInbox({
     handleQuickApproveFromPersonalInbox,
     handleQuickRejectFromPersonalInbox,
     handleDownloadAnnouncementAttachment,
-    handleSelectAdminAnnouncementFile,
-    handlePublishAdminAnnouncement,
-    handleDeleteAdminAnnouncement,
   };
 }

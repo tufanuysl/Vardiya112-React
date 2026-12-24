@@ -100,6 +100,7 @@ import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
+import { ApprovalStrip } from './components/personnel/ApprovalStrip';
 import { PersonalInboxAnnouncementsModal } from './components/roster/PersonalInboxAnnouncementsModal';
 import {
   correctPendingLeaveGroup,
@@ -132,7 +133,6 @@ import {
 import {
   ArrowLeft,
   Bell,
-  Crown,
   Eye,
   Settings,
   Siren,
@@ -3169,11 +3169,7 @@ export const App: React.FC = () => {
         return true;
       }
       // Personelin izin ve talep pencereleri öteki her şeyin üstündedir; önce içlerinde açılan kapanır
-      if ((selectedCalendarDateForNote || selectedFormRequestModal) && closeTopBackLayer()) return true;
-      if (showAnnouncementModal) {
-        setShowAnnouncementModal(false);
-        return true;
-      }
+      if ((selectedCalendarDateForNote || selectedFormRequestModal || showAnnouncementModal) && closeTopBackLayer()) return true;
       if (showSettingsModal) {
         if (settingsBackRef.current?.()) return true;
         setShowSettingsModal(false);
@@ -3250,8 +3246,6 @@ export const App: React.FC = () => {
 
   const {
     activePersonnelIdentity,
-    adminNonGroupAnnouncements,
-    adminGroupChangeNotifications,
     personnelVisibleAnnouncements,
     personnelGroupChangeNotifications,
     personnelVisibleRejectedRequests,
@@ -3259,7 +3253,6 @@ export const App: React.FC = () => {
     personnelActionableRequests,
     personnelApprovedPetitions,
     hasUnreadRejectedLeaveRequest,
-    totalPersonnelInboxCount,
     totalUnreadPersonalNotifCount,
     hasUnreadPersonalNotif,
     busyInboxApprovalId,
@@ -3267,17 +3260,6 @@ export const App: React.FC = () => {
     setInboxRejectingId,
     inboxRejectReason,
     setInboxRejectReason,
-    adminAnnTitle,
-    setAdminAnnTitle,
-    adminAnnContent,
-    setAdminAnnContent,
-    adminAnnAttachName,
-    setAdminAnnAttachName,
-    adminAnnAttachType,
-    setAdminAnnAttachType,
-    adminAnnAttachDataUrl,
-    setAdminAnnAttachDataUrl,
-    publishingAdminAnn,
     handleOpenAnnouncementModal,
     handleDeletePersonalAnnouncement,
     handleDeletePersonalRejectedRequest,
@@ -3285,9 +3267,6 @@ export const App: React.FC = () => {
     handleQuickApproveFromPersonalInbox,
     handleQuickRejectFromPersonalInbox,
     handleDownloadAnnouncementAttachment,
-    handleSelectAdminAnnouncementFile,
-    handlePublishAdminAnnouncement,
-    handleDeleteAdminAnnouncement,
   } = usePersonalInbox({
     preview: isImpersonatingPersonnel ? impersonatedPersonnel : null,
     activeUnit,
@@ -3846,34 +3825,7 @@ export const App: React.FC = () => {
               : ''
           }`}
         >
-          {personnelActionableRequests.length > 0 && (
-            <button
-              type="button"
-              onClick={handleOpenAnnouncementModal}
-              className={`w-full max-w-md px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-2 text-left shadow-md transition active:scale-[0.99] cursor-pointer ${
-                isLight
-                  ? 'bg-emerald-600 text-white border-emerald-500 hover:bg-emerald-500'
-                  : 'bg-emerald-600/95 text-white border-emerald-400/50 hover:bg-emerald-500'
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <Crown className="w-4 h-4 text-amber-300 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-[11px] font-black truncate">
-                    {userSupervisedGroups.length > 0
-                      ? `Grup Sorumlusu (GS) Onayınızı Bekleyen ${personnelActionableRequests.length} Talep Var`
-                      : `Onayınızı Bekleyen ${personnelActionableRequests.length} Form Talebi Var`}
-                  </div>
-                  <div className="text-[10px] font-semibold opacity-90 truncate">
-                    {personnelActionableRequests[0].personName} · {personnelActionableRequests[0].type} — {isImpersonatingPersonnel ? 'Önizleme' : 'Bildirim kutusundan hemen onaylayın'}
-                  </div>
-                </div>
-              </div>
-              <span className="px-2.5 py-1 rounded-xl bg-white text-emerald-800 text-[10.5px] font-black shrink-0">
-                {isImpersonatingPersonnel ? "İncele" : "Onayla"} →
-              </span>
-            </button>
-          )}
+          <ApprovalStrip requests={personnelActionableRequests} isLight={isLight} onOpen={handleOpenAnnouncementModal} />
           <nav
             aria-label="Ana gezinme"
             className="w-full max-w-md flex items-center justify-between gap-1 p-1.5 rounded-full border shadow-lg transition-all select-none bg-[var(--dock-bg,var(--surface-2))] border-[var(--dock-border,var(--border))] [box-shadow:var(--dock-shadow,0_10px_15px_-3px_rgba(0,0,0,0.4))]"
@@ -4006,8 +3958,8 @@ export const App: React.FC = () => {
                   ? 'bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900'
                   : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700 hover:text-white'
               }`}
-              title="Bireysel Bildirim Kutusu"
-              aria-label="Bireysel Bildirim Kutusu"
+              title="Bildirimler"
+              aria-label="Bildirimler"
             >
               <Bell className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Bildirimler</span>
@@ -4274,16 +4226,17 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* GENERAL ANNOUNCEMENTS MODAL (Personnel Reader + Admin Direct Publisher & Manager) */}
       <PersonalInboxAnnouncementsModal
         preview={isImpersonatingPersonnel}
         onDelegateRequest={isImpersonatingPersonnel && isSuperAdmin ? (request) => {
           if (openDelegatedRequest.current?.(request)) setShowAnnouncementModal(false);
         } : undefined}
-        isOpen={showAnnouncementModal}
-        onClose={() => setShowAnnouncementModal(false)}
+        isOpen={showAnnouncementModal && !isAdminBureauMode}
+        onClose={() => {
+          // Belge üstte açıkken Esc yalnız belgeyi kapatır
+          if (!previewDocument) setShowAnnouncementModal(false);
+        }}
         isLight={isLight}
-        isAdminBureauMode={isAdminBureauMode}
         activeUnit={activeUnit}
         settings={settings}
         currentUser={currentUser}
@@ -4291,10 +4244,7 @@ export const App: React.FC = () => {
         isSuperAdmin={isSuperAdmin}
         isAuthorizedAdmin={Boolean(myAdminDoc)}
         activePersonnelIdentity={activePersonnelIdentity}
-        totalPersonnelInboxCount={totalPersonnelInboxCount}
         userSupervisedGroups={userSupervisedGroups}
-        adminNonGroupAnnouncements={adminNonGroupAnnouncements}
-        adminGroupChangeNotifications={adminGroupChangeNotifications}
         personnelActionableRequests={personnelActionableRequests}
         personnelGroupChangeNotifications={personnelGroupChangeNotifications}
         personnelVisibleRejectedRequests={personnelVisibleRejectedRequests}
@@ -4304,20 +4254,6 @@ export const App: React.FC = () => {
         setInboxRejectingId={setInboxRejectingId}
         inboxRejectReason={inboxRejectReason}
         setInboxRejectReason={setInboxRejectReason}
-        adminAnnTitle={adminAnnTitle}
-        setAdminAnnTitle={setAdminAnnTitle}
-        adminAnnContent={adminAnnContent}
-        setAdminAnnContent={setAdminAnnContent}
-        adminAnnAttachName={adminAnnAttachName}
-        setAdminAnnAttachName={setAdminAnnAttachName}
-        adminAnnAttachType={adminAnnAttachType}
-        setAdminAnnAttachType={setAdminAnnAttachType}
-        adminAnnAttachDataUrl={adminAnnAttachDataUrl}
-        setAdminAnnAttachDataUrl={setAdminAnnAttachDataUrl}
-        publishingAdminAnn={publishingAdminAnn}
-        handleSelectAdminAnnouncementFile={handleSelectAdminAnnouncementFile}
-        handlePublishAdminAnnouncement={handlePublishAdminAnnouncement}
-        handleDeleteAdminAnnouncement={handleDeleteAdminAnnouncement}
         handleDownloadAnnouncementAttachment={handleDownloadAnnouncementAttachment}
         handleQuickApproveFromPersonalInbox={handleQuickApproveFromPersonalInbox}
         handleQuickRejectFromPersonalInbox={handleQuickRejectFromPersonalInbox}
