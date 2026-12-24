@@ -3164,6 +3164,8 @@ export const App: React.FC = () => {
         setShowPersonnelPickerModal(false);
         return true;
       }
+      // Giriş ekranında açık pencere önce kapanır
+      if (!isSessionVerifiedForMainUI && closeTopBackLayer()) return true;
       if (previewDocument) {
         setPreviewDocument(null);
         return true;
@@ -3203,6 +3205,7 @@ export const App: React.FC = () => {
       return false;
     }, [
       showPersonnelPickerModal,
+      isSessionVerifiedForMainUI,
       previewDocument,
       selectedCalendarDateForNote,
       selectedFormRequestModal,

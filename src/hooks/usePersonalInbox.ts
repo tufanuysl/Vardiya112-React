@@ -29,7 +29,6 @@ import { getSavedSignatureFromStorage } from '../components/SignaturePadBox';
 import {
   canUserSignCurrentStage,
 
-  isLeaveRequestPendingStatus,
 } from '../utils/approvalWorkflow';
 
 export interface UsePersonalInboxOptions {
