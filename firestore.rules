@@ -37,6 +37,35 @@ service cloud.firestore {
       return (request.auth != null) && request.auth.token.email_verified == true;
     }
 
+    // Ana yönetici /appConfig/access kaydını açınca çizelgeyi yalnız onaylı personel ve yöneticiler okur.
+    // Kayıt yokken oturum açan herkes okur; böylece onaylar tamamlanmadan kimse dışarıda kalmaz.
+    function approvedOnly() {
+      return exists(/databases/$(database)/documents/appConfig/access) &&
+        get(/databases/$(database)/documents/appConfig/access).data.approvedOnly == true;
+    }
+
+    // Onay, kişinin kendi yazamadığı profileLocks kaydıdır; profil tek başına yetmez.
+    // Olmayan kaydı okumak kuralın tamamını düşürdüğü için önce varlığına bakılır.
+    function isApprovedMember() {
+      return exists(/databases/$(database)/documents/userProfiles/$(request.auth.uid)) &&
+        ownsVerifiedLock(get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data);
+    }
+
+    function ownsVerifiedLock(p) {
+      return p.get('verificationStatus', '') == 'VERIFIED' &&
+        isValidId(p.get('activeUnitId', '')) && isValidPersonKey(p.get('personnelKey', '')) &&
+        exists(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(p.personnelKey)) &&
+        isVerifiedLockOwner(get(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(p.personnelKey)).data);
+    }
+
+    function isVerifiedLockOwner(lock) {
+      return lock.get('ownerUid', '') == request.auth.uid && lock.get('verificationStatus', '') == 'VERIFIED';
+    }
+
+    function canReadSchedules() {
+      return isSignedIn() && (!approvedOnly() || isApprovedMember() || isSuperAdmin() || hasAuthorizedAdminDoc());
+    }
+
     // Verified ownership & cross-collection consistency helpers (trusted server docs only; NEVER client claims)
     function isVerifiedLockDataForUser(lockData, uid, unitId, personKey, groupIdx) {
       return lockData.ownerUid == uid &&
@@ -443,6 +472,42 @@ service cloud.firestore {
       );
     }
 
+    // Çizelgeyi kimlerin okuyacağını belirleyen anahtar
+    match /appConfig/access {
+      allow get: if isSignedIn();
+      allow create, update: if isSuperAdmin() &&
+        request.resource.data.keys().hasOnly(['approvedOnly', 'updatedByUid', 'updatedAt']) &&
+        request.resource.data.approvedOnly is bool &&
+        request.resource.data.updatedByUid == request.auth.uid &&
+        request.resource.data.updatedAt == request.time;
+    }
+
+    // Hesap onayı talepleri: kişi yalnız kendi adına açar, ana yönetici karar verir. Reddedilen talep yeniden açılamaz.
+    match /accessRequests/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isSignedIn() &&
+        request.resource.data.keys().hasOnly(['ownerUid', 'name', 'email', 'emailVerified', 'status', 'createdAt', 'updatedAt']) &&
+        request.resource.data.ownerUid == uid &&
+        request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 100 &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time && (
+          (
+            request.auth.uid == uid &&
+            request.resource.data.status == 'PENDING' &&
+            request.resource.data.email == request.auth.token.get('email', '') &&
+            request.resource.data.emailVerified == request.auth.token.get('email_verified', false)
+          ) ||
+          // Erişimi kaldırılan hesap
+          (isSuperAdmin() && request.resource.data.status == 'REJECTED' && request.resource.data.email == '')
+        );
+      allow update: if isSuperAdmin() &&
+        request.resource.data.status in ['PENDING', 'REJECTED'] &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isSuperAdmin() || (isSignedIn() && request.auth.uid == uid && resource.data.status == 'PENDING');
+    }
+
     // 7b. Collection: /userProfiles/{userId} (Strict Owner-Only Session & Scoped Personnel-Admin Recovery)
     match /userProfiles/{userId} {
       function doesAssignReadProfile(a, uId, tCity, uCode, gIdx) {
@@ -726,8 +791,8 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
       }
 
-      allow get: if isSignedIn() && isValidId(unitId);
-      allow list: if isSignedIn() && resource.data.numGroups >= 2 && resource.data.numGroups <= 10;
+      allow get: if canReadSchedules() && isValidId(unitId);
+      allow list: if canReadSchedules() && resource.data.numGroups >= 2 && resource.data.numGroups <= 10;
 
       allow create: if isValidId(unitId) &&
         isValidInstitutionUnit(request.resource.data) &&
@@ -870,8 +935,8 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if isSignedIn() && isValidId(unitId) && isValidId(noteId);
-        allow list: if isSignedIn() && isValidId(unitId) && resource.data.unitId == unitId;
+        allow get: if canReadSchedules() && isValidId(unitId) && isValidId(noteId);
+        allow list: if canReadSchedules() && isValidId(unitId) && resource.data.unitId == unitId;
 
         allow create: if (request.auth != null) &&
           (!('delegationId' in request.resource.data) || sparkRecord(request.resource.data.delegationId,unitId,noteId,true)) &&
@@ -1730,7 +1795,7 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if isSignedIn() && isValidId(unitId) && isValidId(metaId);
+        allow get: if canReadSchedules() && isValidId(unitId) && isValidId(metaId);
         allow list: if false;
 
         allow create, update: if isValidId(unitId) &&
@@ -1767,8 +1832,8 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if isSignedIn() && isValidId(unitId) && isValidId(annId);
-        allow list: if isSignedIn() && isValidId(unitId) && resource.data.unitId == unitId;
+        allow get: if canReadSchedules() && isValidId(unitId) && isValidId(annId);
+        allow list: if canReadSchedules() && isValidId(unitId) && resource.data.unitId == unitId;
 
         allow create, update: if isValidId(unitId) &&
           isValidId(annId) &&
@@ -1787,8 +1852,8 @@ service cloud.firestore {
 
         // 13a. Subcollection: /units/{unitId}/announcements/{annId}/chunks/{chunkId}
         match /chunks/{chunkId} {
-          allow get: if isSignedIn() && isValidId(unitId) && isValidId(annId) && isValidId(chunkId);
-          allow list: if isSignedIn() && isValidId(unitId) && isValidId(annId) && resource.data.unitId == unitId && resource.data.announcementId == annId;
+          allow get: if canReadSchedules() && isValidId(unitId) && isValidId(annId) && isValidId(chunkId);
+          allow list: if canReadSchedules() && isValidId(unitId) && isValidId(annId) && resource.data.unitId == unitId && resource.data.announcementId == annId;
 
           allow create: if isValidId(unitId) && isValidId(annId) && isValidId(chunkId) &&
             request.resource.data.keys().hasOnly(['unitId', 'announcementId', 'chunkIndex', 'chunkData', 'createdAt']) &&

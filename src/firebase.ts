@@ -491,7 +491,7 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  throw Object.assign(new Error(JSON.stringify(errInfo)), { cause: error });
 }
 
 export async function testConnection(): Promise<void> {

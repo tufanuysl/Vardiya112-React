@@ -1107,17 +1107,25 @@ export function subscribeToAllUnits(
     where('numGroups', '>=', 2),
     where('numGroups', '<=', 10)
   );
+  let list: InstitutionUnitDoc[] | null = null;
   return onSnapshot(
     q,
+    // Önbellekteki liste sunucudakiyle aynıysa onay yalnız üstveri olarak gelir; erişim durumu buna bakar.
+    { includeMetadataChanges: true },
     (snapshot) => {
-      const list: InstitutionUnitDoc[] = [];
+      if (list && snapshot.docChanges().length === 0) {
+        onUnits(list, snapshot.metadata.fromCache);
+        return;
+      }
+      const next: InstitutionUnitDoc[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as Omit<InstitutionUnitDoc, 'id'>;
         if (isRemovedExternalInstitutionType(data.institutionType)) return;
-        list.push(normalizeInstitutionUnitDoc(data, docSnap.id));
+        next.push(normalizeInstitutionUnitDoc(data, docSnap.id));
       });
-      setCachedLoadedUnitsForPermissions(list);
-      onUnits(list, snapshot.metadata.fromCache);
+      list = next;
+      setCachedLoadedUnitsForPermissions(next);
+      onUnits(next, snapshot.metadata.fromCache);
     },
     (error) => {
       if (onError) onError(error);
@@ -3894,23 +3902,28 @@ export async function saveUnitTableMetaToCloud(params: {
  */
 export function subscribeToUserCloudProfile(
   uid: string | null | undefined,
-  onProfile: (profile: UserCloudProfileDoc | null) => void
+  /** `confirmed` false: yanıt telefondaki kopyadan geldi; sunucudaki kayıt farklı olabilir. */
+  onProfile: (profile: UserCloudProfileDoc | null, confirmed: boolean) => void
 ): () => void {
   if (!uid) {
-    onProfile(null);
+    onProfile(null, true);
     return () => {};
   }
+  let last = '';
   return onSnapshot(
     doc(db, 'userProfiles', uid),
+    { includeMetadataChanges: true },
     (snap) => {
-      if (!snap.exists()) {
-        onProfile(null);
-        return;
-      }
-      onProfile(snap.data() as UserCloudProfileDoc);
+      const profile = snap.exists() ? (snap.data() as UserCloudProfileDoc) : null;
+      const confirmed = !snap.metadata.fromCache;
+      // Yalnız "kaydediliyor" bilgisi değiştiyse ekran boşuna yenilenmesin.
+      const key = JSON.stringify([profile, confirmed]);
+      if (key === last) return;
+      last = key;
+      onProfile(profile, confirmed);
     },
     () => {
-      onProfile(null);
+      onProfile(null, false);
     }
   );
 }
@@ -7961,7 +7974,7 @@ export async function approveManualPersonnelAccountLinkInCloud(
     const preservedKvkkAccepted =
       typeof existingTargetProfile?.kvkkAccepted === 'boolean'
         ? existingTargetProfile.kvkkAccepted
-        : true;
+        : false;
     const preservedRoleMode: AppRoleMode =
       existingTargetProfile?.appRoleMode === 'admin' ? 'admin' : 'personnel';
 
@@ -8047,7 +8060,8 @@ export async function approveManualPersonnelAccountLinkInCloud(
         groupIdx: officialEntry.groupIdx,
         verificationStatus: 'VERIFIED',
         manualApprovalId: approvalId,
-        kvkkAccepted: true,
+        // Aydınlatma metnini kişi kendisi onaylar; yönetici onun yerine işaretleyemez.
+        kvkkAccepted: false,
         theme: 'dark',
         defaultStartTab: 'home',
         createdAt: serverTimestamp(),

@@ -33,6 +33,8 @@ import {
   signOutBureau,
 } from '../firebase';
 import { toISODate } from '../shiftEngine';
+import { fetchMyApprovedProfile, isPermissionDenied } from '../services/accessApproval';
+import { AccessPendingCard } from './AccessPendingCard';
 import { formatTitleCaseTR } from '../storage';
 import { THEME_PRESETS, getThemePreset } from '../themes';
 import {
@@ -221,6 +223,9 @@ interface FirstLaunchAuthScreenProps {
   refHistory: RefRecord[];
   allUnits: InstitutionUnitDoc[];
   unitsLoaded?: boolean;
+  /** Çizelge yalnız onaylı hesaplara açık ve bu hesap onaylı değil */
+  accessDenied?: boolean;
+  onRetryAccess?: () => void;
   activeUnit: InstitutionUnitDoc | null;
   currentUser: User | null;
   myAdminDoc: AuthorizedAdminDoc | null;
@@ -254,6 +259,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   settings,
   allUnits,
   unitsLoaded = true,
+  accessDenied = false,
+  onRetryAccess = () => {},
   activeUnit,
   currentUser,
   myAdminDoc,
@@ -316,6 +323,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [canRetryGoogle, setCanRetryGoogle] = useState<boolean>(false);
   const [infoMsg, setInfoMsg] = useState<string>('');
+  // Kayıt olurken yazılan ad; onay talebi bu adla açılır.
+  const [registeredName, setRegisteredName] = useState<string>('');
 
   // Pending explicit auto-enter ref (ONLY armed when user clicks a login button!)
   const pendingAutoEnterRef = useRef<{
@@ -396,8 +405,18 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         email: user.email,
       };
 
+      // Yöneticinin onayladığı kayıt, hesaptaki görünen addan önce gelir.
+      const approved =
+        isCloudProfileForUser && cloudUserProfile?.verificationStatus === 'VERIFIED'
+          ? cloudUserProfile
+          : await fetchMyApprovedProfile(user.uid);
+      const findIn = (units: InstitutionUnitDoc[]) => {
+        const own = approved && findPersonnelUnitMatch(units, approved.activeUnitId, [approved.workerName], null);
+        return own?.matchedByMember ? own : findPersonnelUnitMatch(units, preferredUnitId, candidateNames, identityPayload);
+      };
+
       let unitsPool = allUnits;
-      let matched = findPersonnelUnitMatch(unitsPool, preferredUnitId, candidateNames, identityPayload);
+      let matched = findIn(unitsPool);
 
       // If not matched locally (or units have not loaded yet), double-check directly against Firestore server
       if (!matched || !matched.matchedByMember || !matched.unit || !matched.memberName) {
@@ -405,14 +424,18 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           const freshUnits = await fetchAllUnitsFromServer();
           if (freshUnits.length > 0) {
             unitsPool = freshUnits;
-            matched = findPersonnelUnitMatch(
-              freshUnits,
-              preferredUnitId,
-              candidateNames,
-              identityPayload
-            );
+            matched = findIn(freshUnits);
           }
-        } catch {
+        } catch (err) {
+          if (isPermissionDenied(err)) {
+            // Oturum açık kalır; bekleme kartı onay talebini açar ve onay gelince girişi tamamlar.
+            pendingAutoEnterRef.current = null;
+            setRegisteredName(explicitFullName || '');
+            setAuthBusy(false);
+            // Buraya metin onaylanmadan gelinmez; uygulama kapanıp açılsa da yeniden sorulmasın.
+            if (!settings.kvkkAccepted) onUpdateSettings?.({ ...settings, kvkkAccepted: true });
+            return;
+          }
           // keep local match result
         }
       }
@@ -491,7 +514,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       isSuperAdmin,
       myAdminDoc,
       onCompleteLogin,
-      settings.weatherCity,
+      onUpdateSettings,
+      settings,
     ]
   );
 
@@ -589,6 +613,28 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     completePersonnelEntry,
     completeAdminEntry,
   ]);
+
+  // Ad ve e-posta talep olarak gideceği için kart, metin onaylanıp giriş yapılmadan açılmaz.
+  const consentSaved = Boolean(settings.kvkkAccepted || cloudUserProfile?.kvkkAccepted);
+  const awaitingApproval =
+    accessDenied &&
+    consentSaved &&
+    Boolean(currentUser) &&
+    selectedRole === 'personnel' &&
+    !isDesktopApp &&
+    !authBusy;
+  const wasAwaitingApprovalRef = useRef(false);
+  useEffect(() => {
+    if (awaitingApproval) {
+      wasAwaitingApprovalRef.current = true;
+      setErrorMsg('');
+    } else if (!currentUser) {
+      wasAwaitingApprovalRef.current = false;
+    } else if (wasAwaitingApprovalRef.current && !accessDenied && unitsLoaded) {
+      wasAwaitingApprovalRef.current = false;
+      if (kvkkAccepted) void completePersonnelEntry(currentUser, registeredName || undefined);
+    }
+  }, [awaitingApproval, accessDenied, currentUser, unitsLoaded, kvkkAccepted, registeredName, completePersonnelEntry]);
 
   const handleDirectGoogleLogin = async () => {
     setErrorMsg('');
@@ -720,7 +766,13 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           passwordInput,
           cleanFullName,
           async () => {
-            const match = findPersonnelUnitMatch(await fetchAllUnitsFromServer(), '', [cleanFullName], {
+            const units = await fetchAllUnitsFromServer().catch((err) => {
+              if (isPermissionDenied(err)) return null;
+              throw err;
+            });
+            // Liste yalnız onaylı hesaplara açıksa kaydı yönetici inceler.
+            if (!units) return true;
+            const match = findPersonnelUnitMatch(units, '', [cleanFullName], {
               displayName: cleanFullName,
               email: cleanIdentifier.includes('@') ? cleanIdentifier : undefined,
             });
@@ -1015,6 +1067,16 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
             </div>
           )}
 
+          {awaitingApproval && currentUser ? (
+            <AccessPendingCard
+              uid={currentUser.uid}
+              name={deriveWorkerDisplayNameFromUser(currentUser, registeredName || cloudUserProfile?.workerName)}
+              accountLabel={getMaskedAccountLabel(currentUser)}
+              isLight={isLight}
+              onRetry={onRetryAccess}
+              onSignOut={() => void handleSignOutAccount()}
+            />
+          ) : (
           <div className="p-5 sm:p-6 space-y-4">
             {/* Compact Heading + Auth Method Selector */}
             <div className="space-y-3">
@@ -1491,6 +1553,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               </form>
             )}
           </div>
+          )}
         </div>
       </div>
 
