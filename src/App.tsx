@@ -280,10 +280,16 @@ export const App: React.FC = () => {
   const [selectedCalendarDateForNote, setSelectedCalendarDateForNote] = useState<string | null>(null);
   // Nöbet takas panosu ve panodan açılan doldurulmuş değişim formu
   const [showSwapBoard, setShowSwapBoard] = useState(false);
-  const [swapFormPrefill, setSwapFormPrefill] = useState<{
-    withPerson: string;
-    shiftType: 'GUNDUZ' | 'AKSAM';
+  /** Takas panosundan ya da çizelgeden açılınca izin penceresi bunlarla dolu gelir. */
+  const [noteFormPrefill, setNoteFormPrefill] = useState<{
+    withPerson?: string;
+    shiftType?: 'GUNDUZ' | 'AKSAM';
+    endDate?: string;
   } | null>(null);
+  const openNoteForm = (iso: string, prefill?: typeof noteFormPrefill) => {
+    setNoteFormPrefill(prefill ?? null);
+    setSelectedCalendarDateForNote(iso);
+  };
   const [sunClockNow, setSunClockNow] = useState<Date>(() => new Date());
 
   // Multi-Institution Cloud Server State (Firestore) & Role State (Yönetici / Admin / Çalışan)
@@ -3159,10 +3165,8 @@ export const App: React.FC = () => {
         setPreviewDocument(null);
         return true;
       }
-      if (selectedCalendarDateForNote) {
-        setSelectedCalendarDateForNote(null);
-        return true;
-      }
+      // Personelin izin ve talep pencereleri öteki her şeyin üstündedir; önce içlerinde açılan kapanır
+      if ((selectedCalendarDateForNote || selectedFormRequestModal) && closeTopBackLayer()) return true;
       if (showAnnouncementModal) {
         setShowAnnouncementModal(false);
         return true;
@@ -3202,6 +3206,7 @@ export const App: React.FC = () => {
       showPersonnelPickerModal,
       previewDocument,
       selectedCalendarDateForNote,
+      selectedFormRequestModal,
       showAnnouncementModal,
       showSettingsModal,
       showProfileModal,
@@ -3597,7 +3602,7 @@ export const App: React.FC = () => {
                     setCalendarYear(y);
                     setCalendarMonth(m);
                   }}
-                  onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
+                  onOpenNoteForDate={(iso, endDate) => openNoteForm(iso, { endDate })}
                   allUnits={accessibleAdminUnits}
                   unitsLoaded={unitsLoaded}
                   unitsUnreachable={unitsUnreachable}
@@ -3751,7 +3756,7 @@ export const App: React.FC = () => {
                       setCalendarYear(y);
                       setCalendarMonth(m);
                     }}
-                    onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
+                    onOpenNoteForDate={(iso, endDate) => openNoteForm(iso, { endDate })}
                     allUnits={allUnits}
                     unitsLoaded={unitsLoaded}
                     unitsUnreachable={unitsUnreachable}
@@ -3834,7 +3839,7 @@ export const App: React.FC = () => {
                   }}
                   singleQueryDate={isAdminBureauMode ? singleQueryDate : dutyQueryDate}
                   onSingleDateChange={isAdminBureauMode ? setSingleQueryDate : () => {}}
-                  onOpenQuickNote={(d) => setSelectedCalendarDateForNote(d)}
+                  onOpenQuickNote={openNoteForm}
                   onOpenSettings={() => {
                     setSettingsInitialPage('main');
                     setShowSettingsModal(true);
@@ -3888,7 +3893,7 @@ export const App: React.FC = () => {
                     setCalendarMonth(m);
                   }}
                   onGroupChange={setCalendarGroupIdx}
-                  onDayClick={(iso) => setSelectedCalendarDateForNote(iso)}
+                  onDayClick={openNoteForm}
                   singleQueryDate={singleQueryDate}
                   dutyQueryTime={dutyQueryTime}
                   isLiveDutyMode={isLiveDutyMode}
@@ -4224,10 +4229,8 @@ export const App: React.FC = () => {
               onOpenTestModal={() => setShowTestModal(true)}
               onTriggerTestReminder={(title, msg) => triggerShiftToast(title, msg, 'test')}
               approvedPetitions={personnelApprovedPetitions}
-              onOpenPetitionModal={(req) => {
-                setShowSettingsModal(false);
-                setSelectedFormRequestModal(req);
-              }}
+              onOpenPetitionModal={setSelectedFormRequestModal}
+              onOpenLeaveForm={isAdminBureauMode ? undefined : () => openNoteForm(toISODate(new Date()))}
               appUpdate={appUpdate}
               onClose={() => setShowSettingsModal(false)}
               isPreview={previewOnly}
@@ -4289,7 +4292,7 @@ export const App: React.FC = () => {
           dateISO={selectedCalendarDateForNote}
           settings={effectiveSettings}
           refHistory={refHistory}
-          notes={isAdminBureauMode ? combinedNotes : personalCombinedNotes}
+          notes={personalCombinedNotes}
           allNotes={combinedNotes}
           activeProfileName={effectiveWorkerName || activeProfile?.name}
           activeUnit={activeUnit}
@@ -4298,7 +4301,6 @@ export const App: React.FC = () => {
           isSuperAdmin={isReadOnlyPreview ? false : isSuperAdmin}
           isAuthorizedAdmin={previewAdminOverride ? true : isImpersonatingPersonnel ? false : isAuthorizedAdmin}
           currentUserUid={currentUser?.uid}
-          isAdminBureauMode={isAdminBureauMode}
           readOnlyPreview={isReadOnlyPreview}
           onRememberWorkerName={(workerName) => {
             const clean = workerName.trim();
@@ -4324,22 +4326,14 @@ export const App: React.FC = () => {
             const updated = notes.filter((it) => !removeSet.has(it.id));
             handleSaveNotes(updated, refHistory);
           }}
-          onGoToDetail={
-            isAdminBureauMode
-              ? () => {
-                  setSingleQueryDate(selectedCalendarDateForNote);
-                  setSelectedCalendarDateForNote(null);
-                  setActiveTab('home');
-                }
-              : undefined
-          }
           onDismiss={() => {
             setSelectedCalendarDateForNote(null);
-            setSwapFormPrefill(null);
+            setNoteFormPrefill(null);
           }}
-          initialNoteType={swapFormPrefill ? 'Nöbet Değişimi' : undefined}
-          initialSwapWithPerson={swapFormPrefill?.withPerson}
-          initialSwapShiftType={swapFormPrefill?.shiftType}
+          initialNoteType={noteFormPrefill?.withPerson ? 'Nöbet Değişimi' : undefined}
+          initialEndDateISO={noteFormPrefill?.endDate}
+          initialSwapWithPerson={noteFormPrefill?.withPerson}
+          initialSwapShiftType={noteFormPrefill?.shiftType}
         />
       )}
 
@@ -4369,11 +4363,10 @@ export const App: React.FC = () => {
           onClose={() => setShowSwapBoard(false)}
           onStartSwapForm={(offer) => {
             setShowSwapBoard(false);
-            setSwapFormPrefill({
+            openNoteForm(offer.date, {
               withPerson: offer.ownerName,
               shiftType: offer.shiftType === 'AKSAM' ? 'AKSAM' : 'GUNDUZ',
             });
-            setSelectedCalendarDateForNote(offer.date);
           }}
         />
       )}
@@ -4449,6 +4442,7 @@ export const App: React.FC = () => {
       {selectedFormRequestModal && (
         <RequestApprovalDrawerModal
           requestDoc={selectedFormRequestModal}
+          settings={effectiveSettings}
           unit={activeUnit}
           knownUnits={allUnits}
           isLight={isLight}

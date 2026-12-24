@@ -1,5 +1,6 @@
 import { activeAdminView } from '../utils/adminPermissions';
 import React, { useState, useEffect, useMemo } from 'react';
+import { publishedSchedule } from './admin/schedule';
 import { dayRange, recordWord, stagePlace } from './admin/tr';
 import { requestLeave, setLeaveGuard } from './admin/leaveGuard';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -2542,28 +2543,7 @@ export const useAdminConsole = ({
   // Bugün sayfası ve talepler, düzenlenen taslağa değil yayındaki çizelgeye bakar
   const saved = useMemo(() => {
     if (!activeUnit) return { settings: draftPreviewSettings, refs: currentRefs, notes };
-    const u = activeUnit;
-    const unitSettings: AppSettings = {
-      ...settings,
-      numGroups: u.numGroups,
-      is24HourSystem: u.is24HourSystem,
-      dayStart: u.dayStart,
-      dayEnd: u.dayEnd,
-      nightStart: u.nightStart,
-      nightEnd: u.nightEnd,
-      shift24Start: u.shift24Start,
-      restHours: u.restHours,
-      dayRestHours: u.dayRestHours,
-      nightRestHours: u.nightRestHours,
-      shiftTransition: u.shiftTransition,
-      groupCycleMode: u.groupCycleMode,
-      groupNames: Array.from({ length: u.numGroups }, (_, i) => u.groupNames[i] || `${i + 1}. Grup`),
-      groupMembers: Array.from({ length: u.numGroups }, (_, i) => u.groupMembers[i] || ''),
-    };
-    const refs: RefRecord[] = [
-      { validFrom: '1970-01-01', myGroupIdx: Math.max(0, Math.min(u.numGroups - 1, u.refGroupIdx)), refDate: u.refDate, refType: u.refType },
-    ];
-    return { settings: unitSettings, refs, notes };
+    return { ...publishedSchedule(activeUnit, settings), notes };
   }, [activeUnit, settings, notes, draftPreviewSettings, currentRefs]);
 
   // Kaydedilmemiş değişiklik varken çizelgeye, başka birime ya da personel ekranına geçişi sor

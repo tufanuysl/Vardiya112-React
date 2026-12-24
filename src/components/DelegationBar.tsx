@@ -87,7 +87,7 @@ export function DelegationBar({
   React.useImperativeHandle(confirmation, (): LeaveConfirmation => async (draft) => {
     if (!actor || actor.uid !== auth.currentUser?.uid || !person || !unit || !mode?.personnel ||
         mode.expires <= Date.now()) {
-      throw new Error('Önce üst çubuktan “Vekâleten işlem yap” ile kimliğinizi doğrulayın.');
+      throw new Error('Önce üst çubuktan “Vekâleten işlem yap” düğmesiyle kimliğini doğrula.');
     }
     const normalize = (s: string) => s.trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
     if (unit.id !== draft.unitId || mode.name !== person ||

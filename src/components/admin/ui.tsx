@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Ellipsis, Loader2, Search, X } from 'lucide-react';
 import { closeTopBackLayer, useBackLayer } from './backLayers';
 
-/** Yönetici panelinin ortak parçaları. Renkler index.css içindeki .ya kapsamından gelir. */
+/** Yönetici ve personel ekranlarının ortak parçaları. Renkler index.css içindeki .ya kapsamından gelir. */
 
 export const yaScope = (isLight: boolean) => (isLight ? 'ya' : 'ya ya-gece');
 
@@ -491,7 +491,11 @@ export const Sheet: React.FC<{
   footer?: React.ReactNode;
   wide?: boolean;
   isLight: boolean;
-}> = ({ title, onClose, children, footer, wide, isLight }) => {
+  /** Başlığın altındaki kısa satır */
+  note?: React.ReactNode;
+  /** Uygulamanın öteki pencerelerinin üstünde açılacaksa katmanı */
+  layer?: string;
+}> = ({ title, onClose, children, footer, wide, isLight, note, layer = 'z-[60]' }) => {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -501,7 +505,8 @@ export const Sheet: React.FC<{
     const before = document.activeElement as HTMLElement | null;
     ref.current?.focus();
     const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      // Üstte tarayıcının kendi penceresi (vekâlet onayı) açıksa Esc yalnız onu kapatır
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       e.preventDefault();
       closeTopBackLayer();
     };
@@ -515,7 +520,7 @@ export const Sheet: React.FC<{
     <div
       data-no-swipe="true"
       onClick={onClose}
-      className={`${yaScope(isLight)} fixed inset-0 z-[60] bg-slate-950/60 flex items-end sm:items-center justify-center sm:p-6 animate-fade-in`}
+      className={`${yaScope(isLight)} fixed inset-0 ${layer} bg-slate-950/60 flex items-end sm:items-center justify-center sm:p-6 animate-fade-in`}
     >
       <div
         ref={ref}
@@ -526,13 +531,16 @@ export const Sheet: React.FC<{
         onClick={(e) => e.stopPropagation()}
         className={`w-full ${wide ? 'sm:max-w-4xl' : 'sm:max-w-lg'} max-h-[92dvh] flex flex-col rounded-t-[22px] sm:rounded-[22px] border border-ya-line bg-ya-bg text-ya-ink shadow-2xl outline-none`}
       >
-        <div className="px-4 pt-3 pb-1 sm:px-5 flex items-center justify-between gap-3 shrink-0">
-          <h2 id={id} className="text-lg font-bold leading-snug min-w-0 break-words">{title}</h2>
+        <div className={`px-4 pt-3 sm:px-5 flex justify-between gap-3 shrink-0 ${note ? 'items-start pb-2.5' : 'items-center pb-1'}`}>
+          <div className={`min-w-0 ${note ? 'pt-2 flex flex-col gap-0.5' : ''}`}>
+            <h2 id={id} className="text-lg font-bold leading-snug min-w-0 break-words">{title}</h2>
+            {note && <p className="text-sm leading-snug text-ya-sub">{note}</p>}
+          </div>
           <IconBtn label="Kapat" onClick={onClose} className="-mr-2">
             <X className="w-[22px] h-[22px]" aria-hidden="true" />
           </IconBtn>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 pt-1 pb-5 flex flex-col gap-4">{children}</div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 pt-1 pb-5 flex flex-col gap-4 [&>*]:shrink-0">{children}</div>
         {footer && (
           <div className="shrink-0 px-4 sm:px-5 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+14px)] sm:pb-4 border-t border-ya-line bg-ya-card sm:rounded-b-[22px]">
             {footer}
@@ -565,7 +573,7 @@ export const SubPage: React.FC<{
           {right}
         </div>
       </header>
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-1 pb-6 flex flex-col gap-3.5 w-full max-w-3xl mx-auto">{children}</div>
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-1 pb-6 flex flex-col gap-3.5 w-full max-w-3xl mx-auto [&>*]:shrink-0">{children}</div>
       {footer && (
         <footer className="shrink-0 border-t border-ya-line bg-ya-card px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+16px)]">
           <div className="w-full max-w-3xl mx-auto">{footer}</div>

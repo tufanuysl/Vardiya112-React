@@ -11,6 +11,7 @@ import {
 } from '../shiftEngine';
 import { getTurkishOfficialHolidayName } from '../utils/turkishHolidays';
 import {
+  CalendarPlus2,
   ChevronLeft,
   ChevronRight,
   AlarmClock,
@@ -1052,7 +1053,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     <div
       ref={screenRef}
       className={`${
-        embeddedInAdminHome ? 'w-full gap-2.5' : 'h-full max-h-full w-full justify-center gap-2'
+        embeddedInAdminHome ? 'w-full gap-2.5' : 'h-full max-h-full w-full [justify-content:safe_center] gap-2 overflow-y-auto no-scrollbar'
       } max-w-[400px] mx-auto flex flex-col items-center`}
     >
       {/* 1. ROUNDED CALENDAR CARD */}
@@ -1079,7 +1080,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           dayTouchStartRef.current = null;
           clearLongPressTimer();
         }}
-        className={`w-full rounded-3xl border p-3.5 flex flex-col transition relative overflow-hidden ${
+        className={`w-full shrink-0 rounded-3xl border p-3.5 flex flex-col transition relative overflow-hidden ${
           isLight
             ? 'bg-white/95 border-slate-200 shadow-sm'
             : 'bg-[#111622]/90 border-slate-800/90 shadow-lg'
@@ -1696,7 +1697,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           data-no-swipe
           {...monthSwipeHandlers}
           className={`${
-            embeddedInAdminHome ? 'min-h-[268px] sm:min-h-[276px]' : 'h-[306px] sm:h-[318px]'
+            embeddedInAdminHome ? 'min-h-[268px] sm:min-h-[276px]' : 'h-[306px] sm:h-[318px] [@media(max-height:800px)]:h-auto'
           } w-full flex flex-col justify-center touch-pan-y`}
         >
           <div key={monthKey} className={`w-full grid grid-cols-7 gap-1 ${monthSlideClass}`}>
@@ -1707,7 +1708,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 : 'ring-2 ring-white border-white';
               const cellHeightClass = embeddedInAdminHome
                 ? 'h-[44px] min-h-[44px]'
-                : 'h-[46px] sm:h-[48px] min-h-[44px]';
+                : 'h-[46px] sm:h-[48px] min-h-[44px] [@media(max-height:800px)]:h-[44px]';
               if (!cell.dayNum) {
                 return (
                   <div
@@ -2335,6 +2336,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           <Table2 className="w-4 h-4 shrink-0" />
           <span className="truncate">AYLIK NÖBET ÇİZELGESİ TABLOSUNU AÇ</span>
         </button>
+
+        {!isAdminBureauMode && (
+          <button
+            type="button"
+            onClick={() => onDayClick(singleQueryDate)}
+            className={`w-full h-11 px-4 rounded-2xl border text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99] whitespace-nowrap ${
+              isLight
+                ? 'bg-white border-slate-300 text-slate-900 hover:bg-slate-50'
+                : 'bg-slate-900/80 border-slate-600 text-white hover:bg-slate-800'
+            }`}
+          >
+            <CalendarPlus2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">{activeUnit ? 'İzin ya da takas iste' : 'İzin ya da not ekle'}</span>
+          </button>
+        )}
 
         {embeddedInAdminHome &&
           isAdminBureauMode &&

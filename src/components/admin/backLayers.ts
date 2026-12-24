@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-/** Yönetici panelinde açılan sayfa ve pencereler. Android geri tuşu en üsttekini kapatır. */
+/** Açık sayfa ve pencereler. Android geri tuşu en üsttekini kapatır. */
 const layers: Array<{ close: () => void }> = [];
 
 export const closeTopBackLayer = (): boolean => {
@@ -9,6 +9,8 @@ export const closeTopBackLayer = (): boolean => {
   top.close();
   return true;
 };
+
+export const hasBackLayer = (): boolean => layers.length > 0;
 
 export const useBackLayer = (active: boolean, close: () => void): void => {
   const ref = useRef(close);

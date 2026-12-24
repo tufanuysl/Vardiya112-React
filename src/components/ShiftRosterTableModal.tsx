@@ -1,4 +1,4 @@
-import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
+import { hasBackLayer } from './admin/backLayers';
 import { copyTextToClipboard } from '../services/share/shareService';
 import React, {
   useMemo,
@@ -165,7 +165,8 @@ interface ShiftRosterTableModalProps {
   calendarYear: number;
   calendarMonth: number; // 1-12
   onMonthChange: (year: number, month: number) => void;
-  onOpenNoteForDate: (isoDate: string) => void;
+  /** Personelin izin, takas ve not penceresi; çizelgeden seçilen günlerle açılır. */
+  onOpenNoteForDate: (isoDate: string, endDateISO?: string) => void;
   allUnits?: InstitutionUnitDoc[];
   unitsLoaded?: boolean;
   unitsUnreachable?: boolean;
@@ -599,7 +600,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [entryRoleMode, setEntryRoleMode] = useState<EntryRoleMode>(() =>
     isAdminBureauMode ? 'admin' : 'user'
   );
-  const { submitLeave } = useLeaveSubmission();
   const [entryType, setEntryType] = useState<RosterRecordType>('İzin / Rapor');
   const [entryLeaveSubType, setEntryLeaveSubType] = useState<
     'Yıllık İzin' | 'İdari İzin' | 'Ücretsiz İzin' | 'Raporlu' | 'Mazeret İzni'
@@ -886,6 +886,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (!isVisible) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Çizelgenin üstünde personelin izin penceresi açıksa önce o kapanır
+        if (!isAdminBureauMode && hasBackLayer()) return;
         if (showTableEntryModal) {
           setShowTableEntryModal(false);
         } else if (showToolsSheet) {
@@ -2682,25 +2684,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       return;
     }
 
-    if (
-      effectiveRole === 'user' &&
-      (entryType === 'İcap Nöbeti' ||
-        entryType === 'Nöbet Boşa Çıkarma' ||
-        entryType === 'Ek Nöbet' ||
-        entryType === '24 Saat Nöbet')
-    ) {
-      setEntryType('İzin / Rapor');
-      setEntryLeaveSubType('Yıllık İzin');
-    }
-
     const fallbackISO =
       calendarYear === new Date().getFullYear() && calendarMonth === new Date().getMonth() + 1
         ? todayISO
         : `${calendarYear}-${String(calendarMonth).padStart(2, '0')}-01`;
 
-    setEntryStartDate(
-      customDateRange?.start || (selectedDetail ? selectedDetail.day.isoDate : fallbackISO)
-    );
+    const startISO = customDateRange?.start || (selectedDetail ? selectedDetail.day.isoDate : fallbackISO);
+    if (effectiveRole === 'user') {
+      onOpenNoteForDate(startISO, customDateRange?.end);
+      return;
+    }
+
+    setEntryStartDate(startISO);
     setEntryEndDate(
       customDateRange?.end && customDateRange.end > (customDateRange.start || '')
         ? customDateRange.end
@@ -2712,15 +2707,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       setEntryShiftType('GUNDUZ');
     }
 
-    if (effectiveRole === 'user') {
-      if (matchedActivePersonnel) {
-        setEntryPersonName(matchedActivePersonnel.name);
-        setEntryGroupIdx(matchedActivePersonnel.groupIdx);
-      } else if (cleanActiveProfile) {
-        setEntryPersonName(cleanActiveProfile);
-        setEntryGroupIdx(myGroupIdx);
-      }
-    } else if (selectedDetail) {
+    if (selectedDetail) {
       setEntryGroupIdx(selectedDetail.row.groupIdx);
       if (selectedDetail.row.personName) {
         setEntryPersonName(selectedDetail.row.personName);
@@ -2872,198 +2859,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       }
       return;
     }
-
-    // Standard User (Bireysel Kullanıcı): If connected to an institution unit, send to Yönetici Onayı!
-    if (activeUnit) {
-      if (!targetPerson) {
-        setEntryError('Yönetici onayına göndermek için lütfen işlem yapılacak personeli seçin.');
-        return;
-      }
-      if (entryType === 'İzin / Rapor') {
-        const reqDates = enumerateDateRangeISO(entryStartDate, entryEndDate.trim() || entryStartDate);
-        const conflict = findSecurityConcurrentLeaveConflict(
-          reqDates,
-          targetPerson,
-          activeUnitCloudNotes.length > 0 ? activeUnitCloudNotes : notes,
-          settings
-        );
-        if (conflict) {
-          setEntryError(
-            `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} bu tarihlerde (${conflict.conflictDates
-              .slice(0, 3)
-              .map(trDateFormatter)
-              .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
-          );
-          return;
-        }
-      }
-      setEntrySaving(true);
-      try {
-        const effectiveEntryDesc =
-          entryType === 'İzin / Rapor'
-            ? entryDesc.trim()
-              ? entryDesc.trim().toLowerCase().includes(entryLeaveSubType.toLowerCase())
-                ? entryDesc.trim()
-                : `${entryLeaveSubType} · ${entryDesc.trim()}`
-              : entryLeaveSubType
-            : entryDesc.trim();
-        const activeEntryAttachment =
-          entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu'
-            ? entryReportPhoto
-            : null;
-        if (!await submitLeave({
-          unitId: activeUnit.id,
-          startDate: entryStartDate,
-          endDate:
-            entryType === 'İzin / Rapor' ||
-            entryType === 'İcap Nöbeti' ||
-            entryType === 'Nöbet Boşa Çıkarma' ||
-            entryType === '24 Saat Nöbet'
-              ? entryEndDate.trim() || entryStartDate
-              : entryStartDate,
-          type: entryType === 'Görevlendirme' ? 'Not' : entryType,
-          personName: targetPerson,
-          groupIdx: entryGroupIdx,
-          swapWithPerson: entryType === 'Nöbet Değişimi' ? entrySwapWithPerson.trim() : '',
-          swapTargetDate: entryType === 'Nöbet Değişimi' ? entrySwapTargetDate.trim() : '',
-          swapShiftType: entryShiftType,
-          desc: effectiveEntryDesc,
-          attachmentName: activeEntryAttachment?.attachmentName,
-          attachmentType: activeEntryAttachment?.attachmentType,
-          attachmentDataUrl: activeEntryAttachment?.attachmentDataUrl,
-        })) return;
-        setEntryDesc('');
-        setEntryEndDate('');
-        setEntryReportPhoto(null);
-        onTriggerToast?.(
-          'Yönetici Onayına Gönderildi',
-          `${targetPerson} için ${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType} talebi yönetici onayına iletildi. Onaylandığında ana takvime ve tabloya otomatik işlenecektir.`
-        );
-        setShowTableEntryModal(false);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err || 'Onaya gönderilemedi.');
-        setEntryError(msg);
-      } finally {
-        setEntrySaving(false);
-      }
-      return;
-    }
-
-    // Standard User (Bireysel Kullanıcı) Local Table & Calendar Entry (when not connected to a server unit)
-    if (!onSaveLocalNotes) {
-      onOpenNoteForDate(entryStartDate);
-      return;
-    }
-
-    const datesToAdd =
-      entryType === 'İzin / Rapor' ||
-      entryType === 'İcap Nöbeti' ||
-      entryType === 'Nöbet Boşa Çıkarma' ||
-      entryType === '24 Saat Nöbet'
-        ? enumerateDateRangeISO(entryStartDate, entryEndDate)
-        : [entryStartDate];
-
-    if (entryType === 'İzin / Rapor') {
-      const conflict = findSecurityConcurrentLeaveConflict(
-        datesToAdd,
-        targetPerson || cleanActiveProfile,
-        notes,
-        settings
-      );
-      if (conflict) {
-        setEntryError(
-          `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
-            .slice(0, 3)
-            .map(trDateFormatter)
-            .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
-        );
-        return;
-      }
-    }
-
-    const baseId = Date.now();
-    const resolvedLocalDesc =
-      entryType === 'İzin / Rapor'
-        ? entryDesc.trim()
-          ? entryDesc.trim().toLowerCase().includes(entryLeaveSubType.toLowerCase())
-            ? entryDesc.trim()
-            : `${entryLeaveSubType} · ${entryDesc.trim()}`
-          : entryLeaveSubType
-        : entryDesc.trim();
-    const activeLocalAttachment =
-      entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu' ? entryReportPhoto : null;
-    const createdNotes: NoteItem[] = datesToAdd.map((iso, idx) => ({
-      id: baseId + idx,
-      date: iso,
-      type: entryType,
-      desc:
-        resolvedLocalDesc ||
-        (entryType === 'İzin / Rapor'
-          ? entryLeaveSubType
-          : entryType === 'İcap Nöbeti'
-          ? `İcap Nöbeti (${entryShiftType === 'AKSAM' ? 'Akşam - A' : 'Sabah - S'})`
-          : entryType === 'Nöbet Boşa Çıkarma'
-          ? 'Nöbet Boşa Çıkarıldı'
-          : entryType === 'Ek Nöbet'
-          ? `Ek Nöbet (${entryShiftType === 'AKSAM' ? 'Akşam - A' : 'Sabah - S'})`
-          : entryType === '24 Saat Nöbet'
-          ? '24 Saat Nöbet (Tam Gün)'
-          : entryType === 'Nöbet Değişimi'
-          ? `Nöbet Değişimi (${entryShiftType === 'AKSAM' ? 'Akşam - A' : 'Sabah - S'})`
-          : entryType),
-      isNewRef: false,
-      targetGroupIdx: entryGroupIdx,
-      swapMyPerson: targetPerson,
-      swapWithPerson: entryType === 'Nöbet Değişimi' ? entrySwapWithPerson.trim() : undefined,
-      swapTargetDate: entryType === 'Nöbet Değişimi' ? entrySwapTargetDate.trim() : undefined,
-      swapShiftType: entryShiftType,
-      unitId: settings.activeUnitId,
-      attachmentName: idx === 0 ? activeLocalAttachment?.attachmentName : undefined,
-      attachmentType: idx === 0 ? activeLocalAttachment?.attachmentType : undefined,
-      attachmentDataUrl: idx === 0 ? activeLocalAttachment?.attachmentDataUrl : undefined,
-    }));
-    setEntryReportPhoto(null);
-
-    const targetDateSet = new Set(datesToAdd);
-    if (entryType === 'Nöbet Değişimi' && entrySwapTargetDate.trim()) {
-      targetDateSet.add(entrySwapTargetDate.trim());
-    }
-    const filteredLocalNotes = localNotes.filter((ln) => {
-      if (
-        entryType !== 'Ek Nöbet' &&
-        entryType !== '24 Saat Nöbet' &&
-        entryType !== 'Nöbet Boşa Çıkarma' &&
-        entryType !== 'İzin / Rapor' &&
-        entryType !== 'İcap Nöbeti' &&
-        entryType !== 'Nöbet Değişimi'
-      ) {
-        return true;
-      }
-      const sameDate =
-        targetDateSet.has(ln.date) ||
-        (ln.type === 'Nöbet Değişimi' &&
-          Boolean(ln.swapTargetDate?.trim()) &&
-          targetDateSet.has(ln.swapTargetDate!.trim()));
-      if (!sameDate) return true;
-      const samePerson = ln.swapMyPerson
-        ? isSamePersonTR(ln.swapMyPerson, targetPerson)
-        : ln.targetGroupIdx === entryGroupIdx;
-      return !samePerson;
-    });
-
-    onSaveLocalNotes([...filteredLocalNotes, ...createdNotes]);
-    setEntryDesc('');
-    setEntryEndDate('');
-    if (targetPerson) {
-      onInspectPersonCalendar?.(targetPerson, entryGroupIdx);
-    }
-    onTriggerToast?.(
-      'Bireysel Tablo Kaydı Eklendi',
-      createdNotes.length > 1
-        ? `${createdNotes.length} günlük ${entryType} kaydı kişisel tablonuza ve takviminize eklendi.`
-        : `${trDateFormatter(entryStartDate)} tarihli ${entryType} kaydı kişisel tablonuza eklendi.`
-    );
-    setShowTableEntryModal(false);
   };
 
   // =========================================================================

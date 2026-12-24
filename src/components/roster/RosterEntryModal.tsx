@@ -7,7 +7,6 @@ import {
   Lock,
   FileText,
   Printer,
-  Send,
   Plus,
   Trash2,
   CalendarClock,
@@ -200,9 +199,7 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
               Tabloya İzin, İcap, Not veya Değişim İşle
             </h2>
             <p className="text-[11px] text-slate-400 truncate">
-              {isAdminBureauMode
-                ? 'Yetkili kurum yöneticisi (admin) resmi çizelge kaydı'
-                : 'Kendi izin, icap, nöbet değişimi veya not kaydınızı oluşturun'}
+              Yetkili kurum yöneticisi (admin) resmi çizelge kaydı
             </p>
           </div>
           <button
@@ -218,22 +215,6 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
           {/* Role Mode Explanation Banner */}
-          {!isAdminBureauMode || entryRoleMode === 'user' ? (
-            <div className="p-2.5 rounded-2xl bg-sky-950/40 border border-sky-500/35 text-[11px] text-sky-200 font-semibold leading-snug">
-              👤 <strong>Personel Kaydı:</strong>{' '}
-              {activeUnit ? (
-                <>
-                  Girdiğiniz izin, icap veya not talebi kurum onayına gönderilir. Onaylandığında
-                  otomatik olarak <strong>takviminize ve aylık çizelgeye</strong> işlenir.
-                </>
-              ) : (
-                <>
-                  Girdiğiniz izin, icap veya not kendi telefonunuzdaki tablonuza ve bireysel
-                  takviminize kaydedilir.
-                </>
-              )}
-            </div>
-          ) : (
             <div className="space-y-2">
               <div className="p-2.5 rounded-2xl bg-rose-950/40 border border-rose-500/35 text-[11px] text-rose-200 font-semibold leading-snug">
                 🛡️ <strong>Yönetici (Admin) Resmi Veri Girişi:</strong> Girdiğiniz izin, icap veya
@@ -278,7 +259,6 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                 </div>
               )}
             </div>
-          )}
 
           {/* Pending Approval Requests Banner: ONLY visible in Admin (İdari Büro) mode */}
           {isAdminBureauMode && pendingLeaveRequests.length > 0 && (
@@ -635,7 +615,7 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
               </p>
             </div>
           ) : (
-            /* Data Entry Form (Active for Bireysel User OR Authorized Admin) */
+            /* Data Entry Form (Authorized Admin) */
             <div className="space-y-3">
               {/* Record Type Selector Buttons — Separated Leave Categories, No Subcategory Strip, Admin-Only Actions Hidden for Personnel */}
               <div>
@@ -771,23 +751,7 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                 </div>
               </div>
 
-              {/* Person & Group Selection (Locked to Own Identity in Personnel Mode) */}
-              {entryRoleMode === 'user' ? (
-                <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/35 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                      Kendi Vardiya Satırınız
-                    </div>
-                    <div className="text-xs font-extrabold text-white mt-0.5">
-                      {entryPersonName || matchedActivePersonnel?.name || cleanActiveProfile || 'Personel'} ·{' '}
-                      {settings.groupNames[entryGroupIdx] || `${entryGroupIdx + 1}. Grup`}
-                    </div>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold shrink-0">
-                    Doğrulandı
-                  </span>
-                </div>
-              ) : (
+              {/* Person & Group Selection */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
@@ -839,7 +803,6 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                     </select>
                   </div>
                 </div>
-              )}
 
               {/* Date & Optional End Date for Leave / On-Call / Cancel Shift */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1058,7 +1021,6 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                   value={entryReportPhoto}
                   onChange={setEntryReportPhoto}
                   isLight={false}
-                  compact
                 />
               )}
 
@@ -1188,27 +1150,13 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                 type="button"
                 disabled={entrySaving}
                 onClick={() => void handleSaveTableEntry()}
-                className={`w-full py-2.5 px-4 rounded-2xl text-xs font-black flex items-center justify-center gap-2 shadow-lg transition cursor-pointer ${
-                  entryRoleMode === 'admin'
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                    : activeUnit
-                    ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                    : 'bg-sky-600 hover:bg-sky-500 text-white'
-                }`}
+                className="w-full py-2.5 px-4 rounded-2xl text-xs font-black flex items-center justify-center gap-2 shadow-lg transition cursor-pointer bg-rose-600 hover:bg-rose-500 text-white"
               >
-                {entryRoleMode === 'user' && activeUnit ? (
-                  <Send className="w-4 h-4" />
-                ) : (
-                  <Plus className="w-4 h-4" />
-                )}
+                <Plus className="w-4 h-4" />
                 <span>
                   {entrySaving
                     ? 'Gönderiliyor...'
-                    : entryRoleMode === 'admin'
-                    ? `Yönetici Olarak İşle (${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType})`
-                    : activeUnit
-                    ? `Yönetici Onayına Gönder (${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType})`
-                    : `Kendi Takvimime Ekle (${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType})`}
+                    : `Yönetici Olarak İşle (${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType})`}
                 </span>
               </button>
             </div>

@@ -420,15 +420,15 @@
 @keyframes approvalStampIn {
   0% {
     opacity: 0;
-    transform: rotate(-12deg) scale(2.4);
+    transform: scale(2.4);
   }
   55% {
     opacity: 0.9;
-    transform: rotate(-12deg) scale(0.92);
+    transform: scale(0.92);
   }
   100% {
     opacity: 0.9;
-    transform: rotate(-12deg) scale(1);
+    transform: scale(1);
   }
 }
 

@@ -60,8 +60,34 @@ const CHECK_WORDS: Record<CheckedStamp['check'], string> = {
   CHANGED: 'içerik onaydan sonra değişmiş',
 };
 
+/** Ayrıntı ekranının çevresinden istedikleri; personel ekranı da aynı sözleşmeyi doldurur. */
+export type RequestDetailContext = Pick<
+  AdminConsole,
+  | 'signerName'
+  | 'permissionFor'
+  | 'approveRequest'
+  | 'rejectRequest'
+  | 'canDeleteRequest'
+  | 'confirmDelete'
+  | 'canEditSelectedUnit'
+  | 'isReadOnlyPreviewMode'
+  | 'openReportPhoto'
+  | 'activeUnit'
+  | 'allAuthorizedAdmins'
+  | 'groupNames'
+  | 'isLight'
+  | 'onTriggerToast'
+> & {
+  /** Çizelge okunamıyorsa boşalan nöbetler gösterilmez */
+  saved: Pick<AdminConsole['saved'], 'settings' | 'refs'> | null;
+  /** Rapor sağlık verisidir: personel ekranında yalnız sahibine açılır */
+  hideReportPhoto?: boolean;
+  /** Personel ekranı: kendi talebine bakana "onaylayamazsın" denmez, sıranın kimde olduğu söylenir */
+  personal?: boolean;
+};
+
 interface RequestDetailProps {
-  c: AdminConsole;
+  c: RequestDetailContext;
   req: UnitLeaveRequestDoc;
   wide: boolean;
   onClose: () => void;
@@ -69,15 +95,17 @@ interface RequestDetailProps {
   isRecord?: boolean;
   /** Çizelgedeki karşılığı */
   record?: AdminConsole['groupedCloudNotes'][number];
+  /** Verilirse ayrıntı, sayfa yerine bu katmanda bir pencere olarak açılır */
+  sheetLayer?: string;
 }
 
-/** Bir talebin ayrıntısı, onay sırası, onay düğmeleri ve belgesi. */
 /** Kısa ekranda alan açılınca altındaki düğmeler de görünsün. */
 const showWhole = (el: HTMLElement | null) => {
   if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' }));
 };
 
-export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onClose, isRecord = false, record }) => {
+/** Bir talebin ayrıntısı, onay sırası, onay düğmeleri ve belgesi. */
+export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onClose, isRecord = false, record, sheetLayer }) => {
   const [records, setRecords] = useState<ParafRecord[] | 'unavailable' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -120,7 +148,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
 
   // Kişi izinli olunca boş kalacak nöbetler
   const emptyShifts = useMemo(() => {
-    if (req.type !== 'İzin / Rapor') return [];
+    if (req.type !== 'İzin / Rapor' || !c.saved) return [];
     const list: string[] = [];
     const total = Math.min(62, dayCount(req.startDate, req.endDate));
     for (let i = 0; i < total; i += 1) {
@@ -255,7 +283,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
     ? ''
     : c.isReadOnlyPreviewMode
     ? 'Önizlemede yalnız bakabilirsin, onay veremezsin.'
-    : permission.isSelfBlocked
+    : permission.isSelfBlocked && !c.personal
     ? /kendi/i.test(permission.waitingForLabel || '')
       ? 'Bu senin talebin. Kendi talebini onaylayamazsın.'
       : 'Bu talebi daha önce onayladın. Bu adımı başka bir yetkili onaylamalı.'
@@ -368,7 +396,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
     />
   );
 
-  const hasPhoto = Boolean(req.attachmentDataUrl || req.attachmentStoragePath);
+  const hasPhoto = !c.hideReportPhoto && Boolean(req.attachmentDataUrl || req.attachmentStoragePath);
   const extras = (hasPhoto || (isForm && !wide)) && (
     <Card>
       {isForm && !wide && (
@@ -420,6 +448,44 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
     />
   );
   const kind = `${recordWord(req)}${isRecord ? '' : ' talebi'}`;
+
+  if (sheetLayer) {
+    const text = (
+      <>
+        <h3 className="text-[22px] font-bold tracking-[-0.02em] leading-tight break-words">{req.personName}</h3>
+        {alerts}
+        {facts}
+        <H2>Onay sırası</H2>
+        {chain}
+        {signatureBlock}
+        {extras}
+      </>
+    );
+    return (
+      <Sheet
+        isLight={c.isLight}
+        layer={sheetLayer}
+        wide={wide && Boolean(paper)}
+        title={kind}
+        onClose={onClose}
+        footer={canAct || waitingNote || done ? actions : undefined}
+      >
+        {wide && paper ? (
+          <div className="grid gap-6 items-start grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+            <div className="min-w-0 flex flex-col gap-4">{text}</div>
+            {paper}
+          </div>
+        ) : (
+          text
+        )}
+        {paperOpen && (
+          <Sheet isLight={c.isLight} wide title={kind} onClose={() => setPaperOpen(false)}>
+            {paper}
+          </Sheet>
+        )}
+      </Sheet>
+    );
+  }
 
   if (!wide) {
     return (
