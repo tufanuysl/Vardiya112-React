@@ -1308,7 +1308,14 @@ export const App: React.FC = () => {
   }, []);
 
   // 1. Subscribe to all published InstitutionUnits in Firestore
+  // Kurum ve çizelge verisi kişisel veridir; yalnız oturum açılınca okunur.
+  const signedInUid = currentUser?.uid || '';
   useEffect(() => {
+    if (!signedInUid) {
+      setAllUnits([]);
+      setUnitsLoaded(false);
+      return;
+    }
     const unsub = subscribeToAllUnits(
       (units, fromCache) => {
         setAllUnits(units);
@@ -1321,7 +1328,7 @@ export const App: React.FC = () => {
       () => setUnitsUnreachable(true)
     );
     return () => unsub();
-  }, [markShiftDataSynced, unitsRetry]);
+  }, [signedInUid, markShiftDataSynced, unitsRetry]);
 
   // 2. Subscribe to the worker's currently active InstitutionUnit & its official bureau roster notes + leave requests + announcements
   useEffect(() => {
@@ -1330,7 +1337,7 @@ export const App: React.FC = () => {
       unitSettingsSyncTimerRef.current = null;
     }
 
-    const unitId = settings.activeUnitId;
+    const unitId = signedInUid ? settings.activeUnitId : '';
     if (!unitId) {
       setActiveUnit(null);
       activeUnitRef.current = null;
@@ -3305,7 +3312,7 @@ export const App: React.FC = () => {
           settings={effectiveSettings}
           refHistory={refHistory}
           allUnits={allUnits}
-          unitsLoaded={unitsLoaded}
+          unitsLoaded={unitsLoaded || unitsUnreachable}
           activeUnit={activeUnit}
           currentUser={currentUser}
           myAdminDoc={myAdminDoc}

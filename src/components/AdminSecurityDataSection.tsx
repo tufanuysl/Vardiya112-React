@@ -4,6 +4,7 @@ import {
   Copy,
   Database,
   Download,
+  EyeOff,
   History,
   Loader2,
   Lock,
@@ -35,6 +36,7 @@ import {
   importFullFirestoreBackup,
   parseVardiyaBackupJson,
 } from '../services/firestoreMigrationService';
+import { cleanReportLabels } from '../services/reportLabelCleanup';
 import { getActiveAdminAssignmentId } from '../services/institutionUnitService';
 import { getAdminRoleMeta } from '../utils/approvalWorkflow';
 import { ConfirmDialogState } from './AdminConfirmDialog';
@@ -214,6 +216,46 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
       );
     } finally {
       setMigrationBusyText('');
+    }
+  };
+
+  const [cleaningReports, setCleaningReports] = useState(false);
+  const handleCleanReportLabels = async () => {
+    const unitIds = allUnits.map((u) => u.id);
+    const uid = currentUser?.uid || '';
+    if (unitIds.length === 0) {
+      onTriggerToast('Kurum listesi yüklenmedi', 'İnternetini kontrol et, liste gelince yeniden dene.');
+      return;
+    }
+    setCleaningReports(true);
+    try {
+      const count = await cleanReportLabels(unitIds, uid);
+      if (count === 0) {
+        onTriggerToast('Temizlenecek kayıt yok', 'Ortak çizelgede rapor bilgisi görünmüyor.');
+        return;
+      }
+      onOpenConfirmDialog({
+        title: 'Rapor bilgisi gizlensin mi?',
+        description: `${count} eski kayıt ortak çizelgede “İzinli” olarak görünecek. Rapor açıklamasını yalnız yetkili yöneticiler ve kişinin kendisi görecek.`,
+        confirmLabel: 'Gizle',
+        variant: 'primary',
+        onConfirm: async () => {
+          onSetConfirmBusy(true);
+          try {
+            await cleanReportLabels(unitIds, uid, { apply: true });
+            onTriggerToast('Rapor bilgisi gizlendi', `${count} kayıt düzeltildi.`);
+          } catch {
+            onTriggerToast('Bazı kayıtlar düzeltilemedi', 'İnternetini kontrol edip yeniden dene; kalan kayıtlardan devam eder.');
+          } finally {
+            onSetConfirmBusy(false);
+            onCloseConfirmDialog();
+          }
+        },
+      });
+    } catch {
+      onTriggerToast('Kayıtlar okunamadı', 'İnternetini kontrol edip yeniden dene.');
+    } finally {
+      setCleaningReports(false);
     }
   };
 
@@ -503,6 +545,30 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${resyncingServer ? 'animate-spin' : ''}`} />
                 <span>{resyncingServer ? 'Veriler yenileniyor' : 'Verileri yenile'}</span>
+              </button>
+            </section>
+          )}
+
+          {isSuperAdmin && (
+            <section
+              className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardSurface}`}
+            >
+              <div className="min-w-0">
+                <div className="font-display text-sm sm:text-base font-bold flex items-center gap-2">
+                  <EyeOff className="w-4 h-4 shrink-0" />
+                  <span>Eski rapor kayıtlarını gizle</span>
+                </div>
+                <p className={`text-xs mt-1 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                  Ortak çizelgedeki “Raporlu” yazıları “İzinli” olur. Açıklama yetkililerde kalır.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={cleaningReports}
+                onClick={() => void handleCleanReportLabels()}
+                className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                {cleaningReports ? 'Kayıtlar taranıyor' : 'Kayıtları tara'}
               </button>
             </section>
           )}

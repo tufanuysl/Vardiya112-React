@@ -726,7 +726,9 @@ export async function signInWithUsernamePassword(
 export async function registerWithUsernamePassword(
   identifier: string,
   password: string,
-  fullName?: string
+  fullName?: string,
+  /** Personel listesi oturum açmadan okunamadığı için kontrol hesap açılınca yapılır; listede yoksa hesap silinir. */
+  isListed?: () => Promise<boolean>
 ): Promise<{ credential: UserCredential; verificationSent: boolean }> {
   const { email, isSyntheticUsername } = normalizeLoginIdentifierToEmail(identifier);
   if (!email) {
@@ -737,6 +739,21 @@ export async function registerWithUsernamePassword(
   }
   const cleanName = (fullName || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   const credential = await createUserWithEmailAndPassword(auth, email, password);
+  if (isListed) {
+    let listed: boolean;
+    try {
+      listed = await isListed();
+    } catch {
+      await credential.user.delete().catch(() => signOut(auth));
+      throw new Error('Personel listesine ulaşılamadı. İnternetini kontrol edip yeniden dene.');
+    }
+    if (!listed) {
+      await credential.user.delete().catch(() => signOut(auth));
+      throw new Error(
+        'Girdiğiniz ad soyad herhangi bir 112 AÇM biriminin personel listesinde bulunamadı. Yalnızca kurum yöneticisi tarafından tanımlanan personeller kayıt olabilir.'
+      );
+    }
+  }
   if (cleanName) {
     await updateProfile(credential.user, { displayName: cleanName });
     try {

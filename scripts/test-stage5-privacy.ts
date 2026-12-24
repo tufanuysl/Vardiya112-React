@@ -538,9 +538,11 @@ async function runStage5PrivacySuite(): Promise<void> {
   console.log('\n🧪 AŞAMA 5 – PERSONEL VERİ GİZLİLİĞİ & FIREBASE RULES EMULATOR TESTLERİ');
 
   // --- 1. UNAUTHENTICATED ACCESS CONTROLS ---
-  await runCase('S5-01', 'Kimliği doğrulanmamış kullanıcı genel vardiya tablosunu (/units ve sadeleştirilmiş /rosterNotes) okuyabilir', async () => {
-    await assertSucceeds(getDoc(doc(unauthDb, 'units', 'kutahya-112-merkez')));
-    await assertSucceeds(getDoc(doc(unauthDb, 'units', 'kutahya-112-merkez', 'rosterNotes', 'note-public-1')));
+  await runCase('S5-01', 'Oturum açmayan kurum ve çizelge kayıtlarını okuyamaz, oturum açan okuyabilir', async () => {
+    await assertFails(getDoc(doc(unauthDb, 'units', 'kutahya-112-merkez')));
+    await assertFails(getDoc(doc(unauthDb, 'units', 'kutahya-112-merkez', 'rosterNotes', 'note-public-1')));
+    await assertSucceeds(getDoc(doc(workerADb, 'units', 'kutahya-112-merkez')));
+    await assertSucceeds(getDoc(doc(workerADb, 'units', 'kutahya-112-merkez', 'rosterNotes', 'note-public-1')));
   });
 
   await runCase('S5-02', 'Kimliği doğrulanmamış kullanıcı personnelDirectory, rosterNoteDetails ve leaveRequests verilerini OKUYAMAZ', async () => {
@@ -774,7 +776,7 @@ async function runStage5PrivacySuite(): Promise<void> {
     });
 
     // 1. Public rosterNotes MUST be clean (no private desc, no attachmentDataUrl!)
-    const publicSnap = await getDoc(doc(unauthDb, 'units', 'kutahya-112-merkez', 'rosterNotes', createdNoteId));
+    const publicSnap = await getDoc(doc(workerADb, 'units', 'kutahya-112-merkez', 'rosterNotes', createdNoteId));
     assertEq(publicSnap.exists(), true, 'public rosterNote should exist');
     const pubData = publicSnap.data() as Record<string, any>;
     assertEq(pubData.desc, 'İzinli', 'public desc must not reveal a medical report');

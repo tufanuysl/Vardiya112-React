@@ -575,8 +575,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       return;
     }
 
-    // For admin role, wait until adminDocResolved confirms myAdminDoc from Firestore
-    if (!adminDocResolved) return;
+    // For admin role, wait until adminDocResolved confirms myAdminDoc and the unit list has arrived
+    if (!adminDocResolved || (!unitsLoaded && allUnits.length === 0)) return;
     completeAdminEntry(activeUser);
   }, [
     currentUser,
@@ -703,45 +703,29 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
 
     setAuthBusy(true);
 
-    // Pre-check roster membership BEFORE creating a new Firebase account on personnel registration
-    if (credentialsSubMode === 'register' && selectedRole === 'personnel') {
-      let unitsPool = allUnits;
-      let preMatch = findPersonnelUnitMatch(unitsPool, '', [cleanFullName], {
-        displayName: cleanFullName,
-        email: cleanIdentifier.includes('@') ? cleanIdentifier : undefined,
-      });
-      if (!preMatch || !preMatch.matchedByMember) {
-        try {
-          unitsPool = await fetchAllUnitsFromServer();
-          preMatch = findPersonnelUnitMatch(unitsPool, '', [cleanFullName], {
-            displayName: cleanFullName,
-            email: cleanIdentifier.includes('@') ? cleanIdentifier : undefined,
-          });
-        } catch {
-          // ignore
-        }
-      }
-      if (!preMatch || !preMatch.matchedByMember || !preMatch.unit) {
-        setAuthBusy(false);
-        setErrorMsg(
-          'Girdiğiniz ad soyad herhangi bir 112 AÇM biriminin personel listesinde bulunamadı. Yalnızca kurum yöneticisi tarafından tanımlanan personeller kayıt olabilir.'
-        );
-        return;
-      }
+    // Yeni kayıtta giriş, personel listesi kontrolünden sonra aşağıda tamamlanır.
+    const registering = credentialsSubMode === 'register' && selectedRole === 'personnel';
+    if (!registering) {
+      pendingAutoEnterRef.current = {
+        role: selectedRole,
+        explicitFullName: cleanFullName || undefined,
+        armedAt: Date.now(),
+      };
     }
 
-    pendingAutoEnterRef.current = {
-      role: selectedRole,
-      explicitFullName: cleanFullName || undefined,
-      armedAt: Date.now(),
-    };
-
     try {
-      if (credentialsSubMode === 'register' && selectedRole === 'personnel') {
+      if (registering) {
         const { credential, verificationSent } = await registerWithUsernamePassword(
           cleanIdentifier,
           passwordInput,
-          cleanFullName
+          cleanFullName,
+          async () => {
+            const match = findPersonnelUnitMatch(await fetchAllUnitsFromServer(), '', [cleanFullName], {
+              displayName: cleanFullName,
+              email: cleanIdentifier.includes('@') ? cleanIdentifier : undefined,
+            });
+            return Boolean(match?.matchedByMember && match.unit);
+          }
         );
         if (verificationSent) {
           setInfoMsg('Doğrulama e-postası gönderildi.');

@@ -411,11 +411,10 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
 
   await verifyTest(
     'HS-02',
-    'Herkese açık vardiya görüntüleme (/units ve /rosterNotes) oturumsuz okunabilmeli',
-    'ALLOW',
+    'Kurum ve çizelge (/units ve /rosterNotes) oturum açmadan okunamamalı',
+    'PERMISSION_DENIED',
     async () => {
       const unauthDb = testEnv.unauthenticatedContext().firestore();
-      await getDoc(doc(unauthDb, 'units', 'kutahya-112-merkez'));
       return getDoc(doc(unauthDb, 'units', 'kutahya-112-merkez', 'rosterNotes', 'note-grp-0'));
     }
   );

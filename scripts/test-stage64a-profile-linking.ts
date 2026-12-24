@@ -849,7 +849,7 @@ async function runStage64ASuite(): Promise<void> {
 
   // 17. Genel vardiya tablosunun (shiftEngine) çalışmaya devam ettiği doğrulanmalı.
   await runScenario(17, 'Genel vardiya tablosunun (shiftEngine) ve personnelDirectory uyumluluk katmanının eksiksiz çalıştığı doğrulanmalı', async () => {
-    const unitSnap = await getDoc(doc(unauthDb, 'units', UNIT_ID));
+    const unitSnap = await getDoc(doc(ahmetDb, 'units', UNIT_ID));
     assert.equal(unitSnap.exists(), true);
     const unitDoc = { ...(unitSnap.data() as Omit<InstitutionUnitDoc, 'id'>), id: UNIT_ID };
 

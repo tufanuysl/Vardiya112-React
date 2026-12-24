@@ -44,7 +44,7 @@ export const KVKK_NOTICE: LegalSection[] = [
     title: 'Bilgiler kimlere gider?',
     items: [
       'Kurumunda yetkili yöneticiler ve grup sorumluları, görevleri kadarını görür.',
-      'Çizelgedeki adın, grubun, nöbet ve izin günlerin öteki kullanıcılara da görünür.',
+      'Çizelgedeki adın, grubun, nöbet ve izin günlerin oturum açmış öteki kullanıcılara da görünür.',
       'Veriler Google Firebase ve Google Cloud üzerinde saklanır. Bu sunucular yurt dışında olabilir.',
       'Sesle yazdırma ve belge okuma kullanırsan ses kaydı ya da görsel, çözülmesi için Google Gemini’ye gönderilir.',
       'Hava durumu için Open-Meteo’ya (yanıt vermezse wttr.in’e) yalnız seçtiğin ilin merkezi gider; adın ve konumun gitmez.',
