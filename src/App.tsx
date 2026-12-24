@@ -1,5 +1,5 @@
 import { activeAdminSession, type AdminSession } from './utils/adminSession';
-import { roleText } from './components/admin/tr';
+import { plainError, roleText } from './components/admin/tr';
 import { DirectorNotices } from './components/DirectorNotices';
 import { bureauNoticeGroups } from './utils/directApproval';
 import { PersonnelLeaveContext, type LeaveConfirmation } from './hooks/useLeaveSubmission';
@@ -72,11 +72,8 @@ import { NativeApkFileSheet } from './components/NativeApkFileSheet';
 import { FirstLaunchAuthScreen } from './components/FirstLaunchAuthScreen';
 import { ensureAccessRequest, fetchMyApprovedProfile, isPermissionDenied, linkOwnAccount, useAccessRequests, watchAccessPolicy } from './services/accessApproval';
 import { watchSuperGrant } from './services/superAdmins';
-import {
-  ToastNotification,
-  ToastMessage,
-  SwipeableTimedTopPill,
-} from './components/ToastNotification';
+import { ToastNotification } from './components/ToastNotification';
+import { isInboxToast, pushToast, type ToastMessage } from './utils/toast';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { MainAppSkeleton } from './components/AppSkeletonScreen';
 import { BOOT_THEME_KEY } from './boot/bootScreen';
@@ -103,6 +100,7 @@ import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
+import { ApprovalStrip } from './components/personnel/ApprovalStrip';
 import { PersonalInboxAnnouncementsModal } from './components/roster/PersonalInboxAnnouncementsModal';
 import {
   correctPendingLeaveGroup,
@@ -133,10 +131,8 @@ import {
   syncUnitSettingsToCloud,
 } from './services/institutionUnitService';
 import {
-  AlertCircle,
   ArrowLeft,
   Bell,
-  Crown,
   Eye,
   Settings,
   Siren,
@@ -280,10 +276,16 @@ export const App: React.FC = () => {
   const [selectedCalendarDateForNote, setSelectedCalendarDateForNote] = useState<string | null>(null);
   // Nöbet takas panosu ve panodan açılan doldurulmuş değişim formu
   const [showSwapBoard, setShowSwapBoard] = useState(false);
-  const [swapFormPrefill, setSwapFormPrefill] = useState<{
-    withPerson: string;
-    shiftType: 'GUNDUZ' | 'AKSAM';
+  /** Takas panosundan ya da çizelgeden açılınca izin penceresi bunlarla dolu gelir. */
+  const [noteFormPrefill, setNoteFormPrefill] = useState<{
+    withPerson?: string;
+    shiftType?: 'GUNDUZ' | 'AKSAM';
+    endDate?: string;
   } | null>(null);
+  const openNoteForm = (iso: string, prefill?: typeof noteFormPrefill) => {
+    setNoteFormPrefill(prefill ?? null);
+    setSelectedCalendarDateForNote(iso);
+  };
   const [sunClockNow, setSunClockNow] = useState<Date>(() => new Date());
 
   // Multi-Institution Cloud Server State (Firestore) & Role State (Yönetici / Admin / Çalışan)
@@ -582,25 +584,31 @@ export const App: React.FC = () => {
     useState<UnitLeaveRequestDoc | null>(null);
 
   // Toast Notification State
-  const [activeToast, setActiveToast] = useState<ToastMessage | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const activeToast = toasts[0] ?? null;
+  const toastCountRef = React.useRef(0);
   const lastNotifiedKeyRef = React.useRef<string>('');
 
   const triggerShiftToast = useCallback(
     (title: string, message: string, type: ToastMessage['type'] = 'custom') => {
-      const newToast: ToastMessage = {
-        id: String(Date.now()),
-        title,
-        message,
-        type,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-      setActiveToast(newToast);
+      toastCountRef.current += 1;
+      const next: ToastMessage = { id: `${Date.now()}-${toastCountRef.current}`, title, message, type };
+      setToasts((queue) => pushToast(queue, next));
       if (type === 'day-start' || type === 'night-start' || type === 'shift-end') {
         triggerShiftAlarmFeedback(title, message);
       }
     },
     []
   );
+
+  const closeToast = useCallback((id: string) => setToasts((queue) => queue.filter((t) => t.id !== id)), []);
+  // Hesap değişince önceki kişinin sıradaki haberleri düşmez.
+  useEffect(() => setToasts([]), [currentUser?.uid]);
+  // Bildirim kutusu açıkken haber zaten orada görünür, üstüne bir de kutucuk düşmez.
+  const inboxToastWaiting = toasts.some(isInboxToast);
+  useEffect(() => {
+    if (showAnnouncementModal && inboxToastWaiting) setToasts((queue) => queue.filter((t) => !isInboxToast(t)));
+  }, [showAnnouncementModal, inboxToastWaiting]);
 
   const previousGrants = React.useRef<{uid: string; value: string} | null>(null);
   useEffect(() => {
@@ -609,7 +617,8 @@ export const App: React.FC = () => {
     const value = JSON.stringify(doc?.assignments || []);
     const last = previousGrants.current;
     if (last?.uid === uid && last.value !== value) {
-      triggerShiftToast('Yönetim görevleri', doc ? 'Görev veya izinleriniz güncellendi.' : 'Yönetici erişiminiz sona erdi.', 'custom');
+      if (doc) triggerShiftToast('Yönetim görevin güncellendi', 'Yeni yetkilerin hemen geçerli.');
+      else triggerShiftToast('Artık yönetici değilsin', 'Personel sayfanı kullanmaya devam edebilirsin.');
     }
     previousGrants.current = {uid, value};
   }, [currentAdminSnapshot, triggerShiftToast]);
@@ -655,7 +664,7 @@ export const App: React.FC = () => {
       lastCheckedMinuteRef.current = minuteKey;
 
       const myDayInfo = querySingleDayForGroup(iso, null, settings, refHistory, notes);
-      const gName = myDayInfo.groupName || 'Grubunuz';
+      const gName = myDayInfo.groupName || 'Grubun';
 
       if (settings.is24HourSystem) {
         if ((myDayInfo.dayShift || myDayInfo.nightShift) && time === settings.shift24Start) {
@@ -663,8 +672,8 @@ export const App: React.FC = () => {
           if (!hasNotifiedShiftKey(key)) {
             markNotifiedShiftKey(key);
             triggerShiftToast(
-              '24 Saat Nöbet Başladı',
-              `${gName} için 24 saatlik nöbet görevi başladı.`,
+              '24 saat nöbetin başladı',
+              `${gName}, ${settings.shift24Start}. Kolay gelsin.`,
               'day-start'
             );
           }
@@ -675,8 +684,8 @@ export const App: React.FC = () => {
           if (!hasNotifiedShiftKey(key)) {
             markNotifiedShiftKey(key);
             triggerShiftToast(
-              'Gündüz Nöbeti Başladı',
-              `${gName} için ${settings.dayStart} - ${settings.dayEnd} gündüz nöbeti başladı.`,
+              'Gündüz nöbetin başladı',
+              `${gName}, ${settings.dayStart} – ${settings.dayEnd}. Kolay gelsin.`,
               'day-start'
             );
           }
@@ -686,8 +695,8 @@ export const App: React.FC = () => {
           if (!hasNotifiedShiftKey(key)) {
             markNotifiedShiftKey(key);
             triggerShiftToast(
-              'Gece Nöbeti Başladı',
-              `${gName} için ${settings.nightStart} - ${settings.nightEnd} gece nöbeti başladı.`,
+              'Gece nöbetin başladı',
+              `${gName}, ${settings.nightStart} – ${settings.nightEnd}. Kolay gelsin.`,
               'night-start'
             );
           }
@@ -697,8 +706,8 @@ export const App: React.FC = () => {
           if (!hasNotifiedShiftKey(key)) {
             markNotifiedShiftKey(key);
             triggerShiftToast(
-              'Nöbet Tamamlandı',
-              `Sabah ${settings.nightEnd} itibarıyla nöbet tamamlandı. İyi istirahatler!`,
+              'Nöbetin bitti',
+              'İyi dinlenmeler.',
               'shift-end'
             );
           }
@@ -743,13 +752,13 @@ export const App: React.FC = () => {
             if (!hasNotifiedShiftKey(preKey)) {
               markNotifiedShiftKey(preKey);
               const shiftLabel = settings.is24HourSystem
-                ? '24 Saat'
+                ? '24 saat'
                 : isNight
-                ? 'Gece'
-                : 'Gündüz';
+                ? 'gece'
+                : 'gündüz';
               triggerShiftToast(
-                `Nöbete ${diffMin} Dakika Kaldı`,
-                `${gName} ${shiftLabel} nöbetiniz saat ${targetStart} itibarıyla başlayacak.`,
+                `Nöbetine ${diffMin} dakika kaldı`,
+                `${gName}, ${shiftLabel} nöbeti ${targetStart} saatinde başlıyor.`,
                 isNight ? 'night-start' : 'day-start'
               );
             }
@@ -1074,8 +1083,8 @@ export const App: React.FC = () => {
         !verifyGoogleAccountMatchesPerson(targetWorker, currentUser).matched
       ) {
         triggerShiftToast(
-          'Kimlik Eşleşmedi',
-          `"${targetWorker}" profili giriş yaptığınız Google hesabının ismiyle eşleşmediği için açılamaz.`,
+          'Bu profil açılamadı',
+          `Profildeki ad (${targetWorker}) giriş yaptığın Google hesabının adıyla aynı değil.`,
           'custom'
         );
         return;
@@ -1124,8 +1133,8 @@ export const App: React.FC = () => {
         !verifyGoogleAccountMatchesPerson(cleanProfileWorker, currentUser).matched
       ) {
         triggerShiftToast(
-          'Google Hesap İsmi Eşleşmiyor',
-          `Yalnızca Google hesabınızla eşleşen kendi adınızla profil kaydedebilirsiniz.`,
+          'Profil kaydedilemedi',
+          'Profilini Google hesabındaki kendi adınla kaydedebilirsin.',
           'custom'
         );
         return;
@@ -1265,8 +1274,8 @@ export const App: React.FC = () => {
       });
 
     triggerShiftToast(
-      'Cihaz Önbelleği Sıfırlandı',
-      'Sunucuya kayıtlı kurum, personel, nöbet ve izin verileriniz korundu. Giriş yaptığınızda sunucudan otomatik yüklenecektir.',
+      'Bu cihazdaki kopya silindi',
+      'Nöbet ve izin kayıtların duruyor. Giriş yapınca yeniden gelir.',
       'custom'
     );
   }, [triggerShiftToast]);
@@ -1309,14 +1318,14 @@ export const App: React.FC = () => {
       }
       markShiftDataSynced();
       triggerShiftToast(
-        'Sunucu Verileri Yenilendi',
-        `${freshUnits.length} kurum ve güncel vardiya kayıtları sunucudan tekrar yüklendi.`,
+        'Veriler yenilendi',
+        'Çizelge ve kayıtlar en son hâliyle geldi.',
         'custom'
       );
     } catch {
       triggerShiftToast(
-        'Sunucu Bağlantı Uyarısı',
-        'Sunucudan veriler alınamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.',
+        'Veriler yenilenemedi',
+        'İnternet bağlantını kontrol edip yeniden dene.',
         'custom'
       );
     }
@@ -1626,8 +1635,8 @@ export const App: React.FC = () => {
         })
       ) {
         triggerShiftToast(
-          'Yetki Kapsamı Dışında',
-          'Bu birim kategorisi için yönetici yetkiniz bulunmuyor.',
+          'Bu birim açılamadı',
+          'Bu birimde yönetici yetkin yok.',
           'custom'
         );
         return;
@@ -2315,8 +2324,8 @@ export const App: React.FC = () => {
       const activeAuthUser = currentUser || auth.currentUser;
       if (!activeAuthUser) {
         triggerShiftToast(
-          'Oturum Gerekli',
-          'Uygulamaya giriş yapabilmek için Google veya kullanıcı adı/şifre ile oturum açmalısınız.',
+          'Önce giriş yapman gerekiyor',
+          'Google hesabınla ya da kullanıcı adın ve şifrenle giriş yap.',
           'custom'
         );
         return;
@@ -2324,8 +2333,8 @@ export const App: React.FC = () => {
 
       if (isDesktopAdminOnlyMode() && roleMode !== 'admin') {
         triggerShiftToast(
-          'Yalnızca Yönetici Girişi',
-          'Masaüstü uygulaması yalnızca yetkili kurum yöneticileri içindir.',
+          'Personel sayfası burada açılmadı',
+          'Bilgisayar uygulaması yalnız yöneticiler için. Personel sayfanı telefondan aç.',
           'custom'
         );
         return;
@@ -2339,8 +2348,8 @@ export const App: React.FC = () => {
           })
         ) {
           triggerShiftToast(
-            'Grup Sorumlusu Yetkisi',
-            'Grup sorumluları yönetici paneline girmez; onay işlemlerini bireysel personel sayfasından yapar.',
+            'Yönetici paneli açılmadı',
+            'Grup sorumlusu onaylarını kendi personel sayfandaki bildirim kutusundan verirsin.',
             'custom'
           );
           return;
@@ -2352,8 +2361,8 @@ export const App: React.FC = () => {
           })
         ) {
           triggerShiftToast(
-            'Yönetici Yetkisi Gerekli',
-            'Admin girişi yalnızca yetkili hesaplar tarafından yapılabilir.',
+            'Yönetici paneli açılmadı',
+            'Bu hesabın yönetici yetkisi yok.',
             'custom'
           );
           return;
@@ -2366,8 +2375,8 @@ export const App: React.FC = () => {
           })
         ) {
           triggerShiftToast(
-            'Yetki Kapsamı Dışında',
-            'Seçili birim kategorisi yönetici yetki alanınızda değil.',
+            'Bu birim açılamadı',
+            'Bu birimde yönetici yetkin yok.',
             'custom'
           );
           return;
@@ -2383,8 +2392,8 @@ export const App: React.FC = () => {
           : null;
         if (!selectedUnit || !verifiedMember) {
           triggerShiftToast(
-            'Personel Kaydı Bulunamadı',
-            'Bu hesap herhangi bir 112 AÇM biriminde kayıtlı personel olarak tanımlı değil.',
+            'Çizelgede kaydın bulunamadı',
+            'Bu hesap hiçbir birimin çizelgesinde yok. İdari büroya sor.',
             'custom'
           );
           void signOutBureau().catch(() => {});
@@ -2398,8 +2407,8 @@ export const App: React.FC = () => {
         !isWorkerIdentityValidForUser(workerName, activeAuthUser)
       ) {
         triggerShiftToast(
-          'Hesap Kimliği Eşleşmiyor',
-          'Hesap bilginiz ile personel profili doğrulanamadı. Lütfen kendi hesabınızla giriş yapın.',
+          'Giriş yapılamadı',
+          'Hesabın seçtiğin adla eşleşmiyor. Kendi hesabınla giriş yap.',
           'custom'
         );
         return;
@@ -2407,8 +2416,8 @@ export const App: React.FC = () => {
 
       if (roleMode === 'personnel' && !kvkkAccepted && !settings.kvkkAccepted) {
         triggerShiftToast(
-          'KVKK Onayı Zorunlu',
-          'Personel girişi için KVKK Aydınlatma Metni ve Kullanım Koşullarını onaylamalısınız.',
+          'Giriş yapılamadı',
+          'Önce KVKK aydınlatma metnini ve kullanım koşullarını onayla.',
           'custom'
         );
         return;
@@ -2570,8 +2579,8 @@ export const App: React.FC = () => {
         })
       ) {
         triggerShiftToast(
-          'Yetki Sınırı',
-          'Yalnızca yetkili olduğunuz kurumlardaki kayıtlı personellerin panellerine girebilirsiniz.',
+          'Bu sayfa açılamadı',
+          'Yalnız yetkili olduğun kurumdaki personelin sayfasına bakabilirsin.',
           'custom'
         );
         return;
@@ -2602,8 +2611,8 @@ export const App: React.FC = () => {
       }
       if (!canonicalName) {
         triggerShiftToast(
-          'Personel Bulunamadı',
-          `${cleanName} seçili kurumun kayıtlı vardiya listesinde bulunamadı.`,
+          'Personel bulunamadı',
+          `${cleanName} bu kurumun çizelgesinde yok.`,
           'custom'
         );
         return;
@@ -2761,8 +2770,8 @@ export const App: React.FC = () => {
       if (targetRole === 'personnel') {
         if (!canSwitchToPersonnelPortal) {
           triggerShiftToast(
-            'Personel Geçişi Kapalı',
-            'Yönetici hesabınız herhangi bir vardiya listesinde kayıtlı personel olmadığı için personel sayfasına geçiş yapılamaz.',
+            'Personel sayfası açılamadı',
+            'Adın hiçbir çizelgede yok. Personel sayfası yalnız çizelgede adı olanlar için.',
             'custom'
           );
           return;
@@ -3155,18 +3164,14 @@ export const App: React.FC = () => {
         setShowPersonnelPickerModal(false);
         return true;
       }
+      // Giriş ekranında açık pencere önce kapanır
+      if (!isSessionVerifiedForMainUI && closeTopBackLayer()) return true;
       if (previewDocument) {
         setPreviewDocument(null);
         return true;
       }
-      if (selectedCalendarDateForNote) {
-        setSelectedCalendarDateForNote(null);
-        return true;
-      }
-      if (showAnnouncementModal) {
-        setShowAnnouncementModal(false);
-        return true;
-      }
+      // Personelin izin ve talep pencereleri öteki her şeyin üstündedir; önce içlerinde açılan kapanır
+      if ((selectedCalendarDateForNote || selectedFormRequestModal || showAnnouncementModal) && closeTopBackLayer()) return true;
       if (showSettingsModal) {
         if (settingsBackRef.current?.()) return true;
         setShowSettingsModal(false);
@@ -3200,8 +3205,10 @@ export const App: React.FC = () => {
       return false;
     }, [
       showPersonnelPickerModal,
+      isSessionVerifiedForMainUI,
       previewDocument,
       selectedCalendarDateForNote,
+      selectedFormRequestModal,
       showAnnouncementModal,
       showSettingsModal,
       showProfileModal,
@@ -3242,20 +3249,13 @@ export const App: React.FC = () => {
 
   const {
     activePersonnelIdentity,
-    adminNonGroupAnnouncements,
-    adminGroupChangeNotifications,
     personnelVisibleAnnouncements,
     personnelGroupChangeNotifications,
     personnelVisibleRejectedRequests,
-    unreadAnnouncements,
-    unreadGroupChangeNotifications,
-    unreadRejectedLeaveRequests,
     userSupervisedGroups,
     personnelActionableRequests,
     personnelApprovedPetitions,
-    hasUnreadAnnouncement,
     hasUnreadRejectedLeaveRequest,
-    totalPersonnelInboxCount,
     totalUnreadPersonalNotifCount,
     hasUnreadPersonalNotif,
     busyInboxApprovalId,
@@ -3263,29 +3263,13 @@ export const App: React.FC = () => {
     setInboxRejectingId,
     inboxRejectReason,
     setInboxRejectReason,
-    adminAnnTitle,
-    setAdminAnnTitle,
-    adminAnnContent,
-    setAdminAnnContent,
-    adminAnnAttachName,
-    setAdminAnnAttachName,
-    adminAnnAttachType,
-    setAdminAnnAttachType,
-    adminAnnAttachDataUrl,
-    setAdminAnnAttachDataUrl,
-    publishingAdminAnn,
     handleOpenAnnouncementModal,
     handleDeletePersonalAnnouncement,
     handleDeletePersonalRejectedRequest,
     handleClearAllPersonalNotifications,
-    handleMarkAllAnnouncementsReadAndClose,
-    handleMarkAllRejectedRequestsReadAndClose,
     handleQuickApproveFromPersonalInbox,
     handleQuickRejectFromPersonalInbox,
     handleDownloadAnnouncementAttachment,
-    handleSelectAdminAnnouncementFile,
-    handlePublishAdminAnnouncement,
-    handleDeleteAdminAnnouncement,
   } = usePersonalInbox({
     preview: isImpersonatingPersonnel ? impersonatedPersonnel : null,
     activeUnit,
@@ -3361,9 +3345,9 @@ export const App: React.FC = () => {
                     setCorrectingLeave(true);
                     try {
                       await correctPendingLeaveGroup(r, group);
-                      triggerShiftToast('Grup düzeltildi', 'Talep güncel grubun GS onayına iletildi.', 'custom');
+                      triggerShiftToast('Grup düzeltildi', 'Talep doğru grubun sorumlusuna gitti.', 'custom');
                     } catch (err) {
-                      triggerShiftToast('Grup düzeltilemedi', err instanceof Error ? err.message : 'İşlem başarısız.', 'custom');
+                      triggerShiftToast('Grup düzeltilemedi', plainError(err, 'Yeniden dene.'), 'custom');
                     } finally {
                       setCorrectingLeave(false);
                     }
@@ -3392,7 +3376,13 @@ export const App: React.FC = () => {
       {/* Toast Notification */}
       <ToastNotification
         toast={activeToast}
-        onClose={() => setActiveToast(null)}
+        isLight={isLight}
+        onClose={closeToast}
+        onOpen={
+          activeToast && isInboxToast(activeToast) && !isAdminBureauMode && !previewOnly && isSessionVerifiedForMainUI
+            ? handleOpenAnnouncementModal
+            : undefined
+        }
       />
 
       {/* FIRST-LAUNCH FULL-SCREEN LOGIN & ROLE SELECTION GATE (Strict Fail-Closed Guard) */}
@@ -3426,106 +3416,6 @@ export const App: React.FC = () => {
         />
       ) : (
         <>
-          {/* FLOATING NOTIFICATION BUTTONS STAYING DIRECTLY ON TOP OF THE THEME (TIMED + SWIPE TO DISMISS) */}
-          {!isAdminBureauMode &&
-            !showRosterTable &&
-            (personnelActionableRequests.length > 0 ||
-              hasUnreadAnnouncement ||
-              hasUnreadRejectedLeaveRequest) && (
-              <div className="fixed top-3 right-3 z-40 pointer-events-none flex flex-col items-end gap-1.5">
-                {personnelActionableRequests.length > 0 && (
-                  <SwipeableTimedTopPill
-                    pillKey={`act-${personnelActionableRequests.map((r) => `${r.id}:${r.status}`).join(',')}`}
-                    durationMs={5000}
-                  >
-                    <button
-                      type="button"
-                      onClick={handleOpenAnnouncementModal}
-                      title="Onayınızı Bekleyen Talep"
-                      aria-label="Onayınızı Bekleyen Talep"
-                      className="relative flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-extrabold shadow-xl transition cursor-pointer bg-amber-500 text-slate-950 border-amber-300 hover:bg-amber-400"
-                    >
-                      <Crown className="w-3.5 h-3.5 shrink-0" />
-                      <span className="max-w-[165px] truncate">Onay Bekleyen Talep</span>
-                      <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-black leading-none bg-slate-950 text-amber-300">
-                        {personnelActionableRequests.length}
-                      </span>
-                    </button>
-                  </SwipeableTimedTopPill>
-                )}
-
-                {hasUnreadRejectedLeaveRequest && (
-                  <SwipeableTimedTopPill
-                    pillKey={`rej-${unreadRejectedLeaveRequests.map((r) => r.id).join(',')}`}
-                    durationMs={4500}
-                    onDismiss={handleMarkAllRejectedRequestsReadAndClose}
-                  >
-                    <button
-                      type="button"
-                      onClick={handleOpenAnnouncementModal}
-                      title="Reddedilen İzin / Rapor Talebi"
-                      aria-label="Reddedilen İzin / Rapor Talebi"
-                      className="relative flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-extrabold shadow-xl transition cursor-pointer bg-rose-600 text-white border-rose-400 hover:bg-rose-500"
-                    >
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span className="max-w-[155px] truncate">Talep Reddedildi</span>
-                      <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-black leading-none bg-white text-rose-700">
-                        {unreadRejectedLeaveRequests.length}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleMarkAllRejectedRequestsReadAndClose}
-                      title="Reddetme Bildirimini Kapat"
-                      aria-label="Reddetme Bildirimini Kapat"
-                      className={`w-7 h-7 rounded-full border flex items-center justify-center shadow-lg transition cursor-pointer ${
-                        isLight
-                          ? 'bg-white/95 text-slate-700 border-slate-300 hover:bg-slate-100'
-                          : 'bg-slate-900/95 text-slate-200 border-slate-700 hover:bg-slate-800'
-                      }`}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </SwipeableTimedTopPill>
-                )}
-
-                {hasUnreadAnnouncement && (
-                  <SwipeableTimedTopPill
-                    pillKey={`ann-${unreadAnnouncements.map((a) => a.id).join(',')}-${unreadGroupChangeNotifications.map((g) => g.id).join(',')}`}
-                    durationMs={4500}
-                    onDismiss={handleMarkAllAnnouncementsReadAndClose}
-                  >
-                    <button
-                      type="button"
-                      onClick={handleOpenAnnouncementModal}
-                      title="Genel Kurum Duyurusu"
-                      aria-label="Genel Kurum Duyurusu"
-                      className="relative flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-extrabold shadow-xl transition cursor-pointer bg-amber-500 text-slate-950 border-amber-300 hover:bg-amber-400"
-                    >
-                      <Bell className="w-3.5 h-3.5 shrink-0" />
-                      <span className="max-w-[140px] truncate">Genel Duyuru</span>
-                      <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-black leading-none bg-slate-950 text-amber-300">
-                        {unreadAnnouncements.length + unreadGroupChangeNotifications.length}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleMarkAllAnnouncementsReadAndClose}
-                      title="Duyuru Bildirimini Kapat"
-                      aria-label="Duyuru Bildirimini Kapat"
-                      className={`w-7 h-7 rounded-full border flex items-center justify-center shadow-lg transition cursor-pointer ${
-                        isLight
-                          ? 'bg-white/95 text-slate-700 border-slate-300 hover:bg-slate-100'
-                          : 'bg-slate-900/95 text-slate-200 border-slate-700 hover:bg-slate-800'
-                      }`}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </SwipeableTimedTopPill>
-                )}
-              </div>
-            )}
-
           {/* MAIN VIEWPORT (Desktop/Tablet Unified Admin Console in Admin Mode | 2-Page Swipe Carousel in Personnel Mode) */}
           {isAdminBureauMode ? (
             <div className="flex-1 w-full min-h-0 flex flex-col overflow-hidden">
@@ -3597,7 +3487,7 @@ export const App: React.FC = () => {
                     setCalendarYear(y);
                     setCalendarMonth(m);
                   }}
-                  onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
+                  onOpenNoteForDate={(iso, endDate) => openNoteForm(iso, { endDate })}
                   allUnits={accessibleAdminUnits}
                   unitsLoaded={unitsLoaded}
                   unitsUnreachable={unitsUnreachable}
@@ -3751,7 +3641,7 @@ export const App: React.FC = () => {
                       setCalendarYear(y);
                       setCalendarMonth(m);
                     }}
-                    onOpenNoteForDate={(iso) => setSelectedCalendarDateForNote(iso)}
+                    onOpenNoteForDate={(iso, endDate) => openNoteForm(iso, { endDate })}
                     allUnits={allUnits}
                     unitsLoaded={unitsLoaded}
                     unitsUnreachable={unitsUnreachable}
@@ -3834,7 +3724,7 @@ export const App: React.FC = () => {
                   }}
                   singleQueryDate={isAdminBureauMode ? singleQueryDate : dutyQueryDate}
                   onSingleDateChange={isAdminBureauMode ? setSingleQueryDate : () => {}}
-                  onOpenQuickNote={(d) => setSelectedCalendarDateForNote(d)}
+                  onOpenQuickNote={openNoteForm}
                   onOpenSettings={() => {
                     setSettingsInitialPage('main');
                     setShowSettingsModal(true);
@@ -3888,7 +3778,7 @@ export const App: React.FC = () => {
                     setCalendarMonth(m);
                   }}
                   onGroupChange={setCalendarGroupIdx}
-                  onDayClick={(iso) => setSelectedCalendarDateForNote(iso)}
+                  onDayClick={openNoteForm}
                   singleQueryDate={singleQueryDate}
                   dutyQueryTime={dutyQueryTime}
                   isLiveDutyMode={isLiveDutyMode}
@@ -3938,34 +3828,7 @@ export const App: React.FC = () => {
               : ''
           }`}
         >
-          {personnelActionableRequests.length > 0 && (
-            <button
-              type="button"
-              onClick={handleOpenAnnouncementModal}
-              className={`w-full max-w-md px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-2 text-left shadow-md transition active:scale-[0.99] cursor-pointer ${
-                isLight
-                  ? 'bg-emerald-600 text-white border-emerald-500 hover:bg-emerald-500'
-                  : 'bg-emerald-600/95 text-white border-emerald-400/50 hover:bg-emerald-500'
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <Crown className="w-4 h-4 text-amber-300 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-[11px] font-black truncate">
-                    {userSupervisedGroups.length > 0
-                      ? `Grup Sorumlusu (GS) Onayınızı Bekleyen ${personnelActionableRequests.length} Talep Var`
-                      : `Onayınızı Bekleyen ${personnelActionableRequests.length} Form Talebi Var`}
-                  </div>
-                  <div className="text-[10px] font-semibold opacity-90 truncate">
-                    {personnelActionableRequests[0].personName} · {personnelActionableRequests[0].type} — {isImpersonatingPersonnel ? 'Önizleme' : 'Bildirim kutusundan hemen onaylayın'}
-                  </div>
-                </div>
-              </div>
-              <span className="px-2.5 py-1 rounded-xl bg-white text-emerald-800 text-[10.5px] font-black shrink-0">
-                {isImpersonatingPersonnel ? "İncele" : "Onayla"} →
-              </span>
-            </button>
-          )}
+          <ApprovalStrip requests={personnelActionableRequests} isLight={isLight} onOpen={handleOpenAnnouncementModal} />
           <nav
             aria-label="Ana gezinme"
             className="w-full max-w-md flex items-center justify-between gap-1 p-1.5 rounded-full border shadow-lg transition-all select-none bg-[var(--dock-bg,var(--surface-2))] border-[var(--dock-border,var(--border))] [box-shadow:var(--dock-shadow,0_10px_15px_-3px_rgba(0,0,0,0.4))]"
@@ -3989,8 +3852,8 @@ export const App: React.FC = () => {
                   setShowRosterTable(false);
                   setActiveTab('home');
                   triggerShiftToast(
-                    'Nöbet Ekranı Ana Sayfa Yapıldı',
-                    'Uygulama açılışında ilk olarak Nöbet sayfası açılacak.',
+                    'Açılış sayfan değişti',
+                    'Uygulama artık Nöbet sayfasıyla açılacak.',
                     'custom'
                   );
                 }, 550);
@@ -4027,8 +3890,8 @@ export const App: React.FC = () => {
                   handleUpdateSettings({ ...settings, defaultStartTab: 'calendar' });
                   switchPersonnelTab('calendar');
                   triggerShiftToast(
-                    'Takvim Ana Sayfa Yapıldı',
-                    'Uygulama açılışında ilk olarak Takvim sayfası açılacak.',
+                    'Açılış sayfan değişti',
+                    'Uygulama artık Takvim sayfasıyla açılacak.',
                     'custom'
                   );
                 }, 550);
@@ -4098,8 +3961,8 @@ export const App: React.FC = () => {
                   ? 'bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900'
                   : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700 hover:text-white'
               }`}
-              title="Bireysel Bildirim Kutusu"
-              aria-label="Bireysel Bildirim Kutusu"
+              title="Bildirimler"
+              aria-label="Bildirimler"
             >
               <Bell className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Bildirimler</span>
@@ -4157,11 +4020,11 @@ export const App: React.FC = () => {
           onSaveProfile={(prof, updatedSettings, makeActive) => {
             handleSaveProfile(prof, updatedSettings, makeActive);
             triggerShiftToast(
-              'Profil ve Grup Onaylandı',
-              `${prof.name} profili ${
+              'Profil kaydedildi',
+              `${prof.name}, ${
                 (updatedSettings || settings).groupNames[prof.groupIdx] ||
                 `${prof.groupIdx + 1}. Grup`
-              } ile onaylı olarak eşleştirildi.`,
+              }`,
               'custom'
             );
           }}
@@ -4224,10 +4087,8 @@ export const App: React.FC = () => {
               onOpenTestModal={() => setShowTestModal(true)}
               onTriggerTestReminder={(title, msg) => triggerShiftToast(title, msg, 'test')}
               approvedPetitions={personnelApprovedPetitions}
-              onOpenPetitionModal={(req) => {
-                setShowSettingsModal(false);
-                setSelectedFormRequestModal(req);
-              }}
+              onOpenPetitionModal={setSelectedFormRequestModal}
+              onOpenLeaveForm={isAdminBureauMode ? undefined : () => openNoteForm(toISODate(new Date()))}
               appUpdate={appUpdate}
               onClose={() => setShowSettingsModal(false)}
               isPreview={previewOnly}
@@ -4289,7 +4150,7 @@ export const App: React.FC = () => {
           dateISO={selectedCalendarDateForNote}
           settings={effectiveSettings}
           refHistory={refHistory}
-          notes={isAdminBureauMode ? combinedNotes : personalCombinedNotes}
+          notes={personalCombinedNotes}
           allNotes={combinedNotes}
           activeProfileName={effectiveWorkerName || activeProfile?.name}
           activeUnit={activeUnit}
@@ -4298,7 +4159,6 @@ export const App: React.FC = () => {
           isSuperAdmin={isReadOnlyPreview ? false : isSuperAdmin}
           isAuthorizedAdmin={previewAdminOverride ? true : isImpersonatingPersonnel ? false : isAuthorizedAdmin}
           currentUserUid={currentUser?.uid}
-          isAdminBureauMode={isAdminBureauMode}
           readOnlyPreview={isReadOnlyPreview}
           onRememberWorkerName={(workerName) => {
             const clean = workerName.trim();
@@ -4324,22 +4184,14 @@ export const App: React.FC = () => {
             const updated = notes.filter((it) => !removeSet.has(it.id));
             handleSaveNotes(updated, refHistory);
           }}
-          onGoToDetail={
-            isAdminBureauMode
-              ? () => {
-                  setSingleQueryDate(selectedCalendarDateForNote);
-                  setSelectedCalendarDateForNote(null);
-                  setActiveTab('home');
-                }
-              : undefined
-          }
           onDismiss={() => {
             setSelectedCalendarDateForNote(null);
-            setSwapFormPrefill(null);
+            setNoteFormPrefill(null);
           }}
-          initialNoteType={swapFormPrefill ? 'Nöbet Değişimi' : undefined}
-          initialSwapWithPerson={swapFormPrefill?.withPerson}
-          initialSwapShiftType={swapFormPrefill?.shiftType}
+          initialNoteType={noteFormPrefill?.withPerson ? 'Nöbet Değişimi' : undefined}
+          initialEndDateISO={noteFormPrefill?.endDate}
+          initialSwapWithPerson={noteFormPrefill?.withPerson}
+          initialSwapShiftType={noteFormPrefill?.shiftType}
         />
       )}
 
@@ -4369,25 +4221,25 @@ export const App: React.FC = () => {
           onClose={() => setShowSwapBoard(false)}
           onStartSwapForm={(offer) => {
             setShowSwapBoard(false);
-            setSwapFormPrefill({
+            openNoteForm(offer.date, {
               withPerson: offer.ownerName,
               shiftType: offer.shiftType === 'AKSAM' ? 'AKSAM' : 'GUNDUZ',
             });
-            setSelectedCalendarDateForNote(offer.date);
           }}
         />
       )}
 
-      {/* GENERAL ANNOUNCEMENTS MODAL (Personnel Reader + Admin Direct Publisher & Manager) */}
       <PersonalInboxAnnouncementsModal
         preview={isImpersonatingPersonnel}
         onDelegateRequest={isImpersonatingPersonnel && isSuperAdmin ? (request) => {
           if (openDelegatedRequest.current?.(request)) setShowAnnouncementModal(false);
         } : undefined}
-        isOpen={showAnnouncementModal}
-        onClose={() => setShowAnnouncementModal(false)}
+        isOpen={showAnnouncementModal && !isAdminBureauMode}
+        onClose={() => {
+          // Belge üstte açıkken Esc yalnız belgeyi kapatır
+          if (!previewDocument) setShowAnnouncementModal(false);
+        }}
         isLight={isLight}
-        isAdminBureauMode={isAdminBureauMode}
         activeUnit={activeUnit}
         settings={settings}
         currentUser={currentUser}
@@ -4395,10 +4247,7 @@ export const App: React.FC = () => {
         isSuperAdmin={isSuperAdmin}
         isAuthorizedAdmin={Boolean(myAdminDoc)}
         activePersonnelIdentity={activePersonnelIdentity}
-        totalPersonnelInboxCount={totalPersonnelInboxCount}
         userSupervisedGroups={userSupervisedGroups}
-        adminNonGroupAnnouncements={adminNonGroupAnnouncements}
-        adminGroupChangeNotifications={adminGroupChangeNotifications}
         personnelActionableRequests={personnelActionableRequests}
         personnelGroupChangeNotifications={personnelGroupChangeNotifications}
         personnelVisibleRejectedRequests={personnelVisibleRejectedRequests}
@@ -4408,20 +4257,6 @@ export const App: React.FC = () => {
         setInboxRejectingId={setInboxRejectingId}
         inboxRejectReason={inboxRejectReason}
         setInboxRejectReason={setInboxRejectReason}
-        adminAnnTitle={adminAnnTitle}
-        setAdminAnnTitle={setAdminAnnTitle}
-        adminAnnContent={adminAnnContent}
-        setAdminAnnContent={setAdminAnnContent}
-        adminAnnAttachName={adminAnnAttachName}
-        setAdminAnnAttachName={setAdminAnnAttachName}
-        adminAnnAttachType={adminAnnAttachType}
-        setAdminAnnAttachType={setAdminAnnAttachType}
-        adminAnnAttachDataUrl={adminAnnAttachDataUrl}
-        setAdminAnnAttachDataUrl={setAdminAnnAttachDataUrl}
-        publishingAdminAnn={publishingAdminAnn}
-        handleSelectAdminAnnouncementFile={handleSelectAdminAnnouncementFile}
-        handlePublishAdminAnnouncement={handlePublishAdminAnnouncement}
-        handleDeleteAdminAnnouncement={handleDeleteAdminAnnouncement}
         handleDownloadAnnouncementAttachment={handleDownloadAnnouncementAttachment}
         handleQuickApproveFromPersonalInbox={handleQuickApproveFromPersonalInbox}
         handleQuickRejectFromPersonalInbox={handleQuickRejectFromPersonalInbox}
@@ -4449,6 +4284,7 @@ export const App: React.FC = () => {
       {selectedFormRequestModal && (
         <RequestApprovalDrawerModal
           requestDoc={selectedFormRequestModal}
+          settings={effectiveSettings}
           unit={activeUnit}
           knownUnits={allUnits}
           isLight={isLight}

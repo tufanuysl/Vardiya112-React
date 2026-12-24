@@ -1,7 +1,7 @@
 import type { RosterRecordType, UnitLeaveRequestDoc } from '../../types';
 import { countInclusiveDays, toISODate } from '../../shiftEngine';
 
-/** Yönetici panelindeki tarih, saat ve kısa cümleler. */
+/** Yönetici ve personel ekranlarındaki tarih, saat ve kısa cümleler. */
 
 const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
 const WEEKDAYS = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
@@ -30,7 +30,8 @@ export const dayMonth = (iso?: string | null): string => {
   return `${d} ${MONTHS[m - 1]}${y === new Date().getFullYear() ? '' : ` ${y}`}`;
 };
 
-export const fullDay = (date: Date): string => `${date.getDate()} ${MONTHS[date.getMonth()]} ${WEEKDAYS[date.getDay()]}`;
+/** "24 Aralık Perşembe"; başka bir yılsa "5 Şubat 2027 Cuma". */
+export const fullDay = (date: Date): string => `${dayMonth(toISODate(date))} ${WEEKDAYS[date.getDay()]}`;
 
 export const monthTitle = (year: number, month: number): string => `${MONTHS[month - 1]} ${year}`;
 
@@ -133,6 +134,8 @@ export const leaveWord = (desc?: string): string => {
 /** Açıklamadan izin türünü ayıklar: "Yıllık İzin · Şehir dışı" → "Şehir dışı" */
 export const plainDesc = (desc?: string): string => {
   const text = (desc || '').trim();
+  // Açıklama yazılmayan takaslara eklenen hazır cümle; günler zaten ayrıca yazılıyor
+  if (/^[\d.]+ nöbeti\s*(->|→)\s*[\d.]+.*(değişti|değiştirildi)\.?$/.test(text)) return '';
   const typeWord = text
     .toLocaleLowerCase('tr-TR')
     .match(/^(yıllık izin|idari izin|ücretsiz izin|mazeret izni|raporlu|rapor)\s*([·:\-–—]\s*|$)/);
@@ -168,16 +171,22 @@ export const recordWord = (r: RecordLike): string => {
   }
 };
 
+/** Takasın günleri: "26 Aralık ve 2 Ocak 2027" */
+export const swapDays = (r: Pick<UnitLeaveRequestDoc, 'startDate' | 'swapTargetDate'>): string =>
+  r.swapTargetDate && r.swapTargetDate !== r.startDate ? `${dayMonth(r.startDate)} ve ${dayMonth(r.swapTargetDate)}` : dayMonth(r.startDate);
+
 /** "Yıllık izin, 1 – 5 Şubat 2027" ya da "Can Su ile takas, 29 Aralık ve 2 Ocak 2027" */
 export const requestLine = (
   r: Pick<UnitLeaveRequestDoc, 'type' | 'desc' | 'startDate' | 'endDate' | 'swapWithPerson' | 'swapTargetDate' | 'swapShiftType'>
-): string => {
-  if (r.type === 'Nöbet Değişimi') {
-    const days =
-      r.swapTargetDate && r.swapTargetDate !== r.startDate ? `${dayMonth(r.startDate)} ve ${dayMonth(r.swapTargetDate)}` : dayMonth(r.startDate);
-    return `${r.swapWithPerson ? `${r.swapWithPerson} ile takas` : 'Nöbet takası'}, ${days}`;
-  }
-  return `${recordWord(r)}, ${dayRange(r.startDate, r.endDate)}`;
+): string =>
+  r.type === 'Nöbet Değişimi'
+    ? `${r.swapWithPerson ? `${r.swapWithPerson} ile takas` : 'Nöbet takası'}, ${swapDays(r)}`
+    : `${recordWord(r)}, ${dayRange(r.startDate, r.endDate)}`;
+
+/** Grup değişikliği bildirimindeki hazır yazının kısa karşılığı */
+export const groupChangeText = (content: string): string => {
+  const movedTo = / grubundan (.+) grubuna değiştirilmiştir/.exec(content)?.[1];
+  return movedTo ? `Artık ${movedTo} ile çalışıyorsun. İzinlerin ve çizelgen yeni grubuna taşındı.` : content;
 };
 
 export const dayCount = (start: string, end?: string): number => countInclusiveDays(start, end || start);
@@ -207,4 +216,17 @@ export const stepName = (key: string): string => STEP_NAMES[key] || 'Yetkili';
 export const roleText = (label: string): string => {
   const text = label.replace(/^Kurum (?=İdari)/, '').replace(/\s*\(GS\)$/, '');
   return text.charAt(0) + text.slice(1).toLocaleLowerCase('tr-TR');
+};
+
+/** Sunucudan ya da bağlantıdan gelen hatayı kişinin anlayacağı cümleye çevirir. */
+export const plainError = (err: unknown, fallback: string): string => {
+  const raw = err instanceof Error ? err.message.trim() : '';
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'İnternet bağlantın yok. Bağlanınca yeniden dene.';
+  if (/insufficient permissions|permission[-_ ]denied/i.test(raw)) return 'Bu işlem için yetkin yok. Grup sorumluna ya da idari büroya sor.';
+  if (/doğrulanmış kurum hesabınız eşleşmiyor/.test(raw)) return 'Hesabın çizelgedeki bu adla eşleşmiyor. İdari bürodan hesabını onaylamasını iste.';
+  if (/güncel kurum çizelgesinde bulunamadı/.test(raw)) return 'Adın kurum çizelgesinde bulunamadı. İdari büroya sor.';
+  if (/^Karşı personelin nöbet grubu/.test(raw)) return 'Karşı kişi kurum çizelgesinde bulunamadı. Adını listeden seç.';
+  if (/Birden fazla grup kaydı/.test(raw)) return 'Adın çizelgede birden çok grupta yazıyor. İdari büroya sor.';
+  if (!raw || raw.startsWith('{') || raw.startsWith('Firebase')) return fallback;
+  return raw;
 };

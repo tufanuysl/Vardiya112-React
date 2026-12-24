@@ -182,7 +182,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
         if (wasInFlightRef.current && !nextStatus.inFlight) {
           if (nextStatus.lastError) {
             setErrorMsg(nextStatus.lastError);
-            onTriggerToast?.('Çıktı Hatası', nextStatus.lastError);
+            onTriggerToast?.('Bilgisayar uygulaması hazırlanamadı', nextStatus.lastError);
           } else {
             const count = nextStatus.lastBuiltFiles?.length || 0;
             const msg =
@@ -190,7 +190,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
                 ? `${nextStatus.lastBuiltFiles.join(', ')} oluşturuldu ve indirmeye hazır.`
                 : 'Masaüstü uygulaması başarıyla oluşturuldu.';
             setNoticeMsg(msg);
-            onTriggerToast?.('Masaüstü Çıktısı Hazır', msg);
+            onTriggerToast?.('Bilgisayar uygulaması hazır', msg);
           }
         }
         wasInFlightRef.current = Boolean(nextStatus.inFlight);
@@ -324,7 +324,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
         setOtaNotes('');
         setOtaVersionTouched(false);
         setOtaVersion(suggestNextApkVersion(built.version, built.versionCode).version);
-        onTriggerToast?.('Canlı Güncelleme Yayınlandı', doneMsg);
+        onTriggerToast?.('Güncelleme yayınlandı', doneMsg);
         onLiveUpdatePublished?.();
       }
     } catch (err: unknown) {
@@ -334,7 +334,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
           : 'Canlı güncelleme gönderilirken bir hata oluştu.';
       if (mountedRef.current) {
         setErrorMsg(msg);
-        onTriggerToast?.('Canlı Güncelleme Hatası', msg);
+        onTriggerToast?.('Güncelleme yayınlanamadı', msg);
       }
     } finally {
       if (mountedRef.current) {
@@ -359,7 +359,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
       const data = (await res.json().catch(() => ({}))) as { error?: string; stage?: string };
       if (!res.ok) {
         setErrorMsg(data.error || 'Masaüstü çıktısı başlatılamadı.');
-        onTriggerToast?.('Çıktı Başlatılamadı', data.error || 'Lütfen tekrar deneyin.');
+        onTriggerToast?.('Bilgisayar uygulaması hazırlanamadı', data.error || 'Yeniden dene.');
         return;
       }
       wasInFlightRef.current = true;
@@ -519,7 +519,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
       if (mountedRef.current) {
         const doneMsg = `${artifact.filename} (${formatFileSizeMb(totalBytes)}) eksiksiz olarak indirildi.`;
         setNoticeMsg(doneMsg);
-        onTriggerToast?.('İndirme Tamamlandı', doneMsg);
+        onTriggerToast?.('İndirildi', doneMsg);
       }
     } catch (err: unknown) {
       chunks.length = 0;
@@ -530,7 +530,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
           : 'İndirme sırasında bağlantı hatası oluştu. Lütfen tekrar deneyin.';
       if (mountedRef.current) {
         setErrorMsg(msg);
-        onTriggerToast?.('İndirme Hatası', msg);
+        onTriggerToast?.('İndirilemedi', msg);
       }
     } finally {
       if (downloadAbortRef.current === controller) {

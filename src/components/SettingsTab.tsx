@@ -1,4 +1,5 @@
-import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
+import { MyPetitions } from './personnel/MyPetitions';
+import { MyRecords } from './personnel/MyRecords';
 import React, { useState, useRef, useEffect } from 'react';
 import { User } from 'firebase/auth';
 import {
@@ -54,7 +55,6 @@ import {
 } from '../services/institutionUnitService';
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
-import { AnnualLeaveCard } from './AnnualLeaveCard';
 import { saveOrShareFile } from '../services/files/fileService';
 import { copyTextToClipboard } from '../services/share/shareService';
 import { isCapacitorNative, openExternalSystemUrl } from '../services/platform/platformService';
@@ -91,7 +91,6 @@ import {
   Bell,
   Database,
   Check,
-  CheckCircle2,
   FileText,
   Info,
   Activity,
@@ -103,7 +102,6 @@ import {
   MessageSquarePlus,
   Eye,
   PenTool,
-  Printer,
   Star,
   CalendarDays,
   KeyRound,
@@ -118,11 +116,9 @@ import {
   SignaturePadBox,
   addSavedSignatureToStorage,
   deleteSavedSignatureFromStorage,
-  getSavedSignatureFromStorage,
   getSavedSignaturesFromStorage,
   setDefaultSavedSignatureInStorage,
 } from './SignaturePadBox';
-import { findPersonGroupIndicesInRoster } from '../utils/approvalWorkflow';
 
 const PROFILE_AVATAR_BG: Record<ProfileAvatarColor, string> = {
   emerald: 'bg-emerald-600 text-white',
@@ -171,6 +167,8 @@ interface SettingsTabProps {
   activeUnitProfileLocks?: UnitProfileLockDoc[];
   approvedPetitions?: UnitLeaveRequestDoc[];
   onOpenPetitionModal?: (req: UnitLeaveRequestDoc) => void;
+  /** Personelin izin, takas ve not penceresini açar. */
+  onOpenLeaveForm?: () => void;
   currentUser?: User | null;
   isAuthorizedAdmin?: boolean;
   onOpenFirstLaunchScreen?: () => void;
@@ -273,6 +271,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   activeUnitProfileLocks = [],
   approvedPetitions = [],
   onOpenPetitionModal,
+  onOpenLeaveForm,
   currentUser = null,
   onSwitchToAdminMode,
   onSignOut,
@@ -324,7 +323,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [showJsonPasteRestore, setShowJsonPasteRestore] = useState(false);
   const [reportPhoto, setReportPhoto] = useState<ReportPhotoAttachment | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
-  const [petitionFilter, setPetitionFilter] = useState<'ALL' | 'LEAVE' | 'SWAP'>('ALL');
   const activeSignatureOwner =
     (settings.activeWorkerName || '').trim() ||
     (activeProfile?.name && activeProfile.name !== 'Ana Profilim'
@@ -546,11 +544,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [noteType, setNoteType] = useState('İzin / Rapor');
   const [leaveSubType, setLeaveSubType] = useState<LeaveSubType>('Yıllık İzin');
   const [noteDesc, setNoteDesc] = useState('');
-  const { submitLeave, personnelPreview } = useLeaveSubmission();
-  const [approvalSelected, setSendForAdminApproval] = useState<boolean>(() =>
-    Boolean(activeUnit)
-  );
-  const sendForAdminApproval = personnelPreview || approvalSelected;
   const [submittingNoteApproval, setSubmittingNoteApproval] = useState<boolean>(false);
   const [isNewRef, setIsNewRef] = useState(false);
   const [newRefGroup, setNewRefGroup] = useState(
@@ -1177,6 +1170,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setActivePage('main');
   };
 
+  const openReportPhoto = async (personName: string, item: NoteItem) => {
+    try {
+      const url = item.attachmentDataUrl || (await resolvePrivateAttachmentDownloadUrl(item.attachmentStoragePath));
+      if (!url) throw new Error('missing');
+      setPreviewDoc({
+        title: `${personName || 'Personel'}, rapor fotoğrafı`,
+        fileName: item.attachmentName || 'rapor_fotografi.jpg',
+        mimeType: item.attachmentType || 'image/jpeg',
+        dataUrl: url,
+      });
+    } catch {
+      showTemporaryFeedback('Dosya açılamadı ya da görme yetkin yok', true);
+    }
+  };
+
   const handleSaveNote = async () => {
     const cleanWith = formatTitleCaseTR(swapWithPerson);
     const cleanMy = formatTitleCaseTR(swapMyPerson);
@@ -1245,11 +1253,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       );
       if (conflict) {
         onTriggerToast?.(
-          'Eşzamanlı İzin Engeli (Güvenlik)',
-          `Bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+          'İzin kaydedilemedi',
+          `${conflict.conflictPerson} bu günlerde izinli: ${conflict.conflictDates
             .slice(0, 3)
             .map(trDateFormatter)
-            .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+            .join(', ')}${conflict.conflictDates.length > 3 ? ' ve diğerleri' : ''}. Aynı gün iki kişi izin alamaz.`
         );
         showTemporaryFeedback('Çakışan izin tespit edildi', true);
         return;
@@ -1301,12 +1309,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           attachmentDataUrl: activeAttachment?.attachmentDataUrl,
         });
         onTriggerToast?.(
-          'Kurum Sunucusuna Kaydedildi',
+          'Çizelgeye kaydedildi',
           addedDays > 1
-            ? `${resolvedOwner || 'Personel'} için ${trDateFormatter(noteDate)} – ${trDateFormatter(
-                effectiveEnd
-              )} (${addedDays} Gün) ${canonicalType} kaydı işlendi.`
-            : `${resolvedOwner || 'Personel'} için ${canonicalType} kaydı resmi kurum sunucusuna işlendi.`
+            ? `${resolvedOwner || 'Personel'}, ${trDateFormatter(noteDate)} – ${trDateFormatter(effectiveEnd)}, ${addedDays} gün.`
+            : `${resolvedOwner || 'Personel'}, ${trDateFormatter(noteDate)}.`
         );
         setNoteDesc('');
         setNoteEndDate('');
@@ -1317,72 +1323,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         return;
       } catch {
         // Fallback to local save below if offline
-      } finally {
-        setSubmittingNoteApproval(false);
-      }
-    }
-
-    if (!isAdminMode && activeUnit && sendForAdminApproval) {
-      setSubmittingNoteApproval(true);
-      try {
-        const applicantPersonName = resolvedOwner || settings.activeWorkerName || 'Personel';
-        const resolvedApplicantGroups = findPersonGroupIndicesInRoster(
-          applicantPersonName,
-          activeUnit,
-          settings.groupMembers,
-          settings.groupNames
-        );
-        const resolvedApplicantGroupIdx =
-          resolvedApplicantGroups.length > 0 ? resolvedApplicantGroups[0] : curGroupIdx;
-        if (!await submitLeave({
-          unitId: activeUnit.id,
-          startDate: noteDate,
-          endDate: effectiveEnd,
-          type: cloudRecordType,
-          personName: applicantPersonName,
-          groupIdx: resolvedApplicantGroupIdx,
-          swapWithPerson: canonicalType === 'Nöbet Değişimi' ? cleanWith : '',
-          swapTargetDate: canonicalType === 'Nöbet Değişimi' ? swapTargetDate : '',
-          swapShiftType,
-          desc: finalDesc,
-          applicantSignatureDataUrl: personnelPreview ? undefined : getSavedSignatureFromStorage(applicantPersonName) || undefined,
-          attachmentName: activeAttachment?.attachmentName,
-          attachmentType: activeAttachment?.attachmentType,
-          attachmentDataUrl: activeAttachment?.attachmentDataUrl,
-        })) return;
-        onTriggerToast?.(
-          'Onay Süreci Başlatıldı',
-          totalDays > 1
-            ? `${applicantPersonName} için ${trDateFormatter(noteDate)} – ${trDateFormatter(
-                effectiveEnd
-              )} (${totalDays} Gün) ${canonicalType} talebi Grup Sorumlusu (GS) onayına iletildi.`
-            : `${applicantPersonName} için ${canonicalType} talebi Grup Sorumlusu (GS) onayına iletildi.`
-        );
-        setNoteDesc('');
-        setNoteEndDate('');
-        setSwapWithPerson('');
-        setReportPhoto(null);
-        setNotesTab('list');
-        showTemporaryFeedback('Onaya gönderildi');
-        return;
-      } catch (err) {
-        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-        if (isLeave || personnelPreview || !isOffline) {
-          const reason =
-            err instanceof Error && err.message.trim()
-              ? err.message.trim()
-              : 'Talep kurum sunucusuna iletilemedi.';
-          onTriggerToast?.(
-            'Onay Talebi Gönderilemedi',
-            `${reason} İstek GS/yönetici ekranına düşmedi. Lütfen kontrol edip tekrar deneyin.`
-          );
-          showTemporaryFeedback('Onaya gönderilemedi', true);
-          return;
-        }
-        onTriggerToast?.(
-          'Çevrimdışı Yerel Kayıt',
-          'İnternet bağlantısı olmadığı için talep yalnızca yerel takvime kaydedildi; GS onayına gönderilmedi.'
-        );
       } finally {
         setSubmittingNoteApproval(false);
       }
@@ -1535,7 +1475,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     reference: 'Nöbet Referansı ve Vardiya Saatleri',
     'shift-hours': 'Nöbet Referansı ve Vardiya Saatleri',
     groups: 'Gruplar ve Personel',
-    notes: 'Nöbet Değişimi ve Notlar',
+    notes: isAdminMode ? 'Nöbet Değişimi ve Notlar' : 'İzin, Takas ve Notlar',
     themes: 'Görünüm ve Temalar',
     backup: 'Yedekleme ve Sıfırlama',
     diagnostics: 'Sistem Doğrulama',
@@ -2327,16 +2267,28 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       {/* =====================================================================
           SUB-PAGE 4: BECAYİŞ VE NOTLAR
          ===================================================================== */}
-      {activePage === 'notes' && (() => {
+      {activePage === 'notes' && !isAdminMode && (
+        <MyRecords
+          notes={notes}
+          isLight={isLight}
+          onNew={onOpenLeaveForm}
+          onOpenPhoto={(personName, item) => void openReportPhoto(personName, item)}
+          onDelete={(ids) => {
+            const removeIds = new Set(ids);
+            onSaveNotes(notes.filter((it) => !removeIds.has(it.id)), refHistory);
+            showTemporaryFeedback('Silindi');
+          }}
+        />
+      )}
+
+      {activePage === 'notes' && isAdminMode && (() => {
         return (
         <div className="flex flex-col gap-4 pb-4 animate-fade-in">
           <div className="flex items-center gap-1">
             {[
               { id: 'list' as const, label: `Kayıtlar (${groupedNotes.length})` },
               { id: 'add' as const, label: 'Yeni Ekle' },
-              ...(isAdminMode
-                ? [{ id: 'chain' as const, label: `Referanslar (${refHistory.length})` }]
-                : []),
+              { id: 'chain' as const, label: `Referanslar (${refHistory.length})` },
             ].map((t) => (
               <button
                 key={t.id}
@@ -2392,29 +2344,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           attachedItem?.attachmentStoragePath) && (
                           <button
                             type="button"
-                            onClick={async () => {
-                              try {
-                                const resolvedUrl =
-                                  attachedItem.attachmentDataUrl ||
-                                  (await resolvePrivateAttachmentDownloadUrl(
-                                    attachedItem.attachmentStoragePath
-                                  ));
-                                if (!resolvedUrl) {
-                                  showTemporaryFeedback(
-                                    'Ek dosya açılamadı veya erişim yetkiniz yok'
-                                  );
-                                  return;
-                                }
-                                setPreviewDoc({
-                                  title: `${grp.personName || 'Personel'} · Rapor Fotoğrafı`,
-                                  fileName: attachedItem.attachmentName || 'rapor_fotografi.jpg',
-                                  mimeType: attachedItem.attachmentType || 'image/jpeg',
-                                  dataUrl: resolvedUrl,
-                                });
-                              } catch {
-                                showTemporaryFeedback('Ek dosya yüklenirken hata oluştu', true);
-                              }
-                            }}
+                            onClick={() => void openReportPhoto(grp.personName, attachedItem)}
                             className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-400 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer"
                             title="Rapor Fotoğrafını Görüntüle"
                           >
@@ -2614,19 +2544,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     }}
                     className={`w-full p-2 rounded-lg text-xs font-semibold border outline-none ${inputClass}`}
                   >
-                    {NOTE_TYPES.filter((t) => {
-                      if (t === 'İzin / Rapor') return false;
-                      if (
-                        !isAdminMode &&
-                        (t === 'İcap Nöbeti' ||
-                          t === '24 Saat Nöbet' ||
-                          t === 'Ek Nöbet' ||
-                          t === 'Nöbet Boşa Çıkarma')
-                      ) {
-                        return false;
-                      }
-                      return true;
-                    }).map((t) => (
+                    {NOTE_TYPES.filter((t) => t !== 'İzin / Rapor').map((t) => (
                       <option key={t} value={t}>
                         {t}
                       </option>
@@ -2959,7 +2877,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         type="text"
                         value={swapMyPerson}
                         onChange={(e) => setSwapMyPerson(e.target.value)}
-                        placeholder="Kendi isminiz (Örn: Tufan Uysal)..."
+                        placeholder="Ad soyad"
                         className={`w-full p-2 rounded-lg text-xs font-semibold border outline-none ${inputClass}`}
                       />
                       {myGroupPeople.length > 1 && (
@@ -2994,7 +2912,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   value={reportPhoto}
                   onChange={setReportPhoto}
                   isLight={isLight}
-                  compact
                 />
               )}
 
@@ -3095,42 +3012,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </>
               )}
 
-              {!isAdminMode && activeUnit && (
-                <div
-                  className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                    isLight
-                      ? 'bg-emerald-50/70 border-emerald-200/80'
-                      : 'bg-emerald-950/25 border-emerald-500/30'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-emerald-500">
-                      Yönetici Onayına Gönder ({activeUnit.name})
-                    </div>
-                    <div className="text-[10.5px] text-slate-400">
-                      {personnelPreview ? 'Vekâleten izin talebi gerekçe ve onayınızla GS’ye iletilir.' : 'Açık olduğunda izin/değişim talebiniz resmi kurum çizelgesi için yönetici onayına iletilir. Kapatırsanız yalnızca kişisel takviminize kaydedilir.'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    disabled={personnelPreview}
-                    aria-checked={sendForAdminApproval}
-                    aria-label="Yönetici Onayına Gönder"
-                    onClick={() => setSendForAdminApproval(!sendForAdminApproval)}
-                    className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer flex items-center shrink-0 ${
-                      sendForAdminApproval
-                        ? 'bg-emerald-500 justify-end'
-                        : isLight
-                        ? 'bg-slate-300 justify-start'
-                        : 'bg-slate-700 justify-start'
-                    }`}
-                  >
-                    <span className="w-4.5 h-4.5 rounded-full bg-white shadow-xs" />
-                  </button>
-                </div>
-              )}
-
               <button
                 type="button"
                 disabled={submittingNoteApproval}
@@ -3139,14 +3020,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               >
                 {submittingNoteApproval
                   ? 'İşleniyor...'
-                  : !isAdminMode && activeUnit && sendForAdminApproval
-                  ? 'Yönetici Onayına Gönder'
                   : 'Kaydet'}
               </button>
             </div>
           )}
 
-          {isAdminMode && notesTab === 'chain' && (
+          {notesTab === 'chain' && (
             <div className={listDivideClass}>
               {refHistory.map((r, idx) => (
                 <div key={idx} className="py-3 flex items-center justify-between text-xs">
@@ -3452,16 +3331,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   onClick={async () => {
                     const res = await appUpdate.checkForUpdates({ manual: true });
                     if (res.error) {
-                      onTriggerToast?.('Bağlantı Hatası', res.error);
+                      onTriggerToast?.('Güncellemeye bakılamadı', res.error);
                     } else if (res.hasUpdate) {
                       onTriggerToast?.(
-                        'Yeni Güncelleme Var',
+                        'Yeni güncelleme var',
                         `${res.latestVersion} sürümü yüklenmeye hazır.`
                       );
                     } else {
                       onTriggerToast?.(
-                        'Uygulama Güncel',
-                        `En güncel sürümü (${appUpdate.localVersion}) kullanıyorsunuz.`
+                        'Uygulaman güncel',
+                        `Son sürümü kullanıyorsun: ${appUpdate.localVersion}`
                       );
                     }
                   }}
@@ -3624,218 +3503,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       {/* =====================================================================
           SUB-PAGE: DİLEKÇELERİM (ONAYLANMIŞ RESMİ İZİN, RAPOR & DEĞİŞİM FORMLARI)
          ===================================================================== */}
-      {activePage === 'petitions' && (() => {
-        const filteredPetitions = approvedPetitions.filter((req) => {
-          if (petitionFilter === 'LEAVE') return req.type === 'İzin / Rapor';
-          if (petitionFilter === 'SWAP') return req.type === 'Nöbet Değişimi';
-          return true;
-        });
-
-        return (
-          <div className="flex flex-col gap-3.5 pb-8 animate-fade-in">
-            {/* Kalan izin sayacı */}
-            {!isPreview && <AnnualLeaveCard notes={notes} leaveRequests={approvedPetitions} isLight={isLight} />}
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="text-xs text-slate-400">
-                Yalnızca kendi hesabınıza ait resmi izin, rapor ve nöbet değişimi dilekçeleriniz burada listelenir.
-              </div>
-              <div
-                className={`inline-flex p-0.5 rounded-xl border ${
-                  isLight ? 'bg-slate-100 border-slate-200' : 'bg-slate-900 border-slate-800'
-                }`}
-              >
-                {(
-                  [
-                    { id: 'ALL', label: `Tümü (${approvedPetitions.length})` },
-                    { id: 'LEAVE', label: 'İzin / Rapor' },
-                    { id: 'SWAP', label: 'Nöbet Değişimi' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setPetitionFilter(tab.id)}
-                    className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                      petitionFilter === tab.id
-                        ? 'bg-orange-600 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {filteredPetitions.length === 0 ? (
-              <div
-                className={`p-6 rounded-2xl border text-center space-y-1.5 ${
-                  isLight
-                    ? 'bg-slate-50 border-slate-200 text-slate-600'
-                    : 'bg-slate-900/55 border-slate-800 text-slate-400'
-                }`}
-              >
-                <FileText className="w-6 h-6 mx-auto opacity-50" />
-                <div className="text-xs font-extrabold">Kayıtlı Dilekçeniz Bulunmuyor</div>
-                <p className="text-[11px] leading-relaxed max-w-sm mx-auto">
-                  Gönderdiğiniz izin, rapor veya nöbet değişimi taleplerinin resmi dilekçeleri sadece sizin dilekçe kutunuzda saklanır.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {filteredPetitions.map((req) => {
-                  const days = countInclusiveDays(req.startDate, req.endDate || req.startDate);
-                  const statusLabel =
-                    req.status === 'APPROVED'
-                      ? 'Onaylandı'
-                      : req.status === 'REJECTED'
-                      ? 'Reddedildi'
-                      : req.status === 'PENDING_PARTNER'
-                      ? 'Karşı Personel Onayı Bekliyor'
-                      : req.status === 'PENDING_GS' || req.status === 'PENDING'
-                      ? 'GS Onayı Bekliyor'
-                      : req.status === 'PENDING_BUREAU'
-                      ? 'İdari Büro Onayı Bekliyor'
-                      : 'Kurum Müdürü Onayı Bekliyor';
-                  const statusColorClass =
-                    req.status === 'APPROVED'
-                      ? 'text-emerald-500'
-                      : req.status === 'REJECTED'
-                      ? 'text-rose-500'
-                      : 'text-amber-500';
-                  const approverParts = [
-                    req.approvals?.partner?.signedBy
-                      ? `Partner: ${req.approvals.partner.signedBy}`
-                      : null,
-                    req.approvals?.gs?.signedBy ? `GS: ${req.approvals.gs.signedBy}` : null,
-                    req.approvals?.partnerGs?.approved
-                      ? `Karşı GS: ${req.approvals.partnerGs.signedBy}`
-                      : null,
-                    req.approvals?.bureau?.signedBy
-                      ? `Büro: ${req.approvals.bureau.signedBy}`
-                      : null,
-                    req.approvals?.director?.signedBy
-                      ? `Müdür: ${req.approvals.director.signedBy}`
-                      : null,
-                  ].filter(Boolean);
-
-                  return (
-                    <div
-                      key={req.id}
-                      className={`relative p-3.5 rounded-2xl border space-y-2.5 ${
-                        isLight
-                          ? 'bg-white border-slate-200/90'
-                          : 'bg-slate-900/60 border-slate-800/90'
-                      }`}
-                    >
-                      {req.status === 'APPROVED' && (
-                        <span
-                          aria-hidden="true"
-                          className={`pointer-events-none absolute right-3 bottom-3 z-10 px-2 py-1 rounded-lg border-[3px] text-[12px] font-black tracking-[0.08em] -rotate-12 opacity-90 ${
-                            isLight
-                              ? 'border-emerald-600 text-emerald-700'
-                              : 'border-emerald-500 text-emerald-400'
-                          } ${shouldAnimateApprovalStamp(req.id) ? 'approval-stamp-in' : ''}`}
-                        >
-                          ONAYLANDI
-                        </span>
-                      )}
-                      <div className="flex items-start justify-between gap-2 flex-wrap">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-extrabold">{req.type}</span>
-                            <span className={`text-[11px] font-semibold ${statusColorClass}`}>
-                              · {statusLabel}
-                            </span>
-                            {req.type === 'İzin / Rapor' && (
-                              <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                                · {days} Gün
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs font-mono tabular-nums font-semibold text-slate-400">
-                            {trDateFormatter(req.startDate)}
-                            {req.swapTargetDate
-                              ? ` ⇄ ${trDateFormatter(req.swapTargetDate)}`
-                              : req.endDate && req.endDate !== req.startDate
-                              ? ` – ${trDateFormatter(req.endDate)}`
-                              : ''}
-                            {req.swapWithPerson ? ` · ${req.swapWithPerson}` : ''}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {(req.attachmentDataUrl || req.attachmentStoragePath) && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const resolvedUrl =
-                                    req.attachmentDataUrl ||
-                                    (await resolvePrivateAttachmentDownloadUrl(
-                                      req.attachmentStoragePath
-                                    ));
-                                  if (!resolvedUrl) {
-                                    showTemporaryFeedback(
-                                      'Rapor eki açılamadı veya erişim yetkiniz yok'
-                                    );
-                                    return;
-                                  }
-                                  setPreviewDoc({
-                                    title: `${req.type} · Ekli Rapor`,
-                                    fileName: req.attachmentName || 'rapor_eki.jpg',
-                                    mimeType: req.attachmentType || 'image/jpeg',
-                                    dataUrl: resolvedUrl,
-                                  });
-                                } catch {
-                                  showTemporaryFeedback('Rapor eki yüklenirken hata oluştu', true);
-                                }
-                              }}
-                              className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
-                                isLight
-                                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                              }`}
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Rapor Eki</span>
-                            </button>
-                          )}
-                          {onOpenPetitionModal && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenPetitionModal(req)}
-                              className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              <span>Dilekçeyi Gör / Yazdır</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {req.desc && (
-                        <p className="text-[11px] text-slate-400 leading-snug">{req.desc}</p>
-                      )}
-
-                      {approverParts.length > 0 && (
-                        <div
-                          className={`pt-2 border-t text-[10.5px] text-slate-400 flex items-center gap-1.5 flex-wrap ${
-                            isLight ? 'border-slate-100' : 'border-slate-800/80'
-                          }`}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                          <span>{approverParts.join(' · ')}</span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      })()}
+      {activePage === 'petitions' && (
+        <MyPetitions
+          requests={approvedPetitions}
+          notes={notes}
+          me={(settings.activeWorkerName || '').trim()}
+          isLight={isLight}
+          showAllowance={!isPreview}
+          isFirstLook={shouldAnimateApprovalStamp}
+          onOpen={onOpenPetitionModal}
+          onNew={onOpenLeaveForm}
+        />
+      )}
 
       {/* =====================================================================
           SUB-PAGE: İMZALARIM (KAYITLI DİJİTAL ISLAK İMZALAR)

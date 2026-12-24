@@ -182,7 +182,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           <SettingsRow
             isLight={isLight}
             icon={icon(NotebookPen)}
-            label="Nöbet değişimi ve notlar"
+            label="İzin, takas ve notlar"
             value={countOrNothing(counts.notes)}
             onClick={() => onOpen('notes')}
           />

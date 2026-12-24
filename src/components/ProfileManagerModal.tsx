@@ -218,8 +218,8 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
       !verifyGoogleAccountMatchesPerson(cleanName, currentUser).matched
     ) {
       onTriggerToast?.(
-        'Google Hesap İsmi Eşleşmiyor',
-        `"${cleanName}" ismi giriş yaptığınız Google hesabının adıyla eşleşmiyor. Yalnızca kendi adınızla profil oluşturabilirsiniz.`
+        'Profil kaydedilemedi',
+        `Yazdığın ad (${cleanName}) giriş yaptığın Google hesabının adıyla aynı değil.`
       );
       return;
     }

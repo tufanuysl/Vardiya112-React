@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Eraser, PenTool, RotateCcw, ShieldCheck } from 'lucide-react';
+import { Btn, Card, LinkBtn, yaScope } from './admin/ui';
 
 const SAVED_SIG_STORAGE_KEY = 'vardiya112_saved_signature_v1';
 const SAVED_SIG_LIST_KEY = 'vardiya112_saved_signatures_v2';
@@ -223,7 +223,7 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
   signerName,
   isLight,
   compact = false,
-  label = 'İmza çizimi (isteğe bağlı)',
+  label = 'İmza çizimi',
   hideSaveButton = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -354,96 +354,16 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
     onChange(target);
   };
 
+  const isSaved = savedList.some((item) => item.dataUrl === value);
   return (
-    <div
-      className={`rounded-xl border p-3 space-y-2 ${
-        isLight ? 'bg-slate-50/90 border-slate-200' : 'bg-slate-900/70 border-slate-700/80'
-      }`}
-    >
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <span
-          className={`text-[11px] font-bold flex items-center gap-1.5 ${
-            isLight ? 'text-slate-700' : 'text-slate-200'
-          }`}
-        >
-          <PenTool className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-          <span>{label}</span>
-        </span>
-        <div className="flex items-center gap-1.5">
-          {!hideSaveButton && defaultSavedSig && !value && (
-            <button
-              type="button"
-              onClick={() => handleUseSaved(defaultSavedSig.dataUrl)}
-              className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Kayıtlı İmzam</span>
-            </button>
-          )}
-          {!hideSaveButton && value && (
-            <button
-              type="button"
-              onClick={handleSaveForReuse}
-              className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
-                justSavedLocal
-                  ? 'bg-emerald-600 border-emerald-500 text-white'
-                  : isLight
-                  ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
-                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-              }`}
-              title="Bir sonraki onaylarda tek dokunuşla kullanmak için cihazda sakla"
-            >
-              <Check className="w-3 h-3" />
-              <span>{justSavedLocal ? 'Kaydedildi' : 'İmzayı Sakla'}</span>
-            </button>
-          )}
-          {value && (
-            <button
-              type="button"
-              onClick={handleClear}
-              className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
-                isLight
-                  ? 'bg-white border-rose-200 text-rose-600 hover:bg-rose-50'
-                  : 'bg-rose-950/40 border-rose-500/30 text-rose-300 hover:bg-rose-900/50'
-              }`}
-            >
-              <Eraser className="w-3 h-3" />
-              <span>Temizle</span>
-            </button>
-          )}
-        </div>
+    <Card className={`${yaScope(isLight)} text-ya-ink p-3.5 flex flex-col gap-2.5`}>
+      <div className="min-h-8 flex items-center justify-between gap-3">
+        <span className="text-[15px] font-bold leading-snug">{label}</span>
+        {value && <LinkBtn onClick={handleClear}>Temizle</LinkBtn>}
       </div>
 
-      {/* Quick switcher when multiple saved signatures exist */}
-      {!hideSaveButton && savedList.length > 1 && (
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className={`text-[10px] font-semibold ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-            Kayıtlı imzalar:
-          </span>
-          {savedList.map((sig) => {
-            const active = value === sig.dataUrl;
-            return (
-              <button
-                key={sig.id}
-                type="button"
-                onClick={() => handleUseSaved(sig.dataUrl)}
-                className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold transition cursor-pointer ${
-                  active
-                    ? 'bg-sky-600 border-sky-500 text-white'
-                    : isLight
-                    ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                {sig.name}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* White paper-like drawing surface so blue-black ink is always legible */}
-      <div className="relative rounded-lg border border-slate-300 bg-white overflow-hidden select-none">
+      {/* Mürekkep her temada okunsun diye çizim alanı beyaz kağıttır */}
+      <div className="relative rounded-xl border border-ya-fieldline bg-white overflow-hidden select-none">
         <canvas
           ref={canvasRef}
           width={canvasWidth}
@@ -453,34 +373,42 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
           onPointerUp={finishStroke}
           onPointerCancel={finishStroke}
           className="w-full block touch-none cursor-crosshair"
-          style={{ height: compact ? 84 : 104 }}
+          style={{ height: canvasHeight }}
         />
         {!value && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-slate-400">
-            <span className="text-[11px] font-semibold">
-              Parmağınızla veya fareyle buraya imza çizin
-            </span>
-            <span className="text-[10px] text-slate-400/90 mt-0.5">
-              Çizmesen de onayın adın ve saatiyle kaydedilir
-            </span>
-          </div>
+          <span className="pointer-events-none absolute inset-0 grid place-items-center text-sm font-medium text-slate-500">
+            Parmağınla buraya çiz
+          </span>
         )}
-        <div className="pointer-events-none absolute bottom-1.5 left-3 right-3 border-b border-dashed border-slate-300/80" />
+        <div className="pointer-events-none absolute bottom-2 left-3 right-3 border-b border-dashed border-slate-300" />
       </div>
 
-      <div
-        className={`flex items-center justify-between gap-2 text-[10px] ${
-          isLight ? 'text-slate-500' : 'text-slate-400'
-        }`}
-      >
-        <span className="inline-flex items-center gap-1 font-medium">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-          <span>
-            Uygulama içi onay. Islak imza veya e-imza yerine geçmez.
-          </span>
-        </span>
-        {signerName && <span className="font-bold truncate max-w-[150px]">{signerName}</span>}
-      </div>
-    </div>
+      {!hideSaveButton && savedList.length > 1 ? (
+        <div role="group" aria-label="Kayıtlı imzalar" className="flex flex-wrap gap-2">
+          {savedList.map((sig) => (
+            <Btn key={sig.id} kind={value === sig.dataUrl ? 'solid' : 'outline'} aria-pressed={value === sig.dataUrl} onClick={() => handleUseSaved(sig.dataUrl)}>
+              {sig.name}
+            </Btn>
+          ))}
+        </div>
+      ) : (
+        !hideSaveButton &&
+        defaultSavedSig &&
+        !value && (
+          <Btn className="self-start" onClick={() => handleUseSaved(defaultSavedSig.dataUrl)}>
+            Kayıtlı imzamı kullan
+          </Btn>
+        )
+      )}
+      {!hideSaveButton && value && (!isSaved || justSavedLocal) && (
+        <Btn className="self-start" disabled={justSavedLocal} onClick={handleSaveForReuse}>
+          {justSavedLocal ? 'Bu telefona kaydedildi' : 'Bu telefona kaydet'}
+        </Btn>
+      )}
+
+      <p className="text-[13px] leading-snug text-ya-sub">
+        Çizmesen de onayın adın ve saatinle kaydedilir. Bu çizim ıslak imza ya da e-imza yerine geçmez.
+      </p>
+    </Card>
   );
 };

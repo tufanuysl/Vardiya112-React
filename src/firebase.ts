@@ -640,7 +640,7 @@ export async function signInBureauWithGoogle(): Promise<UserCredential | null> {
         );
         return await signInWithCredential(auth, credential);
       }
-      throw new Error('Google kimlik doğrulama bilgisi alınamadı. Lütfen tekrar deneyin.');
+      throw new Error('Google hesabın doğrulanamadı. Yeniden dene.');
     }
   }
 
@@ -715,10 +715,10 @@ export async function signInWithUsernamePassword(
 ): Promise<UserCredential> {
   const { email } = normalizeLoginIdentifierToEmail(identifier);
   if (!email) {
-    throw new Error('Lütfen geçerli bir kullanıcı adı (en az 3 karakter) veya e-posta adresi girin.');
+    throw new Error('Kullanıcı adı en az 3 karakter olmalı. İstersen e-posta adresini yaz.');
   }
   if (!password || password.length < 6) {
-    throw new Error('Şifre en az 6 karakter olmalıdır.');
+    throw new Error('Şifre en az 6 karakter olmalı.');
   }
   return await signInWithEmailAndPassword(auth, email, password);
 }
@@ -732,10 +732,10 @@ export async function registerWithUsernamePassword(
 ): Promise<{ credential: UserCredential; verificationSent: boolean }> {
   const { email, isSyntheticUsername } = normalizeLoginIdentifierToEmail(identifier);
   if (!email) {
-    throw new Error('Lütfen geçerli bir kullanıcı adı (en az 3 karakter) veya e-posta adresi girin.');
+    throw new Error('Kullanıcı adı en az 3 karakter olmalı. İstersen e-posta adresini yaz.');
   }
   if (!password || password.length < 6) {
-    throw new Error('Şifre en az 6 karakter olmalıdır.');
+    throw new Error('Şifre en az 6 karakter olmalı.');
   }
   const cleanName = (fullName || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   const credential = await createUserWithEmailAndPassword(auth, email, password);
@@ -750,7 +750,7 @@ export async function registerWithUsernamePassword(
     if (!listed) {
       await credential.user.delete().catch(() => signOut(auth));
       throw new Error(
-        'Girdiğiniz ad soyad herhangi bir 112 AÇM biriminin personel listesinde bulunamadı. Yalnızca kurum yöneticisi tarafından tanımlanan personeller kayıt olabilir.'
+        'Yazdığın ad hiçbir birimin personel listesinde bulunamadı. Kurum yöneticinden adını listeye eklemesini iste.'
       );
     }
   }
@@ -778,7 +778,7 @@ export async function sendPasswordResetForUser(identifier: string): Promise<void
   const { email, isSyntheticUsername } = normalizeLoginIdentifierToEmail(identifier);
   if (!email || isSyntheticUsername) {
     throw new Error(
-      'Şifre sıfırlama bağlantısı yalnızca gerçek bir e-posta adresi ile oluşturulan hesaplara gönderilebilir.'
+      'Bağlantı yalnız e-postayla açılan hesaplara gönderilir. E-posta adresini yaz.'
     );
   }
   await sendPasswordResetEmail(auth, email);
@@ -790,7 +790,7 @@ export function getTurkishAuthErrorMessage(err: unknown): string {
   const lowerMsg = rawMessage.toLowerCase();
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return 'İnternet bağlantısı yok. Bağlantınızı açıp tekrar deneyin.';
+    return 'İnternet bağlantın yok. Bağlanınca yeniden dene.';
   }
 
   if (
@@ -801,11 +801,11 @@ export function getTurkishAuthErrorMessage(err: unknown): string {
     lowerMsg.includes('user cancelled') ||
     lowerMsg.includes('user canceled')
   ) {
-    return 'Google giriş penceresi kapatıldı. Giriş yapmak için "Tekrar dene" düğmesine basıp hesabınızı seçin.';
+    return 'Google penceresi kapandı. Yeniden dene ve hesabını seç.';
   }
 
   if (code === 'auth/popup-blocked' || lowerMsg.includes('popup-blocked')) {
-    return 'Tarayıcı Google giriş penceresini engelledi. Açılır pencerelere izin verip tekrar deneyin.';
+    return 'Tarayıcın Google penceresini engelledi. Açılır pencerelere izin verip yeniden dene.';
   }
 
   if (
@@ -817,14 +817,14 @@ export function getTurkishAuthErrorMessage(err: unknown): string {
     lowerMsg.includes('client is offline') ||
     lowerMsg.includes('offline')
   ) {
-    return 'İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin.';
+    return 'İnternete ulaşılamadı. Bağlantını kontrol edip yeniden dene.';
   }
 
   if (
     code === 'auth/unauthorized-domain' ||
     lowerMsg.includes('unauthorized-domain')
   ) {
-    return 'Bu alan adı Firebase Google giriş listesinde yetkili değil. Lütfen güncel masaüstü sürümünü indirin veya yöneticiye bildirin.';
+    return 'Bu adresten Google ile giriş yapılamıyor. Uygulamanın son sürümünü kur ya da yöneticine haber ver.';
   }
 
   if (
@@ -836,7 +836,7 @@ export function getTurkishAuthErrorMessage(err: unknown): string {
     lowerMsg.includes('permission_denied') ||
     lowerMsg.includes('insufficient permissions')
   ) {
-    return 'Google giriş izni reddedildi. Açılan pencerede hesap erişimini onaylayıp tekrar deneyin.';
+    return 'Google hesabına izin verilmedi. Yeniden dene ve açılan pencerede izin ver.';
   }
 
   if (
@@ -846,11 +846,11 @@ export function getTurkishAuthErrorMessage(err: unknown): string {
     lowerMsg.includes('action is invalid') ||
     lowerMsg.includes('invalid-action-code')
   ) {
-    return 'Giriş isteği geçersiz veya süresi doldu. Sayfayı yenileyip tekrar deneyin.';
+    return 'Giriş isteğinin süresi doldu. Uygulamayı kapatıp aç, yeniden dene.';
   }
 
   if (code === 'auth/operation-not-allowed') {
-    return 'Kullanıcı adı ve şifre ile giriş şu an etkin değil. Google ile giriş yapın veya sistem yöneticisine bildirin.';
+    return 'Şifreyle giriş şu an kapalı. Google ile gir ya da yöneticine haber ver.';
   }
 
   if (
@@ -858,35 +858,35 @@ export function getTurkishAuthErrorMessage(err: unknown): string {
     code === 'auth/wrong-password' ||
     code === 'auth/user-not-found'
   ) {
-    return 'Kullanıcı adı, e-posta veya şifre hatalı. Bilgilerinizi kontrol edip tekrar deneyin.';
+    return 'Kullanıcı adı, e-posta ya da şifre yanlış. Kontrol edip yeniden dene.';
   }
 
   if (code === 'auth/email-already-in-use') {
-    return 'Bu kullanıcı adı veya e-posta zaten kayıtlı. "Giriş Yap" sekmesinden oturum açın.';
+    return 'Bu ad ya da e-posta zaten kayıtlı. “Hesabım var” yazısına basıp giriş yap.';
   }
 
   if (code === 'auth/weak-password') {
-    return 'Şifre çok zayıf. En az 6 karakter uzunluğunda bir şifre girin.';
+    return 'Şifre çok kolay. En az 6 karakterli başka bir şifre yaz.';
   }
 
   if (code === 'auth/invalid-email') {
-    return 'E-posta veya kullanıcı adı biçimi geçersiz. Kontrol edip tekrar deneyin.';
+    return 'E-posta ya da kullanıcı adı doğru yazılmamış. Kontrol edip yeniden dene.';
   }
 
   if (code === 'auth/user-disabled') {
-    return 'Bu hesap devre dışı bırakılmış. Birim yöneticinizle iletişime geçin.';
+    return 'Bu hesap kapatılmış. Birim yöneticinle görüş.';
   }
 
   if (code === 'auth/account-exists-with-different-credential') {
-    return 'Bu e-posta başka bir giriş yöntemiyle kayıtlı. Daha önce kullandığınız yöntemle giriş yapın.';
+    return 'Bu e-posta başka bir yolla kayıtlı. Daha önce nasıl girdiysen öyle gir.';
   }
 
   if (code === 'auth/too-many-requests') {
-    return 'Çok fazla başarısız deneme yapıldı. Birkaç dakika bekleyip tekrar deneyin.';
+    return 'Çok fazla deneme yapıldı. Birkaç dakika bekleyip yeniden dene.';
   }
 
   if (code === 'auth/internal-error' || lowerMsg.includes('internal-error')) {
-    return 'Kimlik doğrulama servisine ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.';
+    return 'Giriş hizmetine ulaşılamadı. Bağlantını kontrol edip yeniden dene.';
   }
 
   // Only pass through custom Turkish validation messages authored inside this app;
@@ -901,7 +901,7 @@ export function getTurkishAuthErrorMessage(err: unknown): string {
     return rawMessage;
   }
 
-  return 'Giriş tamamlanamadı. Bağlantınızı kontrol edip tekrar deneyin.';
+  return 'Giriş yapılamadı. Bağlantını kontrol edip yeniden dene.';
 }
 
 export async function signOutBureau() {

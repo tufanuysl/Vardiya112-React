@@ -1,29 +1,32 @@
 import React, { useRef, useState } from 'react';
-import { Camera, Eye, FileText, ImagePlus, Loader2, X } from 'lucide-react';
+import { Camera, FileText, ImagePlus, X } from 'lucide-react';
 import {
   prepareReportPhotoAttachment,
   ReportPhotoAttachment,
 } from '../utils/reportPhotoUtils';
 import { DocumentViewerModal } from './DocumentViewerModal';
+import { useBackLayer } from './admin/backLayers';
+import { Btn, Card, IconBtn, yaScope } from './admin/ui';
 
 interface ReportPhotoUploadBoxProps {
   value: ReportPhotoAttachment | null;
   onChange: (next: ReportPhotoAttachment | null) => void;
   isLight: boolean;
-  compact?: boolean;
+  hint?: string;
 }
 
 export const ReportPhotoUploadBox: React.FC<ReportPhotoUploadBoxProps> = ({
   value,
   onChange,
   isLight,
-  compact = false,
+  hint = 'Kurum sunucusuna kaydedilir.',
 }) => {
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [processing, setProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
+  useBackLayer(previewOpen, () => setPreviewOpen(false));
 
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -37,7 +40,7 @@ export const ReportPhotoUploadBox: React.FC<ReportPhotoUploadBoxProps> = ({
       onChange(prepared);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Rapor fotoğrafı hazırlanırken bir hata oluştu.'
+        err instanceof Error ? err.message : 'Fotoğraf hazırlanamadı. Yeniden dene.'
       );
     } finally {
       setProcessing(false);
@@ -49,13 +52,7 @@ export const ReportPhotoUploadBox: React.FC<ReportPhotoUploadBoxProps> = ({
     value?.attachmentName?.toLowerCase().endsWith('.pdf');
 
   return (
-    <div
-      className={`rounded-xl border transition-all ${compact ? 'p-2.5' : 'p-3'} ${
-        isLight
-          ? 'bg-purple-50/75 border-purple-200/90 text-slate-800'
-          : 'bg-purple-950/25 border-purple-500/35 text-slate-100'
-      }`}
-    >
+    <Card className={`${yaScope(isLight)} text-ya-ink p-3.5 flex flex-col gap-3`}>
       <input
         ref={cameraInputRef}
         type="file"
@@ -72,141 +69,69 @@ export const ReportPhotoUploadBox: React.FC<ReportPhotoUploadBoxProps> = ({
         className="hidden"
       />
 
-      <div className="flex items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Camera className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-          <span
-            className={`text-[11px] font-extrabold truncate ${
-              isLight ? 'text-purple-900' : 'text-purple-200'
-            }`}
-          >
-            Rapor Fotoğrafı
-          </span>
-        </div>
-        <span
-          className={`text-[10px] font-semibold shrink-0 ${
-            isLight ? 'text-purple-600/80' : 'text-purple-300/75'
-          }`}
-        >
-          Sunucuya kaydedilir
-        </span>
+      <div className="flex flex-col gap-0.5">
+        <span className="text-[15px] font-bold leading-snug">Rapor fotoğrafı</span>
+        <span className="text-[13px] leading-snug text-ya-sub">{hint}</span>
       </div>
 
       {!value ? (
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            disabled={processing}
+        <div className="grid grid-cols-2 gap-2.5">
+          <Btn
+            busy={processing}
+            icon={<Camera className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />}
             onClick={() => cameraInputRef.current?.click()}
-            className={`py-2 px-2.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
-              isLight
-                ? 'bg-white border-purple-200 text-purple-800 hover:bg-purple-100/70'
-                : 'bg-slate-900/80 border-purple-500/40 text-purple-200 hover:bg-purple-900/40'
-            }`}
           >
-            {processing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <Camera className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>Fotoğraf Çek</span>
-          </button>
-
-          <button
-            type="button"
+            Fotoğraf çek
+          </Btn>
+          <Btn
             disabled={processing}
+            icon={<ImagePlus className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />}
             onClick={() => galleryInputRef.current?.click()}
-            className={`py-2 px-2.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
-              isLight
-                ? 'bg-white border-purple-200 text-purple-800 hover:bg-purple-100/70'
-                : 'bg-slate-900/80 border-purple-500/40 text-purple-200 hover:bg-purple-900/40'
-            }`}
           >
-            {processing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <ImagePlus className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>Galeriden Seç</span>
-          </button>
+            Dosya seç
+          </Btn>
         </div>
       ) : (
-        <div
-          className={`p-2 rounded-lg border flex items-center gap-2.5 ${
-            isLight
-              ? 'bg-white border-purple-200/80'
-              : 'bg-slate-950/75 border-purple-500/30'
-          }`}
-        >
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setPreviewOpen(true)}
-            className="w-11 h-11 rounded-lg overflow-hidden border border-purple-500/35 shrink-0 bg-slate-900 flex items-center justify-center cursor-pointer"
-            title="Raporu Büyüt"
-            aria-label="Raporu Büyüt"
+            className="flex-1 min-w-0 min-h-14 -ml-1.5 p-1.5 rounded-xl flex items-center gap-3 text-left hover:bg-ya-hover transition cursor-pointer"
           >
-            {isPdf ? (
-              <FileText className="w-5 h-5 text-purple-400" aria-hidden="true" />
-            ) : (
-              <img
-                src={value.attachmentDataUrl}
-                alt={value.attachmentName}
-                className="w-full h-full object-cover"
-              />
-            )}
+            <span className="w-12 h-12 rounded-xl overflow-hidden border border-ya-line shrink-0 bg-ya-bg grid place-items-center">
+              {isPdf ? (
+                <FileText className="w-6 h-6 text-ya-sub" aria-hidden="true" />
+              ) : (
+                <img src={value.attachmentDataUrl} alt="" className="w-full h-full object-cover" />
+              )}
+            </span>
+            <span className="min-w-0 flex flex-col gap-0.5">
+              <span className="text-[15px] font-semibold leading-snug truncate">{value.attachmentName}</span>
+              <span className="text-[13px] leading-snug text-ya-sub">{value.sizeLabel}, görmek için dokun</span>
+            </span>
           </button>
-
-          <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-bold truncate">{value.attachmentName}</div>
-            <div className="text-[10px] text-emerald-500 font-semibold">
-              Hazır · {value.sizeLabel}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setPreviewOpen(true)}
-              className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                isLight
-                  ? 'bg-purple-50 border-purple-200 text-purple-700 hover:bg-purple-100'
-                  : 'bg-purple-500/15 border-purple-500/35 text-purple-200 hover:bg-purple-500/25'
-              }`}
-              title="Önizle"
-              aria-label="Belgeyi Önizle"
-            >
-              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onChange(null);
-                setErrorMsg('');
-              }}
-              className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                isLight
-                  ? 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
-                  : 'bg-rose-500/15 border-rose-500/30 text-rose-300 hover:bg-rose-500/25'
-              }`}
-              title="Fotoğrafı Kaldır"
-              aria-label="Fotoğrafı Kaldır"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <IconBtn
+            label="Fotoğrafı kaldır"
+            onClick={() => {
+              onChange(null);
+              setErrorMsg('');
+            }}
+          >
+            <X className="w-5 h-5" aria-hidden="true" />
+          </IconBtn>
         </div>
       )}
 
       {errorMsg && (
-        <div className="mt-1.5 text-[10.5px] font-semibold text-rose-500 leading-snug">
+        <p role="alert" className="text-sm font-semibold leading-snug text-ya-red">
           {errorMsg}
-        </div>
+        </p>
       )}
 
       {previewOpen && value && (
         <DocumentViewerModal
           documentItem={{
-            title: 'Rapor Fotoğrafı Önizleme',
+            title: 'Rapor fotoğrafı',
             fileName: value.attachmentName,
             mimeType: value.attachmentType,
             dataUrl: value.attachmentDataUrl,
@@ -215,6 +140,6 @@ export const ReportPhotoUploadBox: React.FC<ReportPhotoUploadBoxProps> = ({
           onClose={() => setPreviewOpen(false)}
         />
       )}
-    </div>
+    </Card>
   );
 };

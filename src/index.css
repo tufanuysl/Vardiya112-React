@@ -294,6 +294,17 @@
   animation: fadeIn 0.22s ease-out forwards;
 }
 
+.toast-drop {
+  animation: toastDrop 0.24s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
+@keyframes toastDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-24px);
+  }
+}
+
 @keyframes bounceShort {
   0%, 100% {
     transform: translateY(0);
@@ -420,15 +431,15 @@
 @keyframes approvalStampIn {
   0% {
     opacity: 0;
-    transform: rotate(-12deg) scale(2.4);
+    transform: scale(2.4);
   }
   55% {
     opacity: 0.9;
-    transform: rotate(-12deg) scale(0.92);
+    transform: scale(0.92);
   }
   100% {
     opacity: 0.9;
-    transform: rotate(-12deg) scale(1);
+    transform: scale(1);
   }
 }
 

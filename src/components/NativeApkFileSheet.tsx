@@ -220,7 +220,7 @@ export const NativeApkFileSheet: React.FC<NativeApkFileSheetProps> = ({
       if (uploaded) {
         const opened = await openExternalSystemUrl(toAbsoluteApiUrl(uploaded.downloadUrl));
         if (opened) {
-          onTriggerToast?.('İndirme Başlatıldı', `${payload.fileName} cihazınıza indiriliyor.`);
+          onTriggerToast?.('İndirme başladı', payload.fileName);
           handleClose();
           return;
         }
@@ -265,7 +265,7 @@ export const NativeApkFileSheet: React.FC<NativeApkFileSheetProps> = ({
         ]);
         setCopiedOk(true);
         setStatusMessage('Görsel panoya kopyalandı.');
-        onTriggerToast?.('Kopyalandı', 'Görsel panoya kopyalandı.');
+        onTriggerToast?.('Kopyalandı', 'Resmi istediğin yere yapıştırabilirsin.');
         window.setTimeout(() => setCopiedOk(false), 2500);
         return;
       } catch {
@@ -278,7 +278,7 @@ export const NativeApkFileSheet: React.FC<NativeApkFileSheetProps> = ({
     if (ok) {
       setCopiedOk(true);
       setStatusMessage('İçerik panoya kopyalandı.');
-      onTriggerToast?.('Kopyalandı', 'İçerik panoya kopyalandı.');
+      onTriggerToast?.('Kopyalandı', 'Yazıyı istediğin yere yapıştırabilirsin.');
       window.setTimeout(() => setCopiedOk(false), 2500);
     } else {
       setErrorMessage('Panoya kopyalanamadı.');
