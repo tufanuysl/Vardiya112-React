@@ -6,14 +6,11 @@ import {
   ArrowUp,
   ArrowDown,
   Save,
-  Building2,
-  Plus,
   Calendar,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
 import { AppSettings, InstitutionUnitDoc } from '../../types';
-import { type AdminSection } from '../BureauAdminModal';
 import {
   toISODate,
   trDateFormatter,
@@ -23,11 +20,9 @@ import {
 } from '../../shiftEngine';
 import { isWeekendOrOfficialHoliday } from '../../utils/turkishHolidays';
 import {
-  getInstitutionMeta,
   isGenericGroupLabel,
   resolveSlotPersonnelList,
 } from '../../services/institutionUnitService';
-import { triggerHaptic } from '../../utils/nativeBridge';
 import { MONTH_NAMES_TR } from './rosterMeta';
 
 export interface ReferenceModalPreviewRow {
@@ -46,8 +41,6 @@ export interface RosterReferenceAndPickerModalsProps {
   chromeMutedTextClass: string;
   settings: AppSettings;
   activeUnit: InstitutionUnitDoc | null;
-  allUnits: InstitutionUnitDoc[];
-  filteredQuickUnits: InstitutionUnitDoc[];
   calendarYear: number;
   calendarMonth: number;
   onMonthChange: (year: number, month: number) => void;
@@ -77,14 +70,7 @@ export interface RosterReferenceAndPickerModalsProps {
   handleSaveReferenceModal: () => Promise<void>;
   handleApplyDec2026TechnicalRoster: () => Promise<void>;
   // Quick Institution Picker Sheet
-  showQuickUnitPickerSheet: boolean;
-  setShowQuickUnitPickerSheet: React.Dispatch<React.SetStateAction<boolean>>;
-  quickUnitSearchQuery: string;
-  setQuickUnitSearchQuery: React.Dispatch<React.SetStateAction<string>>;
-  onSelectUnit?: (unit: InstitutionUnitDoc | null) => void;
-  onDismissAdminWelcome?: () => void;
   onTriggerToast?: (title: string, message: string) => void;
-  onOpenBureauModal?: (section?: AdminSection) => void;
   // Interactive Month / Year Picker Modal
   showMonthPickerModal: boolean;
   setShowMonthPickerModal: React.Dispatch<React.SetStateAction<boolean>>;
@@ -97,8 +83,6 @@ export const RosterReferenceAndPickerModals: React.FC<RosterReferenceAndPickerMo
   chromeMutedTextClass,
   settings,
   activeUnit,
-  allUnits,
-  filteredQuickUnits,
   calendarYear,
   calendarMonth,
   onMonthChange,
@@ -122,14 +106,7 @@ export const RosterReferenceAndPickerModals: React.FC<RosterReferenceAndPickerMo
   handleSwapRefDraftGroups,
   handleSaveReferenceModal,
   handleApplyDec2026TechnicalRoster,
-  showQuickUnitPickerSheet,
-  setShowQuickUnitPickerSheet,
-  quickUnitSearchQuery,
-  setQuickUnitSearchQuery,
-  onSelectUnit,
-  onDismissAdminWelcome,
   onTriggerToast,
-  onOpenBureauModal,
   showMonthPickerModal,
   setShowMonthPickerModal,
   monthPickerYear,
@@ -785,220 +762,6 @@ export const RosterReferenceAndPickerModals: React.FC<RosterReferenceAndPickerMo
                 <span>{refSaving ? 'Kaydediliyor...' : 'Referansı Kaydet ve Uygula'}</span>
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* =================================================================
-          HIZLI KURUM SEÇİCİ (QUICK INSTITUTION SWITCHER BOTTOM SHEET)
-          Triggered via Top Institution Bar OR Long-Press on Bottom "Yönetim" Button
-         ================================================================= */}
-      {showQuickUnitPickerSheet && (
-        <div
-          className="fixed inset-0 z-[130] bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
-          onClick={() => setShowQuickUnitPickerSheet(false)}
-        >
-          <div
-            className={`w-full sm:max-w-lg max-h-[85vh] rounded-t-3xl sm:rounded-3xl border shadow-2xl flex flex-col overflow-hidden ${
-              isLight
-                ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-[#0b1220] border-slate-800 text-white'
-            }`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Drag handle for mobile bottom sheet */}
-            <div className="sm:hidden pt-2.5 pb-1 flex justify-center">
-              <div
-                className={`w-10 h-1.5 rounded-full ${
-                  isLight ? 'bg-slate-300' : 'bg-slate-700'
-                }`}
-              />
-            </div>
-
-            <div
-              className={`px-4 sm:px-5 py-3.5 border-b flex items-center justify-between gap-3 ${
-                isLight ? 'border-slate-200 bg-slate-50/70' : 'border-slate-800 bg-slate-900/50'
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                    isLight
-                      ? 'bg-orange-100 text-orange-700 border border-orange-200'
-                      : 'bg-orange-500/20 text-orange-300 border border-orange-500/30'
-                  }`}
-                >
-                  <Building2 className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-black tracking-tight truncate">
-                    Hızlı Kurum ve Birim Seçimi
-                  </h3>
-                  <p className={`text-[11px] truncate ${chromeMutedTextClass}`}>
-                    Çizelgesini yönetmek istediğiniz kuruma dokunun ({allUnits.length} kurum)
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowQuickUnitPickerSheet(false)}
-                className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                  isLight
-                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-600'
-                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
-                }`}
-                aria-label="Kapat"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {allUnits.length > 4 && (
-              <div
-                className={`px-4 py-2.5 border-b ${
-                  isLight ? 'border-slate-200 bg-white' : 'border-slate-800/80 bg-slate-950/40'
-                }`}
-              >
-                <input
-                  type="text"
-                  value={quickUnitSearchQuery}
-                  onChange={(e) => setQuickUnitSearchQuery(e.target.value)}
-                  placeholder="Kurum adı, kategori veya il ara..."
-                  className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold outline-none ${
-                    isLight
-                      ? 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400'
-                      : 'bg-slate-900 border-slate-800 text-white placeholder:text-slate-500'
-                  }`}
-                />
-              </div>
-            )}
-
-            <div className="p-3 sm:p-4 overflow-y-auto space-y-2 flex-1">
-              {filteredQuickUnits.length === 0 ? (
-                <div
-                  className={`p-6 rounded-2xl border text-center text-xs font-semibold ${
-                    isLight
-                      ? 'bg-slate-50 border-slate-200 text-slate-500'
-                      : 'bg-slate-900/60 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  Eşleşen kurum bulunamadı.
-                </div>
-              ) : (
-                filteredQuickUnits.map((unit) => {
-                  const isSelected = activeUnit?.id === unit.id;
-                  const meta = getInstitutionMeta(unit.institutionType);
-                  const totalMembers = (unit.groupMembers || []).reduce((acc, gStr, idx) => {
-                    return (
-                      acc +
-                      resolveSlotPersonnelList(unit.groupNames?.[idx], gStr).length
-                    );
-                  }, 0);
-                  const systemSummary =
-                    unit.groupCycleMode === 'SECURITY_NWH'
-                      ? 'Güvenlik (1-4-3-2)'
-                      : unit.is24HourSystem
-                      ? `24 Saat (${unit.shift24Start})`
-                      : `${unit.dayStart}-${unit.dayEnd} / ${unit.nightStart}-${unit.nightEnd}`;
-
-                  return (
-                    <button
-                      key={unit.id}
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        onSelectUnit?.(unit);
-                        onDismissAdminWelcome?.();
-                        setShowQuickUnitPickerSheet(false);
-                        onTriggerToast?.(
-                          'Kurum Seçildi',
-                          `${unit.name} çizelgesi ve nöbet sistemi yüklendi.`
-                        );
-                      }}
-                      className={`w-full p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] ${
-                        isSelected
-                          ? isLight
-                            ? 'bg-orange-50/90 border-orange-400 ring-2 ring-orange-500/20 text-slate-900'
-                            : 'bg-orange-500/15 border-orange-500/60 ring-2 ring-orange-500/20 text-white'
-                          : isLight
-                          ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800'
-                          : 'bg-slate-900/75 hover:bg-slate-900 border-slate-800 text-slate-100'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md ${
-                              isSelected
-                                ? 'bg-orange-500 text-white'
-                                : isLight
-                                ? 'bg-slate-100 text-slate-700 border border-slate-200'
-                                : 'bg-slate-800 text-slate-300 border border-slate-700'
-                            }`}
-                          >
-                            {meta.shortLabel}
-                          </span>
-                          <span className={`text-[10.5px] font-bold uppercase ${chromeMutedTextClass}`}>
-                            {unit.city}
-                          </span>
-                          <span className={`text-[10.5px] font-mono ${chromeMutedTextClass}`}>
-                            · #{unit.unitCode}
-                          </span>
-                        </div>
-
-                        <div className="text-xs sm:text-sm font-extrabold leading-snug break-words">
-                          {unit.name}
-                        </div>
-
-                        <div className={`text-[11px] font-medium flex items-center gap-2 flex-wrap ${chromeMutedTextClass}`}>
-                          <span>{unit.numGroups} Grup</span>
-                          <span>·</span>
-                          <span>{totalMembers} Personel</span>
-                          <span>·</span>
-                          <span>{systemSummary}</span>
-                        </div>
-                      </div>
-
-                      <div
-                        className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 border ${
-                          isSelected
-                            ? 'bg-orange-500 border-orange-400 text-white shadow-xs'
-                            : isLight
-                            ? 'border-slate-300 bg-slate-50 text-transparent'
-                            : 'border-slate-700 bg-slate-800 text-transparent'
-                        }`}
-                      >
-                        <Check className="w-4 h-4" />
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-
-            {onOpenBureauModal && (
-              <div
-                className={`px-4 py-3 border-t flex items-center justify-between gap-2 ${
-                  isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/80 border-slate-800'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowQuickUnitPickerSheet(false);
-                    onOpenBureauModal('units');
-                  }}
-                  className={`w-full h-10 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
-                    isLight
-                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <Plus className="w-4 h-4 text-orange-500" />
-                  <span>Kurumları Düzenle veya Yeni Kurum Ekle</span>
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}

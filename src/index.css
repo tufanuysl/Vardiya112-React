@@ -6,7 +6,94 @@
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 }
 
+/* Yönetici panelinin renkleri: değerler .ya (açık) ve .ya-gece (koyu) kapsamından gelir */
+@theme inline {
+  --color-ya-bg: var(--ya-bg);
+  --color-ya-card: var(--ya-card);
+  --color-ya-line: var(--ya-line);
+  --color-ya-ink: var(--ya-ink);
+  --color-ya-sub: var(--ya-sub);
+  --color-ya-red: var(--ya-red);
+  --color-ya-redbtn: #E11D48;
+  --color-ya-redsoft: var(--ya-redsoft);
+  --color-ya-green: var(--ya-green);
+  --color-ya-greenbtn: #047857;
+  --color-ya-greensoft: var(--ya-greensoft);
+  --color-ya-pill: var(--ya-pill);
+  --color-ya-pillink: var(--ya-pillink);
+  --color-ya-day: var(--ya-day);
+  --color-ya-dayink: var(--ya-dayink);
+  --color-ya-night: var(--ya-night);
+  --color-ya-nightink: var(--ya-nightink);
+  --color-ya-field: var(--ya-field);
+  --color-ya-fieldline: var(--ya-fieldline);
+  --color-ya-hover: var(--ya-hover);
+  --color-ya-select: var(--ya-select);
+  --color-ya-full: var(--ya-full);
+  --color-ya-fullink: var(--ya-fullink);
+  --color-ya-leave: var(--ya-leave);
+  --color-ya-leaveink: var(--ya-leaveink);
+  --color-ya-standby: var(--ya-standby);
+  --color-ya-standbyink: var(--ya-standbyink);
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
+
+.ya {
+  --ya-bg: #F5F7FA;
+  --ya-card: #FFFFFF;
+  --ya-line: #E2E8F0;
+  --ya-ink: #0F172A;
+  --ya-sub: #526077;
+  --ya-red: #BE123C;
+  --ya-redsoft: #FFF1F2;
+  --ya-green: #047857;
+  --ya-greensoft: #ECFDF5;
+  --ya-pill: #0F172A;
+  --ya-pillink: #FFFFFF;
+  --ya-day: #FDE9B8;
+  --ya-dayink: #713F12;
+  --ya-night: #DDE3FB;
+  --ya-nightink: #312E81;
+  --ya-field: #FFFFFF;
+  --ya-fieldline: #94A3B8;
+  --ya-hover: #F1F5F9;
+  --ya-select: #E2E8F0;
+  --ya-full: #FFE4CC;
+  --ya-fullink: #7C2D12;
+  --ya-leave: #EDE4FD;
+  --ya-leaveink: #4C1D95;
+  --ya-standby: #FEF3B4;
+  --ya-standbyink: #5B4300;
+}
+
+.ya-gece {
+  --ya-bg: #090D16;
+  --ya-card: #121A2B;
+  --ya-line: #26334A;
+  --ya-ink: #F1F5F9;
+  --ya-sub: #A3B2C8;
+  --ya-red: #FDA4AF;
+  --ya-redsoft: #3A1220;
+  --ya-green: #6EE7B7;
+  --ya-greensoft: #0C2B23;
+  --ya-pill: #F1F5F9;
+  --ya-pillink: #0F172A;
+  --ya-day: #4A3611;
+  --ya-dayink: #FCE7B2;
+  --ya-night: #2A3163;
+  --ya-nightink: #DCE2FF;
+  --ya-field: #0D1423;
+  --ya-fieldline: #64748B;
+  --ya-hover: #18233A;
+  --ya-select: #26334A;
+  --ya-full: #4A2A12;
+  --ya-fullink: #FFD9B8;
+  --ya-leave: #33205E;
+  --ya-leaveink: #E4D8FF;
+  --ya-standby: #453A0B;
+  --ya-standbyink: #FDEFA0;
+}
 
 :root {
   color-scheme: dark;

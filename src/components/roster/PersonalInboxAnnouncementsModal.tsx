@@ -707,7 +707,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                                       ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
                                       : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                                   }`}
-                                  title="Resmi A4 kağıdını incele ve ıslak imza çiz"
+                                  title="Belgeyi incele ve imza çiz"
                                 >
                                   <FileText className="w-3.5 h-3.5" />
                                   <span>Formu & İmzayı Gör</span>

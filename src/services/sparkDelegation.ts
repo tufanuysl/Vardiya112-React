@@ -1,4 +1,5 @@
 import { writeApprovedRoster } from './approvedRoster';
+import { resolveSigner, withParaf, writeParaf } from './paraf';
 import {
   collection,
   doc,
@@ -56,7 +57,9 @@ export async function delegateSpark(
   const session = opening ? crypto.randomUUID() : id(body.session);
   const expiry = (actor.authTime + 600) * 1000;
   const event = doc(collection(db, 'delegationHistory'));
-  return runTransaction(db, async (tx) => {
+  // Vekâlet oturumu zaten yeni bir giriş ister; ekran kilidi ayrıca sorulmaz.
+  const signer = await resolveSigner(db, actor.uid, { fallback: 'Ana yönetici' });
+  return withParaf((signed) => runTransaction(db, async (tx) => {
     const old = (await tx.get(sessionRef)).data();
     if (action === 'close') {
       if (old?.session === session) tx.delete(sessionRef);
@@ -235,7 +238,7 @@ export async function delegateSpark(
       label = 'İzin talebi oluşturuldu';
       subject = person;
       after = 'PENDING_GS';
-      tx.set(request, {
+      const petition = {
         delegationId: event.id,
         unitId,
         startDate,
@@ -254,7 +257,9 @@ export async function delegateSpark(
         approvals: { applicant: stamp('Talep eden') },
         createdAt: nowStamp(),
         updatedAt: nowStamp(),
-      });
+      } as const;
+      tx.set(request, petition);
+      if (signed) writeParaf(tx, request, 'applicant', petition as unknown as UnitLeaveRequestDoc, code, signer);
     } else if (action === 'shift') {
       const day = date(body.start);
       const matches = members.filter((p) => p.name === body.worker);
@@ -331,6 +336,7 @@ export async function delegateSpark(
           ? { ['approvals.' + step.key]: stamp(step.label) }
           : { rejectionReason: reason, rejectedBy: 'Vekâleten • ' + actor.email }),
       });
+      if (signed) writeParaf(tx, request, approve ? step.key : 'rejected', r, approve ? code : '', signer);
     }
     check(expiry > Date.now());
     const index = permission
@@ -379,5 +385,5 @@ export async function delegateSpark(
         at: nowStamp(),
       });
     return { label };
-  });
+  }));
 }

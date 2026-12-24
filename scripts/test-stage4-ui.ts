@@ -9,7 +9,7 @@ import {
   filterVisibleSubordinateAdmins,
   getPermissionLabelTR,
   resolveAdminUiContext,
-} from '../src/components/AdminHierarchyAssignmentPanel';
+} from '../src/components/admin/adminScope';
 import {
   getActiveAdminAssignmentId,
   setActiveAdminAssignmentId,

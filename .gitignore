@@ -47,3 +47,7 @@ ota-out/
 
 # Graphify local cache, machine paths & generated graph outputs
 graphify-out/
+
+# Taşıma dosyaları kişisel veri içerir
+*.jsonl
+hesaplar.json

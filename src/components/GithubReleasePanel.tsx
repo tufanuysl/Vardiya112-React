@@ -9,6 +9,7 @@ import {
 } from '../services/githubOta';
 import { suggestNextApkVersion, formatApkSizeMB } from '../utils/appUpdateManifest';
 import { UpdateButton, UpdateCheckbox, UpdateSection, fieldClass, mutedClass } from './updates/updateUi';
+import { GITHUB_REPO } from '../config/deployment';
 
 export type GithubPackageState = 'checking' | 'ready' | 'published' | 'error';
 
@@ -146,7 +147,7 @@ export function GithubReleasePanel({
                 , {formatApkSizeMB(candidate.sizeBytes)},{' '}
                 <a
                   className="underline"
-                  href={'https://github.com/tufanuysl/Vardiya112-React/commit/' + candidate.commit}
+                  href={`https://github.com/${GITHUB_REPO}/commit/${candidate.commit}`}
                   target="_blank"
                   rel="noreferrer"
                 >

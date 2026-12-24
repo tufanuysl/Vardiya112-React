@@ -23,7 +23,7 @@ before(async () => {
   await env.withSecurityRulesDisabled(async (ctx) => {
     const store = ctx.firestore();
     await store.doc(root).set({ id: 'birim1', unitCode: 'KTH', city: 'Kütahya', name: 'Birim', institutionType: 'CAGRI_ALICI', numGroups: 5 });
-    await store.doc('admins/patron').set({ active: true });
+    await store.doc('admins/patron@example.org').set({ active: true });
     await store.doc(root + '/tableMeta/style').set({ unitId: 'birim1' });
     await store.doc(root + '/announcements/a').set({ unitId: 'birim1' });
     await store.doc(root + '/announcements/a/chunks/0').set({ unitId: 'birim1', announcementId: 'a' });

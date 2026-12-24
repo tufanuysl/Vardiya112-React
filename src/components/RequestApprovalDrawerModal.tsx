@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
@@ -42,6 +42,8 @@ import {
   isPreviewReadOnlyLocked,
   rejectOrDeleteUnitLeaveRequestInCloud,
 } from '../services/institutionUnitService';
+import { db } from '../firebase';
+import { checkApprovals, fetchParafs, type CheckedStamp, type ParafRecord } from '../services/paraf';
 import { trDateFormatter } from '../shiftEngine';
 import { isCapacitorNative } from '../services/platform/platformService';
 
@@ -65,6 +67,25 @@ interface RequestApprovalDrawerModalProps {
 }
 
 const NO_ADMINS: AuthorizedAdminDoc[] = [];
+
+const CHECK_LABEL = {
+  VERIFIED: 'Kayıt doğrulandı',
+  UNRECORDED: 'Doğrulama kaydı yok',
+  CHANGED: 'İçerik sonradan değişmiş',
+} as const;
+
+const StampCheckLine: React.FC<{ stamp: Partial<CheckedStamp>; isLight: boolean }> = ({ stamp, isLight }) => {
+  if (!stamp.check) return null;
+  const ok = stamp.check === 'VERIFIED';
+  const Icon = ok ? ShieldCheck : AlertCircle;
+  const tone = ok ? '' : stamp.check === 'CHANGED' ? (isLight ? 'text-rose-700' : 'text-rose-300') : isLight ? 'text-amber-800' : 'text-amber-300';
+  return (
+    <p className={`mt-1 flex items-start gap-1 font-semibold ${tone}`}>
+      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      {ok && stamp.deviceCheck ? 'Ekran kilidiyle doğrulandı' : CHECK_LABEL[stamp.check]}
+    </p>
+  );
+};
 
 export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProps> = ({
   requestDoc,
@@ -98,7 +119,26 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
 
   const isSwap = requestDoc.type === 'Nöbet Değişimi';
   const stageMeta = useMemo(() => getRequestStageMeta(requestDoc), [requestDoc]);
-  const steps = useMemo(() => getWorkflowStepsForRequest(requestDoc, unit), [requestDoc, unit]);
+  /** `null`: okunuyor. `'unavailable'`: bağlantı yok ya da kurallar henüz yayınlanmadı. */
+  const [records, setRecords] = useState<ParafRecord[] | 'unavailable' | null>(null);
+  useEffect(() => {
+    let active = true;
+    fetchParafs(db, requestDoc.unitId, requestDoc.id).then(
+      (list) => active && setRecords(list),
+      () => active && setRecords('unavailable')
+    );
+    return () => {
+      active = false;
+    };
+  }, [requestDoc.unitId, requestDoc.id, requestDoc.status]);
+  const checkedDoc = useMemo<UnitLeaveRequestDoc>(
+    () => (Array.isArray(records) ? { ...requestDoc, approvals: checkApprovals(requestDoc, records) } : requestDoc),
+    [requestDoc, records]
+  );
+  const contentChanged = Object.values(checkedDoc.approvals ?? {}).some((stamp) => (stamp as Partial<CheckedStamp>)?.check === 'CHANGED');
+  const rejectedBy =
+    (Array.isArray(records) && records.find((r) => r.stage === 'rejected')?.signerName) || requestDoc.rejectedBy;
+  const steps = useMemo(() => getWorkflowStepsForRequest(checkedDoc, unit), [checkedDoc, unit]);
   const activeAssignmentId = isAdminPortal ? getActiveAdminAssignmentId() : null;
   const effectiveKnownUnits = useMemo(
     () =>
@@ -180,7 +220,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
           status: res.nextStatus,
         });
         onTriggerToast?.(
-          'Onay ve İmza Kaydedildi',
+          'Onay kaydedildi',
           `Talep bir sonraki aşamaya iletildi: ${nextStageInfo.label}`
         );
       }
@@ -359,7 +399,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
           >
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[11px] font-bold uppercase tracking-wider text-sky-500">
-                Onay Zinciri ve Dijital İmza Durumu
+                Onay durumu
               </span>
               {requestDoc.verificationCode && (
                 <span
@@ -409,8 +449,10 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     <span className="truncate">{step.shortLabel}</span>
                   </div>
                   {step.stamp ? (
-                    <div className="text-[10px] opacity-85 truncate">
-                      {step.stamp.signedBy} · {formatTurkishStampDateTime(step.stamp.signedAtIso)}
+                    <div className="text-[11px] leading-snug">
+                      <p className="break-words">{step.stamp.signedBy}</p>
+                      <p className="tabular-nums opacity-85">{formatTurkishStampDateTime(step.stamp.signedAtIso)}</p>
+                      <StampCheckLine stamp={step.stamp as Partial<CheckedStamp>} isLight={isLight} />
                     </div>
                   ) : (
                     <div className="text-[10px] opacity-75">
@@ -425,7 +467,25 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
               ))}
             </div>
 
-            {isRejected && (requestDoc.rejectionReason || requestDoc.rejectedBy) && (
+            {contentChanged && (
+              <p
+                role="alert"
+                className={`p-2.5 rounded-lg border text-xs font-semibold flex items-start gap-2 ${
+                  isLight ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-rose-950/35 border-rose-500/35 text-rose-200'
+                }`}
+              >
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" aria-hidden="true" />
+                Talep onaydan sonra değiştirilmiş. Tarihleri ve açıklamayı talep sahibine sormadan onaylama.
+              </p>
+            )}
+
+            {records === 'unavailable' && (
+              <p className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                Onay kayıtları şu an okunamıyor. Adlar ve saatler belgede yazdığı gibi gösteriliyor.
+              </p>
+            )}
+
+            {isRejected && (requestDoc.rejectionReason || rejectedBy) && (
               <div
                 className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${
                   isLight
@@ -435,7 +495,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
               >
                 <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
                 <div>
-                  <strong>Reddeden:</strong> {requestDoc.rejectedBy || 'Yetkili'}
+                  <strong>Reddeden:</strong> {rejectedBy || 'Yetkili'}
                   {requestDoc.rejectionReason ? ` — ${requestDoc.rejectionReason}` : ''}
                 </div>
               </div>
@@ -456,7 +516,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     : 'bg-slate-900 border-slate-700 text-slate-300'
                 }`}
               >
-                Dijital İmzalarla
+                Onay kayıtlarıyla
               </button>
               <button
                 type="button"
@@ -469,7 +529,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     : 'bg-slate-900 border-slate-700 text-slate-300'
                 }`}
               >
-                Islak İmza Boşluğuyla
+                İmza boşluğuyla
               </button>
             </div>
 
@@ -546,7 +606,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     swapShiftType: requestDoc.swapShiftType,
                     desc: requestDoc.desc,
                     verificationCode: requestDoc.verificationCode,
-                    approvals: requestDoc.approvals,
+                    approvals: checkedDoc.approvals,
                     status: requestDoc.status,
                   }}
                 />
@@ -565,7 +625,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     groupIdx: requestDoc.groupIdx,
                     desc: requestDoc.desc,
                     verificationCode: requestDoc.verificationCode,
-                    approvals: requestDoc.approvals,
+                    approvals: checkedDoc.approvals,
                     status: requestDoc.status,
                   }}
                 />

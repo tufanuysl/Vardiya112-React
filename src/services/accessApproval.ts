@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
-  collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where, writeBatch,
+  collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch,
   type Firestore,
 } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import type { InstitutionUnitDoc, UnitProfileLockDoc, UserCloudProfileDoc } from '../types';
 import { isSamePersonNameTR } from '../shiftEngine';
-import { resolveSlotPersonnelList } from '../utils/rosterIdentity';
+import { buildPersonLockKey, resolveSlotPersonnelList } from '../utils/rosterIdentity';
 import { approveManualPersonnelAccountLinkInCloud } from './institutionUnitService';
+import { isPermissionDenied } from '../utils/permissionDenied';
+
+export { isPermissionDenied };
 
 /**
  * Hesap onayı. Çizelge kişisel veri içerir: ana yönetici anahtarı açınca yalnız onayladığı hesaplar okuyabilir.
@@ -40,11 +43,6 @@ const requestRef = (uid: string, store: Firestore = db) => doc(store, 'accessReq
 const switchRef = (store: Firestore = db) => doc(store, 'appConfig', 'access');
 
 /** `handleFirestoreError` asıl hatayı `cause` içinde taşır. */
-export function isPermissionDenied(err: unknown): boolean {
-  const { code, cause } = (err ?? {}) as { code?: string; cause?: { code?: string } };
-  return code === 'permission-denied' || cause?.code === 'permission-denied';
-}
-
 /** Talebi yoksa açar. Sunucu kuralları henüz yayınlanmadıysa `null` döner. */
 export async function ensureAccessRequest(name: string): Promise<{ status: AccessRequestStatus; created: boolean } | null> {
   const user = auth.currentUser;
@@ -113,12 +111,30 @@ export function useAccessRequests(enabled: boolean) {
   return { requests, unavailable, pendingCount: requests?.filter((r) => r.status === 'PENDING').length ?? 0 };
 }
 
-export function watchApprovedOnly(onValue: (value: boolean) => void): () => void {
-  return onSnapshot(switchRef(), (snap) => onValue(snap.data()?.approvedOnly === true), () => {});
+export interface AccessPolicy {
+  /** Çizelgeyi yalnız onaylı hesaplar ve yöneticiler okur. */
+  approvedOnly: boolean;
+  /** Herkes yalnız kendi ilini okur; `approvedOnly` olmadan açılamaz. */
+  provinceOnly: boolean;
 }
 
-export function setApprovedOnly(approvedOnly: boolean, actorUid: string, store?: Firestore): Promise<void> {
-  return setDoc(switchRef(store), { approvedOnly, updatedByUid: actorUid, updatedAt: serverTimestamp() });
+export function watchAccessPolicy(onValue: (policy: AccessPolicy) => void, onError: () => void = () => {}): () => void {
+  return onSnapshot(
+    switchRef(),
+    (snap) => onValue({ approvedOnly: snap.data()?.approvedOnly === true, provinceOnly: snap.data()?.provinceOnly === true }),
+    onError
+  );
+}
+
+export function setAccessPolicy(policy: AccessPolicy, actorUid: string, store?: Firestore): Promise<void> {
+  const provinceOnly = policy.approvedOnly && policy.provinceOnly;
+  return setDoc(switchRef(store), {
+    approvedOnly: policy.approvedOnly,
+    // Eski kurallar bu alanı tanımaz; kapalıyken yazılmaz.
+    ...(provinceOnly ? { provinceOnly } : {}),
+    updatedByUid: actorUid,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export function listRosterPeople(units: InstitutionUnitDoc[]): RosterPerson[] {
@@ -155,6 +171,39 @@ export async function approveAccessRequest(
   });
   // Onaylanan talebin ad ve e-posta kopyası saklanmaz.
   await deleteDoc(requestRef(request.uid, store));
+}
+
+/**
+ * Ana yönetici de çizelgede bir personeldir ve onu onaylayacak başka kimse yoktur: kendi kaydını kendisi bağlar.
+ * Kurallar bunu yalnız ana yöneticiye açar.
+ */
+export async function linkOwnAccount(unit: InstitutionUnitDoc, name: string, uid: string, store: Firestore = db): Promise<void> {
+  const found = listRosterPeople([unit]).filter((p) => isSamePersonNameTR(p.name, name));
+  if (found.length !== 1) {
+    throw new Error(found.length ? 'Adın çizelgede birden fazla geçiyor. Personel listesini düzelt.' : 'Adın bu birimin personel listesinde yok.');
+  }
+  const [person] = found;
+  const personKey = buildPersonLockKey(person.name);
+  const lockRef = doc(store, 'units', unit.id, 'profileLocks', personKey);
+  const profileRef = doc(store, 'userProfiles', uid);
+  const taken = 'Bu ad başka bir hesaba bağlı. Personel > Hesaplar sayfasından o bağlantıyı kaldır.';
+  const old = (await getDoc(lockRef)).data();
+  if (old?.ownerUid && old.ownerUid !== uid) throw new Error(taken);
+  // Kurallar kilidin grubunu değiştirtmez; grup değişmişse kayıt yeniden açılır.
+  if (old && old.groupIdx !== person.groupIdx) await deleteDoc(lockRef);
+  await runTransaction(store, async (tx) => {
+    const [lock, profile] = await Promise.all([tx.get(lockRef), tx.get(profileRef)]);
+    if (lock.exists() && lock.data().ownerUid && lock.data().ownerUid !== uid) throw new Error(taken);
+    const now = serverTimestamp();
+    const link = { unitCode: unit.unitCode, personKey, personnelKey: personKey, groupIdx: person.groupIdx, verificationStatus: 'VERIFIED' };
+    tx.set(lockRef, {
+      ...link, unitId: unit.id, personName: person.name, ownerUid: uid, ownerDisplayLabel: 'Ana yönetici', approvedByUid: uid,
+      createdAt: lock.data()?.createdAt ?? now, updatedAt: now,
+    });
+    const mine = { ...link, activeUnitId: unit.id, activeUnitCity: unit.city, workerName: person.name, myGroupIdx: person.groupIdx, updatedAt: now };
+    if (profile.exists()) tx.update(profileRef, mine);
+    else tx.set(profileRef, { ...mine, ownerUid: uid, appRoleMode: 'personnel', kvkkAccepted: true, theme: 'dark', defaultStartTab: 'home', createdAt: now });
+  });
 }
 
 export function setRequestStatus(uid: string, status: AccessRequestStatus, store?: Firestore): Promise<void> {

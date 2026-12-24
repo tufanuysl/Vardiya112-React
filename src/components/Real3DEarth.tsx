@@ -1499,16 +1499,6 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
             aria-label={`${staticProvince.name} 112 AÇM Statik Dünya Görünümü`}
             role="img"
           >
-            {/* Static Province Location Pin Pill near upper-center Turkey coordinates */}
-            <div className="absolute top-[22%] left-1/2 -translate-x-1/2 flex flex-col items-center">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-950/90 border border-rose-400/80 shadow-md">
-                <span className="w-2 h-2 rounded-full bg-red-500 ring-2 ring-white/80 shrink-0" />
-                <span className="text-[10px] font-extrabold text-white tracking-tight whitespace-nowrap">
-                  {staticProvince.name} 112 AÇM
-                </span>
-              </div>
-              <span className="w-1.5 h-1.5 rounded-full bg-red-500 shadow-sm mt-0.5" />
-            </div>
           </div>
         )}
       </div>
@@ -1612,11 +1602,22 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
         const eyebrowText = hasPrimaryDuty
           ? 'ŞU AN NÖBETTE'
           : hasOtherRows
-          ? 'BUGÜN GÖREVDE'
+          ? 'ŞU AN GÖREVDE'
           : '';
 
         return (
           <div className="absolute inset-0 z-30 flex flex-col items-center justify-center text-center px-2.5 pointer-events-none">
+            {/* Animasyon kapalıyken il adı metin akışında durur; isim sayısı artsa da başlıkla çakışmaz. */}
+            {disable3DAnimation && (
+              <div
+                className={`mb-1.5 inline-flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-bold leading-none ${globeText}`}
+                style={{ textShadow: globeTextShadow }}
+              >
+                <span className="w-2 h-2 rounded-full bg-red-500 ring-2 ring-white/80 shrink-0" />
+                {staticProvince.name} 112 AÇM
+              </div>
+            )}
+
             {/* 1. Eyebrow Status Capsule (hidden only when no primary or other-unit duty is displayed) */}
             {eyebrowText && (
               <div className="inline-flex items-center gap-2 px-3.5 py-0.5 rounded-full bg-slate-950/82 border border-white/20 shadow-md">

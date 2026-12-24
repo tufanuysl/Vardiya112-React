@@ -119,7 +119,7 @@ async function main() {
     groupNames: ['1. Grup', '2. Grup', '3. Grup', '4. Grup', '5. Grup'],
     groupMembers: ['Ahmet Yılmaz', 'Mehmet Demir', '', '', ''],
   });
-  await adminDb.collection('admins').doc('uid-super-67').set({
+  await adminDb.collection('admins').doc(SUPER_ADMIN_EMAIL.toLowerCase()).set({
     email: 'superadmin@vardiya112.test',
     role: 'SUPER_ADMIN',
   });

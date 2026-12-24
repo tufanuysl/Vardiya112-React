@@ -21,7 +21,7 @@ import {
 } from '../shiftEngine';
 import {
   hasAdminPermission,
-  isRootSuperAdminEmail,
+  isSuperAdminEmail,
   normalizeAuthorizedAdminDoc,
   PermissibleAuthUser,
   ROOT_SUPER_ADMIN_EMAIL,
@@ -935,7 +935,7 @@ export function canUserSignCurrentStage(params: {
       });
     }
     // Fallback only when no unit or req.unitId is provided
-    if (isSuperAdmin && (!effectiveAuthUser?.email || isRootSuperAdminEmail(effectiveAuthUser.email))) {
+    if (isSuperAdmin && (!effectiveAuthUser?.email || isSuperAdminEmail(effectiveAuthUser.email))) {
       return true;
     }
     const normalized = normalizeAuthorizedAdminDoc(myAdminDoc, knownUnits);
@@ -1111,7 +1111,7 @@ export function canUserSignCurrentStage(params: {
       isSuperAdmin &&
       effectiveAuthUser?.uid &&
       effectiveAuthUser.emailVerified !== false &&
-      (!effectiveAuthUser.email || isRootSuperAdminEmail(effectiveAuthUser.email))
+      (!effectiveAuthUser.email || isSuperAdminEmail(effectiveAuthUser.email))
   );
 
   const canDirectApproveThisReq = Boolean(

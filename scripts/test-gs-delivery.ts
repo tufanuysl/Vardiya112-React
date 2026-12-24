@@ -145,7 +145,7 @@ test('Soğuk başlangıçta personel izni yalnızca görevli GS’ye ulaşır ve
   assert.equal(pendingLeaveDestination(unit, {...stale, status: 'APPROVED'}), null);
   await assert.rejects(correctPendingLeaveGroup(stale, 0), /Süper yönetici/);
   await env.withSecurityRulesDisabled(async ctx => {
-    await ctx.firestore().doc('admins/chief').set({ enabled: true });
+    await ctx.firestore().doc('admins/chief@example.org').set({ enabled: true });
     await ctx.firestore().doc('units/' + unitId + '/leaveRequests/' + stale.id).set(stale);
   });
   const chief = client('chief');

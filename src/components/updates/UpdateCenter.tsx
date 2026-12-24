@@ -40,6 +40,7 @@ import {
   fieldClass,
   mutedClass,
 } from './updateUi';
+import { GITHUB_REPO } from '../../config/deployment';
 
 interface UpdateCenterProps {
   isLight: boolean;
@@ -544,7 +545,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
   return (
     <div className="max-w-3xl space-y-4 sm:space-y-5 animate-fade-in">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight">Güncelleme Merkezi</h2>
+        <h2 className="text-base font-bold leading-snug">Durum</h2>
         <UpdateButton
           isLight={isLight}
           icon={<RefreshCw className="w-4 h-4" aria-hidden="true" />}
@@ -794,7 +795,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
                 Hazır dosyalar{' '}
                 <a
                   className="underline"
-                  href="https://github.com/tufanuysl/Vardiya112-React/actions/workflows/desktop-release.yml"
+                  href={`https://github.com/${GITHUB_REPO}/actions/workflows/desktop-release.yml`}
                   target="_blank"
                   rel="noreferrer"
                 >

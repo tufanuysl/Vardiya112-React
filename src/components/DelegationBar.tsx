@@ -45,6 +45,9 @@ export function DelegationBar({
   requests,
   requestOpener,
   onAdminSession,
+  title,
+  note,
+  onChangePanel,
   exit,
 }: {
   actor: User | null;
@@ -54,6 +57,9 @@ export function DelegationBar({
   requests: UnitLeaveRequestDoc[];
   requestOpener?: React.Ref<(request: UnitLeaveRequestDoc) => boolean>;
   onAdminSession: (session: AdminSession | null) => void;
+  title?: string;
+  note?: string;
+  onChangePanel?: () => void;
   exit: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -255,31 +261,37 @@ export function DelegationBar({
   const direct = actor && mode && unit && req ? decision(mode, unit, req, actor.uid, true) : null;
   const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   const status = mode ? 'Vekâlet • ' + time : 'Salt okunur önizleme';
+  const barButton = 'min-h-11 px-3 rounded-xl font-semibold cursor-pointer hover:opacity-80';
   return (
     <div
       className={
-        'shrink-0 flex flex-wrap items-center gap-2 text-xs px-3 py-2 text-white ' +
+        'shrink-0 flex flex-wrap items-center gap-x-1 px-4 py-1 text-sm text-white ' +
         (mode ? 'bg-orange-800' : 'bg-slate-800')
       }
     >
-      <strong>{status}</strong>
+      <p className="mr-auto min-w-0 py-1 leading-snug">
+        <strong className="font-bold">{title || status}</strong>
+        {title && <span className="block sm:inline sm:ml-2 opacity-85">{mode ? status : note}</span>}
+      </p>
       {possible && (
-        <button
-          type="button"
-          className="ml-auto rounded-md bg-white text-slate-900 font-bold p-2"
-          onClick={() => dialog.current?.showModal()}
-        >
+        <button type="button" className={barButton + ' bg-white text-slate-900'} onClick={() => dialog.current?.showModal()}>
           {mode ? 'İşlemler' : 'Vekâleten işlem yap'}
           {options.length > 0 && <span role="status"> · {options.length} bekleyen talep</span>}
         </button>
       )}
       {mode && (
-        <button type="button" onClick={stop}>
+        <button type="button" className={barButton} onClick={stop}>
           Sonlandır
+        </button>
+      )}
+      {onChangePanel && !mode && (
+        <button type="button" className={barButton} onClick={onChangePanel}>
+          Değiştir
         </button>
       )}
       <button
         type="button"
+        className={barButton + ' underline underline-offset-4'}
         onClick={() => {
           stop();
           exit();

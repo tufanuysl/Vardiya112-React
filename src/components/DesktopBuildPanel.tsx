@@ -36,6 +36,7 @@ import {
 } from '../utils/appUpdateManifest';
 import { isElectronDesktop } from '../services/platform/platformService';
 import type { RegisteredDeviceDoc } from '../types';
+import { Btn, Card, IconBtn, LinkBtn, Note, Notice, Row } from './admin/ui';
 
 export type DesktopBuildTarget =
   | 'win-lite'
@@ -77,8 +78,11 @@ interface ChunkDownloadProgress {
 }
 
 interface DesktopBuildPanelProps {
-  mode: 'modal' | 'card';
+  /** list: yönetim sayfasındaki sade indirme listesi */
+  mode: 'modal' | 'card' | 'list';
   isLight: boolean;
+  /** list görünümünde bilgisayar satırlarından önce gelen satırlar */
+  children?: React.ReactNode;
   onClose?: () => void;
   onTriggerToast?: (title: string, message: string) => void;
   onLiveUpdatePublished?: () => void;
@@ -125,6 +129,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
   onClose,
   onTriggerToast,
   onLiveUpdatePublished,
+  children,
 }) => {
   const [status, setStatus] = useState<DesktopBuildStatusResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -369,6 +374,13 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
     }
   };
 
+  // Listede "İndir" tek adımdır: dosya hazır olunca kendiliğinden iner
+  const downloadWhenReadyRef = useRef(false);
+  const startAndDownload = (target: DesktopBuildTarget) => {
+    downloadWhenReadyRef.current = true;
+    void handleStartBuild(target);
+  };
+
   const handleCancelDownload = () => {
     downloadAbortRef.current?.abort();
     downloadAbortRef.current = null;
@@ -533,6 +545,94 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
   const isBusy = Boolean(status?.inFlight || startingTarget || downloadProgress || otaPublishing);
   const canBuild = status?.canBuild ?? true;
   const artifacts = status?.artifacts || [];
+
+  useEffect(() => {
+    if (!downloadWhenReadyRef.current || !status || status.inFlight || startingTarget) return;
+    downloadWhenReadyRef.current = false;
+    const ready = status.artifacts?.find((a) => status.lastBuiltFiles?.includes(a.filename));
+    if (ready && !status.lastError) void handleDownloadArtifact(ready);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, startingTarget]);
+
+  if (mode === 'list') {
+    const building = startingTarget || (status?.inFlight ? status.activeTarget : null);
+    const getBtn = (target: DesktopBuildTarget, name: string, needsTools = false) => (
+      <Btn
+        aria-label={`${name} indir`}
+        icon={<Download className="w-[18px] h-[18px]" aria-hidden="true" />}
+        busy={building === target}
+        disabled={isBusy || (needsTools && !canBuild)}
+        onClick={() => startAndDownload(target)}
+      >
+        {building === target ? 'Hazırlanıyor' : 'İndir'}
+      </Btn>
+    );
+    return (
+      <div className="flex flex-col gap-4">
+        <Card>
+          {children}
+          <Row title="Windows bilgisayar" note="Küçük dosya, Edge ya da Chrome ile açılır" right={getBtn('win-lite', 'Windows uygulamasını')} />
+          <Row title="Linux ya da Pardus bilgisayar" note="Küçük dosya, Chrome ya da Edge ile açılır" right={getBtn('linux-lite', 'Linux uygulamasını')} />
+        </Card>
+
+        {downloadProgress && (
+          <Notice>
+            <span className="flex items-center justify-between gap-3">
+              <span className="min-w-0 break-words">
+                {downloadProgress.filename} iniyor, %{downloadProgress.percent}
+              </span>
+              <LinkBtn onClick={handleCancelDownload}>İptal et</LinkBtn>
+            </span>
+          </Notice>
+        )}
+        {status?.inFlight && !downloadProgress && <Notice>Dosya hazırlanıyor. Bir iki dakika sürebilir, hazır olunca kendiliğinden iner.</Notice>}
+        {errorMsg && (
+          <Notice tone="error" onClose={() => setErrorMsg(null)}>
+            {errorMsg}
+          </Notice>
+        )}
+        {noticeMsg && !status?.inFlight && !downloadProgress && !errorMsg && (
+          <Notice tone="ok" onClose={() => setNoticeMsg(null)}>
+            {noticeMsg}
+          </Notice>
+        )}
+
+        <Note>
+          Windows uyarı verirse inen dosyaya sağ tıkla, Özellikler’i aç ve Engellemeyi Kaldır’ı işaretle.
+        </Note>
+
+        <details className="group">
+          <summary className="min-h-11 inline-flex items-center text-sm font-semibold underline underline-offset-4 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+            Diğer kurulum dosyaları
+          </summary>
+          <div className="mt-2 flex flex-col gap-4">
+            <Card>
+              <Row title="Windows, tarayıcı gerekmez" note={`Büyük dosya (${status?.windowsFormat === 'exe' ? '.exe' : '.zip'})`} right={getBtn('win', 'Windows büyük dosyasını', true)} />
+              <Row title="Linux, tarayıcı gerekmez" note="Kurulumsuz büyük dosya (.AppImage)" right={getBtn('linux-appimage', 'Linux AppImage dosyasını', true)} />
+              <Row title="Pardus, Debian ve Ubuntu" note="Kurulum dosyası (.deb)" right={getBtn('linux-deb', 'Linux deb dosyasını', true)} />
+            </Card>
+            {!loading && !canBuild && <Note>Bu üç dosya bu sunucuda hazırlanamıyor.</Note>}
+            {artifacts.length > 0 && (
+              <Card>
+                {artifacts.map((item) => (
+                  <Row
+                    key={item.filename}
+                    title={item.filename}
+                    note={[formatFileSizeMb(item.sizeBytes), item.updatedAt ? formatTimestampTr(item.updatedAt) : ''].filter(Boolean).join(', ')}
+                    right={
+                      <IconBtn label={`${item.filename} dosyasını indir`} disabled={isBusy} onClick={() => void handleDownloadArtifact(item)}>
+                        <Download className="w-[18px] h-[18px]" aria-hidden="true" />
+                      </IconBtn>
+                    }
+                  />
+                ))}
+              </Card>
+            )}
+          </div>
+        </details>
+      </div>
+    );
+  }
 
   const cardSurface = isLight
     ? 'bg-slate-50/90 border-slate-200 text-slate-900'

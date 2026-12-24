@@ -1,6 +1,7 @@
 // Shared Application Update Manifest Contract, Validators & Version Comparison Helpers
 // Pure TypeScript — safe for BOTH Browser/Capacitor WebView and Node.js Cloud Run / Build scripts.
 
+import { APP_HOSTS } from '../config/deployment';
 import type { CloudAppReleaseDoc, ServerAppVersionManifest } from '../types';
 
 export const APP_UPDATE_SCHEMA_VERSION = 2;
@@ -16,15 +17,9 @@ export const EXPECTED_APK_SIGNING_CERT_SHA256 =
 export const DEFAULT_TRUSTED_APK_HOSTS = new Set<string>([
   'storage.googleapis.com',
   'firebasestorage.googleapis.com',
-  'vardiya112.web.app',
-  'vardiya112.firebaseapp.com',
+  ...APP_HOSTS,
   'vardiya112-staging.web.app',
   'vardiya112-staging.firebaseapp.com',
-  'ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
-  'ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
-  'ais-mob-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
-  'vardiya112-210334845324.europe-west1.run.app',
-  'vardiya112-695298772500.europe-west1.run.app',
 ]);
 
 export function normalizeVersionName(raw?: string | null): string {

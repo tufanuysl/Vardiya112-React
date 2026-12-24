@@ -54,7 +54,7 @@ service firebase.storage {
     function isSuperAdmin() {
       return isVerifiedUser() && (
         isRootSuperAdminEmail(request.auth.token.email) ||
-        firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid))
+        firestore.exists(/databases/(default)/documents/admins/$(request.auth.token.email.lower()))
       );
     }
 

@@ -1,6 +1,7 @@
 import { gsSlotGroup, needsPartnerGs, openGsSlots, signedOutsideGsStage } from '../utils/swapSupervisors';
 import { activeAdminSession, type AdminSession } from '../utils/adminSession';
 import { writeApprovedRoster } from './approvedRoster';
+import { confirmSigner, resolveSigner, withParaf, writeParaf } from './paraf';
 import { directStage, DIRECT_LABEL } from '../utils/directApproval';
 import { isGenericGroupLabel, resolveSlotPersonnelList, buildPersonLockKey } from '../utils/rosterIdentity';
 export { isGenericGroupLabel, resolveSlotPersonnelList, buildPersonLockKey };
@@ -21,6 +22,7 @@ import {
   updateDoc as cloudupdateDoc,
   where,
   writeBatch as cloudwriteBatch,
+  type Query,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError as rawHandleFirestoreError, OperationType } from '../firebase';
 import {
@@ -80,6 +82,8 @@ import {
   MAX_ADMIN_ASSIGNMENTS,
   normalizeAuthorizedAdminDoc,
   isRootSuperAdminEmail,
+  isSuperAdminEmail,
+  canonicalCity,
   normalizeCityKeyTR,
   normalizeUnitCodeKey,
   PermissibleAuthUser,
@@ -191,7 +195,7 @@ export function encodeGroupCycleModeForFirestore(
 export const SUPER_ADMIN_EMAIL = ROOT_SUPER_ADMIN_EMAIL;
 
 export function isUserSuperAdmin(email?: string | null): boolean {
-  return isRootSuperAdminEmail(email);
+  return isSuperAdminEmail(email);
 }
 
 // ============================================================================
@@ -370,7 +374,7 @@ function resolveHelperAuthUser(
   const docEmail = (myAdminDoc?.email || '').trim().toLowerCase();
 
   if (isSuperAdmin) {
-    if (activeUser && isRootSuperAdminEmail(liveEmail)) {
+    if (activeUser && isSuperAdminEmail(liveEmail)) {
       return {
         uid: activeUser.uid,
         email: activeUser.email,
@@ -1096,17 +1100,47 @@ export function isLeakedSecurityRosterOnNonSecurityUnit(
  * Subscribes to all published 112 AÇM InstitutionUnits in Firestore so any 112 AÇM
  * personnel can select their unit and view its live roster.
  */
+let unitCityScope: string[] | null = null;
+
+/** İl ayrımı açıkken yalnız bu illerin birimleri istenir; kurallar da ötekileri vermez. `null`: hepsi. */
+export function setUnitCityScope(cities: string[] | null): void {
+  unitCityScope = cities;
+}
+
+function unitListQueries(activeDb: Firestore, cities = unitCityScope) {
+  const units = collection(activeDb, 'units');
+  return cities
+    ? cities.map((city) => query(units, where('city', '==', city)))
+    : [query(units, where('numGroups', '>=', 2), where('numGroups', '<=', 10))];
+}
+
 export function subscribeToAllUnits(
   onUnits: (units: InstitutionUnitDoc[], fromCache: boolean) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const activeDb = getActiveDb();
-  const path = 'units';
-  const q = query(
-    collection(activeDb, path),
-    where('numGroups', '>=', 2),
-    where('numGroups', '<=', 10)
+  const parts = unitListQueries(getActiveDb()).map(() => null as { units: InstitutionUnitDoc[]; fromCache: boolean } | null);
+  const stops = unitListQueries(getActiveDb()).map((q, index) =>
+    subscribeToUnitList(
+      q,
+      (units, fromCache) => {
+        parts[index] = { units, fromCache };
+        if (parts.some((p) => !p)) return;
+        const all = parts.length === 1 ? units : parts.flatMap((p) => p!.units);
+        setCachedLoadedUnitsForPermissions(all);
+        onUnits(all, parts.some((p) => p!.fromCache));
+      },
+      onError
+    )
   );
+  return () => stops.forEach((stop) => stop());
+}
+
+function subscribeToUnitList(
+  q: Query,
+  onUnits: (units: InstitutionUnitDoc[], fromCache: boolean) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = 'units';
   let list: InstitutionUnitDoc[] | null = null;
   return onSnapshot(
     q,
@@ -1124,7 +1158,6 @@ export function subscribeToAllUnits(
         next.push(normalizeInstitutionUnitDoc(data, docSnap.id));
       });
       list = next;
-      setCachedLoadedUnitsForPermissions(next);
       onUnits(next, snapshot.metadata.fromCache);
     },
     (error) => {
@@ -1142,18 +1175,12 @@ export function subscribeToAllUnits(
  * Forces a fresh fetch of all published 112 AÇM InstitutionUnits directly from the Firestore server
  * (bypassing stale local browser cache after an app reset or device sync).
  */
-export async function fetchAllUnitsFromServer(): Promise<InstitutionUnitDoc[]> {
-  const activeDb = getActiveDb();
+export async function fetchAllUnitsFromServer(cities?: string[]): Promise<InstitutionUnitDoc[]> {
   const path = 'units';
-  const q = query(
-    collection(activeDb, path),
-    where('numGroups', '>=', 2),
-    where('numGroups', '<=', 10)
-  );
   try {
-    const snapshot = await getDocsFromServer(q);
+    const snapshots = await Promise.all(unitListQueries(getActiveDb(), cities).map((q) => getDocsFromServer(q)));
     const list: InstitutionUnitDoc[] = [];
-    snapshot.forEach((docSnap) => {
+    snapshots.flatMap((snapshot) => snapshot.docs).forEach((docSnap) => {
       const data = docSnap.data() as Omit<InstitutionUnitDoc, 'id'>;
       if (isRemovedExternalInstitutionType(data.institutionType)) return;
       list.push(normalizeInstitutionUnitDoc(data, docSnap.id));
@@ -3260,7 +3287,7 @@ export async function saveInstitutionUnitToCloud(params: {
   const safeRefGroupIdx = Math.min(numGroups - 1, Math.max(0, Math.round(params.refGroupIdx || 0)));
   const cleanName = clampString(params.name, 100, '112 Kurum Birimi');
   const safeName = cleanName.length >= 2 ? cleanName : '112 Kurum Birimi';
-  const cleanCity = clampString(params.city, 50, 'Manisa');
+  const cleanCity = canonicalCity(clampString(params.city, 50, 'Manisa'));
   const safeCity = cleanCity.length >= 2 ? cleanCity : 'Manisa';
   const ownerName = clampString(user.displayName || user.email || 'Kurum İdari Büro Sorumlusu', 100, 'Kurum İdari Büro Sorumlusu');
 
@@ -5050,6 +5077,11 @@ export async function submitUnitLeaveRequestToCloud(params: {
     }
   }
 
+  const isPetition = routeLeave || params.type === 'Nöbet Değişimi';
+  const signer = {
+    ...(await resolveSigner(activeDb, currentUid, { fallback: activeUser.displayName || 'Ana yönetici' })),
+    deviceCheck: isPetition && (await confirmSigner()),
+  };
   const applicantStamp = sanitizeApprovalStamp({
     signedBy: safePerson,
     signerUid: currentUid,
@@ -5111,13 +5143,14 @@ export async function submitUnitLeaveRequestToCloud(params: {
   }
 
   try {
-    await runTransaction(activeDb, async tx => {
+    await withParaf((record) => runTransaction(activeDb, async tx => {
       const routing = await resolveRouting(tx);
       if (rawAttachmentDataUrl && routing.groupIdx !== safeGroupIdx) {
         throw new Error('Dosya yüklenirken grup değişti. Talebi tekrar gönderin.');
       }
       tx.set(requestRef, { ...payload, ...routing });
-    });
+      if (record) writeParaf(tx, requestRef, 'applicant', payload as unknown as UnitLeaveRequestDoc, applicantStamp.verificationCode, signer);
+    }));
     return reqId;
   } catch (error) {
     if (error instanceof Error && !('code' in error)) throw error;
@@ -5328,6 +5361,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     throw new Error('Onay ve imza işlemi için doğrulanmış kullanıcı oturumu gereklidir.');
   }
 
+  let callerAdminDoc: AuthorizedAdminDoc | null = null;
   if (!isSuper) {
     if (reqDoc.status === 'PENDING_PARTNER') {
       const expectedPartnerUid = (reqDoc.partnerUid || '').trim();
@@ -5337,7 +5371,7 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
         );
       }
     } else {
-      const callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.myAdminDoc);
+      callerAdminDoc = await resolveCallerAdminDocForWrite(activeDb, user, params.myAdminDoc);
       const targetUnit = await resolveTargetUnitForLeaveRequest(activeDb, reqDoc.unitId, params.unit);
 
       if (user.emailVerified === false) {
@@ -5429,12 +5463,16 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
     approved: true,
   });
 
+  const signer = {
+    ...(await resolveSigner(activeDb, signerUid, { admin: callerAdminDoc?.name, fallback: stamp.signedBy })),
+    deviceCheck: await confirmSigner(),
+  };
   const path = `units/${reqDoc.unitId}/leaveRequests/${reqDoc.id}`;
   const reqRef = doc(activeDb, 'units', reqDoc.unitId, 'leaveRequests', reqDoc.id);
   let addedDays = 0;
 
   try {
-    await runTransaction(activeDb, async (transaction) => {
+    await withParaf((record) => runTransaction(activeDb, async (transaction) => {
       const liveSnap = await transaction.get(reqRef);
       const sourceData = liveSnap.exists()
         ? (liveSnap.data() as UnitLeaveRequestDoc)
@@ -5506,7 +5544,10 @@ export async function advanceUnitLeaveRequestStageInCloud(params: {
           direct ? undefined : { maxDays: 180, publicDesc: sanitizePublicRosterNoteDesc(sourceData.type, sourceData.desc) });
       }
       transaction.update(reqRef, updatePayload);
-    });
+      if (record) {
+        for (const key of signedKeys) writeParaf(transaction, reqRef, key, sourceData, stamp.verificationCode, signer);
+      }
+    }));
   } catch (error) {
     if (
       error instanceof Error &&
@@ -5597,8 +5638,18 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
       ? await resolveTargetUnitForLeaveRequest(activeDb, unitId, options?.unit)
       : null;
 
+  const signer = user?.uid
+    ? {
+        ...(await resolveSigner(activeDb, user.uid, {
+          admin: callerAdminDoc?.name,
+          fallback: rejectedByName || user.displayName || 'Ana yönetici',
+        })),
+        deviceCheck: await confirmSigner(),
+      }
+    : null;
+
   try {
-    await runTransaction(activeDb, async (transaction) => {
+    await withParaf((record) => runTransaction(activeDb, async (transaction) => {
       const liveSnap = await transaction.get(reqRef);
       if (!liveSnap.exists()) {
         throw new Error('İlgili izin veya nöbet değişimi talebi bulunamadı.');
@@ -5707,11 +5758,13 @@ export async function rejectOrDeleteUnitLeaveRequestInCloud(
         const combined = baseDesc
           ? `${baseDesc} · Red Nedeni: ${cleanReason}`
           : `Red Nedeni: ${cleanReason}`;
-        payload.desc = clampString(combined, 240, '');
+        // Kısaltılmış gerekçe imzalanan açıklamadan ayrılamaz; sığmazsa yalnız kendi alanında durur.
+        if (combined.length <= 240) payload.desc = combined;
       }
 
       transaction.update(reqRef, payload);
-    });
+      if (record && signer) writeParaf(transaction, reqRef, 'rejected', liveData, '', signer);
+    }));
   } catch (error) {
     if (
       error instanceof Error &&
@@ -5973,7 +6026,7 @@ export function serializeScopedAssignmentForFirestore(
       : tier === 'GROUP_ADMIN'
         ? 'GROUP_SUPERVISOR'
         : 'ADMIN';
-  const city = clampString(assignment.city, 50, '').trim();
+  const city = canonicalCity(clampString(assignment.city, 50, '').trim());
   const unitId = clampString(assignment.unitId || '', 128, '').trim();
   const unitCode = sanitizeUnitCode(assignment.unitCode || '');
   const institutionType = sanitizeInstitutionType(assignment.institutionType || 'ALL', true);
@@ -8846,7 +8899,7 @@ export type AdminChange =
 export async function changeAdminAccounts(emails: string[], change: AdminChange) {
   const user = auth.currentUser;
   const actor = user?.email?.toLowerCase();
-  if (!actor || !user?.emailVerified || !isRootSuperAdminEmail(actor)) throw new Error('Süper yönetici gerekli.');
+  if (!actor || !user?.emailVerified || !isSuperAdminEmail(actor)) throw new Error('Süper yönetici gerekli.');
   if (!emails.length || emails.length > 50 || emails.some(e => e === actor || isRootSuperAdminEmail(e)))
     throw new Error('1–50 farklı alt hesap seçin.');
   const database = getActiveDb();

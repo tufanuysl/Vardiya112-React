@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Plus, X } from 'lucide-react';
+import { ArrowLeftRight, Check, Loader2, Plus, X } from 'lucide-react';
 import { ListSkeleton } from './AppSkeletonScreen';
 import type { AppSettings, NoteItem, RefRecord } from '../types';
 import { querySingleDayForGroup, toISODate } from '../shiftEngine';
@@ -13,10 +13,16 @@ import {
   subscribeToSwapOffers,
   takeSwapOffer,
 } from '../services/swapBoardService';
+import { ensureAccessRequest, type AccessRequestStatus } from '../services/accessApproval';
 
 interface SwapBoardSheetProps {
   unitId: string | null;
   currentUid: string | null;
+  /** Hesap çizelgedeki bir kişiye bağlı mı? `null`: henüz okunmadı. */
+  verified: boolean | null;
+  workerName: string;
+  /** Yalnız ana yöneticide: kendi kaydını bağlar. Bağlanınca `verified` kendiliğinden değişir. */
+  onLinkSelf?: () => Promise<void>;
   settings: AppSettings;
   refHistory: RefRecord[];
   notes: NoteItem[];
@@ -63,6 +69,9 @@ function shiftChipClass(t: SwapOfferShiftType, isLight: boolean): string {
 export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
   unitId,
   currentUid,
+  verified,
+  workerName,
+  onLinkSelf,
   settings,
   refHistory,
   notes,
@@ -81,9 +90,21 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
   const [pickedDate, setPickedDate] = useState<string>('');
   const [noteText, setNoteText] = useState('');
 
+  const [requestStatus, setRequestStatus] = useState<AccessRequestStatus | null>(null);
+
+  // Onaysız kişinin talebi buradan da açılır; ana yönetici kendi kaydını kendisi bağlar.
   useEffect(() => {
-    if (!unitId) {
-      setLoading(false);
+    if (verified !== false || onLinkSelf) return;
+    let active = true;
+    void ensureAccessRequest(workerName).then((result) => active && setRequestStatus(result?.status ?? null));
+    return () => {
+      active = false;
+    };
+  }, [verified, onLinkSelf, workerName]);
+
+  useEffect(() => {
+    if (!unitId || !verified) {
+      setLoading(Boolean(unitId) && verified === null);
       return undefined;
     }
     setLoading(true);
@@ -103,7 +124,7 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
       }
     );
     return unsub;
-  }, [unitId, todayISO]);
+  }, [unitId, todayISO, verified]);
 
   // Önümüzdeki 30 günde kendi nöbetlerim (izinli günler hariç)
   const myUpcomingShifts = useMemo(() => {
@@ -191,6 +212,43 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
         {!unitId ? (
           <div className={`rounded-2xl border p-4 text-xs ${rowClass}`}>
             Takas panosu kurum hesabıyla çalışır. Önce bir kuruma bağlanman gerekiyor.
+          </div>
+        ) : verified === false ? (
+          <div className={`rounded-2xl border p-4 flex flex-col gap-3 ${rowClass}`} role="status">
+            <div>
+              <p className="text-sm font-bold">
+                {onLinkSelf
+                  ? `Çizelgedeki kaydın: ${workerName}`
+                  : requestStatus === 'REJECTED'
+                  ? 'Hesabın onaylı değil'
+                  : 'Hesabın onay bekliyor'}
+              </p>
+              <p className={`mt-1 text-[13px] leading-snug ${muted}`}>
+                {onLinkSelf
+                  ? 'İlan verebilmek için hesabını bu kayda bir kez bağla.'
+                  : requestStatus === 'REJECTED'
+                  ? 'Kurum yöneticinle görüş. Bir yanlışlık varsa talebini yeniden açabilir.'
+                  : requestStatus === 'PENDING'
+                  ? 'Talebin yöneticinde. Onaylayınca pano kendiliğinden açılır.'
+                  : 'Yöneticin hesabını onaylayınca pano açılır.'}
+              </p>
+            </div>
+            {error && <p role="alert" className={`text-[13px] font-semibold ${isLight ? 'text-rose-700' : 'text-rose-300'}`}>{error}</p>}
+            {onLinkSelf && (
+              <button
+                type="button"
+                disabled={busyId === 'link'}
+                onClick={() => void runAction('link', onLinkSelf)}
+                className="min-h-11 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {busyId === 'link' ? (
+                  <Loader2 className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" />
+                ) : (
+                  <Check className="w-4 h-4" aria-hidden="true" />
+                )}
+                Hesabımı bağla
+              </button>
+            )}
           </div>
         ) : (
           <>

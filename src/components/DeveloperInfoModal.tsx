@@ -19,9 +19,22 @@ export interface AppReleaseNote {
 
 export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
   {
+    version: 'v4.3',
+    title: 'Güvenli onay kaydı ve yeni illere hazırlık',
+    isLatest: true,
+    items: [
+      { lead: 'Onay kaydı:', text: 'Her onay ve ret, kimin verdiği ve sunucu saatiyle ayrı kaydedilir; sonradan değiştirilemez.' },
+      { lead: 'İçerik kontrolü:', text: 'Onaydan sonra talep değiştirilirse onay ekranında ve belgede görünür.' },
+      { lead: 'Ekran kilidi:', text: 'Onaydan önce telefonun kilidini sorar (yeni APK gerekir).' },
+      { lead: 'Nöbet takası:', text: 'Ana yönetici çizelgedeki kendi kaydını panodan bağlar.' },
+      { lead: 'Şu an nöbette:', text: 'Güvenlik ve teknik yalnız o saatte çalışıyorsa görünür.' },
+      { lead: 'Süper yöneticiler:', text: 'Ana yönetici bütün illerde yetkili kişileri ekler ve kaldırır.' },
+      { lead: 'İl ayrımı:', text: 'Açıldığında herkes yalnız kendi ilinin çizelgesini görür.' },
+    ],
+  },
+  {
     version: 'v4.2',
     title: 'Telefon takvimi, konum ve gizlilik',
-    isLatest: true,
     items: [
       { lead: 'Telefon takvimi:', text: 'Nöbetlerin tek dokunuşla telefonunun takvimine yazılır ve takvim açılır (yeni APK gerekir).' },
       { lead: 'Konum sayfası:', text: 'İlini bulma, gün doğumu, sıradaki nöbetinin havası, iş yerine uzaklık, yol tarifi ve konum gönderme.' },
@@ -225,7 +238,7 @@ export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
       },
       {
         lead: 'Dilekçelerim ve İmzalarım:',
-        text: 'Onaylanan resmi izin, rapor ve nöbet değişimi dilekçeleri Ayarlar > Dilekçelerim altında arşivlenir; kayıtlı dijital imzalarınızı Ayarlar > İmzalarım sekmesinden yönetebilirsiniz.',
+        text: 'Onaylanan resmi izin, rapor ve nöbet değişimi dilekçeleri Ayarlar > Dilekçelerim altında arşivlenir; kayıtlı imza çizimlerinizi Ayarlar > İmzalarım sekmesinden yönetebilirsiniz.',
       },
       {
         lead: 'Sadeleştirilen Ayarlar ve Tema Seçici:',

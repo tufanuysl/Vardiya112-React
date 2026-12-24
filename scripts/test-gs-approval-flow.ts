@@ -359,7 +359,7 @@ test('Süper yönetici her aşamayı sonuçlandırır, personel adına açtığ�
   const previous = process.env.SUPER_ADMIN_EMAIL;
   process.env.SUPER_ADMIN_EMAIL = user('root').email;
   try {
-    await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('admins/root').set({ uid: 'root' }));
+    await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('admins/root@example.org').set({ uid: 'root' }));
     act('root');
     const check = (req: UnitLeaveRequestDoc) => canUserSignCurrentStage({
       req, workerName: 'Süper Yönetici', isSuperAdmin: true, isAuthorizedAdmin: true, isAdminPortal: true,

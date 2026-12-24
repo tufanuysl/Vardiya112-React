@@ -169,7 +169,7 @@ const getInitials = (fullName: string): string => {
 const getTierLabelTR = (tier: AdminHierarchyTier): string => {
   switch (tier) {
     case 'SUPER_ADMIN':
-      return 'Ana Yönetici';
+      return 'Süper yönetici';
     case 'PROVINCE_ADMIN':
       return 'İl Yöneticisi';
     case 'INSTITUTION_ADMIN':
@@ -994,9 +994,9 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
             <div
               className={`px-4 sm:px-5 py-2.5 border-t flex items-center justify-between gap-2 text-[11px] shrink-0 ${subtleBorder} ${mutedText}`}
             >
-              <span>Yalnızca Ana Yönetici kullanabilir</span>
+              <span>Yalnızca süper yönetici kullanabilir</span>
               <span className="truncate">
-                Üst şeritten tek dokunuşla Ana Yöneticiye dönebilirsiniz.
+                Üst şeritteki Panelime dön ile geri gelirsin.
               </span>
             </div>
           </>

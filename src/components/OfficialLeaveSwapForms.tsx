@@ -13,6 +13,7 @@ import {
   resolveUnitOfficials,
 } from '../utils/approvalWorkflow';
 import { countInclusiveDays } from '../shiftEngine';
+import type { StampCheck } from '../services/paraf';
 import { saveOrShareFile } from '../services/files/fileService';
 
 export interface OfficialLeaveFormData {
@@ -117,8 +118,13 @@ function cleanLeaveDetailText(desc?: string): string {
   return stripped;
 }
 
+/** Baskıda onayın ne olduğunu ve ne olmadığını söyler. 5070 sayılı Kanun’daki imza ve zaman damgası terimleri kullanılmaz. */
+const APPROVAL_FOOTNOTE =
+  'Bu belgedeki onaylar uygulama içi elektronik onay kaydıdır; ıslak imza veya güvenli elektronik imza yerine geçmez.';
+const CHECK_NOTE = { UNRECORDED: 'doğrulama kaydı yok', CHANGED: 'İÇERİK ONAYDAN SONRA DEĞİŞMİŞ' } as const;
+
 function renderSignatureVisual(
-  stamp: FormApprovalStamp | undefined,
+  stamp: (FormApprovalStamp & { check?: StampCheck }) | undefined,
   showDigitalSignatures: boolean,
   compact = false
 ) {
@@ -159,7 +165,7 @@ function renderSignatureVisual(
             letterSpacing: '0.03em',
           }}
         >
-          {stamp.roleLabel?.startsWith('Vekâleten') ? 'VEKÂLETEN • İMZASIZ' : '✓ E-PARAF ONAYLI'}
+          {stamp.roleLabel?.startsWith('Vekâleten') ? 'VEKÂLETEN • İMZASIZ' : 'UYGULAMADA ONAYLADI'}
         </div>
       )}
       <div
@@ -183,6 +189,11 @@ function renderSignatureVisual(
           }}
         >
           {dtStr} · {stamp.verificationCode}
+        </div>
+      )}
+      {(stamp.check === 'UNRECORDED' || stamp.check === 'CHANGED') && (
+        <div style={{ fontSize: compact ? 6.8 : 7.5, lineHeight: 1.1, fontWeight: 700, color: stamp.check === 'CHANGED' ? '#b91c1c' : '#92400e' }}>
+          {CHECK_NOTE[stamp.check]}
         </div>
       )}
     </div>
@@ -664,10 +675,11 @@ export const OfficialLeavePetitionPaper = forwardRef<HTMLDivElement, OfficialLea
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
             }}
           >
-            <span>Dijital Onay Doğrulama Kodu: {data.verificationCode}</span>
+            <span>Onay kayıt kodu: {data.verificationCode}</span>
             <span>
               Durum: {data.status === 'APPROVED' ? 'ONAYLANDI · ÇIKTIYA HAZIR' : 'TASLAK / ONAY SÜRECİNDE'}
             </span>
+            {showDigitalSignatures && <span style={{ flexBasis: '100%' }}>{APPROVAL_FOOTNOTE}</span>}
           </div>
         )}
       </div>
@@ -1079,10 +1091,11 @@ export const OfficialShiftSwapPaper = forwardRef<HTMLDivElement, OfficialShiftSw
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
             }}
           >
-            <span>Dijital Onay Doğrulama Kodu: {data.verificationCode}</span>
+            <span>Onay kayıt kodu: {data.verificationCode}</span>
             <span>
               Durum: {data.status === 'APPROVED' ? 'ONAYLANDI · ÇIKTIYA HAZIR' : 'TASLAK / ONAY SÜRECİNDE'}
             </span>
+            {showDigitalSignatures && <span style={{ flexBasis: '100%' }}>{APPROVAL_FOOTNOTE}</span>}
           </div>
         )}
       </div>
@@ -1164,10 +1177,10 @@ export async function downloadOfficialPaperPng(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!element) return { ok: false, error: 'Form öğesi bulunamadı.' };
   try {
-    const rect = element.getBoundingClientRect();
+    // offsetWidth: önizleme küçültülmüş olsa da belge gerçek boyunda alınır
     const scale = 2;
-    const width = Math.max(600, Math.round(rect.width));
-    const height = Math.max(380, Math.round(rect.height));
+    const width = Math.max(600, element.offsetWidth);
+    const height = Math.max(380, element.offsetHeight);
 
     const dataUrl = await domtoimage.toPng(element, {
       bgcolor: '#ffffff',
