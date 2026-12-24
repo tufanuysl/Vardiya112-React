@@ -340,3 +340,40 @@ export async function fetchLiveWeatherForCity(
     inFlightRequests.delete(province.name);
   }
 }
+
+export interface ShiftForecast {
+  temp: number;
+  label: string;
+  rainPercent: number;
+  windKmh: number;
+}
+
+/** Nöbet başlangıcında ve bitişinde ilin hava tahmini. Cihazın konumu değil, ilin merkezi gönderilir. */
+export async function fetchShiftForecast(
+  cityName: string | undefined,
+  hours: Date[]
+): Promise<Array<ShiftForecast | null>> {
+  const province = getProvinceByName(cityName);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const sorted = [...hours].sort((a, b) => a.getTime() - b.getTime());
+  const payload = await fetchJsonWithTimeout(
+    `https://api.open-meteo.com/v1/forecast?latitude=${province.lat}&longitude=${province.lng}` +
+      '&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m,is_day' +
+      `&start_date=${isoDay(sorted[0])}&end_date=${isoDay(sorted[sorted.length - 1])}&timezone=Europe%2FIstanbul`
+  );
+  const hourly = payload?.hourly;
+  return hours.map((hour) => {
+    const i = Array.isArray(hourly?.time)
+      ? hourly.time.indexOf(`${isoDay(hour)}T${pad(hour.getHours())}:00`)
+      : -1;
+    if (i < 0 || typeof hourly.temperature_2m?.[i] !== 'number') return null;
+    const { label } = describeWeatherCode(hourly.weather_code?.[i] ?? 0, hourly.is_day?.[i] !== 0);
+    return {
+      temp: Math.round(hourly.temperature_2m[i]),
+      label,
+      rainPercent: Math.round(hourly.precipitation_probability?.[i] ?? 0),
+      windKmh: Math.round(hourly.wind_speed_10m?.[i] ?? 0),
+    };
+  });
+}

@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AppSettings, NoteItem, RefRecord, UnitLeaveRequestDoc } from '../src/types';
 import { DEFAULT_SETTINGS } from '../src/storage';
-import { querySingleDayForGroup, toISODate } from '../src/shiftEngine';
+import { buildICSContent, collectMonthShiftEvents, querySingleDayForGroup, toISODate } from '../src/shiftEngine';
 import { buildEveningReminderPlan } from '../src/services/notifications/shiftAlarmService';
 import { buildShiftFeedICS } from '../src/services/calendar/calendarFeedService';
 import { buildHomeWidgetDays } from '../src/services/widget/homeWidgetService';
+import { provinceSettings } from '../src/services/location/locationService';
 import { countPendingAnnualLeaveDays, countUsedAnnualLeaveDays } from '../src/utils/annualLeave';
 
 const settings = { ...DEFAULT_SETTINGS, appRoleMode: 'worker', activeWorkerName: 'Ali Can' } as unknown as AppSettings;
@@ -46,4 +47,32 @@ test('Yıllık izin sayacı yalnızca yıllık izinleri sayar', () => {
   assert.equal(countUsedAnnualLeaveDays(notes, 2027), 1);
   const r = (status: string) => ({ status, type: 'İzin / Rapor', desc: 'Yıllık İzin', startDate: '2027-03-01', endDate: '2027-03-05' }) as UnitLeaveRequestDoc;
   assert.equal(countPendingAnnualLeaveDays([r('PENDING_GS'), r('REJECTED'), r('APPROVED')], 2027), 5);
+});
+
+test('Telefon takvimi: grup görünümü kişisel izinden etkilenmez, başka personelin adı yazılmaz', () => {
+  const own = collectMonthShiftEvents(2027, 1, -1, settings, refs, []);
+  assert.ok(own.length > 5 && own.every((e) => e.end > e.start));
+  const iso = toISODate(own[0].start);
+  assert.equal(collectMonthShiftEvents(2027, 1, -1, settings, refs, [leave(iso)]).length, own.length - 1);
+
+  const groupSettings = { ...settings, activeWorkerName: '' };
+  const group = collectMonthShiftEvents(2027, 1, 1, groupSettings, refs, []);
+  assert.ok(group.every((e) => e.title.includes('2. Grup')));
+  const ics = buildICSContent(2027, 1, 1, groupSettings, refs, []);
+  assert.equal(ics.split('BEGIN:VEVENT').length - 1, group.length);
+  assert.ok(!ics.includes('Ali Can'));
+});
+
+test('Takvim linkinde rapor bilgisi yazılmaz (sağlık verisi)', () => {
+  const target = onDuty[0];
+  const note = leave(target, 'Ali Can', 'Raporlu');
+  const { ics } = buildShiftFeedICS(settings, refs, [note], { now });
+  assert.ok(ics.includes(`feed-${target}-izin`));
+  assert.ok(!/rapor/i.test(ics));
+});
+
+test('İl seçilince konum olarak yalnız ilin merkezi saklanır', () => {
+  const { weatherCity, autoThemeLat, autoThemeLng } = provinceSettings('Eskişehir');
+  assert.equal(weatherCity, 'Eskişehir');
+  assert.ok(Math.abs(autoThemeLat! - 39.77) < 0.1 && Math.abs(autoThemeLng! - 30.52) < 0.1);
 });

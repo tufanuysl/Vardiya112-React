@@ -38,10 +38,11 @@ import {
   formatTitleCaseTR,
 } from '../storage';
 import { AdminSection } from './BureauAdminModal';
-import { exportMonthlyShiftsWithNativeAlarmICS } from '../services/notifications/shiftAlarmService';
 import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
-import { CalendarFeedCard } from './CalendarFeedCard';
+import { LocationSettings } from './settings/LocationSettings';
+import { PhoneCalendarSettings } from './settings/PhoneCalendarSettings';
+import { PrivacySettings } from './settings/PrivacySettings';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
 import { AlarmSettings } from './settings/AlarmSettings';
 import { PermissionSettings } from './settings/PermissionSettings';
@@ -56,7 +57,6 @@ import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '
 import { AnnualLeaveCard } from './AnnualLeaveCard';
 import { saveOrShareFile } from '../services/files/fileService';
 import { copyTextToClipboard } from '../services/share/shareService';
-import { requestCurrentLocation } from '../services/permissions/permissionService';
 import { isCapacitorNative, openExternalSystemUrl } from '../services/platform/platformService';
 import { APK_VIA_BROWSER_HINT, openWebAppInBrowser } from '../services/appUpdateService';
 import {
@@ -69,7 +69,7 @@ import {
 } from '../services/audio/voiceInputService';
 import { formatFriendlyApiError } from '../services/api/apiClient';
 import {
-  findNearestProvinceByCoords,
+  DEFAULT_WEATHER_CITY,
 } from '../utils/weather';
 import {
   ChevronLeft,
@@ -204,7 +204,9 @@ export type SettingsSubPage =
   | 'about'
   | 'alarms'
   | 'permissions'
-  | 'calendar-link';
+  | 'calendar-link'
+  | 'location'
+  | 'privacy';
 
 const NOTE_TYPES = [
   'İzin / Rapor',
@@ -359,12 +361,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setProfileRoleDraft(activeProfile?.role || '112 Personeli');
     setProfileColorDraft(activeProfile?.avatarColor || 'emerald');
   }, [activeProfile?.id, activeProfile?.role, activeProfile?.avatarColor]);
-  const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
+  const [statusFeedback, setStatusFeedback] = useState<{ text: string; isError: boolean } | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showAdvancedResetZone, setShowAdvancedResetZone] = useState(false);
   const [resetConfirmChecked, setResetConfirmChecked] = useState(false);
   const [isResyncingServer, setIsResyncingServer] = useState(false);
-  const [locatingSun, setLocatingSun] = useState(false);
   const sunTimes = calculateSunTimes(new Date(), settings.autoThemeLat, settings.autoThemeLng);
 
   // Reference Setup State
@@ -584,11 +585,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [importJsonText, setImportJsonText] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const showTemporaryFeedback = (msg: string) => {
-    setStatusFeedback(msg);
+  const showTemporaryFeedback = (text: string, isError = false) => {
+    const next = { text, isError };
+    setStatusFeedback(next);
     window.setTimeout(() => {
-      setStatusFeedback((prev) => (prev === msg ? null : prev));
-    }, 2200);
+      setStatusFeedback((prev) => (prev === next ? null : prev));
+    }, isError ? 5000 : 2200);
   };
 
   const toTurkishTitleCase = (word: string): string => {
@@ -1249,7 +1251,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             .map(trDateFormatter)
             .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
         );
-        showTemporaryFeedback('Çakışan izin tespit edildi');
+        showTemporaryFeedback('Çakışan izin tespit edildi', true);
         return;
       }
     }
@@ -1374,7 +1376,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             'Onay Talebi Gönderilemedi',
             `${reason} İstek GS/yönetici ekranına düşmedi. Lütfen kontrol edip tekrar deneyin.`
           );
-          showTemporaryFeedback('Onaya gönderilemedi');
+          showTemporaryFeedback('Onaya gönderilemedi', true);
           return;
         }
         onTriggerToast?.(
@@ -1484,20 +1486,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         showTemporaryFeedback('Yedek indirildi');
       }
     } else {
-      showTemporaryFeedback(res.error || 'Yedek kaydedilemedi, Panoya Kopyala seçeneğini deneyin');
+      showTemporaryFeedback(res.error || 'Yedek kaydedilemedi, Panoya Kopyala seçeneğini deneyin', true);
     }
   };
 
   const handleCopyBackup = async () => {
     const copied = await copyTextToClipboard(buildBackupPayload());
-    showTemporaryFeedback(copied ? 'Panoya kopyalandı' : 'Kopyalanamadı');
+    showTemporaryFeedback(copied ? 'Panoya kopyalandı' : 'Kopyalanamadı', !copied);
   };
 
   const applyBackupPayload = (rawJson: string) => {
     try {
       const parsed = JSON.parse(rawJson);
       if (!parsed || typeof parsed !== 'object' || !parsed.settings) {
-        showTemporaryFeedback('Geçersiz format');
+        showTemporaryFeedback('Geçersiz format', true);
         return;
       }
       const nextSettings: AppSettings = {
@@ -1521,7 +1523,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       showTemporaryFeedback('Yedek yüklendi');
       setActivePage('main');
     } catch {
-      showTemporaryFeedback('Yedek okunamadı');
+      showTemporaryFeedback('Yedek okunamadı', true);
     }
   };
 
@@ -1542,6 +1544,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     alarms: 'Alarm ve Hatırlatma',
     permissions: 'Telefon İzinleri',
     'calendar-link': 'Telefon Takvimine Ekle',
+    location: 'Konum',
+    privacy: 'Gizlilik ve KVKK',
   };
 
   const handleApplyPreset = (preset: ShiftPresetOption) => {
@@ -1619,6 +1623,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       items: [
         { id: 'alarms', icon: <Bell className="w-4 h-4 shrink-0" />, show: !isAdminMode && !isPreview },
         { id: 'calendar-link', icon: <CalendarDays className="w-4 h-4 shrink-0" />, show: !isAdminMode && !isPreview },
+        { id: 'location', icon: <MapPin className="w-4 h-4 shrink-0" />, show: !isPreview },
         { id: 'permissions', icon: <KeyRound className="w-4 h-4 shrink-0" />, show: !isPreview },
       ],
     },
@@ -1628,6 +1633,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         { id: 'themes', icon: <Palette className="w-4 h-4 shrink-0" /> },
         { id: 'backup', icon: <Database className="w-4 h-4 shrink-0" /> },
         { id: 'feedback', icon: <MessageSquarePlus className="w-4 h-4 shrink-0" /> },
+        { id: 'privacy', icon: <ShieldCheck className="w-4 h-4 shrink-0" />, show: !isPreview },
         { id: 'about', icon: <Info className="w-4 h-4 shrink-0" /> },
       ],
     },
@@ -1659,7 +1665,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     <div className="flex flex-col w-full h-full overflow-hidden">
       {/* TOP CONTEXTUAL HEADER WITH BREADCRUMB */}
       <div
-        className={`flex items-center justify-between px-4 sm:px-5 py-3 border-b shrink-0 ${
+        className={`relative z-20 flex items-center justify-between px-4 sm:px-5 py-3 border-b shrink-0 ${
           isLight
             ? 'bg-white border-slate-200/80 text-slate-900'
             : 'bg-[#0d1320] border-slate-800/90 text-white'
@@ -1684,11 +1690,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {statusFeedback && (
-            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-500 text-[11px] font-bold animate-fade-in whitespace-nowrap">
-              {statusFeedback}
-            </span>
-          )}
           {onClose && (
             <button
               type="button"
@@ -1704,6 +1705,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </button>
           )}
         </div>
+        {statusFeedback && (
+          <div
+            role={statusFeedback.isError ? 'alert' : 'status'}
+            className={`absolute top-full left-3 right-3 mt-2 px-4 py-2.5 rounded-xl text-[13px] font-semibold leading-snug text-white shadow-lg animate-fade-in ${
+              statusFeedback.isError ? 'bg-rose-700' : 'bg-emerald-700'
+            }`}
+          >
+            {statusFeedback.text}
+          </div>
+        )}
       </div>
 
       {/* BODY: DESKTOP LEFT SIDEBAR + SCROLLABLE CATEGORY CONTENT */}
@@ -2138,35 +2149,38 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {activePage === 'calendar-link' && (
-        <div className="flex flex-col gap-5 pb-6 animate-fade-in">
-          <SettingsGroup title="Tek seferlik" isLight={isLight}>
-            <SettingsRow
-              isLight={isLight}
-              icon={<Calendar className="w-5 h-5" />}
-              label="Bu ayın nöbetlerini ekle"
-              hint="Nöbetler hatırlatıcılarıyla birlikte telefonunun takvimine geçer"
-              onClick={() => {
-                const now = new Date();
-                const res = exportMonthlyShiftsWithNativeAlarmICS({
-                  year: now.getFullYear(),
-                  month: now.getMonth(),
-                  settings,
-                  refHistory,
-                  notes,
-                });
-                if (res.eventCount === 0) notify('Nöbet yok', `${res.monthLabel} için nöbetin görünmüyor.`);
-              }}
-            />
-          </SettingsGroup>
-          <CalendarFeedCard
-            settings={settings}
-            refHistory={refHistory}
-            notes={notes}
-            isLight={isLight}
-            isSignedIn={Boolean(currentUser)}
-            onFeedback={showTemporaryFeedback}
-          />
-        </div>
+        <PhoneCalendarSettings
+          settings={settings}
+          refHistory={refHistory}
+          notes={notes}
+          isLight={isLight}
+          isSignedIn={Boolean(currentUser)}
+          onFeedback={notify}
+          onGetNewApk={handleGetNewApk}
+        />
+      )}
+
+      {activePage === 'location' && (
+        <LocationSettings
+          settings={settings}
+          refHistory={refHistory}
+          notes={notes}
+          isLight={isLight}
+          isAdminMode={isAdminMode}
+          onUpdateSettings={onUpdateSettings}
+          onFeedback={notify}
+          onOpenPrivacy={() => setActivePage('privacy')}
+        />
+      )}
+
+      {activePage === 'privacy' && (
+        <PrivacySettings
+          isLight={isLight}
+          accountEmail={currentUser?.email || ''}
+          onFeedback={notify}
+          onOpenPermissions={() => setActivePage('permissions')}
+          onOpenBackup={() => setActivePage('backup')}
+        />
       )}
 
       {/* =====================================================================
@@ -2398,7 +2412,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                                   dataUrl: resolvedUrl,
                                 });
                               } catch {
-                                showTemporaryFeedback('Ek dosya yüklenirken hata oluştu');
+                                showTemporaryFeedback('Ek dosya yüklenirken hata oluştu', true);
                               }
                             }}
                             className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-400 text-[10.5px] font-bold flex items-center gap-1 transition cursor-pointer"
@@ -3172,44 +3186,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
          ===================================================================== */}
       {activePage === 'backup' && (
         <div className="flex flex-col gap-4 pb-4 animate-fade-in">
-          {/* Cloud Resync Card */}
-          {onResyncFromServer && (
-            <div
-              className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                isLight
-                  ? 'bg-white border-slate-200/85 shadow-2xs'
-                  : 'bg-slate-900/55 border-slate-800/85'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="text-xs font-extrabold flex items-center gap-1.5">
-                  <RefreshCw className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Sunucu Senkronizasyonu</span>
-                </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  Buluttaki güncel kurum, vardiya, izin ve duyuru verilerini cihaza yeniden çekin.
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={isResyncingServer}
-                onClick={async () => {
-                  setIsResyncingServer(true);
-                  try {
-                    await onResyncFromServer();
-                    showTemporaryFeedback('Sunucu verileri yenilendi');
-                  } finally {
-                    setIsResyncingServer(false);
-                  }
-                }}
-                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isResyncingServer ? 'animate-spin' : ''}`} />
-                <span>{isResyncingServer ? 'Yenileniyor...' : 'Şimdi Senkronize Et'}</span>
-              </button>
-            </div>
-          )}
-
           {/* Export / Download & Copy JSON Backup */}
           <div
             className={`p-4 rounded-2xl border flex flex-col gap-3 ${
@@ -3812,7 +3788,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                                     dataUrl: resolvedUrl,
                                   });
                                 } catch {
-                                  showTemporaryFeedback('Rapor eki yüklenirken hata oluştu');
+                                  showTemporaryFeedback('Rapor eki yüklenirken hata oluştu', true);
                                 }
                               }}
                               className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
@@ -4164,53 +4140,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    disabled={locatingSun}
-                    onClick={async () => {
-                      setLocatingSun(true);
-                      try {
-                        const coords = await requestCurrentLocation(15000, false);
-                        const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
-                        onUpdateSettings({
-                          ...settings,
-                          autoThemeLat: coords.lat,
-                          autoThemeLng: coords.lng,
-                          weatherCity: nearest.name,
-                        });
-                        showTemporaryFeedback(`Konum güncellendi (${nearest.name})`);
-                      } catch (err) {
-                        const msg =
-                          err instanceof Error ? err.message : 'GPS konum izni alınamadı';
-                        showTemporaryFeedback(msg);
-                        onTriggerToast?.('GPS Konum Alınamadı', msg);
-                      } finally {
-                        setLocatingSun(false);
-                      }
-                    }}
-                    className={`h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                    onClick={() => setActivePage('location')}
+                    className={`min-h-[40px] px-3 rounded-lg text-[13px] font-bold flex items-center gap-1.5 transition cursor-pointer ${
                       isLight
-                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
                     }`}
                   >
-                    <MapPin className="w-3 h-3 text-amber-500" />
-                    <span>{locatingSun ? '...' : 'GPS'}</span>
+                    <MapPin className="w-4 h-4 shrink-0" />
+                    <span>{settings.weatherCity || DEFAULT_WEATHER_CITY}</span>
                   </button>
-                  {sunTimes.usingCustomLocation && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onUpdateSettings({
-                          ...settings,
-                          autoThemeLat: undefined,
-                          autoThemeLng: undefined,
-                        });
-                        showTemporaryFeedback('Varsayılan konuma dönüldü');
-                      }}
-                      className="h-7 px-2 rounded-lg text-[11px] font-semibold text-slate-400 hover:text-rose-400 transition cursor-pointer"
-                    >
-                      Sıfırla
-                    </button>
-                  )}
                 </div>
               </div>
               <div className="text-[11px] text-slate-400 px-0.5">
@@ -4229,11 +4168,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           <DeveloperFeedbackCard
             isLight={isLight}
             appRole={isAdminMode ? 'admin' : 'personnel'}
-            senderDefaultName={
-              settings.activeWorkerName || activeProfile?.name || currentUser?.displayName || ''
-            }
-            unitName={activeUnit?.name || settings.activeUnitName || ''}
-            onTriggerToast={(title) => showTemporaryFeedback(title)}
+            onTriggerToast={notify}
           />
         </div>
       )}

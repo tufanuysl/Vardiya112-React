@@ -9,15 +9,20 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.OperationApplicationException;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
+import android.os.RemoteException;
 import android.provider.AlarmClock;
+import android.provider.CalendarContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
@@ -66,7 +71,7 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     /** Arayüz bu sayıya bakarak telefonun hangi özellikleri desteklediğini anlar. */
-    static final int SHELL_VERSION = 2;
+    static final int SHELL_VERSION = 3;
 
     private static final String APP_HOST = "vardiya112-695298772500.europe-west1.run.app";
     private static final String APP_ORIGIN = "https://" + APP_HOST;
@@ -132,8 +137,7 @@ public class MainActivity extends Activity {
         Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         int background = Color.parseColor("#020617");
-        window.setStatusBarColor(background);
-        window.setNavigationBarColor(background);
+        paintSystemBars(background);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(background);
@@ -166,6 +170,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Bazı telefonlar başka uygulamadan dönünce simge rengini unutuyor.
+        paintSystemBars(systemBarColor);
         // Kullanıcı ayarlardan izin açıp döndüyse arayüz durumu tazelesin.
         if (webView != null) {
             webView.evaluateJavascript(
@@ -266,6 +272,31 @@ public class MainActivity extends Activity {
         return "application/octet-stream";
     }
 
+    private int systemBarColor = Color.BLACK;
+
+    /** Durum çubuğunun rengi açıksa saat ve pil simgeleri koyu, koyuysa açık çizilir. */
+    private void paintSystemBars(int color) {
+        systemBarColor = color;
+        Window window = getWindow();
+        window.setStatusBarColor(color);
+        window.setNavigationBarColor(color);
+        double luminance = (0.299 * Color.red(color) + 0.587 * Color.green(color)
+                + 0.114 * Color.blue(color)) / 255;
+        View decor = window.getDecorView();
+        int lightBars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (Build.VERSION.SDK_INT >= 26) lightBars |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        int flags = decor.getSystemUiVisibility();
+        decor.setSystemUiVisibility(luminance > 0.55 ? flags | lightBars : flags & ~lightBars);
+    }
+
+    private boolean isLocationOn() {
+        LocationManager manager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        if (manager == null) return false;
+        if (Build.VERSION.SDK_INT >= 28) return manager.isLocationEnabled();
+        return manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                || manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+    }
+
     private boolean openView(Uri uri) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
@@ -320,6 +351,9 @@ public class MainActivity extends Activity {
                     Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
         }
         if ("camera".equals(kind)) return new String[] {Manifest.permission.CAMERA};
+        if ("calendar".equals(kind)) {
+            return new String[] {Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR};
+        }
         if ("microphone".equals(kind)) return new String[] {Manifest.permission.RECORD_AUDIO};
         if ("notifications".equals(kind) && Build.VERSION.SDK_INT >= 33) {
             return new String[] {"android.permission.POST_NOTIFICATIONS"};
@@ -748,9 +782,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     try {
-                        int color = Color.parseColor(hexColor);
-                        getWindow().setStatusBarColor(color);
-                        getWindow().setNavigationBarColor(color);
+                        paintSystemBars(Color.parseColor(hexColor));
                     } catch (RuntimeException ignored) {
                         // Geçersiz renk: mevcut renk kalır.
                     }
@@ -775,7 +807,7 @@ public class MainActivity extends Activity {
             JSONObject out = new JSONObject();
             try {
                 for (String kind : new String[] {
-                        "geolocation", "camera", "microphone", "notifications", "exactAlarm"}) {
+                        "geolocation", "camera", "microphone", "notifications", "exactAlarm", "calendar"}) {
                     out.put(kind, permissionState(kind));
                 }
             } catch (JSONException ignored) {
@@ -813,6 +845,8 @@ public class MainActivity extends Activity {
                         intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
                     } else if ("exactAlarm".equals(section) && Build.VERSION.SDK_INT >= 31) {
                         intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, self);
+                    } else if ("location".equals(section)) {
+                        intent = new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS);
                     }
                     try {
                         startActivity(intent);
@@ -861,7 +895,27 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** Takvim dosyasını yalnız takvim uygulamasında açar; metin okuyan uygulamalara gitmez. */
+        private boolean openInCalendarApp(Uri uri) {
+            Intent apps = new Intent(Intent.ACTION_MAIN);
+            apps.addCategory(Intent.CATEGORY_APP_CALENDAR);
+            for (ResolveInfo app : getPackageManager().queryIntentActivities(apps, 0)) {
+                Intent view = new Intent(Intent.ACTION_VIEW);
+                view.setDataAndType(uri, "text/calendar");
+                view.setPackage(app.activityInfo.packageName);
+                view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    startActivity(view);
+                    return true;
+                } catch (RuntimeException ignored) {
+                    // Bu takvim uygulaması dosya açmıyor; sıradakine bakılır.
+                }
+            }
+            return false;
+        }
+
         private boolean openFile(Uri uri, String mimeType) {
+            if ("text/calendar".equals(mimeType)) return openInCalendarApp(uri);
             Intent view = new Intent(Intent.ACTION_VIEW);
             view.setDataAndType(uri, mimeType);
             view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -885,6 +939,70 @@ public class MainActivity extends Activity {
             try {
                 startActivity(chooser);
                 return true;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
+
+        // --- Konum ---
+
+        /** Telefonun konum düğmesi açık mı (uygulama izninden ayrıdır). */
+        @JavascriptInterface
+        public boolean isLocationEnabled() {
+            return isLocationOn();
+        }
+
+        // --- Telefon takvimi ---
+
+        /** Verilen aralıkta bu kapsamın nöbetlerini telefon takviminde listeyle değiştirir. */
+        @JavascriptInterface
+        public void saveCalendarEvents(final String scope, final String from, final String to,
+                final String itemsJson, final String requestId) {
+            if (!onAppPage) return;
+            if (!"granted".equals(permissionState("calendar"))) {
+                reply(requestId, result(false, "error", "permission"));
+                return;
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String error = "write";
+                    try {
+                        int count = PhoneCalendar.replaceRange(getApplicationContext(), scope,
+                                Long.parseLong(from), Long.parseLong(to), new JSONArray(itemsJson));
+                        if (count >= 0) error = null;
+                    } catch (JSONException e) {
+                        error = "data";
+                    } catch (RemoteException e) {
+                        error = "write";
+                    } catch (OperationApplicationException e) {
+                        error = "write";
+                    } catch (RuntimeException e) {
+                        error = "write";
+                    }
+                    reply(requestId, error == null
+                            ? result(true, "method", "calendar") : result(false, "error", error));
+                }
+            }).start();
+        }
+
+        /** Telefonun takvim uygulamasını verilen günde açar. */
+        @JavascriptInterface
+        public void openCalendarAt(final String timeMs) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    openView(CalendarContract.CONTENT_URI.buildUpon()
+                            .appendPath("time").appendPath(timeMs).build());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean removeCalendarEvents() {
+            if (!onAppPage || !"granted".equals(permissionState("calendar"))) return false;
+            try {
+                return PhoneCalendar.removeAll(getApplicationContext());
             } catch (RuntimeException e) {
                 return false;
             }

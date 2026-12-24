@@ -5,9 +5,8 @@ import { THEME_PRESETS, calculateSunTimes, isLightTheme } from '../themes';
 import {
   DEFAULT_WEATHER_CITY,
   TURKISH_PROVINCES,
-  findNearestProvinceByCoords,
 } from '../utils/weather';
-import { requestCurrentLocation } from '../utils/nativeBridge';
+import { findMyProvince, provinceSettings } from '../services/location/locationService';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
 import { getEffectiveLocalAppVersion } from '../services/appUpdateService';
@@ -15,8 +14,6 @@ import { getEffectiveLocalAppVersion } from '../services/appUpdateService';
 interface AdminAppSettingsSectionProps {
   settings: AppSettings;
   isLight: boolean;
-  senderDefaultName?: string;
-  unitName?: string;
   appUpdate?: AppUpdateState;
   onUpdateSettings?: (s: AppSettings) => void;
   onTriggerToast: (title: string, message: string) => void;
@@ -25,8 +22,6 @@ interface AdminAppSettingsSectionProps {
 export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = ({
   settings,
   isLight,
-  senderDefaultName = '',
-  unitName = '',
   appUpdate,
   onUpdateSettings,
   onTriggerToast,
@@ -56,6 +51,18 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
     onUpdateSettings({ ...settings, ...patch });
     if (feedbackTitle && feedbackMsg) {
       onTriggerToast(feedbackTitle, feedbackMsg);
+    }
+  };
+
+  const locate = async () => {
+    setLocatingSun(true);
+    try {
+      const found = await findMyProvince();
+      applySettings(found, 'Konum bulundu', `${found.weatherCity} seçildi.`);
+    } catch (err) {
+      onTriggerToast('Konum alınamadı', err instanceof Error ? err.message : 'İli listeden seçebilirsin.');
+    } finally {
+      setLocatingSun(false);
     }
   };
 
@@ -208,29 +215,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                 <button
                   type="button"
                   disabled={locatingSun}
-                  onClick={async () => {
-                    setLocatingSun(true);
-                    try {
-                      const coords = await requestCurrentLocation(15000, false);
-                      const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
-                      applySettings(
-                        {
-                          autoThemeLat: coords.lat,
-                          autoThemeLng: coords.lng,
-                          weatherCity: nearest.name,
-                        },
-                        'Konum Güncellendi',
-                        `${nearest.name} (GPS) güneş saatleri kullanılıyor.`
-                      );
-                    } catch (err) {
-                      onTriggerToast(
-                        'GPS Konum Alınamadı',
-                        err instanceof Error ? err.message : 'Cihaz konum iznini kontrol edin.'
-                      );
-                    } finally {
-                      setLocatingSun(false);
-                    }
-                  }}
+                  onClick={() => void locate()}
                   className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                     isLight
                       ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
@@ -238,7 +223,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
                   }`}
                 >
                   <MapPin className="w-3.5 h-3.5 text-rose-500" />
-                  <span>{locatingSun ? 'Alınıyor...' : 'GPS'}</span>
+                  <span>{locatingSun ? 'Bulunuyor' : 'Konumdan bul'}</span>
                 </button>
               </div>
               <div className={`text-[11px] px-0.5 ${mutedText}`}>
@@ -265,7 +250,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
               value={settings.weatherCity || DEFAULT_WEATHER_CITY}
               onChange={(e) =>
                 applySettings(
-                  { weatherCity: e.target.value },
+                  provinceSettings(e.target.value),
                   'İl Güncellendi',
                   `${e.target.value} seçildi.`
                 )
@@ -282,29 +267,7 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
             <button
               type="button"
               disabled={locatingSun}
-              onClick={async () => {
-                setLocatingSun(true);
-                try {
-                  const coords = await requestCurrentLocation(15000, false);
-                  const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
-                  applySettings(
-                    {
-                      weatherCity: nearest.name,
-                      autoThemeLat: coords.lat,
-                      autoThemeLng: coords.lng,
-                    },
-                    'GPS Konum Bulundu',
-                    `${nearest.name} seçildi.`
-                  );
-                } catch (err) {
-                  onTriggerToast(
-                    'GPS Konum İzni Gerekli',
-                    err instanceof Error ? err.message : 'GPS konumu alınamadı.'
-                  );
-                } finally {
-                  setLocatingSun(false);
-                }
-              }}
+              onClick={() => void locate()}
               className={`min-h-[44px] sm:min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
                 isLight
                   ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700'
@@ -322,13 +285,9 @@ export const AdminAppSettingsSection: React.FC<AdminAppSettingsSectionProps> = (
         </section>
       </div>
 
-      {/* 4. EMAIL-ONLY DEVELOPER FEEDBACK (NO IN-APP INBOX) */}
       <DeveloperFeedbackCard
         isLight={isLight}
         appRole="admin"
-        senderDefaultName={senderDefaultName}
-        unitName={unitName}
-        compact
         onTriggerToast={onTriggerToast}
       />
     </div>

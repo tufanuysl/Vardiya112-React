@@ -1,3 +1,4 @@
+import { findNearestProvinceByCoords } from './utils/weather';
 import {
   AppSettings,
   NoteItem,
@@ -173,6 +174,12 @@ export const loadStoredSettings = (): AppSettings => {
     const raw = localStorage.getItem(PREF_KEY_SETTINGS);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw);
+    // Eski sürümler cihazın tam konumunu yazıyordu; ilin merkezi yeter.
+    if (typeof parsed.autoThemeLat === 'number' && typeof parsed.autoThemeLng === 'number') {
+      const nearest = findNearestProvinceByCoords(parsed.autoThemeLat, parsed.autoThemeLng);
+      parsed.autoThemeLat = nearest.lat;
+      parsed.autoThemeLng = nearest.lng;
+    }
     const restH = typeof parsed.restHours === 'number' ? parsed.restHours : DEFAULT_SETTINGS.restHours;
     return {
       ...DEFAULT_SETTINGS,

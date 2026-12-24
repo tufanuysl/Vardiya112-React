@@ -21,6 +21,7 @@ export type ApiErrorCode =
   | 'FORBIDDEN'
   | 'RATE_LIMIT'
   | 'VALIDATION'
+  | 'NOT_FOUND'
   | 'SERVER_ERROR'
   | 'NETWORK'
   | 'UNKNOWN';
@@ -97,6 +98,13 @@ function classifyHttpStatus(status: number, serverMessage?: string): ApiError {
       serverMessage || 'Çok fazla istek gönderildi. Lütfen kısa bir süre bekleyip tekrar deneyin.',
       'RATE_LIMIT',
       { status, retryable: true }
+    );
+  }
+  if (status === 404 || status === 405) {
+    return new ApiError(
+      serverMessage || 'Bu özellik sunucuda henüz yok. Sunucunun güncellenmesi gerekiyor.',
+      'NOT_FOUND',
+      { status, retryable: false }
     );
   }
   if (status >= 400 && status < 500) {

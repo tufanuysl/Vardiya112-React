@@ -502,7 +502,7 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
                 className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${resyncingServer ? 'animate-spin' : ''}`} />
-                <span>{resyncingServer ? 'Yenileniyor...' : 'Şimdi Senkronize Et'}</span>
+                <span>{resyncingServer ? 'Veriler yenileniyor' : 'Verileri yenile'}</span>
               </button>
             </section>
           )}

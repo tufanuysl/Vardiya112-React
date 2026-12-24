@@ -986,7 +986,7 @@ async function main() {
     assert.ok(restoredPublicNote, 'Public rosterNote oluşturulmalı');
     assert.equal('attachmentDataUrl' in restoredPublicNote!, false, 'Public rosterNotes içinde attachmentDataUrl OLMAMALI');
     assert.equal('attachmentStoragePath' in restoredPublicNote!, false, 'Public rosterNotes içinde attachmentStoragePath OLMAMALI');
-    assert.equal(restoredPublicNote!.desc, 'Raporlu');
+    assert.equal(restoredPublicNote!.desc, 'İzinli');
     assert.equal(restoredPublicNote!.hasPrivateDetail, true);
 
     // Check sensitive legacy data was safely split into /rosterNoteDetails

@@ -777,7 +777,7 @@ async function runStage5PrivacySuite(): Promise<void> {
     const publicSnap = await getDoc(doc(unauthDb, 'units', 'kutahya-112-merkez', 'rosterNotes', createdNoteId));
     assertEq(publicSnap.exists(), true, 'public rosterNote should exist');
     const pubData = publicSnap.data() as Record<string, any>;
-    assertEq(pubData.desc, 'Raporlu', 'public desc must be sanitized marker (Raporlu) with zero diagnosis text');
+    assertEq(pubData.desc, 'İzinli', 'public desc must not reveal a medical report');
     assertEq(pubData.hasPrivateDetail, true, 'public note must flag hasPrivateDetail');
     assertEq(pubData.attachmentDataUrl || '', '', 'public note MUST NOT contain attachmentDataUrl');
     assertEq(pubData.attachmentStoragePath || '', '', 'public note MUST NOT contain attachmentStoragePath');

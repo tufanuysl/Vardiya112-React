@@ -1202,7 +1202,6 @@ const SAFE_PUBLIC_ROSTER_LABELS = new Set<string>([
   'idari izin',
   'ücretsiz izin',
   'ucretsiz izin',
-  'raporlu',
   'yıllık izin',
   'yillik izin',
   'nöbet değişimi',
@@ -1246,9 +1245,7 @@ export function sanitizePublicRosterNoteDesc(
   if (type === 'İzin / Rapor') {
     if (lower.includes('idari') || lower.includes('i̇dari')) return 'İdari İzin';
     if (lower.includes('ücretsiz') || lower.includes('ucretsiz')) return 'Ücretsiz İzin';
-    if (lower.includes('rapor') || lower.includes('hastane') || lower.includes('sağlık')) {
-      return 'Raporlu';
-    }
+    // Rapor sağlık verisidir (KVKK m.6): ortak çizelgeye yazılmaz, korumalı ayrıntı kaydında kalır.
     return 'İzinli';
   }
   if (type === 'Nöbet Değişimi') return 'Nöbet Değişimi';

@@ -242,13 +242,21 @@ export function triggerShiftAlarmFeedback(title: string, message: string): void 
   }
 }
 
+/** Nöbetin bittiği an; gece nöbetinde ertesi gün. */
+export function getShiftEndDate(alarmInfo: UpcomingShiftAlarmInfo): Date {
+  const [hour, minute] = alarmInfo.shiftEndHHMM.split(':').map(Number);
+  const end = new Date(alarmInfo.shiftStartDT);
+  end.setHours(hour, minute, 0, 0);
+  if (end <= alarmInfo.shiftStartDT) end.setDate(end.getDate() + 1);
+  return end;
+}
+
 /**
  * Builds a Google Calendar event template URL that opens natively in the Android
  * Google Calendar app via Intent.ACTION_VIEW with pre-filled shift time & alarm note.
  */
 export function buildGoogleCalendarShiftUrl(alarmInfo: UpcomingShiftAlarmInfo): string {
-  const durationHours = alarmInfo.shiftType === '24' ? 24 : 12;
-  const endDT = new Date(alarmInfo.shiftStartDT.getTime() + durationHours * 60 * 60 * 1000);
+  const endDT = getShiftEndDate(alarmInfo);
   const startLocal = formatICSDateLocal(alarmInfo.shiftStartDT);
   const endLocal = formatICSDateLocal(endDT);
   const title = `Vardiya 112: ${alarmInfo.shiftLabel} (${alarmInfo.groupName})`;
@@ -580,8 +588,7 @@ export function openDeviceNativeAlarmClock(alarmInfo: UpcomingShiftAlarmInfo): {
   // On iOS / Desktop (or if Android intent is unavailable), trigger a single-event ICS with native VALARM
   const dtStamp = formatICSDateUTC(new Date());
   const startLocal = formatICSDateLocal(alarmInfo.shiftStartDT);
-  const durationHours = alarmInfo.shiftType === '24' ? 24 : 12;
-  const endDT = new Date(alarmInfo.shiftStartDT.getTime() + durationHours * 60 * 60 * 1000);
+  const endDT = getShiftEndDate(alarmInfo);
   const endLocal = formatICSDateLocal(endDT);
 
   const icsLines = [
@@ -680,117 +687,6 @@ function downloadICSFile(
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 3000);
-}
-
-/**
- * Exports all of the personnel's shifts in the given month as a native RFC-5545 `.ics`
- * calendar file with embedded `VALARM` triggers so the phone's native Calendar & Alarm
- * system alerts automatically even when offline or closed.
- */
-export function exportMonthlyShiftsWithNativeAlarmICS(params: {
-  year: number;
-  month: number; // 0-indexed (0 = Jan)
-  settings: AppSettings;
-  refHistory: RefRecord[];
-  notes: NoteItem[];
-}): { eventCount: number; leadMinutes: number; monthLabel: string } {
-  const { year, month, settings, refHistory, notes } = params;
-  const leadMinutes =
-    typeof settings.reminderMinutesBefore === 'number' && settings.reminderMinutesBefore > 0
-      ? settings.reminderMinutesBefore
-      : 30;
-
-  const is24h = Boolean(settings.is24HourSystem);
-  const dayStartStr = is24h ? settings.shift24Start || '08:00' : settings.dayStart || '09:00';
-  const nightStartStr = settings.nightStart || '19:00';
-  const monthLabel = `${TURKISH_MONTHS[month] || ''} ${year}`;
-
-  if (!refHistory || refHistory.length === 0) {
-    return { eventCount: 0, leadMinutes, monthLabel };
-  }
-
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const dtStamp = formatICSDateUTC(new Date());
-
-  const lines: string[] = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//Vardiya112//Aylik Nobet ve Telefon Alarmi//TR',
-    'CALSCALE:GREGORIAN',
-    'METHOD:PUBLISH',
-    `X-WR-CALNAME:Nöbet Alarmı (${monthLabel})`,
-  ];
-
-  let eventCount = 0;
-
-  for (let d = 1; d <= daysInMonth; d++) {
-    const dateObj = new Date(year, month, d, 12, 0, 0, 0);
-    const iso = toISODate(dateObj);
-    const dayInfo = querySingleDayForGroup(iso, null, settings, refHistory, notes);
-
-    if (!getMyShiftOnDate(iso, settings, refHistory, notes)) {
-      continue;
-    }
-
-    const isFull24 = is24h || (dayInfo.dayShift && dayInfo.nightShift);
-    const isNight = !isFull24 && Boolean(dayInfo.nightShift);
-    const code = isFull24 ? '24' : isNight ? 'AKSAM' : 'GUNDUZ';
-    const startHHMM = isFull24
-      ? is24h
-        ? dayStartStr
-        : settings.dayStart || '09:00'
-      : isNight
-      ? nightStartStr
-      : dayStartStr;
-    const parsedStart = parseHHMM(startHHMM) || { h: 9, m: 0 };
-    const startDT = new Date(year, month, d, parsedStart.h, parsedStart.m, 0, 0);
-    const durationHours = isFull24 ? 24 : 12;
-    const endDT = new Date(startDT.getTime() + durationHours * 60 * 60 * 1000);
-    const alarmDT = new Date(startDT.getTime() - leadMinutes * 60 * 1000);
-    const alarmHHMM = `${format2(alarmDT.getHours())}:${format2(alarmDT.getMinutes())}`;
-
-    const shiftLabel = isFull24
-      ? '24 Saat Nöbeti'
-      : isNight
-      ? 'Gece Nöbeti'
-      : 'Gündüz Nöbeti';
-    const groupName = dayInfo.groupName || 'Grubunuz';
-
-    lines.push(
-      'BEGIN:VEVENT',
-      `UID:vardiya112-shift-${iso}-${code}@vardiya112.local`,
-      `DTSTAMP:${dtStamp}`,
-      `DTSTART:${formatICSDateLocal(startDT)}`,
-      `DTEND:${formatICSDateLocal(endDT)}`,
-      `SUMMARY:${shiftLabel} (${groupName})`,
-      `DESCRIPTION:${formatTurkishReadableDate(iso)} — ${shiftLabel} (${format2(parsedStart.h)}:${format2(parsedStart.m)}). Telefon Alarmı: ${alarmHHMM} (${leadMinutes} dk önce).`,
-      'STATUS:CONFIRMED',
-      'BEGIN:VALARM',
-      `TRIGGER:-PT${leadMinutes}M`,
-      'ACTION:DISPLAY',
-      `DESCRIPTION:${shiftLabel} ${leadMinutes} dk sonra başlıyor (${format2(parsedStart.h)}:${format2(parsedStart.m)})`,
-      'END:VALARM',
-      'BEGIN:VALARM',
-      `TRIGGER:-PT${leadMinutes}M`,
-      'ACTION:AUDIO',
-      'END:VALARM',
-      'END:VEVENT'
-    );
-    eventCount++;
-  }
-
-  lines.push('END:VCALENDAR');
-
-  if (eventCount > 0) {
-    const nextUpcoming = findNextUpcomingShiftForUser(settings, refHistory, notes);
-    downloadICSFile(lines.join('\r\n'), `nobet_alarm_takvimi_${year}_${format2(month + 1)}.ics`, {
-      title: `${monthLabel} Nöbet Takvimi (${eventCount} Nöbet)`,
-      summaryText: `${monthLabel} dönemine ait ${eventCount} nöbet (${leadMinutes} dk önce hatırlatıcılı).`,
-      googleCalendarUrl: nextUpcoming ? buildGoogleCalendarShiftUrl(nextUpcoming) : undefined,
-    });
-  }
-
-  return { eventCount, leadMinutes, monthLabel };
 }
 
 // ---------------------------------------------------------------------------

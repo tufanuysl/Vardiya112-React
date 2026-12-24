@@ -55,6 +55,7 @@ import {
 } from './shiftEngine';
 import { HomeTab } from './components/HomeTab';
 import { CalendarTab } from './components/CalendarTab';
+import { PrivacyPromptHost } from './components/privacy/PrivacyPromptHost';
 import { SettingsTab, SettingsSubPage } from './components/SettingsTab';
 import { QuickNoteModal } from './components/QuickNoteModal';
 import { DeveloperInfoModal } from './components/DeveloperInfoModal';
@@ -139,6 +140,7 @@ import {
   Megaphone,
   Settings,
   ShieldCheck,
+  Siren,
   Users,
   X,
 } from 'lucide-react';
@@ -4020,22 +4022,8 @@ export const App: React.FC = () => {
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
               }`}
             >
-              <span className="text-sm leading-none" aria-hidden="true">🚨</span>
+              <Siren className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
               <span>Nöbet</span>
-              {(settings.defaultStartTab || 'home') === 'home' && (
-                <span
-                  className={`text-[10px] leading-none ${
-                    !showRosterTable && activeTab === 'home'
-                      ? 'text-amber-200'
-                      : isLight
-                      ? 'text-amber-700'
-                      : 'text-amber-300'
-                  }`}
-                  title="Varsayılan Ana Sayfa"
-                >
-                  ★
-                </span>
-              )}
             </button>
 
             <button
@@ -4074,7 +4062,7 @@ export const App: React.FC = () => {
             >
               <svg
                 viewBox="0 0 24 24"
-                className="w-[17px] h-[17px] shrink-0"
+                className="w-[18px] h-[18px] shrink-0"
                 fill="none"
                 stroke="currentColor"
                 strokeWidth="2"
@@ -4098,20 +4086,6 @@ export const App: React.FC = () => {
                 </text>
               </svg>
               <span>Takvim</span>
-              {settings.defaultStartTab === 'calendar' && (
-                <span
-                  className={`text-[10px] leading-none ${
-                    !showRosterTable && activeTab === 'calendar'
-                      ? 'text-amber-200'
-                      : isLight
-                      ? 'text-amber-700'
-                      : 'text-amber-300'
-                  }`}
-                  title="Varsayılan Ana Sayfa"
-                >
-                  ★
-                </span>
-              )}
             </button>
 
             </div>
@@ -4134,7 +4108,7 @@ export const App: React.FC = () => {
               title="Bireysel Bildirim Kutusu"
               aria-label="Bireysel Bildirim Kutusu"
             >
-              <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <Bell className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Bildirimler</span>
               {hasUnreadPersonalNotif && (
                 <span
@@ -4163,7 +4137,7 @@ export const App: React.FC = () => {
               title="Ayarlar"
               aria-label="Ayarlar"
             >
-              <Settings className="w-4 h-4" aria-hidden="true" />
+              <Settings className="w-[18px] h-[18px]" aria-hidden="true" />
               <span className="hidden sm:inline">Ayarlar</span>
             </button>
           </nav>
@@ -4424,6 +4398,8 @@ export const App: React.FC = () => {
           initialSwapShiftType={swapFormPrefill?.shiftType}
         />
       )}
+
+      <PrivacyPromptHost isLight={isLight} />
 
       {showSwapBoard && !isAdminBureauMode && !previewOnly && (
         <SwapBoardSheet

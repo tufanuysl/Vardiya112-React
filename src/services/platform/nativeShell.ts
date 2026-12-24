@@ -9,9 +9,21 @@ export type ShellPermissionKind =
   | 'camera'
   | 'microphone'
   | 'notifications'
-  | 'exactAlarm';
+  | 'exactAlarm'
+  | 'calendar';
 export type ShellPermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
-export type ShellPermissionStates = Record<ShellPermissionKind, ShellPermissionState>;
+/** calendar yalnız kabuk sürümü 3 ve sonrasında gelir. */
+export type ShellPermissionStates = Record<Exclude<ShellPermissionKind, 'calendar'>, ShellPermissionState> & {
+  calendar?: ShellPermissionState;
+};
+
+export interface ShellCalendarEvent {
+  start: number;
+  end: number;
+  title: string;
+  description: string;
+  reminderMinutes: number;
+}
 
 export interface ShellAlarmItem {
   id: number;
@@ -48,6 +60,10 @@ interface ShellBridge {
   replaceAlarms?: (fromId: number, toId: number, itemsJson: string) => number;
   getAlarms?: () => string;
   showNotification?: (itemJson: string) => boolean;
+  isLocationEnabled?: () => boolean;
+  saveCalendarEvents?: (scope: string, from: string, to: string, itemsJson: string, requestId: string) => void;
+  openCalendarAt?: (timeMs: string) => void;
+  removeCalendarEvents?: () => boolean;
 }
 
 interface ShellWindow extends Window {
@@ -75,6 +91,11 @@ export function getShellVersion(): number {
 
 export function hasModernShell(): boolean {
   return getShellVersion() >= 2;
+}
+
+/** Kabuk sürümü 3: telefon takvimine doğrudan yazma ve konum düğmesinin durumu. */
+export function supportsPhoneCalendar(): boolean {
+  return getShellVersion() >= 3;
 }
 
 /** Uygulama APK içinde ama kabuk eski: izin, alarm ve dosya paylaşımı yok. */
@@ -131,8 +152,58 @@ export async function requestShellPermission(
   return reply.state || getShellPermissionStates()?.[kind] || 'prompt';
 }
 
-export function openShellSettings(section: 'app' | 'notifications' | 'exactAlarm' = 'app'): void {
+export function openShellSettings(section: 'app' | 'notifications' | 'exactAlarm' | 'location' = 'app'): void {
   getBridge()?.openSettings?.(section);
+}
+
+/** Kişi açılan ayar sayfasından uygulamaya dönünce (en geç iki dakikada) sonuçlanır. */
+export function waitForShellResume(): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(SHELL_RESUME_EVENT, done);
+      resolve();
+    };
+    const timer = window.setTimeout(done, 120_000);
+    window.addEventListener(SHELL_RESUME_EVENT, done);
+  });
+}
+
+/** Telefonun konum düğmesi: açık, kapalı ya da (eski kabuk, tarayıcı) bilinmiyor. */
+export function isShellLocationOn(): boolean | null {
+  try {
+    const on = getBridge()?.isLocationEnabled?.();
+    return typeof on === 'boolean' ? on : null;
+  } catch {
+    return null;
+  }
+}
+
+/** [from, to) aralığında bu kapsamın (kendi nöbetlerim, bir grup, tüm gruplar) kayıtlarını listeyle değiştirir. */
+export async function saveShellCalendarEvents(
+  scope: string,
+  from: number,
+  to: number,
+  events: ShellCalendarEvent[]
+): Promise<boolean> {
+  if (!supportsPhoneCalendar()) return false;
+  const reply = await callWithReply(
+    (id) => getBridge()?.saveCalendarEvents?.(scope, String(from), String(to), JSON.stringify(events), id),
+    20_000
+  );
+  return Boolean(reply.ok);
+}
+
+export function openShellCalendarAt(timeMs: number): void {
+  getBridge()?.openCalendarAt?.(String(timeMs));
+}
+
+export function removeShellCalendarEvents(): boolean {
+  try {
+    return Boolean(getBridge()?.removeCalendarEvents?.());
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -2797,21 +2797,71 @@ export const findNextShiftForGroup = (
   return null;
 };
 
-export const buildICSContent = (
+export interface MonthShiftEvent {
+  uid: string;
+  start: Date;
+  end: Date;
+  title: string;
+  description: string;
+}
+
+/**
+ * Bir ayın nöbetleri, takvime eklenecek biçimde. groupIdx -1 kişinin kendi nöbetleri, -2 tüm gruplardır.
+ * Takvime başka personelin adı yazılmaz (KVKK: amaç için gerekenden fazlası aktarılmaz).
+ */
+export const collectMonthShiftEvents = (
   year: number,
   month: number,
   groupIdx: number,
   settings: AppSettings,
   refs: RefRecord[],
   notes: NoteItem[]
+): MonthShiftEvent[] => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const fmtHM = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const targetGroups: number[] =
+    groupIdx === -2
+      ? Array.from({ length: settings.numGroups }, (_, idx) => idx)
+      : [groupIdx >= 0 ? groupIdx : -1];
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const events: MonthShiftEvent[] = [];
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dateStr = `${year}-${pad(month)}-${pad(day)}`;
+    for (const gIdx of targetGroups) {
+      const info = querySingleDayForGroup(dateStr, gIdx >= 0 ? gIdx : null, settings, refs, notes);
+      if (info.statusText.startsWith('🟪 İzinli')) continue;
+      for (const shift of [info.dayShift, info.nightShift]) {
+        if (!shift) continue;
+        const isDay = shift.shiftType === 'GUNDUZ';
+        const name = settings.is24HourSystem ? '24 Saat Nöbeti' : isDay ? 'Gündüz Nöbeti' : 'Gece Nöbeti';
+        events.push({
+          uid: `vardiya112-${dateStr}-g${shift.groupIdx}-${isDay ? 'D' : 'N'}@vardiya112.app`,
+          start: shift.startDT,
+          end: shift.endDT,
+          title: `${name} (${info.groupName})`,
+          description: `Saat: ${fmtHM(shift.startDT)} - ${fmtHM(shift.endDT)} (${shift.durationHours} saat)`,
+        });
+      }
+    }
+  }
+  return events;
+};
+
+export const buildICSContent = (
+  year: number,
+  month: number,
+  groupIdx: number,
+  settings: AppSettings,
+  refs: RefRecord[],
+  notes: NoteItem[],
+  reminderMinutes = 60
 ): string => {
   const pad = (n: number) => String(n).padStart(2, '0');
-  const fmtUTC = (d: Date) => {
-    return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(
+  const fmtUTC = (d: Date) =>
+    `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(
       d.getUTCHours()
     )}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
-  };
-  const fmtHM = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const escapeICS = (str: string) =>
     str
       .replace(/\\/g, '\\\\')
@@ -2820,81 +2870,38 @@ export const buildICSContent = (
       .replace(/\r?\n/g, '\\n');
 
   const nowStamp = fmtUTC(new Date());
-  const daysInMonth = new Date(year, month, 0).getDate();
-
-  const targetGroups: number[] =
-    groupIdx === -2
-      ? Array.from({ length: settings.numGroups }, (_, idx) => idx)
-      : [groupIdx >= 0 ? groupIdx : -1];
-
   const calTitle =
     groupIdx === -2
       ? `112 Tüm Gruplar Nöbet Takvimi (${pad(month)}/${year})`
       : `112 Vardiya Nöbet Takvimi (${pad(month)}/${year})`;
-
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//112 Vardiya Sistemi//NONSGML v1.0//TR',
     'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
     `X-WR-CALNAME:${escapeICS(calTitle)}`,
   ];
-
-  for (let day = 1; day <= daysInMonth; day++) {
-    const dateStr = `${year}-${pad(month)}-${pad(day)}`;
-
-    for (const gIdx of targetGroups) {
-      const info = querySingleDayForGroup(dateStr, gIdx, settings, refs, notes);
-      const dayShifts = [info.dayShift, info.nightShift].filter(
-        (s): s is ShiftInstance => s !== null
-      );
-
-      for (const shift of dayShifts) {
-        const isDay = shift.shiftType === 'GUNDUZ';
-        const title = settings.is24HourSystem
-          ? '🚑 24 Saat Nöbeti'
-          : isDay
-          ? '☀️ Gündüz Nöbeti'
-          : '🌙 Akşam Nöbeti';
-
-        const memberInfo = getEffectiveGroupMembersForShift(
-          dateStr,
-          shift.groupIdx,
-          shift.shiftType,
-          settings,
-          refs,
-          notes
-        );
-        const descParts = [
-          `Grup: ${info.groupName}`,
-          `Saat: ${fmtHM(shift.startDT)} - ${fmtHM(shift.endDT)} (${shift.durationHours} Saat)`,
-        ];
-        if (memberInfo.membersText) {
-          descParts.push(`Personel: ${memberInfo.membersText}`);
-        }
-
-        lines.push(
-          'BEGIN:VEVENT',
-          `UID:vardiya112-${dateStr}-g${shift.groupIdx}-${isDay ? 'D' : 'N'}@vardiya112.app`,
-          `DTSTAMP:${nowStamp}`,
-          `DTSTART:${fmtUTC(shift.startDT)}`,
-          `DTEND:${fmtUTC(shift.endDT)}`,
-          `SUMMARY:${escapeICS(`${title} (${info.groupName})`)}`,
-          `DESCRIPTION:${escapeICS(descParts.join('\n'))}`,
-          'STATUS:CONFIRMED',
-          'SEQUENCE:0',
-          'TRANSP:OPAQUE',
-          'BEGIN:VALARM',
-          'TRIGGER:-PT60M',
-          'ACTION:DISPLAY',
-          `DESCRIPTION:${escapeICS(`${title} (${info.groupName}) 1 saat sonra başlıyor`)}`,
-          'END:VALARM',
-          'END:VEVENT'
-        );
-      }
-    }
+  for (const event of collectMonthShiftEvents(year, month, groupIdx, settings, refs, notes)) {
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${event.uid}`,
+      `DTSTAMP:${nowStamp}`,
+      `DTSTART:${fmtUTC(event.start)}`,
+      `DTEND:${fmtUTC(event.end)}`,
+      `SUMMARY:${escapeICS(event.title)}`,
+      `DESCRIPTION:${escapeICS(event.description)}`,
+      'STATUS:CONFIRMED',
+      'SEQUENCE:0',
+      'TRANSP:OPAQUE',
+      'BEGIN:VALARM',
+      `TRIGGER:-PT${reminderMinutes}M`,
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escapeICS(event.title)}`,
+      'END:VALARM',
+      'END:VEVENT'
+    );
   }
-
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
 };

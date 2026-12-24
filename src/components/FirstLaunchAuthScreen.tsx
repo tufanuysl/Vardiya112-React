@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { KVKK_NOTICE, TERMS_OF_USE } from '../legal/kvkk';
+import { LegalText } from './privacy/LegalText';
 import { User } from 'firebase/auth';
 import {
   AppRoleMode,
@@ -1242,7 +1244,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                       type="button"
                       role="checkbox"
                       aria-checked={kvkkAccepted}
-                      aria-label="KVKK Aydınlatma Metni ve Kullanım Koşullarını onayla"
+                      aria-label="KVKK aydınlatma metnini okudum, kullanım koşullarını kabul ediyorum"
                       onClick={() => {
                         setKvkkAccepted((prev) => !prev);
                         setErrorMsg('');
@@ -1265,8 +1267,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                         }}
                         className={`cursor-pointer ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}
                       >
-                        6698 sayılı KVKK Aydınlatma Metni ve Kullanım Koşullarını okudum,
-                        onaylıyorum.
+                        KVKK aydınlatma metnini okudum, kullanım koşullarını kabul ediyorum.
                       </span>{' '}
                       <button
                         type="button"
@@ -1456,7 +1457,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                       type="button"
                       role="checkbox"
                       aria-checked={kvkkAccepted}
-                      aria-label="KVKK Aydınlatma Metni ve Kullanım Koşullarını onayla"
+                      aria-label="KVKK aydınlatma metnini okudum, kullanım koşullarını kabul ediyorum"
                       onClick={() => {
                         setKvkkAccepted((prev) => !prev);
                         setErrorMsg('');
@@ -1479,8 +1480,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                         }}
                         className={`cursor-pointer ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}
                       >
-                        6698 sayılı KVKK Aydınlatma Metni ve Kullanım Koşullarını okudum,
-                        onaylıyorum.
+                        KVKK aydınlatma metnini okudum, kullanım koşullarını kabul ediyorum.
                       </span>{' '}
                       <button
                         type="button"
@@ -1532,7 +1532,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <FileText className="w-4 h-4 text-red-500 shrink-0" />
                 <h2 className="text-xs sm:text-sm font-black truncate">
-                  KVKK Aydınlatma Metni &amp; Kullanım Koşulları
+                  KVKK aydınlatma metni ve koşullar
                 </h2>
               </div>
               <button
@@ -1550,40 +1550,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
               onScroll={handleKvkkScroll}
               className="flex-1 overflow-y-auto p-4 space-y-3 text-xs leading-relaxed"
             >
-              <div className="space-y-1">
-                <h3 className="font-extrabold text-red-500">
-                  1. 6698 Sayılı KVKK Aydınlatma Metni
-                </h3>
-                <p className={isLight ? 'text-zinc-600' : 'text-zinc-300'}>
-                  Vardiya 112 uygulaması kapsamında hesabınız üzerinden sağlanan temel kimlik
-                  bilgileri (ad, e-posta/kullanıcı adı, kullanıcı kimliği) ile bağlı 112 AÇM
-                  biriminiz, nöbet grubunuz ve oluşturduğunuz bireysel izin/nöbet değişimi/not
-                  kayıtları yalnızca nöbet çizelgesi takibi, kurum içi vardiya senkronizasyonu ve
-                  kimlik doğrulama amacıyla işlenmektedir.
-                </p>
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="font-extrabold text-red-500">2. Açık Rıza ve Veri Gizliliği</h3>
-                <p className={isLight ? 'text-zinc-600' : 'text-zinc-300'}>
-                  Kişisel vardiya notlarınız, izin ve nöbet değişimi talepleriniz yalnızca kendi
-                  personel hesabınıza özel olarak ayrıştırılır ve yetkili 112 AÇM idari büro onay
-                  süreçleri dışında üçüncü kişi veya ticari kuruluşlarla paylaşılmaz. 6698 sayılı
-                  Kanun&apos;un 11. maddesi kapsamındaki haklarınız saklıdır.
-                </p>
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="font-extrabold text-red-500">
-                  3. Kullanım Koşulları ve Sorumluluk
-                </h3>
-                <p className={isLight ? 'text-zinc-600' : 'text-zinc-300'}>
-                  Uygulamada yer alan vardiya, icap ve nöbet değişimi kayıtları planlama ve
-                  bilgilendirme kolaylığı sağlar. Resmi nöbet listelerinde kurum idari bürosunun
-                  onaylı çizelgeleri esas alınır. Kullanıcı yalnızca kendi hesabı ile işlem
-                  gerçekleştirmeyi kabul eder.
-                </p>
-              </div>
+              <LegalText sections={[...KVKK_NOTICE, ...TERMS_OF_USE]} isLight={isLight} />
             </div>
 
             <div
@@ -1619,7 +1586,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                   }}
                   className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white text-xs font-extrabold cursor-pointer shadow-md shadow-red-600/25"
                 >
-                  Okudum, Onaylıyorum
+                  Okudum, kabul ediyorum
                 </button>
               </div>
             </div>

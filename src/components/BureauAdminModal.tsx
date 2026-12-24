@@ -8648,8 +8648,6 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                   <AdminAppSettingsSection
                     settings={settings}
                     isLight={isLight}
-                    senderDefaultName={currentUser?.displayName || settings.activeWorkerName || ''}
-                    unitName={activeUnit?.name || settings.activeUnitName || ''}
                     appUpdate={appUpdate}
                     onUpdateSettings={onUpdateSettings}
                     onTriggerToast={onTriggerToast}

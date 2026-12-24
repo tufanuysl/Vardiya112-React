@@ -32,9 +32,4 @@ export {
   type FileDeliveryOptions as NativeFileShareOptions,
 } from '../services/files/fileService';
 
-export {
-  requestCurrentLocation,
-  type CoordinatesResult as NativeCoordinatesResult,
-} from '../services/permissions/permissionService';
-
 export { getNativeSpeechRecognitionPlugin } from '../services/audio/voiceInputService';

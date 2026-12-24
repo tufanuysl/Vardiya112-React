@@ -4,7 +4,6 @@ import {
   querySingleDayForGroup,
   getEffectiveGroupIdxForDate,
   getEffectiveGroupMembersForShift,
-  buildICSContent,
   toISODate,
   trDateFormatter,
   isSamePersonNameTR,
@@ -14,7 +13,23 @@ import { getTurkishOfficialHolidayName } from '../utils/turkishHolidays';
 import {
   ChevronLeft,
   ChevronRight,
-  Download,
+  AlarmClock,
+  ArrowLeftRight,
+  CalendarDays,
+  CalendarOff,
+  CalendarPlus,
+  Clock,
+  Hourglass,
+  Landmark,
+  Moon,
+  PhoneCall,
+  Plus,
+  Sofa,
+  Star,
+  Sun,
+  Sunrise,
+  Users,
+  X,
   Share2,
   Copy,
   Check,
@@ -31,7 +46,7 @@ import { isOutdatedApkShell } from '../services/platform/nativeShell';
 import { AdminSection } from './BureauAdminModal';
 import { getThemePreset } from '../themes';
 import { getInstitutionMeta } from '../services/institutionUnitService';
-import { saveOrShareFile } from '../services/files/fileService';
+import { addMonthToPhoneCalendar } from '../services/calendar/phoneCalendarService';
 
 // Bir nöbetin, gösterilen aydaki resmi tatil/bayram günlerine denk gelen saatleri (00:00-24:00 dilimleri).
 const holidayOverlapHours = (start: Date, end: Date, year: number, month: number): number => {
@@ -170,7 +185,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     'all' | 'leave' | 'idari_ucretsiz' | 'icap_swap'
   >('all');
   const [copiedSchedule, setCopiedSchedule] = useState(false);
-  const [icsExported, setIcsExported] = useState(false);
+  const [addingToCalendar, setAddingToCalendar] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [shareDone, setShareDone] = useState(false);
   const [showMonthPicker, setShowMonthPicker] = useState(false);
@@ -237,6 +252,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
   // Resolve the active person whose individual calendar is displayed when not in All-Groups (-2) view
   const activeCalendarWorker = useMemo(() => {
+    // Bir grup seçiliyken takvim o grubun ortak nöbet düzenidir; kimsenin kişisel izni karışmaz.
+    if (calendarGroupIdx >= 0) return '';
     const ownWorker = (settings.activeWorkerName || '').trim();
     if (!isAdminBureauMode) {
       return ownWorker;
@@ -254,32 +271,6 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       return allUnitPersonnel[0]?.name || '';
     }
 
-    if (calendarGroupIdx >= 0) {
-      const groupMembers = allUnitPersonnel.filter((p) => p.groupIdx === calendarGroupIdx);
-      if (
-        effectiveInspectedPerson &&
-        groupMembers.some((p) => isSamePersonNameTR(p.name, effectiveInspectedPerson))
-      ) {
-        return effectiveInspectedPerson;
-      }
-      if (ownWorker && groupMembers.some((p) => isSamePersonNameTR(p.name, ownWorker))) {
-        return ownWorker;
-      }
-      const memberWithOverride = groupMembers.find((p) =>
-        sourceNotes.some(
-          (it) =>
-            (it.swapMyPerson && isSamePersonNameTR(it.swapMyPerson, p.name)) ||
-            (it.type === 'Nöbet Değişimi' &&
-              it.swapWithPerson &&
-              isSamePersonNameTR(it.swapWithPerson, p.name))
-        )
-      );
-      if (memberWithOverride) {
-        return memberWithOverride.name;
-      }
-      return groupMembers[0]?.name || ownWorker;
-    }
-
     return ownWorker;
   }, [
     isAdminBureauMode,
@@ -292,14 +283,14 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   ]);
 
   const effectiveSettingsForCalendar = useMemo<AppSettings>(() => {
-    if (!activeCalendarWorker || settings.activeWorkerName === activeCalendarWorker) {
+    if (calendarGroupIdx < 0 && (!activeCalendarWorker || settings.activeWorkerName === activeCalendarWorker)) {
       return settings;
     }
     return {
       ...settings,
       activeWorkerName: activeCalendarWorker,
     };
-  }, [settings, activeCalendarWorker]);
+  }, [settings, activeCalendarWorker, calendarGroupIdx]);
 
   const effectiveNotesForCalendar = useMemo<NoteItem[]>(() => {
     const sourceNotes = allNotes || notes;
@@ -308,6 +299,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     if (isSecurityNwhMode(effectiveSettingsForCalendar)) {
       return sourceNotes;
     }
+    if (calendarGroupIdx >= 0) return [];
     if (!activeCalendarWorker) {
       return notes;
     }
@@ -334,6 +326,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     });
   }, [
     isAdminBureauMode,
+    calendarGroupIdx,
     activeCalendarWorker,
     effectiveSettingsForCalendar,
     settings.activeWorkerName,
@@ -687,35 +680,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     todayISO,
   ]);
 
-  const handleExportICS = async () => {
-    const targetGroup =
-      calendarGroupIdx === -2 ? -2 : calendarGroupIdx >= 0 ? calendarGroupIdx : -1;
-    const icsContent = buildICSContent(
-      calendarYear,
-      calendarMonth,
-      targetGroup,
-      effectiveSettingsForCalendar,
-      refHistory,
-      effectiveNotesForCalendar
-    );
-    const filename = `vardiya_${calendarYear}_${String(calendarMonth).padStart(2, '0')}.ics`;
-
-    const res = await saveOrShareFile({
-      fileName: filename,
-      mimeType: 'text/calendar',
-      textContent: icsContent,
-      mode: 'download',
-      title: filename,
-      text: 'Vardiya 112 Takvim Dosyası (.ics)',
-      dialogTitle: 'Takvim Uygulaması ile Aç',
-      preferFileOpener: true,
-    });
-
-    if (res.ok && res.method !== 'cancelled') {
-      setIcsExported(true);
-      window.setTimeout(() => setIcsExported(false), 2000);
-    } else if (!res.ok) {
-      onNotify?.('Takvim dosyası hazırlanamadı', res.error || 'Lütfen tekrar deneyin.');
+  const handleAddToPhoneCalendar = async () => {
+    if (addingToCalendar) return;
+    setAddingToCalendar(true);
+    try {
+      const res = await addMonthToPhoneCalendar({
+        year: calendarYear,
+        month: calendarMonth,
+        groupIdx: calendarGroupIdx,
+        settings: effectiveSettingsForCalendar,
+        refHistory,
+        notes: effectiveNotesForCalendar,
+      });
+      if (res.status !== 'declined') onNotify?.(res.title, res.message);
+    } finally {
+      setAddingToCalendar(false);
     }
   };
 
@@ -832,6 +811,58 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+  };
+
+  // Gün ızgarasında parmakla sağa sola kaydırınca ay değişir; sayfa geçişi ızgaranın dışında kalır.
+  const monthGridRef = useRef<HTMLDivElement | null>(null);
+  const monthSwipeRef = useRef<{ x: number; y: number; at: number; dx: number; axis: 'x' | 'y' | null } | null>(null);
+
+  const moveMonthGrid = (dx: number, animate: boolean) => {
+    const grid = monthGridRef.current;
+    if (!grid) return;
+    grid.style.transition = animate ? 'transform 180ms ease-out, opacity 180ms ease-out' : 'none';
+    grid.style.transform = dx ? `translate3d(${dx}px, 0, 0)` : '';
+    grid.style.opacity = dx ? String(Math.max(0.45, 1 - Math.abs(dx) / 420)) : '';
+  };
+
+  const monthSwipeHandlers: React.HTMLAttributes<HTMLDivElement> = {
+    onTouchStart: (e) => {
+      const t = e.touches[0];
+      monthSwipeRef.current =
+        e.touches.length === 1 ? { x: t.clientX, y: t.clientY, at: Date.now(), dx: 0, axis: null } : null;
+    },
+    onTouchMove: (e) => {
+      const swipe = monthSwipeRef.current;
+      if (!swipe) return;
+      const dx = e.touches[0].clientX - swipe.x;
+      const dy = e.touches[0].clientY - swipe.y;
+      if (!swipe.axis) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        swipe.axis = Math.abs(dx) > Math.abs(dy) * 1.1 ? 'x' : 'y';
+      }
+      if (swipe.axis !== 'x') return;
+      swipe.dx = dx;
+      moveMonthGrid(dx, false);
+    },
+    onTouchEnd: () => {
+      const swipe = monthSwipeRef.current;
+      monthSwipeRef.current = null;
+      if (swipe?.axis !== 'x') return;
+      // Kaydırmanın sonunda parmağın altındaki gün seçilmesin.
+      longPressTriggeredRef.current = true;
+      const quick = Date.now() - swipe.at < 300 && Math.abs(swipe.dx) > 30;
+      if (quick || Math.abs(swipe.dx) > 70) {
+        moveMonthGrid(0, false);
+        if (swipe.dx < 0) handleNextMonth();
+        else handlePrevMonth();
+      } else {
+        moveMonthGrid(0, true);
+      }
+    },
+    onTouchCancel: () => {
+      monthSwipeRef.current = null;
+      moveMonthGrid(0, true);
+    },
   };
 
   const handleDayPointerDown = (isoDate: string) => {
@@ -1024,7 +1055,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         embeddedInAdminHome ? 'w-full gap-2.5' : 'h-full max-h-full w-full justify-center gap-2'
       } max-w-[400px] mx-auto flex flex-col items-center`}
     >
-      {/* 1. ROUNDED CALENDAR CARD (Touch swipe bubbles cleanly to page carousel from anywhere) */}
+      {/* 1. ROUNDED CALENDAR CARD */}
       <div
         onTouchStart={(e) => {
           const t = e.touches[0];
@@ -1077,7 +1108,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               className={`flex-1 min-h-[44px] py-1 px-3 rounded-xl text-sm sm:text-base font-black tracking-tight text-center truncate transition cursor-pointer whitespace-nowrap ${
                 isLight ? 'hover:bg-slate-100 text-slate-900' : 'hover:bg-slate-800/80 text-white'
               }`}
-              title="Ay ve Yıl Seçmek İçin Dokunun (veya Takvimi Sağa/Sola Kaydırın)"
+              title="Ay ve yıl seç"
               aria-expanded={showMonthPicker}
             >
               <span key={monthKey} className={`inline-block ${monthSlideClass}`}>
@@ -1178,7 +1209,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   title="Gruba Göre Filtrele"
                 >
                   <option value="-2" className="bg-slate-900 text-white">
-                    🏢 Tüm Gruplar ({settings.numGroups})
+                    Tüm Gruplar ({settings.numGroups})
                   </option>
                   {Array.from({ length: settings.numGroups }, (_, i) => (
                     <option key={i} value={String(i)} className="bg-slate-900 text-white">
@@ -1221,7 +1252,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   title="Personele Göre Bireysel Takvim Filtrele"
                 >
                   <option value="" className="bg-slate-900 text-white">
-                    👥 Tüm Personeller ({filteredAdminPersonnelList.length})
+                    Tüm Personeller ({filteredAdminPersonnelList.length})
                   </option>
                   {filteredAdminPersonnelList.map((p, idx) => (
                     <option
@@ -1229,7 +1260,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       value={`person:${p.name}`}
                       className="bg-slate-900 text-white"
                     >
-                      👤 {p.name} ({formatCompactGroupLabel(p.groupIdx)})
+                      {p.name} ({formatCompactGroupLabel(p.groupIdx)})
                     </option>
                   ))}
                 </select>
@@ -1306,7 +1337,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-amber-300'
                   }`}
                 >
-                  <span>☀️</span>
+                  <Sun className="w-3 h-3 shrink-0" aria-hidden="true" />
                   <span>Gündüz</span>
                 </button>
 
@@ -1324,7 +1355,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-indigo-300'
                     }`}
                   >
-                    <span>🌙</span>
+                    <Moon className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>Gece</span>
                   </button>
                 )}
@@ -1342,7 +1373,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-purple-300'
                   }`}
                 >
-                  <span>🟪</span>
+                  <CalendarOff className="w-3 h-3 shrink-0" aria-hidden="true" />
                   <span>İzin/Rapor</span>
                   {monthGeneralLeaveDays > 0 && (
                     <span className="px-1 rounded bg-purple-500/30 text-[9px] font-black">
@@ -1366,7 +1397,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-fuchsia-300'
                   }`}
                 >
-                  <span>🏛️</span>
+                  <Landmark className="w-3 h-3 shrink-0" aria-hidden="true" />
                   <span>İdari/Ücretsiz</span>
                   {monthGeneralIdariUcretsizDays > 0 && (
                     <span className="px-1 rounded bg-fuchsia-500/30 text-[9px] font-black">
@@ -1390,7 +1421,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-amber-300'
                   }`}
                 >
-                  <span>🔄</span>
+                  <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
                   <span>İcap/Değişim</span>
                   {monthGeneralIcapAndSwaps > 0 && (
                     <span className="px-1 rounded bg-amber-500/30 text-[9px] font-black">
@@ -1495,20 +1526,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
                   <button
                     type="button"
-                    onClick={handleExportICS}
+                    onClick={() => void handleAddToPhoneCalendar()}
+                    disabled={addingToCalendar}
                     className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                      icsExported
-                        ? isLight
-                          ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                          : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                        : isLight
+                      isLight
                         ? 'bg-slate-50 border-slate-200/80 text-slate-600 hover:text-slate-950 hover:bg-slate-100'
                         : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800'
                     }`}
-                    title="Takvime Ekle (.ics)"
-                    aria-label="Takvime Ekle (.ics İndir)"
+                    title="Telefon takvimine ekle"
+                    aria-label="Telefon takvimine ekle"
                   >
-                    {icsExported ? <Check className="w-4 h-4" aria-hidden="true" /> : <Download className="w-4 h-4" aria-hidden="true" />}
+                    {addingToCalendar ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <CalendarPlus className="w-4 h-4" aria-hidden="true" />}
                   </button>
 
                   <button
@@ -1553,7 +1581,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   }`}
                 >
                   <option value="-1" className="bg-slate-900 text-white">
-                    {activeCalendarWorker ? `${activeCalendarWorker}` : 'Grubum'}
+                    {settings.activeWorkerName || 'Grubum'}
                   </option>
                   <optgroup label="Diğer Gruplar" className="bg-slate-900 text-white">
                     {Array.from({ length: settings.numGroups }, (_, i) => (
@@ -1664,9 +1692,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
         {/* Fixed-Height Vertically Centered Day Grid Container */}
         <div
+          ref={monthGridRef}
+          data-no-swipe
+          {...monthSwipeHandlers}
           className={`${
             embeddedInAdminHome ? 'min-h-[268px] sm:min-h-[276px]' : 'h-[306px] sm:h-[318px]'
-          } w-full flex flex-col justify-center`}
+          } w-full flex flex-col justify-center touch-pan-y`}
         >
           <div key={monthKey} className={`w-full grid grid-cols-7 gap-1 ${monthSlideClass}`}>
             {cells.map((cell, idx) => {
@@ -1748,9 +1779,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     >
                       <span className="text-[10px] font-black leading-none mx-auto tabular-nums">
                         {cell.holidayName && (
-                          <span className={isLight ? 'text-amber-600' : 'text-amber-300'} aria-hidden="true">
-                            ★
-                          </span>
+                          <Star
+                            className={`inline-block w-2 h-2 mr-px align-baseline fill-current ${
+                              isLight ? 'text-amber-600' : 'text-amber-300'
+                            }`}
+                            aria-hidden="true"
+                          />
                         )}
                         {cell.dayNum}
                       </span>
@@ -1788,8 +1822,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                           : 'bg-amber-500/20 text-amber-300'
                       } ${dimMorning ? 'opacity-35' : 'opacity-100'}`}
                     >
-                      <span className="text-[8px] leading-none shrink-0" aria-hidden="true">☀️</span>
-                      <span className="text-[9.5px] font-extrabold leading-none tracking-tight truncate">
+                      <Sun className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                      <span className="text-[9.5px] font-extrabold leading-[1.3] tracking-tight truncate">
                         {cell.dayGroupLabel}
                       </span>
                     </div>
@@ -1802,8 +1836,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                           : 'bg-indigo-500/25 text-indigo-200 border-white/5'
                       } ${dimNight ? 'opacity-35' : 'opacity-100'}`}
                     >
-                      <span className="text-[8px] leading-none shrink-0" aria-hidden="true">🌙</span>
-                      <span className="text-[9.5px] font-extrabold leading-none tracking-tight truncate">
+                      <Moon className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                      <span className="text-[9.5px] font-extrabold leading-[1.3] tracking-tight truncate">
                         {cell.nightGroupLabel}
                       </span>
                     </div>
@@ -1891,20 +1925,26 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
                 >
                   {cell.holidayName && (
-                    <span
+                    <Star
                       aria-hidden="true"
-                      className={`absolute top-0.5 right-1 text-[9px] leading-none ${
-                        isLight ? 'text-amber-600' : 'text-amber-300'
+                      className={`absolute top-1 right-1 w-2 h-2 fill-current ${
+                        cell.shiftKind === 'leave'
+                          ? 'text-amber-200'
+                          : cell.shiftKind === 'icap'
+                          ? 'text-amber-800'
+                          : isLight
+                          ? 'text-amber-600'
+                          : 'text-amber-300'
                       }`}
-                    >
-                      ★
-                    </span>
+                    />
                   )}
                   {/* Day Number */}
                   <span
                     className={`text-[13px] leading-none tabular-nums ${
                       cell.isToday
-                        ? isLight
+                        ? cell.shiftKind === 'leave' || cell.shiftKind === 'icap'
+                          ? 'font-black'
+                          : isLight
                           ? 'font-black text-sky-800'
                           : 'font-black text-sky-300'
                         : cell.shiftKind !== 'none'
@@ -1918,7 +1958,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   {/* Nöbet etiketi: renk dışında yazıyla da ayırt edilir */}
                   {cell.shortLabel ? (
                     <span
-                      className={`text-[10px] sm:text-[11px] font-bold tracking-tight leading-none max-w-full truncate ${badgeColor}`}
+                      className={`text-[10px] sm:text-[11px] font-bold tracking-tight leading-[1.3] max-w-full truncate ${badgeColor}`}
                     >
                       {getCellDisplayLabel(cell.shortLabel)}
                     </span>
@@ -2056,7 +2096,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 : i === effectiveGroupIdx);
 
             let statusLabel = 'İstirahat';
-            let iconEmoji = '🛋️';
+            let StatusIcon = Sofa;
             let cardBgClass = isLight
               ? 'bg-slate-100/95 border-slate-200/90 text-slate-700'
               : 'bg-[#101521]/95 border-slate-800/90 text-slate-300';
@@ -2065,35 +2105,35 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             if (isConfigured) {
               if (gInfo.statusText.startsWith('🟪 İzinli')) {
                 statusLabel = 'İzinli';
-                iconEmoji = '🟪';
+                StatusIcon = CalendarOff;
                 cardBgClass = isLight
                   ? 'bg-purple-50/95 border-purple-300'
                   : 'bg-purple-950/60 border-purple-500/45';
                 labelColorClass = isLight ? 'text-purple-800' : 'text-purple-200';
               } else if (gInfo.statusText.startsWith('🟨 İcap Nöbeti')) {
                 statusLabel = gInfo.nightShift ? 'İcap (A)' : 'İcap (S)';
-                iconEmoji = '🟨';
+                StatusIcon = PhoneCall;
                 cardBgClass = isLight
                   ? 'bg-amber-50/95 border-amber-300'
                   : 'bg-amber-950/50 border-amber-500/45';
                 labelColorClass = isLight ? 'text-amber-800' : 'text-amber-200';
               } else if (gInfo.nightShift) {
                 statusLabel = 'Gece';
-                iconEmoji = '🌙';
+                StatusIcon = Moon;
                 cardBgClass = isLight
                   ? 'bg-indigo-50/95 border-indigo-300'
                   : 'bg-[#13162b]/95 border-indigo-500/40';
                 labelColorClass = isLight ? 'text-indigo-800' : 'text-indigo-200';
               } else if (gInfo.dayShift) {
                 statusLabel = settings.is24HourSystem ? '24 Saat' : 'Gündüz';
-                iconEmoji = settings.is24HourSystem ? '⏰' : '☀️';
+                StatusIcon = settings.is24HourSystem ? AlarmClock : Sun;
                 cardBgClass = isLight
                   ? 'bg-amber-50/95 border-amber-300'
                   : 'bg-[#1f1912]/95 border-amber-500/45';
                 labelColorClass = isLight ? 'text-amber-800' : 'text-amber-200';
               } else if (gInfo.morningCarryover) {
                 statusLabel = 'Sabah çıkış';
-                iconEmoji = '🌅';
+                StatusIcon = Sunrise;
                 cardBgClass = isLight
                   ? 'bg-sky-50/95 border-sky-300'
                   : 'bg-[#0f1d27]/95 border-sky-500/45';
@@ -2123,7 +2163,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 } transition cursor-pointer ${cardBgClass} ${highlightFrameClass}`}
               >
                 <span
-                  className={`text-xs font-extrabold leading-none truncate max-w-full ${
+                  className={`text-xs font-extrabold leading-[1.3] truncate max-w-full ${
                     isHighlighted
                       ? 'text-[var(--highlight-text,var(--accent))]'
                       : isLight
@@ -2134,9 +2174,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   {shortHeader}
                 </span>
 
-                <span className="text-lg leading-none my-0.5 select-none" aria-hidden="true">
-                  {iconEmoji}
-                </span>
+                <StatusIcon className={`w-5 h-5 my-0.5 shrink-0 ${labelColorClass}`} aria-hidden="true" />
 
                 <span
                   className={`text-[9px] sm:text-[9.5px] font-bold leading-none tracking-tighter whitespace-nowrap max-w-full ${labelColorClass}`}
@@ -2183,12 +2221,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           );
 
           const groupStatusBadge = selGroupInfo.nightShift
-            ? '🌙 Gece Nöbeti'
+            ? 'Gece Nöbeti'
             : selGroupInfo.dayShift
-            ? '☀️ Gündüz Nöbeti'
+            ? 'Gündüz Nöbeti'
             : selGroupInfo.morningCarryover
-            ? '🌅 Sabah Çıkışı'
-            : '🛋️ İstirahat';
+            ? 'Sabah Çıkışı'
+            : 'İstirahat';
 
           return (
             <>
@@ -2205,7 +2243,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               >
                 <div className="flex items-center justify-between gap-2 border-b pb-1.5 border-slate-500/20">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-xs leading-none">👥</span>
+                    <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span className="text-xs font-extrabold truncate text-[var(--highlight-text,var(--accent))]">
                       {settings.groupNames[inspectedGroupPopupIdx] || `${inspectedGroupPopupIdx + 1}. Grup`} Personelleri
                     </span>
@@ -2229,9 +2267,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     <button
                       type="button"
                       onClick={() => setInspectedGroupPopupIdx(null)}
-                      className="text-[11px] font-bold text-slate-400 hover:text-rose-400 px-1.5 py-0.5 rounded-lg cursor-pointer"
+                      aria-label="Kapat"
+                      className="min-w-[32px] min-h-[32px] flex items-center justify-center text-[11px] font-bold text-slate-400 hover:text-rose-400 px-1.5 py-0.5 rounded-lg cursor-pointer"
                     >
-                      Kapat ✕
+                      <X className="w-4 h-4" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -2255,9 +2294,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                             : 'bg-slate-800/90 text-slate-100 border-slate-700/70'
                         }`}
                       >
-                        {item.isSwappedIn && <span className="text-[10px]">🔄</span>}
-                        {item.isExtraShift && <span className="text-[10px]">➕</span>}
-                        {item.isIcap && <span className="text-[10px]">🟨</span>}
+                        {item.isSwappedIn && <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                        {item.isExtraShift && <Plus className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                        {item.isIcap && <PhoneCall className="w-3 h-3 shrink-0" aria-hidden="true" />}
                         <span>{item.name}</span>
                         {item.isSwappedIn && item.replacedName && (
                           <span className="text-[10px] opacity-75 font-medium">
@@ -2379,7 +2418,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   : 'text-slate-300 hover:text-white bg-black/25'
               }`}
             >
-              {isGuestAllGroups ? 'Tümü (Sabah+Gece)' : `Tümü (${dayCount + nightCount})`}
+              {isGuestAllGroups ? 'Tümü' : `Tümü (${dayCount + nightCount})`}
             </button>
 
             <button
@@ -2395,9 +2434,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   : 'text-slate-300 hover:text-amber-200 bg-black/25'
               }`}
             >
-              <span className="text-[11px] leading-none" aria-hidden="true">
-                {settings.is24HourSystem ? '⏰' : '☀️'}
-              </span>
+              {settings.is24HourSystem ? (
+                <AlarmClock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
               <span>
                 {isGuestAllGroups
                   ? 'Sabah'
@@ -2421,7 +2462,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                     : 'text-slate-300 hover:text-indigo-200 bg-black/25'
                 }`}
               >
-                <span className="text-[11px] leading-none" aria-hidden="true">🌙</span>
+                <Moon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{isGuestAllGroups ? 'Gece' : `Gece (${nightCount})`}</span>
               </button>
             )}
@@ -2437,15 +2478,15 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               isAdminBureauMode ? (
                 <>
                   <div className="flex items-center gap-1">
-                    <span aria-hidden="true">🏢</span>
+                    <Building2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>{settings.numGroups} Grup</span>
                   </div>
                   <div className={`flex items-center gap-1 ${isLight ? 'text-purple-800' : 'text-purple-300'}`}>
-                    <span aria-hidden="true">🟪</span>
+                    <CalendarOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Aylık İzin: {monthGeneralLeaveDays} gün</span>
                   </div>
                   <div className={`flex items-center gap-1 ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
-                    <span aria-hidden="true">🟨</span>
+                    <PhoneCall className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>İcap/Değişim: {monthGeneralIcapAndSwaps}</span>
                   </div>
                   {pendingLeaveRequestsCount > 0 && (
@@ -2456,20 +2497,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         isLight ? 'text-amber-800' : 'text-amber-300'
                       }`}
                     >
-                      <span>⏳ {pendingLeaveRequestsCount} Onay Bekliyor</span>
+                      <Hourglass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{pendingLeaveRequestsCount} Onay Bekliyor</span>
                     </button>
                   )}
                 </>
               ) : (
                 <>
                   <div className={`flex items-center gap-1 ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
-                    <span aria-hidden="true">☀️</span>
+                    <Sun className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>
                       Sabah: {settings.dayStart}-{settings.dayEnd}
                     </span>
                   </div>
                   <div className={`flex items-center gap-1 ${isLight ? 'text-indigo-800' : 'text-indigo-300'}`}>
-                    <span aria-hidden="true">🌙</span>
+                    <Moon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>
                       Gece: {settings.nightStart}-{settings.nightEnd}
                     </span>
@@ -2479,20 +2521,20 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             ) : (
               <>
                 <div className="flex items-center gap-1">
-                  <span aria-hidden="true">📅</span>
+                  <CalendarDays className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Nöbet: {dayCount + nightCount} gün</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <span aria-hidden="true">🛋️</span>
+                  <Sofa className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Dinlenme: {restCount} gün</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <span aria-hidden="true">🕗</span>
+                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Toplam: {totalHours} sa</span>
                 </div>
                 {monthHasHoliday && (
                   <div className={`flex items-center gap-1 ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
-                    <span aria-hidden="true">★</span>
+                    <Star className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Tatil: {holidayHours} sa</span>
                   </div>
                 )}

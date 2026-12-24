@@ -1,8 +1,6 @@
 // Centralized Device Permissions Service (Web, PWA, Android & iOS via Capacitor)
 // Keeps permission queries, native plugin bridges, and user-facing Turkish denial messages in one place.
 
-import { API_ENDPOINTS } from '../../config/appConfig';
-import { toAbsoluteApiUrl } from '../api/apiClient';
 import { getNativePlugin, getPlatformInfo } from '../platform/platformService';
 import {
   getShellPermissionStates,
@@ -200,90 +198,7 @@ export async function requestMicrophonePermission(): Promise<PermissionCheckOutc
 export interface CoordinatesResult {
   lat: number;
   lng: number;
-  source?: 'gps' | 'ip';
-}
-
-async function fetchJsonWithTimeout(url: string, timeoutMs = 4500): Promise<Record<string, unknown> | null> {
-  if (typeof fetch !== 'function') return null;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller?.signal,
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as Record<string, unknown>;
-    return data && typeof data === 'object' ? data : null;
-  } catch {
-    return null;
-  } finally {
-    if (timer !== null) {
-      window.clearTimeout(timer);
-    }
-  }
-}
-
-/**
- * Network-based fallback geolocation (CORS-enabled HTTPS endpoints).
- * Essential inside the Android WebView APK shell where ACCESS_FINE_LOCATION is not
- * declared in the wrapper manifest and navigator.geolocation rejects immediately.
- */
-async function fetchApproximateLocationByIp(): Promise<CoordinatesResult | null> {
-  const endpoints = [
-    toAbsoluteApiUrl(API_ENDPOINTS.GEO_IP),
-    'https://get.geojs.io/v1/ip/geo.json',
-    'https://ipwho.is/',
-    'https://freeipapi.com/api/json',
-  ];
-
-  const attempts = endpoints.map(async (endpoint) => {
-    const data = await fetchJsonWithTimeout(endpoint, 4800);
-    if (!data || data.success === false || data.status === 'fail') {
-      throw new Error('geo-empty');
-    }
-    const rawLat = data.latitude ?? data.lat;
-    const rawLng = data.longitude ?? data.lon ?? data.lng;
-    const lat = typeof rawLat === 'number' ? rawLat : parseFloat(String(rawLat ?? ''));
-    const lng = typeof rawLng === 'number' ? rawLng : parseFloat(String(rawLng ?? ''));
-    if (
-      Number.isFinite(lat) &&
-      Number.isFinite(lng) &&
-      Math.abs(lat) <= 90 &&
-      Math.abs(lng) <= 180 &&
-      (lat !== 0 || lng !== 0)
-    ) {
-      return { lat, lng, source: 'ip' as const };
-    }
-    throw new Error('geo-invalid');
-  });
-
-  return new Promise<{ lat: number; lng: number; source: 'ip' } | null>((resolve) => {
-    let settled = false;
-    let remaining = attempts.length;
-    if (remaining === 0) {
-      resolve(null);
-      return;
-    }
-    attempts.forEach((attempt) => {
-      attempt.then(
-        (result) => {
-          if (!settled) {
-            settled = true;
-            resolve(result);
-          }
-        },
-        () => {
-          remaining -= 1;
-          if (!settled && remaining <= 0) {
-            settled = true;
-            resolve(null);
-          }
-        }
-      );
-    });
-  });
+  source?: 'gps';
 }
 
 export async function requestLocationPermissionExplicitly(): Promise<'granted' | 'denied' | 'prompt'> {
@@ -344,99 +259,51 @@ function queryBrowserGeolocation(options: PositionOptions): Promise<CoordinatesR
   });
 }
 
-export async function requestCurrentLocation(
-  timeoutMs = 15_000,
-  allowIpFallback = false
-): Promise<CoordinatesResult> {
-  if (isOutdatedApkShell()) {
-    const ipCoords = allowIpFallback ? await fetchApproximateLocationByIp() : null;
-    if (ipCoords) return ipCoords;
-    throw new Error(NEW_APK_NEEDED_MESSAGE);
-  }
+/** WebView bazen hiç yanıt vermez; düğme sonsuza dek dönmesin diye kendi sınırımız da var. */
+function readOnce(options: PositionOptions): Promise<CoordinatesResult> {
+  return Promise.race([
+    queryBrowserGeolocation(options),
+    new Promise<never>((_, reject) =>
+      window.setTimeout(() => reject({ code: 3 }), (options.timeout || 10_000) + 2_000)
+    ),
+  ]);
+}
 
-  const permState = await requestLocationPermissionExplicitly();
-  if (permState === 'denied') {
-    throw new Error(getPermissionDeniedGuide('geolocation'));
-  }
-
+/**
+ * Konumu bir kez okur. İl bulmak için yaklaşık konum yeterlidir ve hızlıdır; precise yalnız iş yeri
+ * gibi tam nokta gereken yerde kullanılır. IP adresinden konum tahmini yapılmaz.
+ */
+export async function readDevicePosition(precise = false): Promise<CoordinatesResult> {
   const CapGeo = getNativePlugin('Geolocation');
   if (CapGeo && typeof CapGeo.getCurrentPosition === 'function') {
     try {
-      const pos = await CapGeo.getCurrentPosition({
-        enableHighAccuracy: true,
-        timeout: Math.max(8000, timeoutMs),
-        maximumAge: 0,
-      });
+      const pos = await CapGeo.getCurrentPosition({ enableHighAccuracy: precise, timeout: 10_000, maximumAge: 60_000 });
       if (pos?.coords && typeof pos.coords.latitude === 'number') {
-        return {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          source: 'gps',
-        };
+        return { lat: pos.coords.latitude, lng: pos.coords.longitude, source: 'gps' };
       }
     } catch {
-      // Fall through to standard navigator.geolocation
+      // Tarayıcının kendi konum okuması denenir.
     }
   }
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new Error('Bu cihaz konum bilgisi veremiyor. İlini listeden seçebilirsin.');
+  }
 
-  let primaryError: Error | null = null;
-
-  if (typeof navigator !== 'undefined' && navigator.geolocation) {
+  let failure: { code?: number } | null = null;
+  for (const enableHighAccuracy of [precise, !precise]) {
     try {
-      // 1st pass: Explicit high-accuracy fresh GPS fix (prevents stale or ISP-routed Bursa coordinates)
-      const highAccCoords = await queryBrowserGeolocation({
-        enableHighAccuracy: true,
-        timeout: Math.max(10000, timeoutMs),
-        maximumAge: 0,
-      });
-      return highAccCoords;
-    } catch (firstErr: unknown) {
-      const geoErr = firstErr as { code?: number } | null;
-      if (geoErr && geoErr.code === 1) {
-        primaryError = new Error(getPermissionDeniedGuide('geolocation'));
-      } else {
-        // 2nd pass: Fresh device location with standard accuracy if high-accuracy GPS satellite lock timed out indoors
-        try {
-          const standardCoords = await queryBrowserGeolocation({
-            enableHighAccuracy: false,
-            timeout: 10000,
-            maximumAge: 0,
-          });
-          return standardCoords;
-        } catch (secondErr: unknown) {
-          const err2 = secondErr as { code?: number } | null;
-          if (err2 && err2.code === 1) {
-            primaryError = new Error(getPermissionDeniedGuide('geolocation'));
-          } else if (err2 && err2.code === 2) {
-            primaryError = new Error(
-              'GPS / Konum bilgisi alınamadı. Cihazınızın GPS / Konum servisinin açık olduğundan emin olun.'
-            );
-          } else {
-            primaryError = new Error(
-              'GPS sinyali zaman aşımına uğradı. Cihaz konum servisini ve uygulama konum iznini kontrol edip tekrar deneyin.'
-            );
-          }
-        }
-      }
-    }
-  } else {
-    primaryError = new Error('Cihazınızda GPS konum servisi desteklenmiyor.');
-  }
-
-  // Only use ISP IP fallback when explicitly allowed (never override real GPS button clicks with Bursa ISP gateway)
-  if (allowIpFallback) {
-    const ipCoords = await fetchApproximateLocationByIp();
-    if (ipCoords) {
-      return ipCoords;
+      return await readOnce({ enableHighAccuracy, timeout: 10_000, maximumAge: precise ? 60_000 : 600_000 });
+    } catch (err: unknown) {
+      failure = err as { code?: number } | null;
+      if (failure?.code === 1) throw new Error(getPermissionDeniedGuide('geolocation'));
     }
   }
-
-  throw (
-    primaryError ||
-    new Error('GPS konum izni alınamadı. Cihaz konum servisini ve uygulama konum iznini açıp tekrar deneyin.')
+  throw new Error(
+    failure?.code === 2
+      ? 'Telefonunun konumu kapalı görünüyor. Bildirim panelini indirip Konum\'u aç, sonra yeniden dene.'
+      : 'Konum zamanında bulunamadı. Pencere kenarında ya da dışarıda yeniden dene, istersen ilini listeden seç.'
   );
 }
-
 
 async function requestCameraPermission(): Promise<PermissionCheckOutcome> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -468,7 +335,7 @@ export async function requestDevicePermission(kind: PermissionKind): Promise<Per
       return requestCameraPermission();
     case 'geolocation':
       try {
-        await requestCurrentLocation(10_000);
+        await readDevicePosition();
         return { state: 'granted' };
       } catch (err: unknown) {
         return { state: 'denied', message: err instanceof Error ? err.message : undefined };

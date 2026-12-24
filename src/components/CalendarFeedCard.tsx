@@ -20,7 +20,7 @@ interface CalendarFeedCardProps {
   notes: NoteItem[];
   isLight: boolean;
   isSignedIn: boolean;
-  onFeedback: (msg: string) => void;
+  onFeedback: (title: string, message: string) => void;
 }
 
 function formatUpdatedAt(iso: string | null): string {
@@ -46,6 +46,7 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
   const [state, setState] = useState<CalendarFeedState>(() => getCalendarFeedState());
   const [busy, setBusy] = useState<null | 'enable' | 'rotate' | 'disable'>(null);
   const [confirmRotate, setConfirmRotate] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     const sync = () => setState(getCalendarFeedState());
@@ -59,27 +60,29 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
   const secondaryBtn = isLight
     ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
     : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100';
+  const muted = isLight ? 'text-slate-600' : 'text-slate-400';
   const isOn = state.enabled && Boolean(state.token);
   const hasRefs = Boolean(refHistory && refHistory.length > 0);
 
   const run = async (kind: 'enable' | 'rotate' | 'disable') => {
     if (busy) return;
     setBusy(kind);
+    setError('');
     try {
       if (kind === 'enable') {
         await enableCalendarFeed(settings, refHistory, notes);
-        onFeedback('Takvim linki hazır');
+        onFeedback('Takvim linki hazır', 'Google Takvim\'e eklemek için düğmeye bas.');
       } else if (kind === 'rotate') {
         await rotateCalendarFeed(settings, refHistory, notes);
         setConfirmRotate(false);
-        onFeedback('Yeni link oluşturuldu, eski link artık çalışmıyor');
+        onFeedback('Yeni link oluşturuldu', 'Eski link artık çalışmıyor.');
       } else {
         await disableCalendarFeed();
-        onFeedback('Takvim linki kapatıldı');
+        onFeedback('Takvim linki kapatıldı', 'Sunucudaki nöbet dosyan silindi.');
       }
       setState(getCalendarFeedState());
     } catch (err: unknown) {
-      onFeedback(err instanceof Error && err.message ? err.message : 'İşlem tamamlanamadı');
+      setError(err instanceof Error && err.message ? err.message : 'İşlem tamamlanamadı. Yeniden dene.');
     } finally {
       setBusy(null);
     }
@@ -93,7 +96,7 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
         <h3 className={`text-[13px] font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
           Kendini güncelleyen takvim linki
         </h3>
-        <span className={`text-[11px] font-semibold ${isOn ? 'text-sky-500' : 'text-slate-400'}`}>
+        <span className={`text-[11px] font-semibold ${isOn ? 'text-emerald-600' : muted}`}>
           {isOn ? 'Açık' : 'Kapalı'}
         </span>
       </div>
@@ -108,15 +111,21 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
             <Calendar className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-bold">Nöbetlerin telefon takviminde</div>
-            <div className="text-[11px] text-slate-400 leading-snug">
+            <div className="text-sm font-bold">Nöbetlerin telefon takviminde</div>
+            <div className={`text-[13px] leading-snug ${muted}`}>
               Google Takvim bir kez abone olur, değişiklikleri kendisi çeker
             </div>
           </div>
         </div>
 
+        {isSignedIn && !isOn && (
+          <p className={`text-[13px] leading-snug ${muted}`}>
+            Nöbet ve izin günlerin sunucuda özel bir linkte durur. Linki bilen herkes görebilir; istediğin an kapatırsın.
+          </p>
+        )}
+
         {!isSignedIn ? (
-          <div className="text-[11px] text-slate-400">
+          <div className={`text-[13px] ${muted}`}>
             Link için Google hesabınla giriş yapman gerekiyor.
           </div>
         ) : !isOn ? (
@@ -127,7 +136,7 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
             className="h-11 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
           >
             <Calendar className="w-3.5 h-3.5 shrink-0" />
-            <span>{busy === 'enable' ? 'Hazırlanıyor…' : 'Takvim Linkimi Oluştur'}</span>
+            <span>{busy === 'enable' ? 'Hazırlanıyor…' : 'Takvim linkimi oluştur'}</span>
           </button>
         ) : (
           <>
@@ -144,7 +153,7 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
                 type="button"
                 onClick={async () => {
                   const ok = await openExternalSystemUrl(getGoogleCalendarSubscribeUrl(state.token as string));
-                  if (!ok) onFeedback('Google Takvim açılamadı, linki kopyalayıp ekleyebilirsin');
+                  if (!ok) onFeedback('Google Takvim açılamadı', 'Linki kopyalayıp takvimine ekleyebilirsin.');
                 }}
                 className="h-11 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
               >
@@ -155,7 +164,10 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
                 type="button"
                 onClick={async () => {
                   const ok = await copyTextToClipboard(feedUrl);
-                  onFeedback(ok ? 'Link kopyalandı' : 'Link kopyalanamadı');
+                  onFeedback(
+                    ok ? 'Link kopyalandı' : 'Link kopyalanamadı',
+                    ok ? 'Takvim uygulamasında "URL\'den ekle" ile kullan.' : 'Linke basılı tutup elle kopyala.'
+                  );
                 }}
                 className={`h-11 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${secondaryBtn}`}
               >
@@ -164,7 +176,7 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
               </button>
             </div>
 
-            <div className="text-[11px] text-slate-400 leading-snug">
+            <div className={`text-[13px] leading-snug ${muted}`}>
               Bir ay geriye, altı ay ileriye nöbetlerin ve izin günlerin bu linkte.
               {state.lastPublishedAt ? ` Son güncelleme ${formatUpdatedAt(state.lastPublishedAt)}.` : ''}
               {' '}Linki bilen herkes nöbet saatlerini görebilir; başkasıyla paylaşma.
@@ -223,6 +235,16 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
               </div>
             )}
           </>
+        )}
+        {error && (
+          <p
+            role="alert"
+            className={`rounded-xl border px-3 py-2.5 text-[13px] leading-snug ${
+              isLight ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-rose-500/10 border-rose-500/40 text-rose-100'
+            }`}
+          >
+            {error}
+          </p>
         )}
       </div>
     </section>
