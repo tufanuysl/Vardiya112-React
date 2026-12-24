@@ -8,7 +8,7 @@
  */
 import type { AppSettings, NoteItem, RefRecord } from '../../types';
 import { isSamePersonNameTR, querySingleDayForGroup, toISODate } from '../../shiftEngine';
-import { apiRequest, toAbsoluteApiUrl } from '../api/apiClient';
+import { ApiError, apiRequest, toAbsoluteApiUrl } from '../api/apiClient';
 import { API_ENDPOINTS } from '../../config/appConfig';
 import { auth } from '../../firebase';
 
@@ -114,12 +114,9 @@ function isMyLeaveNoteOnDate(note: NoteItem, iso: string, activeWorker: string):
   return Boolean(activeWorker) && isSamePersonNameTR(note.swapMyPerson, activeWorker);
 }
 
-function leaveLabel(note: NoteItem): string {
-  const lower = `${note.desc || ''}`.toLocaleLowerCase('tr-TR');
-  if (note.type === 'Nöbet Boşa Çıkarma') return 'Nöbet yok';
-  if (lower.includes('rapor')) return 'Raporlu';
-  return 'İzinli';
-}
+/** Raporlu olmak sağlık verisidir (KVKK m.6); linki açabilen herkesin göreceği takvime yazılmaz. */
+const leaveLabel = (note: NoteItem): string =>
+  note.type === 'Nöbet Boşa Çıkarma' ? 'Nöbet yok' : 'İzinli';
 
 /**
  * Bugünden geriye `daysBack`, ileriye `daysAhead` gün için kişinin nöbetlerini
@@ -242,6 +239,12 @@ async function uploadFeed(ics: string, rotate: boolean): Promise<string> {
     method: 'POST',
     body: { icsContent: ics, rotate },
     headers: { 'Content-Type': 'application/json' },
+  }).catch((err: unknown) => {
+    // Eski sunucu bu adresi tanımaz: 404 ya da takvim yerine uygulama sayfası (200) döner.
+    if (err instanceof ApiError && (err.code === 'NOT_FOUND' || err.status === 200)) {
+      throw new Error('Takvim linki sunucuda henüz açılmamış. Yönetici sunucuyu güncelleyince çalışır; o zamana kadar üstteki düğmeyle ekleyebilirsin.');
+    }
+    throw err;
   });
   if (!res.token || !/^[a-f0-9]{64}$/.test(res.token)) {
     throw new Error('Takvim linki oluşturulamadı.');

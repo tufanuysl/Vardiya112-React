@@ -27,6 +27,12 @@ service cloud.firestore {
         .replace('[^a-z0-9]+', '_').replace('^_+|_+$', '');
     }
 
+    // Kurum listesi, çizelge, tablo düzeni ve duyurular kişisel veri içerir: oturum açmadan okunamaz (KVKK m.12).
+    function isSignedIn() {
+      return request.auth != null &&
+        request.auth.token.get('firebase', {}).get('sign_in_provider', '') != 'anonymous';
+    }
+
     function isVerifiedUser() {
       return (request.auth != null) && request.auth.token.email_verified == true;
     }
@@ -720,8 +726,8 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
       }
 
-      allow get: if isValidId(unitId);
-      allow list: if resource.data.numGroups >= 2 && resource.data.numGroups <= 10;
+      allow get: if isSignedIn() && isValidId(unitId);
+      allow list: if isSignedIn() && resource.data.numGroups >= 2 && resource.data.numGroups <= 10;
 
       allow create: if isValidId(unitId) &&
         isValidInstitutionUnit(request.resource.data) &&
@@ -864,8 +870,8 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if isValidId(unitId) && isValidId(noteId);
-        allow list: if isValidId(unitId) && resource.data.unitId == unitId;
+        allow get: if isSignedIn() && isValidId(unitId) && isValidId(noteId);
+        allow list: if isSignedIn() && isValidId(unitId) && resource.data.unitId == unitId;
 
         allow create: if (request.auth != null) &&
           (!('delegationId' in request.resource.data) || sparkRecord(request.resource.data.delegationId,unitId,noteId,true)) &&
@@ -1724,7 +1730,7 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if isValidId(unitId) && isValidId(metaId);
+        allow get: if isSignedIn() && isValidId(unitId) && isValidId(metaId);
         allow list: if false;
 
         allow create, update: if isValidId(unitId) &&
@@ -1761,8 +1767,8 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if isValidId(unitId) && isValidId(annId);
-        allow list: if isValidId(unitId) && resource.data.unitId == unitId;
+        allow get: if isSignedIn() && isValidId(unitId) && isValidId(annId);
+        allow list: if isSignedIn() && isValidId(unitId) && resource.data.unitId == unitId;
 
         allow create, update: if isValidId(unitId) &&
           isValidId(annId) &&
@@ -1781,8 +1787,8 @@ service cloud.firestore {
 
         // 13a. Subcollection: /units/{unitId}/announcements/{annId}/chunks/{chunkId}
         match /chunks/{chunkId} {
-          allow get: if isValidId(unitId) && isValidId(annId) && isValidId(chunkId);
-          allow list: if isValidId(unitId) && isValidId(annId) && resource.data.unitId == unitId && resource.data.announcementId == annId;
+          allow get: if isSignedIn() && isValidId(unitId) && isValidId(annId) && isValidId(chunkId);
+          allow list: if isSignedIn() && isValidId(unitId) && isValidId(annId) && resource.data.unitId == unitId && resource.data.announcementId == annId;
 
           allow create: if isValidId(unitId) && isValidId(annId) && isValidId(chunkId) &&
             request.resource.data.keys().hasOnly(['unitId', 'announcementId', 'chunkIndex', 'chunkData', 'createdAt']) &&

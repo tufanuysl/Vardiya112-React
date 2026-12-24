@@ -1224,8 +1224,9 @@ async function runStage641Suite(): Promise<void> {
     18,
     'Genel vardiya tablosu, özel personel verisi erişimi, sunucu rate-limit/replay korumaları ve vardiya motoru korunmalı',
     async () => {
-      // A) Unauthenticated general shift roster read on /units/{unitId} still works
-      const publicUnitSnap = await assertSucceeds(getDoc(doc(unauthDb, 'units', UNIT_ID)));
+      // A) The shift roster needs a signed-in user
+      await assertFails(getDoc(doc(unauthDb, 'units', UNIT_ID)));
+      const publicUnitSnap = await assertSucceeds(getDoc(doc(fatmaDb, 'units', UNIT_ID)));
       assert.equal(publicUnitSnap.exists(), true);
       const unitDoc = { ...(publicUnitSnap.data() as Omit<InstitutionUnitDoc, 'id'>), id: UNIT_ID };
 

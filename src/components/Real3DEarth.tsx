@@ -41,7 +41,8 @@ interface Star {
   color: string;
 }
 
-// Module-level cached NASA high-resolution seamless equirectangular textures
+// Dünya kaplamaları. earth-map.jpg: Natural Earth (kamu malı) kıyı ve sınırları, NASA arazi verisiyle
+// uygulama için üretildi; gece, bulut ve kabartma görselleri NASA kaynaklıdır.
 const textureLoader = new THREE.TextureLoader();
 let cachedDayTexture: THREE.Texture | null = null;
 let cachedNightTexture: THREE.Texture | null = null;
@@ -61,10 +62,14 @@ function configureSeamlessTexture(tex: THREE.Texture, isColorMap: boolean): THRE
 
 function getEarthTextures() {
   if (!cachedDayTexture) {
-    cachedDayTexture = configureSeamlessTexture(
-      textureLoader.load('/textures/earth-day.jpg'),
-      true
-    );
+    // Uygulama içi güncelleme görsel taşımaz: eski APK'da harita yoksa oradaki uydu görseli kullanılır.
+    const dayTexture = textureLoader.load('/textures/earth-map.jpg', undefined, undefined, () => {
+      textureLoader.load('/textures/earth-day.jpg', (satellite) => {
+        dayTexture.image = satellite.image;
+        dayTexture.needsUpdate = true;
+      });
+    });
+    cachedDayTexture = configureSeamlessTexture(dayTexture, true);
   }
   if (!cachedNightTexture) {
     cachedNightTexture = configureSeamlessTexture(
@@ -343,6 +348,9 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   const activeThemeId: AppThemeId = themeId || (isLight ? 'light' : 'dark');
   const themePreset = getThemePreset(activeThemeId);
   const isDarkTheme = !themePreset.isLight;
+  const earthImage = isDarkTheme
+    ? 'url(/textures/earth-night.jpg)'
+    : 'url(/textures/earth-map.jpg), url(/textures/earth-day.jpg)';
 
   useEffect(() => {
     syncSkyLoopRef.current?.();
@@ -850,10 +858,10 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     cloudTexture.anisotropy = maxAnisotropy;
 
     // Clean Neutral Lighting Rig (no colored wash or specular glare on the Earth)
-    const ambientLight = new THREE.AmbientLight(0xffffff, isDarkTheme ? 1.05 : 1.15);
+    const ambientLight = new THREE.AmbientLight(0xffffff, isDarkTheme ? 1.05 : 2.45);
     scene.add(ambientLight);
 
-    const sunLight = new THREE.DirectionalLight(0xffffff, isDarkTheme ? 1.55 : 2.15);
+    const sunLight = new THREE.DirectionalLight(0xffffff, isDarkTheme ? 1.55 : 0.85);
     sunLight.position.set(isDarkTheme ? 2.5 : -2.5, 1.8, 2.8);
     scene.add(sunLight);
 
@@ -868,6 +876,8 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
     const earthMaterial = new THREE.MeshLambertMaterial({
       map: globeBaseMap,
       color: 0xffffff,
+      // Gündüz haritasının renkleri olduğu gibi görünsün.
+      toneMapped: isDarkTheme,
     });
     const earthMesh = new THREE.Mesh(earthGeometry, earthMaterial);
     earthMesh.rotation.y = initialRotY;
@@ -880,7 +890,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
       map: cloudTexture,
       color: 0xffffff,
       transparent: true,
-      opacity: isDarkTheme ? 0.26 : 0.42,
+      opacity: isDarkTheme ? 0.26 : 0.16,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -1389,9 +1399,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
             <div
               className="w-[74px] h-[74px] rounded-full bg-cover bg-no-repeat shadow-inner"
               style={{
-                backgroundImage: `radial-gradient(circle at 35% 32%, rgba(255,255,255,0.16) 0%, rgba(15,23,42,0.28) 58%, rgba(2,6,23,0.88) 100%), url(${
-                  isDarkTheme ? '/textures/earth-night.jpg' : '/textures/earth-day.jpg'
-                })`,
+                backgroundImage: `radial-gradient(circle at 35% 32%, rgba(255,255,255,0.16) 0%, ${isDarkTheme ? 'rgba(15,23,42,0.28) 58%, rgba(2,6,23,0.88) 100%' : 'rgba(15,23,42,0) 58%, rgba(15,23,42,0.22) 100%'}), ${earthImage}`,
                 backgroundPosition: '58% 36%',
                 backgroundSize: '210% 105%',
               }}
@@ -1452,6 +1460,11 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
   }
 
   const staticProvince = getProvinceByName(cityName);
+  // Gündüz haritası açık renkli: üstündeki yazı koyu ve beyaz haleli, gece dünyasında beyaz ve koyu gölgeli.
+  const globeText = isDarkTheme ? 'text-white' : 'text-slate-950';
+  const globeTextShadow = isDarkTheme
+    ? '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)'
+    : '0 0 3px #fff, 0 0 6px #fff, 0 0 12px rgba(255,255,255,0.95)';
 
   return (
     <div
@@ -1476,14 +1489,12 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
           <div
             className="relative w-[290px] h-[290px] sm:w-[298px] sm:h-[298px] rounded-full overflow-hidden pointer-events-none select-none"
             style={{
-              backgroundImage: `radial-gradient(circle at 36% 32%, rgba(255,255,255,0.16) 0%, rgba(15,23,42,0.22) 54%, rgba(2,6,23,0.9) 100%), url(${
-                isDarkTheme ? '/textures/earth-night.jpg' : '/textures/earth-day.jpg'
-              })`,
+              backgroundImage: `radial-gradient(circle at 36% 32%, rgba(255,255,255,0.16) 0%, ${isDarkTheme ? 'rgba(15,23,42,0.22) 54%, rgba(2,6,23,0.9) 100%' : 'rgba(15,23,42,0) 54%, rgba(15,23,42,0.22) 100%'}), ${earthImage}`,
               backgroundPosition: '58% 36%',
               backgroundSize: '215% 108%',
               boxShadow: isDarkTheme
                 ? `inset -18px -20px 38px rgba(0, 0, 0, 0.82), inset 10px 10px 26px rgba(255, 255, 255, 0.08), 0 0 28px ${themePreset.accentHex}22`
-                : 'inset -16px -18px 34px rgba(15, 23, 42, 0.45), inset 10px 10px 24px rgba(255, 255, 255, 0.35), 0 8px 28px rgba(15, 23, 42, 0.14)',
+                : 'inset -12px -14px 30px rgba(15, 23, 42, 0.18), inset 10px 10px 24px rgba(255, 255, 255, 0.35), 0 8px 28px rgba(15, 23, 42, 0.14)',
             }}
             aria-label={`${staticProvince.name} 112 AÇM Statik Dünya Görünümü`}
             role="img"
@@ -1626,8 +1637,8 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
                   hasOtherRows
                     ? 'text-[38px] sm:text-[42px]'
                     : 'text-[44px] sm:text-[48px]'
-                } font-black tracking-tight text-white leading-none`}
-                style={{ textShadow: '0 4px 18px rgba(0,0,0,0.92), 0 2px 5px rgba(0,0,0,0.98)' }}
+                } font-black tracking-tight ${globeText} leading-none`}
+                style={{ textShadow: globeTextShadow }}
               >
                 {groupName}
               </h2>
@@ -1637,7 +1648,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
             {memberList.length > 0 &&
               (!groupName ? (
                 <div
-                  className={`font-display flex flex-col items-center justify-center text-white w-full max-w-[276px] sm:max-w-[292px] mx-auto text-center ${
+                  className={`font-display flex flex-col items-center justify-center ${globeText} w-full max-w-[276px] sm:max-w-[292px] mx-auto text-center ${
                     memberList.length === 1
                       ? hasOtherRows
                         ? 'mt-1.5 text-[21px] sm:text-[24px] font-black leading-tight'
@@ -1646,9 +1657,7 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
                       ? 'mt-1.5 gap-y-0.5 text-[18px] sm:text-[20px] font-extrabold leading-snug'
                       : 'mt-1.5 gap-y-0.5 text-[14px] sm:text-[15px] font-bold leading-snug'
                   }`}
-                  style={{
-                    textShadow: '0 4px 16px rgba(0,0,0,0.94), 0 2px 5px rgba(0,0,0,0.98)',
-                  }}
+                  style={{ textShadow: globeTextShadow }}
                 >
                   {memberList.map((name, idx) => (
                     <span key={`${name}-${idx}`} className="break-words max-w-full">
@@ -1675,10 +1684,8 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
 
                   return (
                     <div
-                      className="mt-1 flex flex-col items-center justify-center gap-y-0.5 text-[9.5px] sm:text-[10.5px] font-medium tracking-tight text-slate-100/95 w-full max-w-[296px] sm:max-w-[308px] mx-auto text-center leading-tight"
-                      style={{
-                        textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)',
-                      }}
+                      className={`mt-1 flex flex-col items-center justify-center gap-y-0.5 text-[10.5px] sm:text-[11px] font-semibold tracking-tight ${globeText} w-full max-w-[296px] sm:max-w-[308px] mx-auto text-center leading-tight`}
+                      style={{ textShadow: globeTextShadow }}
                     >
                       {memberRows.map((rowNames, rIdx) => (
                         <div
@@ -1712,18 +1719,16 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
                   hasPrimaryDuty
                     ? 'mt-1.5 gap-y-0.5 text-[9.5px] sm:text-[10px]'
                     : 'mt-2.5 gap-y-1.5 text-[10.5px] sm:text-[11.5px]'
-                } flex flex-col items-center justify-center font-medium tracking-tight text-slate-200/95 w-full max-w-[264px] sm:max-w-[280px] mx-auto text-center leading-tight`}
-                style={{
-                  textShadow: '0 2px 10px rgba(0,0,0,0.98), 0 1px 3px rgba(0,0,0,0.98)',
-                }}
+                } flex flex-col items-center justify-center font-medium tracking-tight ${globeText} w-full max-w-[264px] sm:max-w-[280px] mx-auto text-center leading-tight`}
+                style={{ textShadow: globeTextShadow }}
               >
                 {resolvedOtherRows.map((row) => (
                   <div
                     key={row.id}
                     className="w-full text-center break-words leading-snug"
                   >
-                    <span className="text-slate-300/85 font-semibold">{row.label}: </span>
-                    <span className="text-white font-semibold">{row.text}</span>
+                    <span className={`font-semibold ${isDarkTheme ? 'text-slate-300' : 'text-slate-700'}`}>{row.label}: </span>
+                    <span className="font-semibold">{row.text}</span>
                   </div>
                 ))}
               </div>
@@ -1755,15 +1760,16 @@ export const Real3DEarth: React.FC<Real3DEarthProps> = ({
                 className={`${
                   hasOtherRows ? 'mt-1' : 'mt-2'
                 } inline-flex items-center gap-1.5 text-[11px] sm:text-xs tracking-wide tabular-nums leading-normal`}
-                style={{
-                  textShadow: '0 2px 10px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.95)',
-                }}
+                style={{ textShadow: globeTextShadow }}
               >
-                <span className="font-extrabold" style={{ color: themePreset.accentHex }}>
+                <span
+                  className={`font-extrabold ${isDarkTheme ? '' : 'text-rose-700'}`}
+                  style={isDarkTheme ? { color: themePreset.accentHex } : undefined}
+                >
                   %{progressPct}
                 </span>
-                <span className="text-white/60">•</span>
-                <span className="font-bold text-white">{remainText}</span>
+                <span className={isDarkTheme ? 'text-white/60' : 'text-slate-600'}>•</span>
+                <span className={`font-bold ${globeText}`}>{remainText}</span>
               </div>
             )}
           </div>

@@ -11,8 +11,6 @@ import {
   Home,
   Info,
   KeyRound,
-  Loader2,
-  LocateFixed,
   LogOut,
   MapPin,
   MessageSquarePlus,
@@ -24,13 +22,11 @@ import {
 } from 'lucide-react';
 import type { AppSettings } from '../../types';
 import type { SettingsSubPage } from '../SettingsTab';
+import { formatSyncTimeHM, loadLastSyncTimestamp } from '../../storage';
 import { getThemePreset } from '../../themes';
 import {
-  findNearestProvinceByCoords,
   DEFAULT_WEATHER_CITY,
-  TURKISH_PROVINCES,
 } from '../../utils/weather';
-import { requestCurrentLocation } from '../../services/permissions/permissionService';
 import { isOutdatedApkShell } from '../../services/platform/nativeShell';
 import { getAlarmSupport } from '../../services/notifications/shiftAlarmService';
 import { InstallAppRows } from './InstallAppRows';
@@ -89,35 +85,16 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
   onSwitchToAdminMode,
   onSignOut,
 }) => {
-  const [locating, setLocating] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const { states } = useDevicePermissions();
 
+  const lastSync = formatSyncTimeHM(loadLastSyncTimestamp());
   const alarmOn = isShiftAlarmOn(settings);
   const alarmBlocked = alarmOn && ['needs-new-apk', 'needs-permission'].includes(getAlarmSupport());
   const openPermissions = Object.values(states).filter((s) => s === 'granted').length;
   const icon = (Icon: typeof Clock) => <Icon className="w-5 h-5" />;
   const muted = isLight ? 'text-slate-500' : 'text-slate-400';
-
-  const locate = async () => {
-    setLocating(true);
-    try {
-      const coords = await requestCurrentLocation(15000, false);
-      const nearest = findNearestProvinceByCoords(coords.lat, coords.lng);
-      onUpdateSettings({
-        ...settings,
-        weatherCity: nearest.name,
-        autoThemeLat: coords.lat,
-        autoThemeLng: coords.lng,
-      });
-      onFeedback('Konum bulundu', `${nearest.name} seçildi.`);
-    } catch (err: unknown) {
-      onFeedback('Konum alınamadı', err instanceof Error ? err.message : 'Listeden ilini seçebilirsin.');
-    } finally {
-      setLocating(false);
-    }
-  };
 
   const signOut = async () => {
     setSigningOut(true);
@@ -251,6 +228,13 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           )}
           <SettingsRow
             isLight={isLight}
+            icon={icon(MapPin)}
+            label="Konum"
+            value={settings.weatherCity || DEFAULT_WEATHER_CITY}
+            onClick={() => onOpen('location')}
+          />
+          <SettingsRow
+            isLight={isLight}
             icon={icon(KeyRound)}
             label="Telefon izinleri"
             value={`${openPermissions}/4 açık`}
@@ -267,38 +251,6 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           value={settings.autoThemeEnabled ? 'Otomatik' : getThemePreset(settings.theme).name}
           onClick={() => onOpen('themes')}
         />
-        <SettingsRow isLight={isLight} icon={icon(MapPin)} label="Konum">
-          <span className="flex items-center shrink-0">
-            <button
-              type="button"
-              disabled={locating}
-              onClick={() => void locate()}
-              aria-label="İli konumdan bul"
-              title="İli konumdan bul"
-              className={`w-11 h-11 rounded-xl flex items-center justify-center cursor-pointer disabled:opacity-60 ${
-                isLight ? 'text-sky-700 hover:bg-sky-50' : 'text-sky-300 hover:bg-sky-500/10'
-              }`}
-            >
-              {locating ? <Loader2 className="w-5 h-5 animate-spin" /> : <LocateFixed className="w-5 h-5" />}
-            </button>
-            <select
-              value={settings.weatherCity || DEFAULT_WEATHER_CITY}
-              onChange={(e) => onUpdateSettings({ ...settings, weatherCity: e.target.value })}
-              aria-label="Bulunduğun il"
-              className={`h-10 px-2.5 rounded-xl text-[13px] font-semibold border outline-none cursor-pointer max-w-[128px] ${
-                isLight
-                  ? 'bg-slate-50 border-slate-200 text-slate-900'
-                  : 'bg-slate-800 border-slate-700 text-white'
-              }`}
-            >
-              {TURKISH_PROVINCES.map((prov) => (
-                <option key={prov.plate} value={prov.name} className="bg-slate-900 text-white">
-                  {prov.name}
-                </option>
-              ))}
-            </select>
-          </span>
-        </SettingsRow>
         {!isAdminMode && (
           <SettingsRow isLight={isLight} icon={icon(Home)} label="Açılış sayfası">
             <SettingsSegment
@@ -336,6 +288,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
             isLight={isLight}
             icon={<RefreshCw className={`w-5 h-5 ${resyncing ? 'animate-spin' : ''}`} />}
             label={resyncing ? 'Veriler yenileniyor' : 'Verileri yenile'}
+            hint={lastSync ? `Son yenileme ${lastSync}` : undefined}
             isAction
             onClick={onResync}
             disabled={resyncing}
@@ -348,6 +301,14 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           label="Öneri veya hata bildir"
           onClick={() => onOpen('feedback')}
         />
+        {!isPreview && (
+          <SettingsRow
+            isLight={isLight}
+            icon={icon(ShieldCheck)}
+            label="Gizlilik ve KVKK"
+            onClick={() => onOpen('privacy')}
+          />
+        )}
         <SettingsRow
           isLight={isLight}
           icon={icon(Info)}

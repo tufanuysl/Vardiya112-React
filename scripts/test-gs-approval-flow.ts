@@ -336,7 +336,9 @@ test('Son onay ve çizelge kaydı birlikte yazılır', async () => {
   assert.deepEqual(await approve(long, 'mudur'), { nextStatus: 'APPROVED', addedDays: 45 });
   const rows = await rosterNotes('Ali Can', 'İzin / Rapor');
   assert.equal(rows.length, 45);
-  assert.equal(rows[0].desc, 'Raporlu');
+  // Rapor bilgisi ortak çizelgeye yazılmaz, korumalı ayrıntıda durur.
+  assert.equal(rows[0].desc, 'İzinli');
+  assert.equal(rows[0].hasPrivateDetail, true);
 
   const broken = await seed('broken', { ...stage, startDate: '2027-06-31', endDate: '2027-06-31' });
   await assert.rejects(approve(broken, 'mudur'), /tarih/);

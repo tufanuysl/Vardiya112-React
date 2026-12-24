@@ -410,6 +410,21 @@ export function isSafeExternalHttpUrl(rawUrl: string): boolean {
   }
 }
 
+/** Cihazın posta uygulamasını doldurulmuş bir iletiyle açar; göndermeye kişi karar verir. */
+export function openMailApp(to: string, subject: string, body: string): boolean {
+  const url = `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  try {
+    const bridge = (
+      window as unknown as { VardiyaNativeBridge?: { openExternalUrl?: (targetUrl: string) => void } }
+    ).VardiyaNativeBridge;
+    if (typeof bridge?.openExternalUrl === 'function') bridge.openExternalUrl(url);
+    else window.location.href = url;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function openExternalSystemUrl(url: string): Promise<boolean> {
   if (!isSafeExternalHttpUrl(url)) {
     return false;

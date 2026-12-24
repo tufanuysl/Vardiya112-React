@@ -44,16 +44,31 @@ export class SwapBoardError extends Error {
   }
 }
 
-function toSwapError(err: unknown): SwapBoardError {
-  const code = (err as { code?: string } | null)?.code || '';
-  if (code === 'permission-denied') {
+const NOT_VERIFIED_MESSAGE =
+  'Kurum kaydın henüz doğrulanmamış. Yöneticin personel kaydını onaylayınca takas panosu açılır.';
+
+/** Erişim reddedilince kişiye asıl nedeni söyler: doğrulama, başka kurum ya da henüz açılmamış pano. */
+async function toSwapError(err: unknown, unitId: string): Promise<SwapBoardError> {
+  if (err instanceof SwapBoardError) return err;
+  if ((err as { code?: string } | null)?.code !== 'permission-denied') {
+    return new SwapBoardError('UNKNOWN', 'İşlem tamamlanamadı. Bağlantını kontrol edip tekrar dene.');
+  }
+  const user = auth.currentUser;
+  if (!user) return new SwapBoardError('NOT_SIGNED_IN', 'Takas panosu için giriş yapman gerekiyor.');
+  const profile = await getDoc(doc(db, 'userProfiles', user.uid))
+    .then((snap) => snap.data())
+    .catch(() => undefined);
+  if (profile?.verificationStatus !== 'VERIFIED') return new SwapBoardError('NOT_VERIFIED', NOT_VERIFIED_MESSAGE);
+  if (profile.activeUnitId !== unitId) {
     return new SwapBoardError(
       'PERMISSION',
-      'Takas panosu için kurumunda doğrulanmış personel olman gerekiyor.'
+      'Personel kaydın başka bir birimde. Takas panosunu yalnız kendi biriminde kullanabilirsin.'
     );
   }
-  if (err instanceof SwapBoardError) return err;
-  return new SwapBoardError('UNKNOWN', 'İşlem tamamlanamadı. Bağlantını kontrol edip tekrar dene.');
+  return new SwapBoardError(
+    'PERMISSION',
+    'Takas panosu kurumunda henüz açılmamış. Yöneticinin sunucudaki izin kurallarını yayınlaması gerekiyor.'
+  );
 }
 
 function offersCollection(unitId: string) {
@@ -80,7 +95,7 @@ export function subscribeToSwapOffers(
       list.sort((a, b) => (a.date === b.date ? a.id.localeCompare(b.id) : a.date.localeCompare(b.date)));
       onChange(list);
     },
-    (err) => onError(toSwapError(err))
+    (err) => void toSwapError(err, unitId).then(onError)
   );
 }
 
@@ -95,7 +110,7 @@ async function readMyIdentity(): Promise<{ uid: string; name: string; groupIdx: 
   if (!name || groupIdx < 0 || data?.verificationStatus !== 'VERIFIED') {
     throw new SwapBoardError(
       'NOT_VERIFIED',
-      'Takas panosu için kurumunda doğrulanmış personel olman gerekiyor.'
+      NOT_VERIFIED_MESSAGE
     );
   }
   return { uid: user.uid, name, groupIdx };
@@ -123,7 +138,7 @@ export async function createSwapOffer(
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    throw toSwapError(err);
+    throw await toSwapError(err, unitId);
   }
 }
 
@@ -138,7 +153,7 @@ export async function takeSwapOffer(unitId: string, offerId: string): Promise<vo
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    throw toSwapError(err);
+    throw await toSwapError(err, unitId);
   }
 }
 
@@ -153,7 +168,7 @@ export async function reopenSwapOffer(unitId: string, offerId: string): Promise<
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    throw toSwapError(err);
+    throw await toSwapError(err, unitId);
   }
 }
 
@@ -161,6 +176,6 @@ export async function deleteSwapOffer(unitId: string, offerId: string): Promise<
   try {
     await deleteDoc(doc(offersCollection(unitId), offerId));
   } catch (err) {
-    throw toSwapError(err);
+    throw await toSwapError(err, unitId);
   }
 }

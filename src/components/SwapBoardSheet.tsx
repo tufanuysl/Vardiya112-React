@@ -74,6 +74,8 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
   const [offers, setOffers] = useState<SwapOffer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Pano hiç okunamadı: ilan düğmeleri çizilmez, yalnız nedeni yazılır. */
+  const [blocked, setBlocked] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
   const [pickedDate, setPickedDate] = useState<string>('');
@@ -91,10 +93,12 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
       (list) => {
         setOffers(list);
         setLoading(false);
+        setBlocked(false);
         setError(null);
       },
       (err: SwapBoardError) => {
         setLoading(false);
+        setBlocked(true);
         setError(err.message);
       }
     );
@@ -146,6 +150,7 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
   const groupName = (idx: number) => settings.groupNames?.[idx] || `${idx + 1}. Grup`;
 
   const panelClass = isLight ? 'bg-white text-slate-900' : 'bg-slate-950 text-white';
+  const muted = isLight ? 'text-slate-600' : 'text-slate-400';
   const rowClass = isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/70 border-slate-800';
   const secondaryBtn = isLight
     ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
@@ -166,19 +171,19 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <ArrowLeftRight className="w-4 h-4 text-rose-500 shrink-0" />
-            <span className="text-sm font-extrabold">Nöbet Takas Panosu</span>
+            <span className="text-base font-extrabold">Nöbet takas panosu</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Kapat"
-            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-200 cursor-pointer"
+            className={`w-11 h-11 rounded-xl flex items-center justify-center cursor-pointer ${muted}`}
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <p className="text-[11px] text-slate-400 leading-snug">
+        <p className={`text-[13px] leading-snug ${muted}`}>
           Devretmek istediğin nöbeti ilan et, kurumundan biri talip olsun. Asıl değişim her zamanki
           Nöbet Değişimi dilekçesi ve onaylarla yapılır.
         </p>
@@ -192,7 +197,7 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
             {error && (
               <div
                 role="alert"
-                className={`rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                className={`rounded-xl border px-3.5 py-3 text-[13px] font-semibold leading-snug ${
                   isLight
                     ? 'border-rose-300 bg-rose-50 text-rose-800'
                     : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
@@ -202,10 +207,10 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
               </div>
             )}
 
-            {loading ? (
+            {blocked ? null : loading ? (
               <ListSkeleton label="İlanlar yükleniyor" />
             ) : offers.length === 0 ? (
-              <div className={`rounded-2xl border p-4 text-xs text-slate-400 text-center ${rowClass}`}>
+              <div className={`rounded-2xl border p-4 text-[13px] text-center ${rowClass} ${muted}`}>
                 Şu an açık ilan yok.
               </div>
             ) : (
@@ -227,7 +232,7 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
                         </span>
                         <div className="flex-1 min-w-0">
                           <div className="text-[13px] font-extrabold truncate">{readableDate(o.date)}</div>
-                          <div className="text-[11px] text-slate-400 truncate">
+                          <div className={`text-xs truncate ${muted}`}>
                             {mine ? 'Senin ilanın' : `${o.ownerName} · ${groupName(o.groupIdx)}`}
                           </div>
                         </div>
@@ -247,11 +252,11 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
                           </button>
                         )}
                         {!mine && o.status === 'TAKEN' && !takenByMe && (
-                          <span className="text-[11px] font-semibold text-slate-400 whitespace-nowrap">Talibi var</span>
+                          <span className={`text-xs font-semibold whitespace-nowrap ${muted}`}>Talibi var</span>
                         )}
                       </div>
 
-                      {o.note && <div className="text-[11px] leading-snug text-slate-400">“{o.note}”</div>}
+                      {o.note && <div className={`text-xs leading-snug ${muted}`}>“{o.note}”</div>}
 
                       {mine && (
                         <div className="flex items-center justify-between gap-2">
@@ -315,11 +320,11 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
               </ul>
             )}
 
-            {composing ? (
+            {blocked ? null : composing ? (
               <div className={`rounded-2xl border p-3 flex flex-col gap-2.5 ${rowClass}`}>
                 <div className="text-xs font-bold">Hangi nöbetini devretmek istiyorsun?</div>
                 {postable.length === 0 ? (
-                  <div className="text-[11px] text-slate-400">
+                  <div className={`text-[13px] ${muted}`}>
                     Önümüzdeki 30 günde ilan edilecek nöbetin görünmüyor.
                   </div>
                 ) : (

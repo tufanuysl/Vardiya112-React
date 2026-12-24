@@ -19,9 +19,47 @@ export interface AppReleaseNote {
 
 export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
   {
+    version: 'v4.2',
+    title: 'Telefon takvimi, konum ve gizlilik',
+    isLatest: true,
+    items: [
+      { lead: 'Telefon takvimi:', text: 'Nöbetlerin tek dokunuşla telefonunun takvimine yazılır ve takvim açılır (yeni APK gerekir).' },
+      { lead: 'Konum sayfası:', text: 'İlini bulma, gün doğumu, sıradaki nöbetinin havası, iş yerine uzaklık, yol tarifi ve konum gönderme.' },
+      { lead: 'Gizlilik ve KVKK:', text: 'Konum sorulmadan önce açıklama çıkar; verdiğin izni geri alabilir, verilerinin silinmesini isteyebilirsin.' },
+      { lead: 'Takvim:', text: 'Parmağını kaydırarak ay değiştirirsin. Bir grubu seçince yalnız o grubun nöbetleri görünür.' },
+      { lead: 'Görünüm:', text: 'Gündüz temasında harita kaplamalı dünya, tek tip simgeler, daha okunur renkler.' },
+      { lead: 'Öneri ve hata bildirimi:', text: 'Telefonunun e-posta uygulamasıyla gönderilir.' },
+    ],
+  },
+  {
+    version: 'v4.1',
+    title: 'Nöbet kolaylıkları ve yeni Android uygulaması',
+    items: [
+      { lead: 'Nöbet takas panosu:', text: 'Devretmek istediğin nöbeti ilan edersin, kurumundan biri talip olur.' },
+      { lead: 'Hatırlatmalar:', text: 'Nöbetten önceki akşam bildirimi, pazar akşamı haftalık özet ve nöbet alarmı.' },
+      { lead: 'Kalan izin sayacı:', text: 'Yıllık izin hakkın, kullandığın, onay bekleyen ve kalan günün.' },
+      { lead: 'Resmî tatiller:', text: 'Tatil ve bayram günleri takvimde işaretlenir, tatil nöbeti saatin toplanır.' },
+      { lead: 'Takvim linki ve ana ekran bileşeni:', text: 'Nöbetlerin takvim uygulamasında ve telefonunun ana ekranında.' },
+      { lead: 'Android uygulaması:', text: 'Bildirim, konum, kamera ve mikrofon izinleri, alarm ve dosya paylaşma çalışır.' },
+      { lead: 'Tasarım:', text: 'Daha okunur takvim, geçiş animasyonları, yeni yükleme ekranları, sadeleşen ayarlar ve güncelleme sayfası.' },
+    ],
+  },
+  {
+    version: 'v4.0',
+    title: 'Yönetim, onay ve güncelleme altyapısı',
+    items: [
+      { lead: 'Yönetici görevleri:', text: 'Her yöneticinin birimi, grubu ve izinleri ayrı ayrı tanımlanır.' },
+      { lead: 'Grup sorumlusu onayı:', text: 'Gruplar arası nöbet değişiminde iki grubun sorumlusu da onay verir.' },
+      { lead: 'Vekâlet:', text: 'Ana yönetici süreli vekâletle personel adına işlem yapar; her işlem geçmişe yazılır.' },
+      { lead: 'Kişi bazlı birimler:', text: 'Güvenlik ve teknik gibi birimlerde çizelge kişilere göre işler.' },
+      { lead: 'Güncelleme Merkezi:', text: 'Yeni sürümler uygulamanın içinden, senin onayınla kurulur.' },
+      { lead: 'Bilgisayar uygulaması:', text: 'Windows ve Linux için masaüstü sürümü.' },
+      { lead: 'Güvenlik:', text: 'Yetki kontrolleri ve sunucu kuralları sıkılaştırıldı.' },
+    ],
+  },
+  {
     version: 'v3.9.7',
     title: 'Firebase ile uygulama içi güncelleme',
-    isLatest: true,
     items: [
       { text: 'Uyumlu cihazlarda yayınlanan ekran ve işlev değişikliklerini uygulamayı kaldırmadan alabilirsiniz.' },
     ],
