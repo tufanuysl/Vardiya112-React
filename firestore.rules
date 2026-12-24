@@ -37,10 +37,11 @@ service cloud.firestore {
       return (request.auth != null) && request.auth.token.email_verified == true;
     }
 
-    // Ana yönetici /appConfig/access kaydını açınca çizelgeyi yalnız onaylı personel ve yöneticiler okur.
-    // Kayıt yokken oturum açan herkes okur; böylece onaylar tamamlanmadan kimse dışarıda kalmaz.
+    // Varsayılan kapalı: /appConfig/access kaydı yokken ya da ana yönetici "yalnız onaylılar" seçtiğinde
+    // çizelgeyi yalnız onaylı personel ve yöneticiler okur. Çizelge yalnız ana yönetici açıkça açınca
+    // herkese açılır.
     function approvedOnly() {
-      return exists(/databases/$(database)/documents/appConfig/access) &&
+      return !exists(/databases/$(database)/documents/appConfig/access) ||
         get(/databases/$(database)/documents/appConfig/access).data.approvedOnly == true;
     }
 
@@ -62,8 +63,13 @@ service cloud.firestore {
       return lock.get('ownerUid', '') == request.auth.uid && lock.get('verificationStatus', '') == 'VERIFIED';
     }
 
+    // Çizelge herkese açıkken bile e-postası doğrulanmamış hesap (ör. kullanıcı adıyla açılan, onaysız hesap)
+    // okuyamaz: Firebase'in açık kayıt adresinden hesap açan biri çizelgeye ulaşmasın.
     function canReadSchedules() {
-      return isSignedIn() && (!approvedOnly() || isApprovedMember() || isSuperAdmin() || hasAuthorizedAdminDoc());
+      return isSignedIn() && (
+        isApprovedMember() || isSuperAdmin() || hasAuthorizedAdminDoc() ||
+        (!approvedOnly() && request.auth.token.get('email_verified', false) == true)
+      );
     }
 
     // İl ayrımı: açıkken personel kendi ilini, yönetici görevli olduğu illeri okur.
