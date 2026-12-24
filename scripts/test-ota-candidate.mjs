@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { resolveConfig } from 'vite';
 import { prepareGithubArchive } from '../src/services/githubOta.ts';
 import { suggestNextApkVersion } from '../src/utils/appUpdateManifest.ts';
 import { installVerifiedOtaArchive } from '../src/services/otaUpdateService.ts';
@@ -25,4 +28,14 @@ await assert.rejects(prepareGithubArchive(meta, bytes, version, config), /SHA-25
 await assert.rejects(installVerifiedOtaArchive(archive, {
   releaseId: 'test', expectedSha256: '0'.repeat(64),
 }), /bütünlük/);
-console.log('OTA candidate, version binding, integrity and install checks passed');
+// An APK built in development mode deletes every installed update on launch.
+const envDir = mkdtempSync(join(tmpdir(), 'vardiya-env-'));
+writeFileSync(join(envDir, '.env'), 'NODE_ENV=development\n');
+for (const nodeEnv of ['development', undefined]) {
+  delete process.env.VITE_USER_NODE_ENV;
+  if (nodeEnv) process.env.NODE_ENV = nodeEnv;
+  else delete process.env.NODE_ENV;
+  const { isProduction, env } = await resolveConfig({ envDir, logLevel: 'silent' }, 'build');
+  assert.deepEqual([isProduction, env.DEV], [true, false]);
+}
+console.log('OTA candidate, version binding, integrity, install and build mode checks passed');

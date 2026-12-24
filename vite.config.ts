@@ -108,6 +108,12 @@ function otaSingleBundleVirtualShimsPlugin(): Plugin {
 // https://vite.dev/config/
 export default defineConfig(({ command }) => {
   const isProdBuild = command === 'build'
+  if (isProdBuild) {
+    // AI Studio NODE_ENV=development ile çalışır (ortamda ya da .env dosyasında). O kipte derlenen APK
+    // her açılışta yüklü güncellemeyi siler; derleme bu yüzden her yerde yayın kipinde yapılır.
+    process.env.NODE_ENV = 'production'
+    process.env.VITE_USER_NODE_ENV = ''
+  }
   const isOtaSingleBundle = process.env.VARDIYA_OTA_SINGLE_BUNDLE === '1'
   const explicitBuildId = String(process.env.VARDIYA_BUILD_ID || '').trim().slice(0, 64)
   const explicitBuiltAt = String(process.env.VARDIYA_BUILT_AT || '').trim().slice(0, 40)

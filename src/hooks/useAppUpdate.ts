@@ -219,6 +219,9 @@ export function useAppUpdate(): AppUpdateState {
   const [dismissedKey, setDismissedKey] = useState<string>(() => readDismissedUpdateKey());
   const [signedInUid, setSignedInUid] = useState<string>(() => auth.currentUser?.uid || '');
 
+  /** Kurulup yeniden başlatılan ama açılmayan güncellemenin sürüm kodu. */
+  const [unopenedCode, setUnopenedCode] = useState(0);
+
   const checkingRef = useRef(false);
   const didInitialCheckRef = useRef(false);
   const lastSyncedCloudReleaseIdRef = useRef('');
@@ -240,10 +243,13 @@ export function useAppUpdate(): AppUpdateState {
   // display a brief confirmation banner to the user.
   useEffect(() => {
     const notice = consumeOtaJustInstalledNotice();
-    if (notice && activeOtaRuntime && activeOtaRuntime.versionCode >= notice.versionCode) {
+    if (!notice) return;
+    if (activeOtaRuntime && activeOtaRuntime.versionCode >= notice.versionCode) {
       setPhaseOverride('completed');
+    } else if (isNativeAndroid) {
+      setUnopenedCode(notice.versionCode);
     }
-  }, [activeOtaRuntime]);
+  }, [activeOtaRuntime, isNativeAndroid]);
 
   const runtimePlatform: 'android' | 'ios' | 'web' = isNativeAndroid
     ? 'android'
@@ -408,6 +414,14 @@ export function useAppUpdate(): AppUpdateState {
       setErrorMessage('');
     }
   }, [evalResult.hasUpdate, phaseOverride]);
+
+  // Kurulan paket açılmadıysa aynı bildirimi sessizce tekrarlamak yerine çıkış yolunu söyle.
+  useEffect(() => {
+    if (!unopenedCode || !evalResult.hasUpdate || evalResult.latestVersionCode !== unopenedCode) return;
+    setUnopenedCode(0);
+    setErrorMessage('Bu güncelleme telefonunda açılamadı. Yeni APK’yı kurman gerekiyor, yöneticinden iste.');
+    setPhaseOverride('error');
+  }, [evalResult.hasUpdate, evalResult.latestVersionCode, unopenedCode]);
 
   const applyIncomingServerManifest = useCallback((manifest: ServerAppVersionManifest | null) => {
     if (!manifest) return;
