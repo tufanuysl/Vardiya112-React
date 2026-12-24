@@ -71,6 +71,7 @@ import {
 import { DocumentViewerModal, PreviewDocumentItem } from './components/DocumentViewerModal';
 import { NativeApkFileSheet } from './components/NativeApkFileSheet';
 import { FirstLaunchAuthScreen } from './components/FirstLaunchAuthScreen';
+import { ensureAccessRequest, fetchMyApprovedProfile, isPermissionDenied, useAccessRequests } from './services/accessApproval';
 import {
   ToastNotification,
   ToastMessage,
@@ -297,6 +298,8 @@ export const App: React.FC = () => {
   const [unitsLoaded, setUnitsLoaded] = useState<boolean>(false);
   // Sunucuya ulaşılamadan gelen boş liste "kurum yok" demek değildir.
   const [unitsUnreachable, setUnitsUnreachable] = useState(false);
+  // Çizelge yalnız onaylı hesaplara açık ve bu hesap henüz onaylı değil
+  const [accessDenied, setAccessDenied] = useState(false);
   const [unitsRetry, setUnitsRetry] = useState(0);
   const [activeUnit, setActiveUnit] = useState<InstitutionUnitDoc | null>(null);
   const [activeUnitCloudNotes, setActiveUnitCloudNotes] = useState<UnitRosterNoteDoc[]>([]);
@@ -320,7 +323,14 @@ export const App: React.FC = () => {
 
   const adminDocResolved = !currentUser?.email || currentAdminSnapshot !== null;
   const [cloudUserProfile, setCloudUserProfile] = useState<UserCloudProfileDoc | null>(null);
-  const [cloudUserProfileResolved, setCloudUserProfileResolved] = useState<boolean>(false);
+  // Hangi hesabın profili okundu? Hesap değişince eski sonuç yenisi için geçerli sayılmaz.
+  const [resolvedProfileUid, setResolvedProfileUid] = useState<string | null>(null);
+  const cloudUserProfileResolved = !currentUser?.uid || resolvedProfileUid === currentUser.uid;
+  // Süre dolması profilin olmadığı anlamına gelmez; yalnız sunucunun yanıtı kesindir.
+  const [confirmedProfileUid, setConfirmedProfileUid] = useState<string | null>(null);
+  const cloudUserProfileConfirmed = !currentUser?.uid || confirmedProfileUid === currentUser.uid;
+  // Kişi metni henüz onaylamadıysa profili yönetici onayı açmıştır; oradaki tema kişinin seçimi değildir.
+  const ownSavedTheme = cloudUserProfile?.kvkkAccepted ? cloudUserProfile.theme : undefined;
   const [impersonatedPersonnel, setImpersonatedPersonnel] =
     useState<ImpersonatedPersonnelSession | null>(() => loadStoredImpersonatedPersonnel());
   const [previewAdminSession, setPreviewAdminSession] = useState<AdminPanelPreviewTarget | null>(
@@ -440,19 +450,19 @@ export const App: React.FC = () => {
   }, [currentUser?.uid, currentUser?.email]);
 
   useEffect(() => {
-    if (!currentUser?.uid) {
+    const uid = currentUser?.uid;
+    setResolvedProfileUid(null);
+    setConfirmedProfileUid(null);
+    if (!uid) {
       setCloudUserProfile(null);
-      setCloudUserProfileResolved(true);
       return;
     }
-    setCloudUserProfileResolved(false);
-    const safetyTimer = window.setTimeout(() => {
-      setCloudUserProfileResolved(true);
-    }, 2500);
-    const unsub = subscribeToUserCloudProfile(currentUser.uid, (prof) => {
+    const safetyTimer = window.setTimeout(() => setResolvedProfileUid(uid), 2500);
+    const unsub = subscribeToUserCloudProfile(uid, (prof, confirmed) => {
       window.clearTimeout(safetyTimer);
       setCloudUserProfile(prof);
-      setCloudUserProfileResolved(true);
+      setResolvedProfileUid(uid);
+      if (confirmed) setConfirmedProfileUid(uid);
     });
     return () => {
       window.clearTimeout(safetyTimer);
@@ -1314,10 +1324,12 @@ export const App: React.FC = () => {
     if (!signedInUid) {
       setAllUnits([]);
       setUnitsLoaded(false);
+      setAccessDenied(false);
       return;
     }
     const unsub = subscribeToAllUnits(
       (units, fromCache) => {
+        if (!fromCache) setAccessDenied(false);
         setAllUnits(units);
         setUnitsLoaded(true);
         setUnitsUnreachable(fromCache && units.length === 0);
@@ -1325,10 +1337,16 @@ export const App: React.FC = () => {
           markShiftDataSynced();
         }
       },
-      () => setUnitsUnreachable(true)
+      (err) => {
+        setUnitsUnreachable(true);
+        if (!isPermissionDenied(err)) return;
+        setAllUnits([]);
+        setAccessDenied(true);
+      }
     );
     return () => unsub();
-  }, [signedInUid, markShiftDataSynced, unitsRetry]);
+    // Onay gelince ya da kaldırılınca liste yeniden istenir.
+  }, [signedInUid, markShiftDataSynced, unitsRetry, cloudUserProfile?.verificationStatus]);
 
   // 2. Subscribe to the worker's currently active InstitutionUnit & its official bureau roster notes + leave requests + announcements
   useEffect(() => {
@@ -1796,6 +1814,7 @@ export const App: React.FC = () => {
     handleSelectActiveUnit,
   ]);
 
+  const { pendingCount: pendingAccessCount } = useAccessRequests(isSuperAdmin && settings.appRoleMode === 'admin');
   const isAdminBureauMode =
     settings.appRoleMode === 'admin' && Boolean(currentUser) && isAuthorizedAdmin;
   const effectiveIsAdmin = isAdminBureauMode && isAuthorizedAdmin;
@@ -1957,6 +1976,15 @@ export const App: React.FC = () => {
       const cleanName = (workerName || '').trim();
       if (!user || !cleanName || cleanName === '112 Personeli') return false;
       if (canBypassPersonnelRosterCheck) return true;
+      // Hesaptaki ad çizelgedekinden farklı olabilir; yöneticinin onayı okunmadan kişi geri çevrilmez.
+      if (!cloudUserProfileConfirmed) return true;
+      if (
+        cloudUserProfile?.ownerUid === user.uid &&
+        cloudUserProfile.verificationStatus === 'VERIFIED' &&
+        isSamePersonNameTR(cleanName, cloudUserProfile.workerName)
+      ) {
+        return true;
+      }
       if (verifyGoogleAccountMatchesPerson(cleanName, user).matched) return true;
       if (myAdminDoc?.name && isSamePersonNameTR(cleanName, myAdminDoc.name)) return true;
       const emailLocal = (user.email || '')
@@ -1968,7 +1996,7 @@ export const App: React.FC = () => {
       if (emailLocal && isSamePersonNameTR(cleanName, emailLocal)) return true;
       return false;
     },
-    [canBypassPersonnelRosterCheck, myAdminDoc?.name]
+    [canBypassPersonnelRosterCheck, myAdminDoc?.name, cloudUserProfile, cloudUserProfileConfirmed]
   );
 
   const isRegisteredPersonnelInLoadedUnits = useMemo(() => {
@@ -2013,7 +2041,8 @@ export const App: React.FC = () => {
             currentUser &&
             (currentRoleMode === 'admin'
               ? adminDocResolved && isAuthorizedAdmin
-              : Boolean(settings.kvkkAccepted) &&
+              : !accessDenied &&
+                Boolean(settings.kvkkAccepted) &&
                 Boolean(guardWorkerName) &&
                 (!adminDocResolved
                   ? hasOptimisticPersonnelSession || hasPersonnelUnitBinding
@@ -2051,6 +2080,14 @@ export const App: React.FC = () => {
     if (currentRoleMode !== 'admin') {
       // Wait for adminDocResolved so Ana Yönetici in Personnel mode is never prematurely signed out
       if (!adminDocResolved) return;
+      if (accessDenied) {
+        // Oturum kapatılmaz; giriş ekranı onayı bekler ve gelince devam eder.
+        setShowBureauModal(false);
+        setShowSettingsModal(false);
+        invalidateLocalLoginSession();
+        setShowFirstLaunchAuth(true);
+        return;
+      }
       if (
         !settings.kvkkAccepted ||
         !guardWorkerName ||
@@ -2075,6 +2112,7 @@ export const App: React.FC = () => {
     canUseOfflineCachedShiftData,
     currentUser,
     isAuthorizedAdmin,
+    accessDenied,
     canBypassPersonnelRosterCheck,
     currentRoleMode,
     hasCompletedLocalLogin,
@@ -2085,6 +2123,33 @@ export const App: React.FC = () => {
     isWorkerIdentityValidForUser,
     invalidateLocalLoginSession,
   ]);
+
+  // Onaysız personelin talebi kendiliğinden açılır; izin talebi ve takas panosu da bu onayı ister.
+  const needsAccountApproval =
+    isSessionVerifiedForMainUI &&
+    isOnline &&
+    currentRoleMode === 'personnel' &&
+    !isSuperAdmin &&
+    !previewOnly &&
+    cloudUserProfileResolved &&
+    cloudUserProfile?.verificationStatus !== 'VERIFIED';
+  useEffect(() => {
+    if (!needsAccountApproval || !signedInUid) return;
+    let active = true;
+    void fetchMyApprovedProfile(signedInUid)
+      .then((approved) => (approved ? null : ensureAccessRequest(guardWorkerName)))
+      .then((request) => {
+        if (!active || !request?.created) return;
+        triggerShiftToast(
+          'Hesabın onaya gönderildi',
+          'Yöneticin onaylayınca izin talebi ve takas panosunu kullanabilirsin.',
+          'custom'
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [needsAccountApproval, signedInUid, guardWorkerName, triggerShiftToast]);
 
   const activateOrCreateIsolatedWorkerProfile = useCallback(
     (
@@ -2339,7 +2404,7 @@ export const App: React.FC = () => {
         const finalizedSettings: AppSettings = {
           ...nextSettings,
           weatherCity: selectedCity || selectedUnit.city || nextSettings.weatherCity,
-          theme: normalizeThemeId(cloudUserProfile?.theme || nextSettings.theme),
+          theme: normalizeThemeId(ownSavedTheme || nextSettings.theme),
           defaultStartTab: cloudUserProfile?.defaultStartTab || nextSettings.defaultStartTab,
           personnelUnitId:
             roleMode === 'personnel' ? selectedUnit.id : settingsRef.current.personnelUnitId,
@@ -2393,7 +2458,7 @@ export const App: React.FC = () => {
         const finalizedSettings: AppSettings = {
           ...settingsRef.current,
           weatherCity: selectedCity || settingsRef.current.weatherCity,
-          theme: normalizeThemeId(cloudUserProfile?.theme || settingsRef.current.theme),
+          theme: normalizeThemeId(ownSavedTheme || settingsRef.current.theme),
           defaultStartTab:
             cloudUserProfile?.defaultStartTab || settingsRef.current.defaultStartTab,
           activeUnitId: undefined,
@@ -3313,6 +3378,8 @@ export const App: React.FC = () => {
           refHistory={refHistory}
           allUnits={allUnits}
           unitsLoaded={unitsLoaded || unitsUnreachable}
+          accessDenied={accessDenied}
+          onRetryAccess={retryUnits}
           activeUnit={activeUnit}
           currentUser={currentUser}
           myAdminDoc={myAdminDoc}
@@ -3511,6 +3578,7 @@ export const App: React.FC = () => {
                   setNewUnitRequestNonce((n) => n + 1);
                 }}
                 pendingLeaveRequestsCount={pendingLeaveRequestsCount}
+                pendingAccessCount={pendingAccessCount}
                 activeAnnouncementsCount={activeUnitAnnouncements.length}
                 dutyQueryDate={dutyQueryDate}
                 dutyQueryTime={dutyQueryTime}

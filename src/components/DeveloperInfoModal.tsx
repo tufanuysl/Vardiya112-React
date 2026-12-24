@@ -26,6 +26,7 @@ export const APP_RELEASE_HISTORY: AppReleaseNote[] = [
       { lead: 'Telefon takvimi:', text: 'Nöbetlerin tek dokunuşla telefonunun takvimine yazılır ve takvim açılır (yeni APK gerekir).' },
       { lead: 'Konum sayfası:', text: 'İlini bulma, gün doğumu, sıradaki nöbetinin havası, iş yerine uzaklık, yol tarifi ve konum gönderme.' },
       { lead: 'Gizlilik ve KVKK:', text: 'Konum sorulmadan önce açıklama çıkar; verdiğin izni geri alabilir, verilerinin silinmesini isteyebilirsin.' },
+      { lead: 'Hesap onayı:', text: 'Yönetici personel hesaplarını onaylar; çizelgeyi yalnız onaylı hesaplara açabilir.' },
       { lead: 'Takvim:', text: 'Parmağını kaydırarak ay değiştirirsin. Bir grubu seçince yalnız o grubun nöbetleri görünür.' },
       { lead: 'Görünüm:', text: 'Gündüz temasında harita kaplamalı dünya, tek tip simgeler, daha okunur renkler.' },
       { lead: 'Öneri ve hata bildirimi:', text: 'Telefonunun e-posta uygulamasıyla gönderilir.' },

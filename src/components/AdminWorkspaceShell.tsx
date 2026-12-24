@@ -53,6 +53,8 @@ interface AdminWorkspaceShellProps {
   onSelectUnit: (unit: InstitutionUnitDoc | null) => void;
   onRequestNewUnit: () => void;
   pendingLeaveRequestsCount: number;
+  /** Onay bekleyen hesaplar; yalnız ana yöneticide dolu gelir */
+  pendingAccessCount?: number;
   activeAnnouncementsCount: number;
   dutyQueryDate: string;
   dutyQueryTime: string;
@@ -135,6 +137,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   onSelectUnit,
   onRequestNewUnit,
   pendingLeaveRequestsCount,
+  pendingAccessCount = 0,
   activeAnnouncementsCount,
   dutyQueryDate,
   dutyQueryTime,
@@ -288,6 +291,8 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
         label: 'Personel ve Nöbet Grupları',
         group: 'yonetim',
         icon: <Users className="w-[18px] h-[18px] shrink-0" />,
+        count: pendingAccessCount > 0 ? pendingAccessCount : undefined,
+        highlight: pendingAccessCount > 0,
       });
     }
     if (uiContext.canManageAdmins) {
@@ -326,7 +331,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
     });
 
     return items;
-  }, [uiContext, allUnits.length, pendingLeaveRequestsCount, activeAnnouncementsCount]);
+  }, [uiContext, allUnits.length, pendingLeaveRequestsCount, pendingAccessCount, activeAnnouncementsCount]);
 
   const groupedNavSections = useMemo(() => {
     const order: NavGroupKey[] = ['operasyon', 'yonetim', 'sistem'];
@@ -1023,6 +1028,11 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
               >
                 <Users className="w-[17px] h-[17px] shrink-0" />
                 <span className="text-[10px] leading-none truncate max-w-full">Personel</span>
+                {pendingAccessCount > 0 && (
+                  <span className="absolute top-0.5 right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold tabular-nums flex items-center justify-center leading-none">
+                    {pendingAccessCount}
+                  </span>
+                )}
               </button>
             ) : (
               <button

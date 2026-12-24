@@ -122,6 +122,8 @@ import { AdminAppSettingsSection } from './AdminAppSettingsSection';
 import { UpdateCenter } from './updates/UpdateCenter';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
 import { AdminSecurityDataSection } from './AdminSecurityDataSection';
+import { AccessApprovalSection } from './AccessApprovalSection';
+import { useAccessRequests } from '../services/accessApproval';
 import { resolveAdminUiContext } from './AdminHierarchyAssignmentPanel';
 import {
   AlertTriangle,
@@ -242,7 +244,7 @@ type CanonicalAdminSection =
   | 'updates'
   | 'app_settings';
 
-type StaffSubTab = 'personnel' | 'groups';
+type StaffSubTab = 'personnel' | 'groups' | 'accounts';
 type ShiftsSubTab = 'rules' | 'reference' | 'institution';
 type InstitutionSubView = 'identity' | 'directory';
 type SecuritySubTab = 'security' | 'history' | 'backup';
@@ -671,6 +673,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
   const isPreviewingAdmin = Boolean(realIsSuperAdmin && previewAdminOverride);
   const isReadOnlyPreviewMode = Boolean(readOnlyPreview || isPreviewingAdmin || isPreviewReadOnlyLocked());
   const isSuperAdmin = isPreviewingAdmin ? false : realIsSuperAdmin;
+  const access = useAccessRequests(isSuperAdmin);
   const myAdminDoc = useMemo(() => isPreviewingAdmin ? previewAdminOverride!.adminDoc : activeAdminView(ownAdminDoc, activeAssignmentIdState),
     [isPreviewingAdmin, previewAdminOverride, ownAdminDoc, activeAssignmentIdState]);
   useEffect(() => {
@@ -3201,6 +3204,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
     Boolean(currentUser && isAuthorizedAdmin) &&
     // Güncelleme Merkezi'nin kendi "yayınla" düğmeleri var: çizelge taslağınınki karışıklık yaratır.
     adminSection !== 'updates' &&
+    !(adminSection === 'staff' && staffSubTab === 'accounts') &&
     (isUnitConfigSection || hasUnsavedUnitChanges);
 
   const activeBreadcrumbLabel = isDraftMode
@@ -3887,7 +3891,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* CATEGORY B INTERNAL SEGMENTED BAR: PERSONEL VE GRUPLAR */}
                 {adminSection === 'staff' && (
                   <div
-                    className={`p-1 rounded-xl border grid grid-cols-2 gap-1 max-w-xl mx-auto md:mx-0 ${
+                    className={`p-1 rounded-xl border grid ${isSuperAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 max-w-xl mx-auto md:mx-0 ${
                       isLight
                         ? 'bg-slate-100 border-slate-200'
                         : 'bg-[#0F172A] border-slate-800/90'
@@ -3906,7 +3910,7 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     >
                       <Users className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">
-                        Personel Listesi (
+                        {isSuperAdmin ? 'Liste' : 'Personel Listesi'} (
                         <span className="font-mono tabular-nums">{totalPersonnelCount}</span>)
                       </span>
                     </button>
@@ -3923,9 +3927,30 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                     >
                       <Layers className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">
-                        Grup Yapısı (<span className="font-mono tabular-nums">{numGroups}</span>)
+                        {isSuperAdmin ? 'Gruplar' : 'Grup Yapısı'} (<span className="font-mono tabular-nums">{numGroups}</span>)
                       </span>
                     </button>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setStaffSubTab('accounts')}
+                        className={`min-h-[38px] sm:min-h-[42px] px-2 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-center leading-tight ${
+                          staffSubTab === 'accounts'
+                            ? isLight
+                              ? 'bg-white text-rose-700 shadow-xs'
+                              : 'bg-rose-600 text-white shadow-xs'
+                            : `${mutedText} hover:text-slate-900 dark:hover:text-slate-100`
+                        }`}
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          Hesaplar
+                          {access.pendingCount > 0 && (
+                            <> (<span className="font-mono tabular-nums">{access.pendingCount}</span>)</>
+                          )}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -5675,6 +5700,20 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* =========================================================
                     CATEGORY B-2: GRUP YAPISI
                    ========================================================= */}
+                {adminSection === 'staff' && staffSubTab === 'accounts' && isSuperAdmin && (
+                  <AccessApprovalSection
+                    isLight={isLight}
+                    actorUid={currentUser?.uid || ''}
+                    allUnits={allUnits}
+                    requests={access.requests}
+                    unavailable={access.unavailable}
+                    onOpenConfirmDialog={setConfirmDialog}
+                    onCloseConfirmDialog={() => setConfirmDialog(null)}
+                    onSetConfirmBusy={setConfirmBusy}
+                    onTriggerToast={onTriggerToast}
+                  />
+                )}
+
                 {adminSection === 'staff' && staffSubTab === 'groups' && (
                   <div className="space-y-5 animate-fade-in">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
