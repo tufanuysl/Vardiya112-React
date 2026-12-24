@@ -2053,7 +2053,6 @@ export function subscribeToActiveUnit(
         'personnel.approve',
         'shift.view',
         'group.view',
-        'institution.view',
       ],
     });
     const nextSig = getScopeSignature(lockScope);

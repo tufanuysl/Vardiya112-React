@@ -1,3 +1,4 @@
+import { testRules } from './lib-test-rules';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -69,8 +70,7 @@ function makeValidAdminDoc(
 }
 
 async function runRealFirestoreEmulatorTests(): Promise<void> {
-  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
-  const rulesContent = fs.readFileSync(rulesPath, 'utf8');
+  const rulesContent = testRules();
 
   const testEnv: RulesTestEnvironment = await initializeTestEnvironment({
     projectId: 'demo-vardiya112',
@@ -576,6 +576,20 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
         adminRole: 'GROUP_SUPERVISOR',
         assignedGroupIdx: 0,
         permissions: ['shift.view', 'leave.approve_director'],
+        assignments: [
+          {
+            id: 'gs-grup-1',
+            tier: 'GROUP_ADMIN',
+            adminRole: 'GROUP_SUPERVISOR',
+            city: 'Kütahya',
+            unitId: '',
+            unitCode: 'KTH112',
+            institutionType: 'CAGRI_ALICI',
+            groupIdx: 0,
+            permissions: ['shift.view', 'leave.approve_director'],
+            assignedByEmail: 'merkez.admin@saglik.gov.tr',
+          },
+        ],
         addedByEmail: 'merkez.admin@saglik.gov.tr',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -604,6 +618,20 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
         adminRole: 'GROUP_SUPERVISOR',
         assignedGroupIdx: 2,
         permissions: ['shift.view', 'leave.approve_gs'],
+        assignments: [
+          {
+            id: 'gs-grup-3',
+            tier: 'GROUP_ADMIN',
+            adminRole: 'GROUP_SUPERVISOR',
+            city: 'Kütahya',
+            unitId: '',
+            unitCode: 'KTH112',
+            institutionType: 'CAGRI_ALICI',
+            groupIdx: 2,
+            permissions: ['shift.view', 'leave.approve_gs'],
+            assignedByEmail: 'merkez.admin@saglik.gov.tr',
+          },
+        ],
         addedByEmail: 'merkez.admin@saglik.gov.tr',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -926,7 +954,13 @@ async function runRealFirestoreEmulatorTests(): Promise<void> {
         email: 'bes.atama@saglik.gov.tr',
         name: 'Beş Atamalı Yönetici',
         institutionType: 'CAGRI_ALICI',
-        unitCode: 'KTH112',
+        // Üst alanlar ilk görevle aynı olmalı
+        unitCode: 'KTH_1',
+        city: 'Kütahya',
+        hierarchyTier: 'INSTITUTION_ADMIN',
+        adminRole: 'UNIT_SUPERVISOR',
+        assignedGroupIdx: -1,
+        permissions: ['shift.view'],
         assignments: [
           makeAssign(1),
           makeAssign(2),

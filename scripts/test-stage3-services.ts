@@ -1,3 +1,4 @@
+import { testRules } from './lib-test-rules';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -178,8 +179,7 @@ async function seedBaseUnits(testEnv: RulesTestEnvironment): Promise<void> {
 }
 
 async function main() {
-  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
-  const rules = fs.readFileSync(rulesPath, 'utf8');
+  const rules = testRules();
 
   const emulatorHost = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
   const [host, portStr] = emulatorHost.split(':');
@@ -298,7 +298,7 @@ async function main() {
           });
         });
         assert.ok(receivedDoc);
-        assert.equal(receivedDoc?.needsReview, false);
+        assert.ok(!receivedDoc?.needsReview, 'Yeni kayıt gözden geçirme istememeli');
         assert.equal(Array.isArray(receivedDoc?.assignments), true);
         assert.equal(receivedDoc?.assignments?.length, 1);
         assert.equal(receivedDoc?.assignments?.[0].city, 'Kütahya');
@@ -319,7 +319,6 @@ async function main() {
           {
             email: targetEmail,
             name: 'Çoklu Kurum Yöneticisi',
-            assignmentId: 'assign_kut_112',
             hierarchyTier: 'INSTITUTION_ADMIN',
             adminRole: 'UNIT_SUPERVISOR',
             city: 'Kütahya',
@@ -339,7 +338,6 @@ async function main() {
           {
             email: targetEmail,
             name: 'Çoklu Kurum Yöneticisi',
-            assignmentId: 'assign_kut_guv',
             hierarchyTier: 'INSTITUTION_ADMIN',
             adminRole: 'BUREAU_ADMIN',
             city: 'Kütahya',
@@ -361,8 +359,8 @@ async function main() {
         const updatedDoc = snap.data() as AuthorizedAdminDoc;
 
         assert.equal(updatedDoc.assignments?.length, 2);
-        assert.equal(updatedDoc.assignments?.[0].id, 'assign_kut_112');
-        assert.equal(updatedDoc.assignments?.[1].id, 'assign_kut_guv');
+        assert.deepEqual(updatedDoc.assignments?.map((a) => a.unitCode), ['KUT112', 'KUTGUV']);
+        assert.notEqual(updatedDoc.assignments?.[0].id, updatedDoc.assignments?.[1].id);
 
         // Verify cross-unit permissions NEVER merge:
         // Has shift.edit in KUT112, NOT in KUTGUV; has leave.approve_bureau in KUTGUV, NOT in KUT112
@@ -404,23 +402,23 @@ async function main() {
         const targetEmail = 'limit5.admin@example.com';
 
         for (let i = 0; i < 5; i++) {
+          const unit = i < UNIT_KUTAHYA_112.numGroups ? UNIT_KUTAHYA_112 : UNIT_BURSA_112;
           await upsertAdminScopedAssignmentInCloud(
             {
               email: targetEmail,
               name: '5 Atama Test',
-              assignmentId: `assign_slot_${i}`,
               hierarchyTier: 'GROUP_ADMIN',
               adminRole: 'GROUP_SUPERVISOR',
-              city: 'Kütahya',
-              unitId: UNIT_KUTAHYA_112.id,
-              unitCode: UNIT_KUTAHYA_112.unitCode,
-              institutionType: UNIT_KUTAHYA_112.institutionType,
+              city: unit.city,
+              unitId: unit.id,
+              unitCode: unit.unitCode,
+              institutionType: unit.institutionType,
               assignedGroupIdx: i % UNIT_KUTAHYA_112.numGroups,
               permissions: ['leave.approve_gs', 'shift.view'],
             },
             null,
             {
-              knownUnits: [UNIT_KUTAHYA_112],
+              knownUnits: [unit],
               rejectDuplicateAssignmentId: true,
             }
           );
@@ -432,7 +430,6 @@ async function main() {
               {
                 email: targetEmail,
                 name: '5 Atama Test',
-                assignmentId: 'assign_slot_6_overflow',
                 hierarchyTier: 'INSTITUTION_ADMIN',
                 adminRole: 'UNIT_SUPERVISOR',
                 city: 'Kütahya',
@@ -461,14 +458,16 @@ async function main() {
       'S3-04',
       'Aynı id ile ikinci atama ekleme (rejectDuplicateAssignmentId: true) reddediliyor',
       async () => {
-        activateCallerContext(testEnv, 'uid-super', ROOT_SUPER_ADMIN_EMAIL);
+        const superDb = activateCallerContext(testEnv, 'uid-super', ROOT_SUPER_ADMIN_EMAIL);
+        const before = (await getDoc(doc(superDb, 'authorizedAdmins', 'multi.admin@example.com'))).data() as AuthorizedAdminDoc;
+        const existingId = before.assignments!.find((a) => a.unitCode === 'KUT112')!.id;
         const errMsg = await expectServiceRejection(
           () =>
             upsertAdminScopedAssignmentInCloud(
               {
                 email: 'multi.admin@example.com',
                 name: 'Çoklu Kurum Yöneticisi',
-                assignmentId: 'assign_kut_112',
+                assignmentId: existingId,
                 hierarchyTier: 'INSTITUTION_ADMIN',
                 adminRole: 'UNIT_SUPERVISOR',
                 city: 'Kütahya',
@@ -500,8 +499,10 @@ async function main() {
         const superDb = activateCallerContext(testEnv, 'uid-super', ROOT_SUPER_ADMIN_EMAIL);
         const targetEmail = 'multi.admin@example.com';
 
+        const before = (await getDoc(doc(superDb, 'authorizedAdmins', targetEmail))).data() as AuthorizedAdminDoc;
+        const [first, second] = ['KUT112', 'KUTGUV'].map((code) => before.assignments!.find((a) => a.unitCode === code)!);
         await removeAuthorizedAdminFromCloud(targetEmail, null, {
-          assignmentId: 'assign_kut_112',
+          assignmentId: first.id,
           knownUnits: [UNIT_KUTAHYA_112, UNIT_KUTAHYA_GUV],
         });
 
@@ -509,7 +510,7 @@ async function main() {
         assert.equal(snap.exists(), true);
         const data = snap.data() as AuthorizedAdminDoc;
         assert.equal(data.assignments?.length, 1);
-        assert.equal(data.assignments?.[0].id, 'assign_kut_guv');
+        assert.equal(data.assignments?.[0].id, second.id);
         assert.equal(data.unitCode, 'KUTGUV');
       }
     );
@@ -528,9 +529,8 @@ async function main() {
           {
             email: provinceAdminEmail,
             name: 'Kütahya İl Yöneticisi',
-            assignmentId: 'prov_kutahya_main',
             hierarchyTier: 'PROVINCE_ADMIN',
-            adminRole: 'ADMIN',
+            adminRole: 'QUALITY_COORD',
             city: 'Kütahya',
             unitId: '',
             unitCode: '',
@@ -764,7 +764,10 @@ async function main() {
             ),
           'GROUP_ADMIN cannot delegate any admin'
         );
-        assert.match(errMsg, /Grup Yöneticisi|yetkiniz bulunmuyor/i);
+        // Kural, grup sorumlusuna hedef kaydı okutmaz bile; hizmet de aynı kapıda durur.
+        assert.match(errMsg, /Grup Yöneticisi|yetkiniz bulunmuyor|değiştirilemez/i);
+        const root = activateCallerContext(testEnv, 'uid-super', ROOT_SUPER_ADMIN_EMAIL);
+        assert.equal((await getDoc(doc(root, 'authorizedAdmins', 'illegal.sub.gs@example.com'))).exists(), false);
       }
     );
 

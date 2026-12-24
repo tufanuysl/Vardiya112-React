@@ -1,3 +1,4 @@
+import { testRules } from './lib-test-rules';
 import * as assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -132,7 +133,7 @@ async function runStage644Suite(): Promise<void> {
   process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
   process.env.FIREBASE_PROJECT_ID = 'demo-vardiya112';
 
-  const rulesContent = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const rulesContent = testRules();
   const testEnv: RulesTestEnvironment = await initializeTestEnvironment({
     projectId: 'demo-vardiya112',
     firestore: {

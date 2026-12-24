@@ -1,3 +1,4 @@
+import { testRules } from './lib-test-rules';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -84,8 +85,7 @@ async function runStage641Suite(): Promise<void> {
   process.env.STAGE3_TEST_IMPORT = '1';
   process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
   process.env.FIREBASE_PROJECT_ID = 'demo-vardiya112';
-  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
-  const rulesContent = fs.readFileSync(rulesPath, 'utf8');
+  const rulesContent = testRules();
 
   const testEnv: RulesTestEnvironment = await initializeTestEnvironment({
     projectId: 'demo-vardiya112',

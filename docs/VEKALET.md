@@ -29,6 +29,7 @@ npx tsx scripts/test-stage63-authorized-admins.ts
 npx tsx scripts/test-admin-permissions.ts
 npx tsx scripts/test-role-policy.ts
 npx tsx scripts/test-delegation.ts
+npx tsx scripts/test-admin-scope-rules.ts
 npm run build
 ```
 
