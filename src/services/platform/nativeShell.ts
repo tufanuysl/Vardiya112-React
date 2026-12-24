@@ -64,6 +64,7 @@ interface ShellBridge {
   saveCalendarEvents?: (scope: string, from: string, to: string, itemsJson: string, requestId: string) => void;
   openCalendarAt?: (timeMs: string) => void;
   removeCalendarEvents?: () => boolean;
+  confirmDeviceOwner?: (title: string, message: string, requestId: string) => void;
 }
 
 interface ShellWindow extends Window {
@@ -96,6 +97,28 @@ export function hasModernShell(): boolean {
 /** Kabuk sürümü 3: telefon takvimine doğrudan yazma ve konum düğmesinin durumu. */
 export function supportsPhoneCalendar(): boolean {
   return getShellVersion() >= 3;
+}
+
+export type DeviceOwnerCheck = 'confirmed' | 'cancelled' | 'unavailable';
+const OWNER_CHECK_VALID_MS = 2 * 60_000;
+let ownerConfirmedAt = 0;
+
+/**
+ * Kabuk sürümü 4: imzadan önce telefonun kendi ekran kilidi ekranını açar. Parmak izi ya da PIN uygulamaya gelmez,
+ * yalnız sonucu gelir. Arka arkaya onaylarda iki dakika yeniden sormaz.
+ */
+export async function confirmDeviceOwner(): Promise<DeviceOwnerCheck> {
+  if (getShellVersion() < 4) return 'unavailable';
+  if (Date.now() - ownerConfirmedAt < OWNER_CHECK_VALID_MS) return 'confirmed';
+  const reply = await callWithReply(
+    (id) => getBridge()?.confirmDeviceOwner?.('Onayı doğrula', 'Bu onayın sana ait olduğunu ekran kilidinle doğrula.', id),
+    180_000
+  );
+  if (reply.ok) {
+    ownerConfirmedAt = Date.now();
+    return 'confirmed';
+  }
+  return reply.error === 'no-lock' ? 'unavailable' : 'cancelled';
 }
 
 /** Uygulama APK içinde ama kabuk eski: izin, alarm ve dosya paylaşımı yok. */

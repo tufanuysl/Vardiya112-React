@@ -28,7 +28,7 @@ import type {
   ServerConnectedDeviceInfo,
 } from '../types';
 
-import { isRootSuperAdminEmail } from '../utils/adminPermissions';
+import { isSuperAdminEmail } from '../utils/adminPermissions';
 
 const DEVICE_TOKEN_STORAGE_KEY = 'vardiya112_device_install_token_v1';
 const HEARTBEAT_MIN_INTERVAL_MS = 45_000;
@@ -145,7 +145,7 @@ function resolveSafeRoleMode(user: {
   email?: string | null;
   emailVerified?: boolean;
 }): RegisteredDeviceRoleMode {
-  if (user.emailVerified && isRootSuperAdminEmail(user.email)) {
+  if (user.emailVerified && isSuperAdminEmail(user.email)) {
     return 'super_admin';
   }
   return 'personnel';

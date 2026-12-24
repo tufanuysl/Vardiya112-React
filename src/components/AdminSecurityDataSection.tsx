@@ -41,6 +41,8 @@ import { getActiveAdminAssignmentId } from '../services/institutionUnitService';
 import { getAdminRoleMeta } from '../utils/approvalWorkflow';
 import { ConfirmDialogState } from './AdminConfirmDialog';
 import { DelegationHistoryCard } from './DelegationHistory';
+import { SuperAdminSection } from './SuperAdminSection';
+import { isRootSuperAdminEmail } from '../utils/adminPermissions';
 import {
   AdminHierarchyAssignmentPanel,
   resolveAdminUiContext,
@@ -119,6 +121,8 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
   onSetConfirmBusy,
   onTriggerToast,
 }) => {
+  // Vekâlet ve süper yönetici listesi yalnız ana yöneticidedir.
+  const isRoot = isSuperAdmin && isRootSuperAdminEmail(currentUser?.email);
   const uiContext = useMemo(
     () =>
       resolveAdminUiContext({
@@ -421,6 +425,15 @@ export const AdminSecurityDataSection: React.FC<AdminSecurityDataSectionProps> =
       </div>
 
       {/* SUB-TAB 1: HIERARCHICAL ADMIN ASSIGNMENTS */}
+      {subTab === 'security' && isRoot && (
+        <SuperAdminSection
+          isLight={isLight}
+          onOpenConfirmDialog={onOpenConfirmDialog}
+          onCloseConfirmDialog={onCloseConfirmDialog}
+          onSetConfirmBusy={onSetConfirmBusy}
+          onTriggerToast={onTriggerToast}
+        />
+      )}
       {subTab === 'security' && canManageAdmins && (
         <AdminHierarchyAssignmentPanel
           mode="assignments"

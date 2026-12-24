@@ -5,7 +5,7 @@ import { PersonnelLeaveContext, type LeaveConfirmation } from './hooks/useLeaveS
 import { DelegationBar } from './components/DelegationBar';
 import { DelegationNotices } from './components/DelegationHistory';
 import { setPreviewReadOnly } from './services/institutionUnitService';
-import { activeAdminView, normalizeAuthorizedAdminDoc } from './utils/adminPermissions';
+import { activeAdminView, isRootSuperAdminEmail, normalizeAuthorizedAdminDoc } from './utils/adminPermissions';
 import { getAdminRoleMeta } from './utils/approvalWorkflow';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -71,7 +71,8 @@ import {
 import { DocumentViewerModal, PreviewDocumentItem } from './components/DocumentViewerModal';
 import { NativeApkFileSheet } from './components/NativeApkFileSheet';
 import { FirstLaunchAuthScreen } from './components/FirstLaunchAuthScreen';
-import { ensureAccessRequest, fetchMyApprovedProfile, isPermissionDenied, useAccessRequests } from './services/accessApproval';
+import { ensureAccessRequest, fetchMyApprovedProfile, isPermissionDenied, linkOwnAccount, useAccessRequests, watchAccessPolicy } from './services/accessApproval';
+import { watchSuperGrant } from './services/superAdmins';
 import {
   ToastNotification,
   ToastMessage,
@@ -126,6 +127,7 @@ import {
   setActiveAdminAssignmentId,
   subscribeToActiveUnit,
   subscribeToAllUnits,
+  setUnitCityScope,
   subscribeToMyAdminDoc,
   subscribeToUserCloudProfile,
   syncUnitSettingsToCloud,
@@ -429,22 +431,38 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const [superGranted, setSuperGranted] = useState(false);
   useEffect(() => {
     setAdminSnapshot(null);
     if (!currentUser?.email) return;
     const { uid, email } = currentUser;
     let active = true;
+    let adminDoc: AuthorizedAdminDoc | null | undefined;
+    let granted: boolean | undefined;
+    // Bağlantı yavaşsa elde olan kayıtla devam edilir.
     const timer = window.setTimeout(() => {
-      if (active) setAdminSnapshot({ uid, email, doc: null });
+      if (active) setAdminSnapshot({ uid, email, doc: adminDoc ?? null });
     }, 2200);
-    const unsub = subscribeToMyAdminDoc(email, (doc) => {
-      if (!active) return;
+    // Yönetici kaydı ile süper yönetici kaydı birlikte sonuçlanır; yetki yarım bilgiyle hesaplanmaz.
+    const settle = () => {
+      if (!active || adminDoc === undefined || granted === undefined) return;
       window.clearTimeout(timer);
-      setAdminSnapshot({ uid, email, doc });
+      setSuperGranted(granted);
+      setAdminSnapshot({ uid, email, doc: adminDoc });
+    };
+    const stopGrant = watchSuperGrant(currentUser, (value) => {
+      granted = value;
+      settle();
+    });
+    const unsub = subscribeToMyAdminDoc(email, (doc) => {
+      adminDoc = doc;
+      settle();
     });
     return () => {
       active = false;
       window.clearTimeout(timer);
+      stopGrant();
+      setSuperGranted(false);
       unsub();
     };
   }, [currentUser?.uid, currentUser?.email]);
@@ -499,8 +517,8 @@ export const App: React.FC = () => {
   }, []);
 
   const isSuperAdmin = useMemo(
-    () => Boolean(currentUser?.emailVerified) && isUserSuperAdmin(currentUser?.email),
-    [currentUser?.email, currentUser?.emailVerified]
+    () => Boolean(currentUser?.emailVerified) && (superGranted || isUserSuperAdmin(currentUser?.email)),
+    [currentUser?.email, currentUser?.emailVerified, superGranted]
   );
   const isAuthorizedAdmin = useMemo(
     () =>
@@ -1320,6 +1338,24 @@ export const App: React.FC = () => {
   // 1. Subscribe to all published InstitutionUnits in Firestore
   // Kurum ve çizelge verisi kişisel veridir; yalnız oturum açılınca okunur.
   const signedInUid = currentUser?.uid || '';
+  const [provinceOnly, setProvinceOnly] = useState<boolean | null>(null);
+  useEffect(() => {
+    setProvinceOnly(null);
+    if (!signedInUid) return undefined;
+    return watchAccessPolicy((policy) => setProvinceOnly(policy.provinceOnly), () => setProvinceOnly(false));
+  }, [signedInUid]);
+  // İl ayrımı açıkken istenecek iller. `null`: hepsi. `undefined`: kişinin kaydı daha okunmadı.
+  const unitCities = useMemo(() => {
+    if (provinceOnly === null) return undefined;
+    if (!provinceOnly) return null;
+    if (!currentAdminSnapshot || resolvedProfileUid !== signedInUid) return undefined;
+    if (isSuperAdmin) return null;
+    const mine = cloudUserProfile?.verificationStatus === 'VERIFIED' ? [cloudUserProfile.activeUnitCity] : [];
+    const duties = (currentAdminSnapshot.doc?.assignments ?? []).map((a) => a.city);
+    const cities = [...new Set([...mine, ...duties].filter(Boolean))];
+    // Onaysız hesapta sorgu reddedilir ve onay bekleme kartı açılır.
+    return cities.length ? cities.join('|') : null;
+  }, [provinceOnly, currentAdminSnapshot, resolvedProfileUid, signedInUid, isSuperAdmin, cloudUserProfile]);
   useEffect(() => {
     if (!signedInUid) {
       setAllUnits([]);
@@ -1327,6 +1363,8 @@ export const App: React.FC = () => {
       setAccessDenied(false);
       return;
     }
+    if (unitCities === undefined) return;
+    setUnitCityScope(unitCities?.split('|') ?? null);
     const unsub = subscribeToAllUnits(
       (units, fromCache) => {
         if (!fromCache) setAccessDenied(false);
@@ -1346,7 +1384,7 @@ export const App: React.FC = () => {
     );
     return () => unsub();
     // Onay gelince ya da kaldırılınca liste yeniden istenir.
-  }, [signedInUid, markShiftDataSynced, unitsRetry, cloudUserProfile?.verificationStatus]);
+  }, [signedInUid, markShiftDataSynced, unitsRetry, cloudUserProfile?.verificationStatus, unitCities]);
 
   // 2. Subscribe to the worker's currently active InstitutionUnit & its official bureau roster notes + leave requests + announcements
   useEffect(() => {
@@ -3298,7 +3336,7 @@ export const App: React.FC = () => {
           key={JSON.stringify([currentUser?.uid, activeUnit?.id, previewAdminSession?.key, impersonatedPersonnel?.personName])}
           requestOpener={openDelegatedRequest}
           onAdminSession={setAdminSession}
-          actor={isSuperAdmin ? currentUser : null}
+          actor={isRootSuperAdminEmail(currentUser?.email) ? currentUser : null}
           unit={activeUnit}
           person={isImpersonatingPersonnel && impersonatedPersonnel?.unitId===activeUnit?.id ? impersonatedPersonnel?.personName : undefined}
           target={isPreviewingAdminPanel && previewAdminSession?.mode==='registered_admin' ? previewAdminSession : null}
@@ -4480,6 +4518,19 @@ export const App: React.FC = () => {
         <SwapBoardSheet
           unitId={activeUnit?.id || null}
           currentUid={currentUser?.uid || null}
+          verified={
+            cloudUserProfile?.verificationStatus === 'VERIFIED' && cloudUserProfile.activeUnitId === activeUnit?.id
+              ? true
+              : cloudUserProfileConfirmed
+              ? false
+              : null
+          }
+          workerName={guardWorkerName}
+          onLinkSelf={
+            isSuperAdmin && activeUnit && currentUser
+              ? () => linkOwnAccount(activeUnit, guardWorkerName, currentUser.uid)
+              : undefined
+          }
           settings={effectiveSettings}
           refHistory={refHistory}
           notes={personalCombinedNotes}

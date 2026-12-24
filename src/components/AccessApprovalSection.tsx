@@ -3,8 +3,8 @@ import { Check, ChevronDown, Loader2, Trash2, UserX } from 'lucide-react';
 import type { InstitutionUnitDoc } from '../types';
 import {
   approveAccessRequest, deleteAccessRequest, fetchLinkedAccounts, isPermissionDenied, listRosterPeople, matchRequest, revokeAccess,
-  setApprovedOnly, setRequestStatus, watchApprovedOnly,
-  type AccessRequest, type LinkedAccount, type RosterPerson,
+  setAccessPolicy, setRequestStatus, watchAccessPolicy,
+  type AccessPolicy, type AccessRequest, type LinkedAccount, type RosterPerson,
 } from '../services/accessApproval';
 import { buildPersonLockKey } from '../utils/rosterIdentity';
 import type { ConfirmDialogState } from './AdminConfirmDialog';
@@ -27,11 +27,34 @@ const accountLabel = (email: string) =>
 const placeOf = (p: RosterPerson) => `${p.unit.name} · ${p.groupIdx + 1}. Grup`;
 const keyOf = (unitId: string, name: string) => `${unitId}/${buildPersonLockKey(name)}`;
 
+const SwitchRow: React.FC<{ id: string; title: string; note: string; on: boolean; onClick: () => void; isLight: boolean }> = ({
+  id, title, note, on, onClick, isLight,
+}) => (
+  <div className="p-4 flex items-center justify-between gap-4">
+    <div className="min-w-0">
+      <h3 id={`${id}-label`} className="text-sm font-bold">{title}</h3>
+      <p className={`mt-0.5 text-xs ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>{note}</p>
+    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-labelledby={`${id}-label`}
+      onClick={onClick}
+      className="min-h-11 min-w-12 grid place-items-center shrink-0 cursor-pointer"
+    >
+      <span className={`w-12 h-7 rounded-full p-0.5 transition-colors ${on ? 'bg-emerald-600' : isLight ? 'bg-slate-300' : 'bg-slate-600'}`}>
+        <span className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-5' : ''}`} />
+      </span>
+    </button>
+  </div>
+);
+
 /** Personel > Hesap onayı: çizelgeyi hangi hesapların göreceğine ana yönetici karar verir. */
 export const AccessApprovalSection: React.FC<AccessApprovalSectionProps> = ({
   isLight, actorUid, allUnits, requests, unavailable, onOpenConfirmDialog, onCloseConfirmDialog, onSetConfirmBusy, onTriggerToast,
 }) => {
-  const [approvedOnly, setApprovedOnlyState] = useState(false);
+  const [{ approvedOnly, provinceOnly }, setPolicy] = useState<AccessPolicy>({ approvedOnly: false, provinceOnly: false });
   const [linked, setLinked] = useState<LinkedAccount[]>([]);
   const [busyUid, setBusyUid] = useState('');
   const [picked, setPicked] = useState<Record<string, string>>({});
@@ -50,7 +73,8 @@ export const AccessApprovalSection: React.FC<AccessApprovalSectionProps> = ({
     [allUnits]
   );
   useEffect(() => void refreshLinked(), [refreshLinked]);
-  useEffect(() => watchApprovedOnly(setApprovedOnlyState), []);
+  useEffect(() => watchAccessPolicy(setPolicy), []);
+  const cityCount = useMemo(() => new Set(allUnits.map((u) => u.city)).size, [allUnits]);
 
   const matches = useMemo(() => new Map(pending.map((r) => [r.uid, matchRequest(r, people)])), [pending, people]);
   // Ad herkesçe yazılabilir; toplu onaya yalnız e-postası doğrulanmış ve aynı kişi için tek olan talepler girer.
@@ -159,7 +183,7 @@ export const AccessApprovalSection: React.FC<AccessApprovalSectionProps> = ({
           },
       async () => {
         try {
-          await setApprovedOnly(!approvedOnly, actorUid);
+          await setAccessPolicy({ approvedOnly: !approvedOnly, provinceOnly: false }, actorUid);
           onTriggerToast(
             approvedOnly ? 'Çizelge oturum açan herkese açık' : 'Çizelge sınırlandı',
             approvedOnly ? 'Hesap onayı aranmıyor.' : 'Yalnız onaylı personel ve yöneticiler görebilir.'
@@ -170,6 +194,32 @@ export const AccessApprovalSection: React.FC<AccessApprovalSectionProps> = ({
       }
     );
   };
+
+  const toggleProvince = () =>
+    confirm(
+      provinceOnly
+        ? {
+            title: 'İller birbirini görsün mü?',
+            description: 'Onaylı herkes bütün illerin çizelgesini görebilecek.',
+            confirmLabel: 'Aç',
+            variant: 'warning',
+          }
+        : {
+            title: 'Herkes yalnız kendi ilini görsün mü?',
+            description: 'Personel bağlı olduğu ili, yöneticiler görevli oldukları illeri görecek.',
+            details: ['Süper yöneticiler bütün illeri görmeye devam eder', 'Uygulamasını güncellemeyen kişiler çizelgeyi göremez'],
+            confirmLabel: 'İlleri ayır',
+            variant: 'primary',
+          },
+      async () => {
+        try {
+          await setAccessPolicy({ approvedOnly, provinceOnly: !provinceOnly }, actorUid);
+          onTriggerToast(provinceOnly ? 'İller birbirini görüyor' : 'İller ayrıldı', provinceOnly ? 'Onaylı herkes bütün illeri görür.' : 'Herkes kendi ilini görür.');
+        } catch (err) {
+          failed('Ayar değiştirilemedi', err);
+        }
+      }
+    );
 
   const card = `rounded-2xl border ${isLight ? 'bg-white border-slate-200 text-slate-900 shadow-xs' : 'bg-[#0F172A] border-slate-800 text-slate-100'}`;
   const muted = isLight ? 'text-slate-600' : 'text-slate-400';
@@ -203,25 +253,27 @@ export const AccessApprovalSection: React.FC<AccessApprovalSectionProps> = ({
 
   return (
     <div className="space-y-4 animate-fade-in">
-      <div className={`${card} p-4 flex items-center justify-between gap-4`}>
-        <div className="min-w-0">
-          <h3 id="approved-only-label" className="text-sm font-bold">Yalnız onaylı hesaplar görsün</h3>
-          <p className={`mt-0.5 text-xs ${muted}`}>
-            {approvedOnly ? 'Çizelgeyi onaylı personel ve yöneticiler görüyor.' : 'Şu an oturum açan herkes çizelgeyi görebilir.'}
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={approvedOnly}
-          aria-labelledby="approved-only-label"
+      <div className={card}>
+        <SwitchRow
+          id="approved-only"
+          title="Yalnız onaylı hesaplar görsün"
+          note={approvedOnly ? 'Çizelgeyi onaylı personel ve yöneticiler görüyor.' : 'Şu an oturum açan herkes çizelgeyi görebilir.'}
+          on={approvedOnly}
           onClick={toggle}
-          className="min-h-11 min-w-12 grid place-items-center shrink-0 cursor-pointer"
-        >
-          <span className={`w-12 h-7 rounded-full p-0.5 transition-colors ${approvedOnly ? 'bg-emerald-600' : isLight ? 'bg-slate-300' : 'bg-slate-600'}`}>
-            <span className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${approvedOnly ? 'translate-x-5' : ''}`} />
-          </span>
-        </button>
+          isLight={isLight}
+        />
+        {approvedOnly && (cityCount > 1 || provinceOnly) && (
+          <div className={`border-t ${line}`}>
+            <SwitchRow
+              id="province-only"
+              title="Herkes yalnız kendi ilini görsün"
+              note={provinceOnly ? 'Personel kendi ilini, yöneticiler görevli oldukları illeri görüyor.' : 'Şu an onaylı herkes bütün illeri görebilir.'}
+              on={provinceOnly}
+              onClick={toggleProvince}
+              isLight={isLight}
+            />
+          </div>
+        )}
       </div>
 
       <section className={card} aria-label="Onay bekleyen hesaplar">

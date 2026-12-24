@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { serverTimestamp, type Firestore } from 'firebase/firestore';
 import type { InstitutionUnitDoc } from '../src/types';
 import {
-  approveAccessRequest, fetchLinkedAccounts, isPermissionDenied, listRosterPeople, matchRequest, revokeAccess, setApprovedOnly,
+  approveAccessRequest, fetchLinkedAccounts, isPermissionDenied, linkOwnAccount, listRosterPeople, matchRequest, revokeAccess, setAccessPolicy,
   type AccessRequest,
 } from '../src/services/accessApproval';
+import { addSuperAdmin, removeSuperAdmin } from '../src/services/superAdmins';
 
+const OPEN_TO_APPROVED = { approvedOnly: true, provinceOnly: false };
 let env: RulesTestEnvironment;
 const root = 'units/birim1';
 const unit = {
@@ -42,7 +45,7 @@ before(async () => {
   await admin(async (store) => {
     const { id: _id, ...data } = unit;
     await store.doc(root).set(data);
-    await store.doc('admins/patron').set({ active: true });
+    await store.doc('admins/patron@example.org').set({ active: true });
     await store.doc('authorizedAdmins/buro@example.org').set({ email: 'buro@example.org' });
     await store.doc('authorizedAdmins/eski@example.org').set({ email: 'eski@example.org', endsAtMs: 1 });
     for (const path of ['rosterNotes/n', 'tableMeta/style', 'announcements/a']) await store.doc(`${root}/${path}`).set({ unitId: 'birim1' });
@@ -53,8 +56,8 @@ after(() => env.cleanup());
 
 test('Anahtarı yalnız ana yönetici açar; açılınca onaysız hesap okuyamaz, yöneticiler okur', async () => {
   await readAll(user('isil'), assertSucceeds);
-  await assertFails(setApprovedOnly(true, 'buro', asClient(user('buro'))));
-  await setApprovedOnly(true, 'patron', asClient(user('patron')));
+  await assertFails(setAccessPolicy(OPEN_TO_APPROVED, 'buro', asClient(user('buro'))));
+  await setAccessPolicy(OPEN_TO_APPROVED, 'patron', asClient(user('patron')));
   await readAll(user('isil'), assertFails);
   await readAll(user('eski'), assertFails);
   await readAll(user('patron'), assertSucceeds);
@@ -107,4 +110,99 @@ test('Onay okumayı açar, erişim kaldırılınca kapanır ve kişi yeniden tal
   // Geri dönen personel yeniden onaylanabilir.
   await approveAccessRequest(request, listRosterPeople([unit])[0], { store: patron, user: patronUser });
   await readAll(user('isil'), assertSucceeds);
+});
+
+test('Ana yönetici çizelgedeki kendi kaydını kendisi bağlar; başkası bağlayamaz', async () => {
+  await assertFails(linkOwnAccount(unit, 'Ece Su', 'ece', asClient(user('ece'))));
+  await assertFails(linkOwnAccount(unit, 'Ece Su', 'buro', asClient(user('buro'))));
+  const patron = asClient(user('patron'));
+  await assert.rejects(linkOwnAccount(unit, 'Yabancı Biri', 'patron', patron), /personel listesinde yok/);
+  await assert.rejects(linkOwnAccount(unit, 'Ali Can', 'patron', patron), /birden fazla/);
+  await assert.rejects(linkOwnAccount(unit, 'Işıl Çağrı', 'patron', patron), /başka bir hesaba bağlı/);
+  await linkOwnAccount(unit, 'Ece Su', 'patron', patron);
+  await linkOwnAccount(unit, 'Ece Su', 'patron', patron);
+  await admin(async (store) => {
+    const lock = (await store.doc(root + '/profileLocks/ece_su').get()).data()!;
+    const profile = (await store.doc('userProfiles/patron').get()).data()!;
+    assert.deepEqual([lock.ownerUid, lock.verificationStatus, profile.verificationStatus, profile.personnelKey], ['patron', 'VERIFIED', 'VERIFIED', 'ece_su']);
+  });
+  // Personel grup değiştirince bağ yeni gruba taşınır.
+  const moved = { ...unit, groupMembers: ['Işıl Çağrı, Ali Can, Ece Su', 'Ali Can'] } as InstitutionUnitDoc;
+  await admin((store) => store.doc(root).update({ groupMembers: moved.groupMembers }));
+  await linkOwnAccount(moved, 'Ece Su', 'patron', patron);
+  await admin(async (store) => assert.equal((await store.doc(root + '/profileLocks/ece_su').get()).data()!.groupIdx, 0));
+});
+
+test('İl ayrımı açılınca herkes yalnız kendi ilini okur', async () => {
+  const other = 'units/birim2';
+  await admin(async (store) => {
+    const { id: _id, ...data } = unit;
+    await store.doc(other).set({ ...data, unitCode: 'ESK', city: 'Eskişehir' });
+    await store.doc(other + '/rosterNotes/n').set({ unitId: 'birim2' });
+    await store.doc('authorizedAdmins/ikiil@example.org').set({ email: 'ikiil@example.org', assignments: [{ city: 'Ankara' }, { city: 'Eskişehir' }] });
+    await store.doc('authorizedAdmins/buro@example.org').set({ email: 'buro@example.org', assignments: [{ city: 'Kütahya' }] });
+  });
+  const cityList = (store: Store, city: string) => store.collection('units').where('city', '==', city).get();
+  const patron = asClient(user('patron'));
+  await assertSucceeds(user('isil').doc(other).get());
+  await assertFails(setAccessPolicy({ approvedOnly: true, provinceOnly: true }, 'buro', asClient(user('buro'))));
+  await assertFails(user('patron').doc('appConfig/access').set({ approvedOnly: false, provinceOnly: true, updatedByUid: 'patron', updatedAt: serverTimestamp() }));
+  await setAccessPolicy({ approvedOnly: true, provinceOnly: true }, 'patron', patron);
+
+  for (const who of ['isil', 'buro']) {
+    await assertSucceeds(user(who).doc(root).get());
+    await assertSucceeds(user(who).doc(root + '/rosterNotes/n').get());
+    await assertSucceeds(cityList(user(who), 'Kütahya'));
+    await assertFails(user(who).doc(other).get());
+    await assertFails(user(who).doc(other + '/rosterNotes/n').get());
+    await assertFails(cityList(user(who), 'Eskişehir'));
+    await assertFails(user(who).collection('units').where('numGroups', '>=', 2).where('numGroups', '<=', 10).get());
+  }
+  // Kişi profilindeki ili kendisi yazabilir; bu ona başka ili açmaz.
+  await admin((store) => store.doc('userProfiles/isil').update({ activeUnitCity: 'Eskişehir' }));
+  await assertFails(cityList(user('isil'), 'Eskişehir'));
+  await assertSucceeds(cityList(user('ikiil'), 'Eskişehir'));
+  await assertFails(cityList(user('ikiil'), 'Kütahya'));
+  await readAll(user('patron'), assertSucceeds);
+  await assertSucceeds(user('patron').doc(other).get());
+  await setAccessPolicy(OPEN_TO_APPROVED, 'patron', patron);
+  await assertSucceeds(user('isil').doc(other).get());
+});
+
+test('Süper yönetici kaydını yalnız ana yönetici yazar; eklenen kişi bütün illerde yetkili olur', async () => {
+  const grant = { name: 'Ece Su', createdAt: serverTimestamp() };
+  // Ana yöneticinin gerçek adresi teste yazılmaz; kurallardaki adres özeti burada sahte bir adresinkiyle değiştirilir.
+  const digest = createHash('sha256').update('vardiya112-root-v1:kok@example.org').digest('hex');
+  const rules = readFileSync('firestore.rules', 'utf8').replace(/== '[0-9a-f]{64}'/g, `== '${digest}'`);
+  const own = await initializeTestEnvironment({ projectId: 'demo-super-' + process.pid, firestore: { host: '127.0.0.1', port: 8080, rules } });
+  try {
+    const as = (uid: string, verified = true) =>
+      own.authenticatedContext(uid, { email: uid + '@example.org', email_verified: verified, firebase: { sign_in_provider: 'google.com', identities: {} } }).firestore();
+    await own.withSecurityRulesDisabled(async (ctx) => {
+      const { id: _id, ...data } = unit;
+      await ctx.firestore().doc(root).set(data);
+      await ctx.firestore().doc('appConfig/access').set({ approvedOnly: true, provinceOnly: true });
+    });
+    await assertFails(as('ece').doc('admins/ece@example.org').set(grant));
+    await assertFails(as('ece').doc(root).get());
+    await assertFails(as('kok').doc('admins/kok@example.org').set(grant));
+    await assertFails(as('kok').doc('admins/Ece@Example.org').set(grant));
+    await assert.rejects(addSuperAdmin('Ece Su', 'ece@vardiya112.app', asClient(as('kok'))), /Kullanıcı adıyla/);
+    await addSuperAdmin('Ece Su', ' Ece@Example.org ', asClient(as('kok')));
+
+    await assertSucceeds(as('ece').doc('admins/ece@example.org').get());
+    await assertSucceeds(as('ece').doc(root).get());
+    await assertSucceeds(as('ece').collection('accessRequests').get());
+    // Doğrulanmamış e-posta aynı adresi taşısa da yetki vermez.
+    await assertFails(as('ece', false).doc(root).get());
+    // Eklenen süper yönetici başkasını ekleyemez, kendini ya da başkasını kaldıramaz.
+    await assertFails(as('ece').doc('admins/ali@example.org').set(grant));
+    await assertFails(as('ece').doc('admins/ece@example.org').delete());
+    await assertFails(as('ali').doc('admins/ece@example.org').get());
+
+    await removeSuperAdmin('ece@example.org', asClient(as('kok')));
+    await assertFails(as('ece').doc(root).get());
+  } finally {
+    await own.cleanup();
+  }
 });

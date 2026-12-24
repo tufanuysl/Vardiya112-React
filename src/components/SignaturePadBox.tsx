@@ -212,10 +212,10 @@ interface SignaturePadBoxProps {
 }
 
 /**
- * Hybrid Digital Signature Capture Box:
+ * Signature drawing box. The drawing is only a picture; the approval record (services/paraf.ts) is what proves who signed.
  * - Touch & mouse smooth ink stroke canvas (320x84/104 compact PNG, < 10 KB)
  * - 1-tap recall from saved signatures list in localStorage (isolated per personnel)
- * - Clear / E-Paraf fallback (if left blank, verified digital seal still proves identity + timestamp)
+ * - May be left blank
  */
 export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
   value,
@@ -223,7 +223,7 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
   signerName,
   isLight,
   compact = false,
-  label = 'Dijital Islak İmza (İsteğe Bağlı — Çizmezseniz Doğrulanmış E-Paraf Basılır)',
+  label = 'İmza çizimi (isteğe bağlı)',
   hideSaveButton = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -461,7 +461,7 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
               Parmağınızla veya fareyle buraya imza çizin
             </span>
             <span className="text-[10px] text-slate-400/90 mt-0.5">
-              Çizim yapmasanız bile doğrulanmış E-Paraf mührü eklenir
+              Çizmesen de onayın adın ve saatiyle kaydedilir
             </span>
           </div>
         )}
@@ -476,7 +476,7 @@ export const SignaturePadBox: React.FC<SignaturePadBoxProps> = ({
         <span className="inline-flex items-center gap-1 font-medium">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           <span>
-            Hibrit Onay: {value ? 'El İmzası + E-Paraf Zaman Damgası' : 'Doğrulanmış E-Paraf Mührü'}
+            Uygulama içi onay. Islak imza veya e-imza yerine geçmez.
           </span>
         </span>
         {signerName && <span className="font-bold truncate max-w-[150px]">{signerName}</span>}

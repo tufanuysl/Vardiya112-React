@@ -56,6 +56,7 @@ import {
 } from 'firebase-admin/firestore';
 import { getStorage as getAdminStorage } from 'firebase-admin/storage';
 import type { Firestore as ClientFirestore } from 'firebase/firestore';
+import { APP_HOSTS, PRODUCTION_PROJECT_ID } from './src/config/deployment';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,7 +64,7 @@ const __dirname = path.dirname(__filename);
 export const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
-const FIREBASE_PROJECT_ID = 'vardiya112';
+const FIREBASE_PROJECT_ID = PRODUCTION_PROJECT_ID;
 
 // Hide Express fingerprint and trust reverse proxy (Cloud Run / AI Studio proxy)
 app.disable('x-powered-by');
@@ -155,15 +156,9 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 // 3. STRICT CORS ALLOWLIST & CSRF PROTECTION
 // ============================================================================
 const STATIC_TRUSTED_ORIGINS = new Set<string>([
-  'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
-  'https://ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
-  'https://ais-mob-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
-  'https://vardiya112-210334845324.europe-west1.run.app',
-  'https://vardiya112-695298772500.europe-west1.run.app',
+  ...APP_HOSTS.map((host) => `https://${host}`),
   'https://vardiya112-staging.firebaseapp.com',
   'https://vardiya112-staging.web.app',
-  'https://vardiya112.firebaseapp.com',
-  'https://vardiya112.web.app',
   'capacitor://localhost',
   'ionic://localhost',
   'http://localhost',
@@ -1168,11 +1163,7 @@ export async function verifyServerAdminPermission(params: {
   }
 
   const cleanEmail = verifiedUser.email.trim().toLowerCase();
-  const isSuper = isVerifiedSuperAdminUser({
-    uid: verifiedUser.uid,
-    email: cleanEmail,
-    emailVerified: verifiedUser.emailVerified,
-  });
+  const isSuper = await verifyCallerIsVerifiedSuperAdmin(verifiedUser);
 
   let adminDoc: AuthorizedAdminDoc | null = null;
   if (!isSuper) {
@@ -3617,11 +3608,11 @@ async function verifyCallerIsVerifiedSuperAdmin(user: VerifiedFirebaseTokenUser)
   ) {
     return true;
   }
-  if (!user.emailVerified || !user.uid) return false;
+  if (!user.emailVerified || !user.uid || !user.email) return false;
   const adminDb = resolveAuthoritativeAdminFirestore();
   if (!adminDb) return false;
   try {
-    const snap = await adminDb.collection('admins').doc(user.uid).get();
+    const snap = await adminDb.collection('admins').doc(user.email.trim().toLowerCase()).get();
     return snap.exists;
   } catch {
     return false;

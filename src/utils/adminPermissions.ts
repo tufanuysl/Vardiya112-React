@@ -1,3 +1,4 @@
+import { TURKISH_PROVINCES } from './provinces';
 import type {
   AdminAuthorityRole,
   AdminHierarchyTier,
@@ -26,7 +27,7 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-function sha256HexUtf8Sync(input: string): string {
+export function sha256HexUtf8Sync(input: string): string {
   const utf8 = new TextEncoder().encode(input);
   const bitLen = utf8.length * 8;
   const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
@@ -134,6 +135,18 @@ export function isRootSuperAdminEmail(email?: string | null): boolean {
     return true;
   }
   return sha256HexUtf8Sync(`${ROOT_SUPER_ADMIN_SALT}${clean}`) === ROOT_SUPER_ADMIN_EMAIL_SHA256;
+}
+
+let grantedSuperAdminEmail = '';
+
+/** Oturumdaki hesap ana yönetici tarafından süper yönetici yapıldıysa services/superAdmins.ts burayı doldurur. */
+export function setGrantedSuperAdminEmail(email: string | null): void {
+  grantedSuperAdminEmail = (email || '').trim().toLowerCase();
+}
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  return isRootSuperAdminEmail(clean) || (clean !== '' && clean === grantedSuperAdminEmail);
 }
 
 export const PERMISSION_MODULES: readonly PermissionModule[] = [
@@ -273,6 +286,15 @@ export function normalizeCityKeyTR(city?: string | null): string {
   return upper;
 }
 
+/**
+ * İl adını tek yazıma getirir. Firestore kuralları büyük harfe çevirirken Türkçe “i” harfini tanımaz;
+ * “İZMİR” ile “İzmir” kayıtlı olsaydı yönetici kendi ilinde yetkisiz kalırdı.
+ */
+export function canonicalCity(city: string): string {
+  const key = normalizeCityKeyTR(city);
+  return TURKISH_PROVINCES.find((p) => normalizeCityKeyTR(p.name) === key)?.name ?? city;
+}
+
 export function normalizeUnitCodeKey(unitCode?: string | null): string {
   const trMap: Record<string, string> = {
     ç: 'C',
@@ -368,7 +390,7 @@ export function isValidGroupIndex(
 }
 
 /**
- * Checks whether the caller is the verified root Super Admin.
+ * Checks whether the caller is a verified Super Admin (the root account or one it added).
  */
 export function isVerifiedSuperAdminUser(
   params?:
@@ -395,16 +417,16 @@ export function isVerifiedSuperAdminUser(
       return false;
     }
     const cleanAuthEmail = (p.email || '').trim().toLowerCase();
-    return isRootSuperAdminEmail(cleanAuthEmail) && p.isSuperAdmin !== false;
+    return isSuperAdminEmail(cleanAuthEmail) && p.isSuperAdmin !== false;
   }
   const cleanEmail = (p.userEmail || '').trim().toLowerCase();
   if (p.isSuperAdmin === true) {
-    // If email is provided, it must match the root super admin identity or explicit super admin flag
-    if (!cleanEmail || isRootSuperAdminEmail(cleanEmail)) {
+    // If email is provided, it must match a super admin account or explicit super admin flag
+    if (!cleanEmail || isSuperAdminEmail(cleanEmail)) {
       return true;
     }
   }
-  return isRootSuperAdminEmail(cleanEmail) && p.isSuperAdmin !== false;
+  return isSuperAdminEmail(cleanEmail) && p.isSuperAdmin !== false;
 }
 
 /**

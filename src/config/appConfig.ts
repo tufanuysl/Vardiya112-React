@@ -1,10 +1,11 @@
 // Centralized Environment & API Configuration for Web, PWA, Android & iOS (Capacitor)
 // Keeps server endpoints, environment routing, and HTTPS safety rules in one place.
 
+import { DEFAULT_API_HOST } from './deployment';
+
 export type AppEnvironment = 'development' | 'staging' | 'production';
 
-export const DEFAULT_CLOUD_API_BASE =
-  'https://ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
+export const DEFAULT_CLOUD_API_BASE = `https://${DEFAULT_API_HOST}`;
 
 const PREF_KEY_API_BASE = 'VARDIYA_112_API_BASE_URL';
 

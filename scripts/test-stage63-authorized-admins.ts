@@ -89,7 +89,7 @@ async function runStage63Tests(): Promise<void> {
   // Seed baseline hierarchical admin fixtures using admin bypass
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await setDoc(doc(db, 'admins', 'uid-super'), { email: SUPER_ADMIN_EMAIL });
+    await setDoc(doc(db, 'admins', SUPER_ADMIN_EMAIL.toLowerCase()), { email: SUPER_ADMIN_EMAIL });
     const now = Timestamp.now();
 
     // 1. PROVINCE_ADMIN for Kütahya (holds 30 valid perms including admin.create)

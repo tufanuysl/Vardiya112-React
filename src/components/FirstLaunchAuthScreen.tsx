@@ -34,6 +34,7 @@ import {
 } from '../firebase';
 import { toISODate } from '../shiftEngine';
 import { fetchMyApprovedProfile, isPermissionDenied } from '../services/accessApproval';
+import { loadSuperGrant } from '../services/superAdmins';
 import { AccessPendingCard } from './AccessPendingCard';
 import { formatTitleCaseTR } from '../storage';
 import { THEME_PRESETS, getThemePreset } from '../themes';
@@ -421,7 +422,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       // If not matched locally (or units have not loaded yet), double-check directly against Firestore server
       if (!matched || !matched.matchedByMember || !matched.unit || !matched.memberName) {
         try {
-          const freshUnits = await fetchAllUnitsFromServer();
+          // İl ayrımı açıksa bütün liste istenemez; onaylı kişinin kendi ili yeter.
+          const freshUnits = await fetchAllUnitsFromServer(approved ? [approved.activeUnitCity] : undefined);
           if (freshUnits.length > 0) {
             unitsPool = freshUnits;
             matched = findIn(freshUnits);
@@ -443,6 +445,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
       // Only Ana Yönetici (Super Admin) can bypass shift roster registration to preview Personnel mode.
       // All other admins/personnel must be registered in a unit's shift roster to enter Personnel mode.
       let effectiveAdminDoc = myAdminDoc;
+      await loadSuperGrant(user);
       const effectiveIsSuperAdmin = isSuperAdmin || isUserSuperAdmin(user.email);
       if (!effectiveIsSuperAdmin && (!adminDocResolved || !effectiveAdminDoc)) {
         effectiveAdminDoc = await fetchMyAdminDocFromServer(user.email);

@@ -40,6 +40,7 @@ import {
   fieldClass,
   mutedClass,
 } from './updateUi';
+import { GITHUB_REPO } from '../../config/deployment';
 
 interface UpdateCenterProps {
   isLight: boolean;
@@ -794,7 +795,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
                 Hazır dosyalar{' '}
                 <a
                   className="underline"
-                  href="https://github.com/tufanuysl/Vardiya112-React/actions/workflows/desktop-release.yml"
+                  href={`https://github.com/${GITHUB_REPO}/actions/workflows/desktop-release.yml`}
                   target="_blank"
                   rel="noreferrer"
                 >

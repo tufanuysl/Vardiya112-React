@@ -175,6 +175,7 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
     assert.equal(saved.status, 'PENDING_GS');
     assert.equal(saved.approvals.partner.signerUid, actor.uid);
     assert.equal(saved.approvals.partner.signatureDataUrl, undefined);
+    assert.equal((await request.collection('parafs').doc('partner').get()).get('signerUid'), actor.uid);
     assert.equal((await db.collection('delegationNotices').get()).size, 1);
     assert.equal((await db.collection('delegationHistory').get()).size, 1);
   });
@@ -302,6 +303,7 @@ test('Vekâlet • yalıtılmış Firestore', async (t) => {
     const saved = (await row.get()).data()!;
     assert.equal(saved.status, 'APPROVED');
     assert.equal(saved.approvals.director.roleLabel, 'Vekâleten • Doğrudan Müdür Onayı');
+    assert.equal((await row.collection('parafs').doc('director').get()).get('identity'), 'ANA_YONETICI');
     assert.equal(saved.approvals.gs, undefined);
     assert.equal(saved.approvals.bureau, undefined);
   });

@@ -1290,9 +1290,7 @@ export function usePersonalInbox({
         ? `${trDateFormatter(latest.startDate)} – ${trDateFormatter(latest.endDate)}`
         : trDateFormatter(latest.startDate);
     const reasonText =
-      latest.desc && latest.desc.includes('Red Nedeni:')
-        ? ` (${latest.desc.slice(latest.desc.indexOf('Red Nedeni:'))})`
-        : '';
+      latest.rejectionReason ? ` (Red Nedeni: ${latest.rejectionReason})` : '';
 
     triggerShiftToast(
       'Talebiniz Yönetici Tarafından Reddedildi',

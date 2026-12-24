@@ -607,8 +607,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const resolveSupportUnitDutyNames = useCallback(
     (
       rawUnit: InstitutionUnitDoc | null,
-      externalNotes: NoteItem[],
-      includeTodayScheduledFallback = false
+      externalNotes: NoteItem[]
     ): string => {
       if (!rawUnit) return '';
       let unitDoc = rawUnit;
@@ -734,40 +733,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         }
       }
 
-      // 3. When requested for other same-city institutions on the globe, fall back to today's scheduled shifts
-      if (includeTodayScheduledFallback && liveNames.length === 0) {
-        const dayShifts = getDayShifts(queryD, uSettings, uRefs, secNotes);
-        const scheduledCandidates = [dayShifts.dayShift, dayShifts.nightShift].filter(
-          (sh): sh is NonNullable<typeof sh> => Boolean(sh)
-        );
-        for (const sh of scheduledCandidates) {
-          const res = getEffectiveGroupMembersForShift(
-            toISODate(sh.startDT),
-            sh.groupIdx,
-            uSettings.is24HourSystem ? 'GUNDUZ' : sh.shiftType,
-            uSettings,
-            uRefs,
-            unitNotes
-          );
-          for (const item of res.memberItems) {
-            pushUniqueName(item.name);
-          }
-        }
-        for (const n of unitNotes) {
-          if (!n.swapMyPerson || n.date !== queryTodayISO) continue;
-          if (n.type !== '24 Saat Nöbet' && n.type !== 'Ek Nöbet' && n.type !== 'İcap Nöbeti') {
-            continue;
-          }
-          const person = n.swapMyPerson.trim();
-          if (person && !isPersonOffOnDate(person, n.date)) {
-            pushUniqueName(person);
-          }
-        }
-      }
-
       return liveNames.join(', ');
     },
-    [settings, activeUnit?.id, allNotes, notes, queryDT, queryD]
+    [settings, activeUnit?.id, allNotes, notes, queryDT]
   );
 
   const teknikOnDutyText = useMemo(
@@ -776,8 +744,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         citySupportUnits.teknikUnit,
         citySupportUnits.teknikUnit
           ? otherUnitsCloudNotes[citySupportUnits.teknikUnit.id] || []
-          : [],
-        false
+          : []
       ),
     [resolveSupportUnitDutyNames, citySupportUnits.teknikUnit, otherUnitsCloudNotes]
   );
@@ -788,8 +755,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         citySupportUnits.guvenlikUnit,
         citySupportUnits.guvenlikUnit
           ? otherUnitsCloudNotes[citySupportUnits.guvenlikUnit.id] || []
-          : [],
-        false
+          : []
       ),
     [resolveSupportUnitDutyNames, citySupportUnits.guvenlikUnit, otherUnitsCloudNotes]
   );
@@ -854,8 +820,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
       const dutyNames = resolveSupportUnitDutyNames(
         unit,
-        otherUnitsCloudNotes[unit.id] || [],
-        true
+        otherUnitsCloudNotes[unit.id] || []
       );
       if (!dutyNames) continue;
 
@@ -905,7 +870,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     }
 
     if (liveNames.length === 0 && activeUnit) {
-      const fallback = resolveSupportUnitDutyNames(activeUnit, allNotes || notes, false);
+      const fallback = resolveSupportUnitDutyNames(activeUnit, allNotes || notes);
       if (fallback) {
         fallback.split(/[,;\n]+/).forEach(pushUnique);
       }

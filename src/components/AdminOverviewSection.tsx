@@ -315,7 +315,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           return {
             id: key,
             title: 'Yetki ve İşlem Geçmişi',
-            meta: `${uiContext.effectivePermissions.length} efektif izin · Dijital imza ve denetim geçmişi`,
+            meta: `${uiContext.effectivePermissions.length} efektif izin · Onay ve denetim geçmişi`,
             badge: undefined,
             icon: <History className="w-4 h-4 text-indigo-400 shrink-0" />,
             onClick: () => onNavigate('security_data', 'history'),

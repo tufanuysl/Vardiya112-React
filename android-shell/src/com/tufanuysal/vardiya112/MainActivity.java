@@ -3,6 +3,7 @@ package com.tufanuysal.vardiya112;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -71,12 +72,13 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     /** Arayüz bu sayıya bakarak telefonun hangi özellikleri desteklediğini anlar. */
-    static final int SHELL_VERSION = 3;
+    static final int SHELL_VERSION = 4;
 
     private static final String APP_HOST = "vardiya112-695298772500.europe-west1.run.app";
     private static final String APP_ORIGIN = "https://" + APP_HOST;
     private static final int REQUEST_FILE = 1001;
     private static final int REQUEST_CAMERA_PHOTO = 1002;
+    private static final int REQUEST_OWNER_CHECK = 1003;
     private static final int REQUEST_PERMISSION = 2000;
     private static final String PREFS = "vardiya_shell";
 
@@ -123,6 +125,8 @@ public class MainActivity extends Activity {
     /** Android aynı anda tek izin penceresi gösterir; istekler sırayla işlenir. */
     private final ArrayDeque<PermissionTask> permissionQueue = new ArrayDeque<PermissionTask>();
     private PermissionTask activePermission;
+    /** Ekran kilidi onayı bekleyen istek. */
+    private String ownerCheckRequestId;
     /** Köprü yalnız uygulamanın kendi sayfası açıkken dosya, izin ve alarm işlemi yapar. */
     private volatile boolean onAppPage = true;
 
@@ -572,6 +576,15 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_OWNER_CHECK) {
+            String requestId = ownerCheckRequestId;
+            ownerCheckRequestId = null;
+            if (requestId != null) {
+                boolean confirmed = resultCode == RESULT_OK;
+                reply(requestId, result(confirmed, "error", confirmed ? "" : "cancelled"));
+            }
+            return;
+        }
         if (requestCode == REQUEST_CAMERA_PHOTO) {
             boolean taken = resultCode == RESULT_OK && pendingPhotoFile != null && pendingPhotoFile.length() > 0;
             finishFileChooser(taken ? new Uri[] {pendingPhotoUri} : null);
@@ -828,6 +841,37 @@ public class MainActivity extends Activity {
                             reply(requestId, result(granted, "state", permissionState(kind)));
                         }
                     });
+                }
+            });
+        }
+
+        /**
+         * Telefonun kendi ekran kilidi ekranını açar (parmak izi, yüz, PIN ya da desen). Bu bilgiler uygulamaya
+         * gelmez; yalnız doğrulanıp doğrulanmadığı döner. Telefonda ekran kilidi yoksa error "no-lock" olur.
+         */
+        @JavascriptInterface
+        public void confirmDeviceOwner(final String title, final String message, final String requestId) {
+            if (!onAppPage) return;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (ownerCheckRequestId != null) {
+                        reply(requestId, result(false, "error", "cancelled"));
+                        return;
+                    }
+                    KeyguardManager keyguard = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                    Intent intent = keyguard == null ? null : keyguard.createConfirmDeviceCredentialIntent(title, message);
+                    if (intent == null) {
+                        reply(requestId, result(false, "error", "no-lock"));
+                        return;
+                    }
+                    ownerCheckRequestId = requestId;
+                    try {
+                        startActivityForResult(intent, REQUEST_OWNER_CHECK);
+                    } catch (ActivityNotFoundException e) {
+                        ownerCheckRequestId = null;
+                        reply(requestId, result(false, "error", "no-lock"));
+                    }
                 }
             });
         }

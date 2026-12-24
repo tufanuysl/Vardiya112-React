@@ -66,6 +66,31 @@ service cloud.firestore {
       return isSignedIn() && (!approvedOnly() || isApprovedMember() || isSuperAdmin() || hasAuthorizedAdminDoc());
     }
 
+    // İl ayrımı: açıkken personel kendi ilini, yönetici görevli olduğu illeri okur.
+    function provinceOnly() {
+      return exists(/databases/$(database)/documents/appConfig/access) &&
+        get(/databases/$(database)/documents/appConfig/access).data.get('provinceOnly', false) == true;
+    }
+
+    function inMyProvince(city) {
+      return (isApprovedMember() && city == memberCity(get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data)) ||
+        (hasAuthorizedAdminDoc() && adminCoversCity(getCallerAdminDoc(), city)) ||
+        isSuperAdmin();
+    }
+
+    // Profildeki il adını kişi kendisi yazabilir; il, bağlı olduğu birimin kaydından alınır.
+    function memberCity(p) {
+      return get(/databases/$(database)/documents/units/$(p.activeUnitId)).data.city;
+    }
+
+    function adminCoversCity(d, city) {
+      let a = d.get('assignments', []);
+      let n = a.size();
+      return n == 0 ? d.get('city', '') == city : (
+        a[0].city == city || (n > 1 && a[1].city == city) || (n > 2 && a[2].city == city) ||
+        (n > 3 && a[3].city == city) || (n > 4 && a[4].city == city));
+    }
+
     // Verified ownership & cross-collection consistency helpers (trusted server docs only; NEVER client claims)
     function isVerifiedLockDataForUser(lockData, uid, unitId, personKey, groupIdx) {
       return lockData.ownerUid == uid &&
@@ -76,7 +101,7 @@ service cloud.firestore {
     }
 
 
-    // Super Admin (Ana Yönetici): Verified via salted SHA-256 digest (no plaintext email in public rules) or /admins/{uid}
+    // Super Admin (Ana Yönetici): Verified via salted SHA-256 digest (no plaintext email in public rules) or /admins/{email}
     function isRootSuperAdminEmail(emailVal) {
       return emailVal is string &&
         hashing.sha256(('vardiya112-root-v1:' + emailVal.lower()).toUtf8()).toHexString().lower() == 'c0a850f4dbe95ca46c0c52e3b92ec139c5588b170939e1506f7388fa7813d62d';
@@ -85,7 +110,7 @@ service cloud.firestore {
     function isSuperAdmin() {
       return isVerifiedUser() && (
         isRootSuperAdminEmail(request.auth.token.email) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower()))
       );
     }
 
@@ -114,6 +139,17 @@ service cloud.firestore {
     // Spark delegation. Only the verified root account may open or use a mandate.
     function sparkRoot() {
       return isVerifiedUser() && isRootSuperAdminEmail(request.auth.token.email);
+    }
+    // Süper yöneticileri yalnız ana yönetici ekler ve kaldırır; kendisi bu listede değildir.
+    match /admins/{email} {
+      allow get: if isVerifiedUser() && (email == request.auth.token.email.lower() || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, update: if sparkRoot() && !isRootSuperAdminEmail(email) &&
+        email.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$') && email.size() <= 120 &&
+        request.resource.data.keys().hasOnly(['name', 'createdAt']) &&
+        request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 100 &&
+        request.resource.data.createdAt == request.time;
+      allow delete: if sparkRoot();
     }
     match /delegationAccounts/{email} {
       allow get: if sparkRoot() || (isVerifiedUser() && email == request.auth.token.email.lower());
@@ -476,8 +512,10 @@ service cloud.firestore {
     match /appConfig/access {
       allow get: if isSignedIn();
       allow create, update: if isSuperAdmin() &&
-        request.resource.data.keys().hasOnly(['approvedOnly', 'updatedByUid', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['approvedOnly', 'provinceOnly', 'updatedByUid', 'updatedAt']) &&
         request.resource.data.approvedOnly is bool &&
+        request.resource.data.get('provinceOnly', false) is bool &&
+        (request.resource.data.approvedOnly || !request.resource.data.get('provinceOnly', false)) &&
         request.resource.data.updatedByUid == request.auth.uid &&
         request.resource.data.updatedAt == request.time;
     }
@@ -791,8 +829,15 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
       }
 
-      allow get: if canReadSchedules() && isValidId(unitId);
-      allow list: if canReadSchedules() && resource.data.numGroups >= 2 && resource.data.numGroups <= 10;
+      function canReadThisUnit() {
+        return canReadSchedules() &&
+          (!provinceOnly() || inMyProvince(get(/databases/$(database)/documents/units/$(unitId)).data.city));
+      }
+
+      allow get: if canReadThisUnit() && isValidId(unitId);
+      allow list: if canReadSchedules() && (
+        (!provinceOnly() && resource.data.numGroups >= 2 && resource.data.numGroups <= 10) ||
+        (provinceOnly() && inMyProvince(resource.data.city)));
 
       allow create: if isValidId(unitId) &&
         isValidInstitutionUnit(request.resource.data) &&
@@ -935,8 +980,8 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if canReadSchedules() && isValidId(unitId) && isValidId(noteId);
-        allow list: if canReadSchedules() && isValidId(unitId) && resource.data.unitId == unitId;
+        allow get: if canReadThisUnit() && isValidId(unitId) && isValidId(noteId);
+        allow list: if canReadThisUnit() && isValidId(unitId) && resource.data.unitId == unitId;
 
         allow create: if (request.auth != null) &&
           (!('delegationId' in request.resource.data) || sparkRecord(request.resource.data.delegationId,unitId,noteId,true)) &&
@@ -1389,8 +1434,64 @@ service cloud.firestore {
         allow update: if request.auth != null && isValidId(unitId) && isValidId(reqId) &&
           validReviewUpdate(request.resource.data,resource.data);
 
+        // Sonuçlanmış talep bir onay belgesidir; onu yalnız ana yönetici silebilir.
         allow delete: if isValidId(unitId) && isValidId(reqId) &&
-          hasExistingUnitAnyPermission(unitId, ['leave.delete', 'leave.approve_director'], resource.data.groupIdx);
+          (isSuperAdmin() || (resource.data.status.matches('^PENDING.*') &&
+            hasExistingUnitAnyPermission(unitId, ['leave.delete', 'leave.approve_director'], resource.data.groupIdx)));
+
+        // Onay kaydı: kim, hangi içeriğe, ne zaman onay verdi. Onayla aynı işlemde yazılır; değiştirilemez, silinemez.
+        match /parafs/{stage} {
+          function requestPath() {
+            return /databases/$(database)/documents/units/$(unitId)/leaveRequests/$(reqId);
+          }
+          // Sıra ve alanlar src/services/paraf.ts içindeki `requestContentHash` ile aynı olmalıdır.
+          function contentHash(r) {
+            return hashing.sha256([
+              reqId, r.unitId, r.type, r.personName, r.get('requesterUid',''), r.startDate, r.endDate, r.get('swapWithPerson',''),
+              r.get('partnerUid',''), r.get('swapTargetDate',''), r.get('swapShiftType',''), r.get('applicantTitle',''), r.get('desc','')
+            ].join('\n').toUtf8()).toHexString().lower();
+          }
+          // Belgede görünen ad serbest yazılamaz: onaylı personel kaydından ya da yönetici kaydından gelir.
+          function isSignerName(d) {
+            return (d.identity == 'PERSONEL' && isApprovedMember() && personSlug(d.signerName) ==
+                get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.personnelKey) ||
+              (d.identity == 'YETKILI' && hasAuthorizedAdminDoc() && getCallerAdminDoc().name == d.signerName) ||
+              (d.identity == 'ANA_YONETICI' && isSuperAdmin());
+          }
+          function signsStage(d,r) {
+            return stage != 'rejected' && r.updatedAt == request.time &&
+              r.approvals[stage].approved == true && r.approvals[stage].signerUid == request.auth.uid &&
+              r.approvals[stage].verificationCode == d.code && d.contentHash == contentHash(r) &&
+              (!exists(requestPath()) || get(requestPath()).data.get(['approvals',stage,'approved'],false) == false);
+          }
+          function rejects(d,r,before) {
+            return stage == 'rejected' && r.updatedAt == request.time && r.status == 'REJECTED' &&
+              before.status != 'REJECTED' && d.code == '' && d.contentHash == contentHash(before);
+          }
+          allow read: if isSuperAdmin() || (exists(requestPath()) && canSeeRequest(get(requestPath()).data));
+          function canSeeRequest(r) {
+            return isVerifiedUser() && (
+              request.auth.uid in [r.get('requesterUid',''), r.get('partnerUid','')] ||
+              hasExistingUnitAnyPermission(
+                unitId,
+                ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director', 'report.view', 'shift.view'],
+                r.groupIdx
+              ) ||
+              (r.type == 'Nöbet Değişimi' && r.get('partnerGroupIdx',-1) >= 0 && activeReviewPermission(['leave.approve_gs'], r.partnerGroupIdx))
+            );
+          }
+          allow create: if isVerifiedUser() &&
+            stage in ['applicant','partner','gs','partnerGs','bureau','quality','director','rejected'] &&
+            request.resource.data.keys().hasOnly(['stage','signerUid','signerName','identity','deviceCheck','code','contentHash','signedAt']) &&
+            request.resource.data.stage == stage &&
+            request.resource.data.signerUid == request.auth.uid &&
+            request.resource.data.signedAt == request.time &&
+            request.resource.data.deviceCheck is bool &&
+            request.resource.data.signerName is string && request.resource.data.signerName.size() >= 2 && request.resource.data.signerName.size() <= 100 &&
+            isSignerName(request.resource.data) &&
+            (signsStage(request.resource.data, getAfter(requestPath()).data) ||
+              rejects(request.resource.data, getAfter(requestPath()).data, get(requestPath()).data));
+        }
       }
 
       // 11. Subcollection: /units/{unitId}/profileLocks/{personKey}
@@ -1795,7 +1896,7 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if canReadSchedules() && isValidId(unitId) && isValidId(metaId);
+        allow get: if canReadThisUnit() && isValidId(unitId) && isValidId(metaId);
         allow list: if false;
 
         allow create, update: if isValidId(unitId) &&
@@ -1832,8 +1933,8 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow get: if canReadSchedules() && isValidId(unitId) && isValidId(annId);
-        allow list: if canReadSchedules() && isValidId(unitId) && resource.data.unitId == unitId;
+        allow get: if canReadThisUnit() && isValidId(unitId) && isValidId(annId);
+        allow list: if canReadThisUnit() && isValidId(unitId) && resource.data.unitId == unitId;
 
         allow create, update: if isValidId(unitId) &&
           isValidId(annId) &&
@@ -1852,8 +1953,8 @@ service cloud.firestore {
 
         // 13a. Subcollection: /units/{unitId}/announcements/{annId}/chunks/{chunkId}
         match /chunks/{chunkId} {
-          allow get: if canReadSchedules() && isValidId(unitId) && isValidId(annId) && isValidId(chunkId);
-          allow list: if canReadSchedules() && isValidId(unitId) && isValidId(annId) && resource.data.unitId == unitId && resource.data.announcementId == annId;
+          allow get: if canReadThisUnit() && isValidId(unitId) && isValidId(annId) && isValidId(chunkId);
+          allow list: if canReadThisUnit() && isValidId(unitId) && isValidId(annId) && resource.data.unitId == unitId && resource.data.announcementId == annId;
 
           allow create: if isValidId(unitId) && isValidId(annId) && isValidId(chunkId) &&
             request.resource.data.keys().hasOnly(['unitId', 'announcementId', 'chunkIndex', 'chunkData', 'createdAt']) &&

@@ -1,3 +1,4 @@
+import { GITHUB_REPO, PRODUCTION_PROJECT_ID } from '../config/deployment';
 import { doc, getDocFromServer, runTransaction, serverTimestamp } from 'firebase/firestore';
 import type { RegisteredDeviceDoc } from '../types';
 import { auth, db, FIREBASE_PROJECT_ID, PUBLIC_FIREBASE_CONFIG } from '../firebase';
@@ -10,7 +11,7 @@ import {
 } from './releasePackageStore';
 import { notifyServerAppReleaseBroadcast } from './appUpdateService';
 
-const repo = 'tufanuysl/Vardiya112-React';
+const repo = GITHUB_REPO;
 // Version 2 candidates carry no Firebase settings, so panels that cannot bind them must refuse.
 const CANDIDATE_SCHEMA = 2;
 const limit = 16 * 1024 * 1024;
@@ -93,7 +94,7 @@ export async function prepareGithubArchive(
   version: ReturnType<typeof suggestNextApkVersion>,
   config: { apiKey?: string; projectId?: string; authDomain?: string } = PUBLIC_FIREBASE_CONFIG,
 ) {
-  if (!config.apiKey || !config.authDomain || config.projectId !== 'vardiya112')
+  if (!config.apiKey || !config.authDomain || config.projectId !== PRODUCTION_PROJECT_ID)
     throw Error('Bu panelde Firebase ayarları eksik. Paket yayınlanmadı.');
   if (
     bytes.length !== c.sizeBytes ||
@@ -149,7 +150,7 @@ export async function publishGithubCandidate(
   mandatory = false,
 ) {
   const user = auth.currentUser;
-  if (!user?.emailVerified || FIREBASE_PROJECT_ID !== 'vardiya112')
+  if (!user?.emailVerified || FIREBASE_PROJECT_ID !== PRODUCTION_PROJECT_ID)
     throw Error('Üretim projesinde doğrulanmış ana yönetici oturumu gerekli.');
   const next = suggestNextApkVersion(null, baseCode);
   if (next.versionCode <= baseCode) throw Error('Sürüm aralığı doldu.');
