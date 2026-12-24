@@ -235,7 +235,8 @@ export default defineConfig(({ command }) => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff2}'],
           globIgnores: ['**/app-version.json', '**/pdf.worker.min.mjs'],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/app-version\.json$/],
+          // /__/ Google giriş penceresinin adresidir (Firebase Hosting); önbellekten uygulama açılırsa giriş bozulur.
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/app-version\.json$/],
           runtimeCaching: [
             {
               // Cache Google Fonts stylesheets & font files for fast mobile startup

@@ -40,6 +40,7 @@ import {
   fieldClass,
   mutedClass,
 } from './updateUi';
+import { isStaticWebHost } from '../../config/appConfig';
 import { GITHUB_REPO } from '../../config/deployment';
 
 interface UpdateCenterProps {
@@ -68,6 +69,7 @@ interface VerifiedApkSummary {
 
 /** Sunucu APK hazırlayamıyorsa nedenini ve ne yapılacağını söyler. */
 function describeApkBuildProblem(appUpdate: AppUpdateState): string[] {
+  if (isStaticWebHost()) return ['APK yalnız AI Studio’da hazırlanır. Bu sayfayı oradaki önizlemeden açın.'];
   const manifest = appUpdate.serverManifest;
   if (!manifest) {
     return ['Sunucuya ulaşılamadı. İnternet bağlantısını kontrol edip yukarıdaki “Yenile” düğmesine basın.'];

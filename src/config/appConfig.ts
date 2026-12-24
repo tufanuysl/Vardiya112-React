@@ -1,7 +1,7 @@
 // Centralized Environment & API Configuration for Web, PWA, Android & iOS (Capacitor)
 // Keeps server endpoints, environment routing, and HTTPS safety rules in one place.
 
-import { DEFAULT_API_HOST } from './deployment';
+import { DEFAULT_API_HOST, PHONE_API_HOST, STATIC_WEB_HOSTS } from './deployment';
 
 export type AppEnvironment = 'development' | 'staging' | 'production';
 
@@ -155,6 +155,11 @@ function getEnvSpecificApiBaseUrl(): string {
   return '';
 }
 
+/** Uygulama yalnız dosya sunan sabit adreste mi açıldı? Orada `/api` yoktur. */
+export function isStaticWebHost(): boolean {
+  return typeof window !== 'undefined' && STATIC_WEB_HOSTS.includes(window.location?.hostname || '');
+}
+
 export function resolveApiBaseUrl(isNativePlatform: boolean): string {
   const custom = getCustomApiBaseUrl();
   if (custom) return custom;
@@ -171,5 +176,5 @@ export function resolveApiBaseUrl(isNativePlatform: boolean): string {
     return DEFAULT_CLOUD_API_BASE;
   }
 
-  return '';
+  return isStaticWebHost() ? `https://${PHONE_API_HOST}` : '';
 }

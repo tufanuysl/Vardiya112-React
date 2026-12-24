@@ -67,7 +67,8 @@ import {
   pickBestAudioRecordingMimeType,
   transcribeVoiceAudioBlob,
 } from '../services/audio/voiceInputService';
-import { formatFriendlyApiError } from '../services/api/apiClient';
+import { API_ENDPOINTS } from '../config/appConfig';
+import { formatFriendlyApiError, toAbsoluteApiUrl } from '../services/api/apiClient';
 import {
   DEFAULT_WEATHER_CITY,
 } from '../utils/weather';
@@ -1590,7 +1591,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setActivePage('about');
       return;
     }
-    void openExternalSystemUrl(new URL('/api/apk/download/Vardiya112.apk', window.location.origin).href);
+    void openExternalSystemUrl(toAbsoluteApiUrl(API_ENDPOINTS.APK_DOWNLOAD));
   };
 
   const handleGetNewApk = async () => {

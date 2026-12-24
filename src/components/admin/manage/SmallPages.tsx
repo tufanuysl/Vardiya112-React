@@ -24,6 +24,8 @@ import { isPermissionDenied } from '../../../utils/permissionDenied';
 import { DEFAULT_WEATHER_CITY, TURKISH_PROVINCES } from '../../../utils/weather';
 import { DelegationHistoryCard } from '../../DelegationHistory';
 import { DesktopBuildPanel } from '../../DesktopBuildPanel';
+import { API_ENDPOINTS } from '../../../config/appConfig';
+import { toAbsoluteApiUrl } from '../../../services/api/apiClient';
 import { DeveloperFeedbackCard } from '../../DeveloperFeedbackCard';
 import { accessErrorText, askConfirm, useAccounts } from '../accounts';
 import { ACTIVITY_WORDS, buildActivity, type ActivityKind } from '../activity';
@@ -625,7 +627,7 @@ export const DownloadPage: React.FC<PageProps> = ({ c }) => {
       title="Android telefon"
       note="Kurulum dosyası (APK)"
       right={
-        <a href="/api/apk/download/Vardiya112.apk" download="Vardiya112.apk" aria-label="Android uygulamasını indir" className={btnClass('outline')}>
+        <a href={toAbsoluteApiUrl(API_ENDPOINTS.APK_DOWNLOAD)} download="Vardiya112.apk" aria-label="Android uygulamasını indir" className={btnClass('outline')}>
           <Download className="w-[18px] h-[18px]" aria-hidden="true" /> İndir
         </a>
       }

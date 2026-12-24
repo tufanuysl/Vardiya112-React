@@ -9,6 +9,19 @@ export const PRODUCTION_PROJECT_ID = 'vardiya112';
 /** Uygulama içi güncellemelerin indirildiği depo. */
 export const GITHUB_REPO = 'tufanuysl/Vardiya112-React';
 
+/**
+ * Uygulamanın tarayıcıda ve hafif masaüstünde açıldığı sabit adres (Firebase Hosting). AI Studio kapalıyken de açılır.
+ * Yalnız dosya sunar, sunucu işlevi çalıştırmaz. `scripts/publish-web.sh` ile yayınlanır.
+ */
+export const WEB_HOST = `${PRODUCTION_PROJECT_ID}.web.app`;
+export const WEB_ORIGIN = `https://${WEB_HOST}`;
+
+/** Aynı dosyalar iki adresten de açılır. */
+export const STATIC_WEB_HOSTS = [WEB_HOST, `${PRODUCTION_PROJECT_ID}.firebaseapp.com`];
+
+/** Telefon uygulamasının sunucusu. Sabit adres de sunucu işlevleri için buraya gider. */
+export const PHONE_API_HOST = 'vardiya112-695298772500.europe-west1.run.app';
+
 /** Sunucu işlevlerinin varsayılan adresi (APK ve masaüstü için). `VITE_API_BASE_URL_PROD` verilirse o kullanılır. */
 export const DEFAULT_API_HOST = 'ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
 
@@ -18,7 +31,6 @@ export const APP_HOSTS = [
   'ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
   'ais-mob-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
   'vardiya112-210334845324.europe-west1.run.app',
-  'vardiya112-695298772500.europe-west1.run.app',
-  `${PRODUCTION_PROJECT_ID}.web.app`,
-  `${PRODUCTION_PROJECT_ID}.firebaseapp.com`,
+  PHONE_API_HOST,
+  ...STATIC_WEB_HOSTS,
 ];
