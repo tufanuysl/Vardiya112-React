@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Loader2, Monitor, Send, Smartphone, Trash2 } from 'lucide-react';
 import type { RegisteredDeviceDoc } from '../../types';
+import { LIVE_SOURCE_TAB_BUILD_ID } from '../../services/deviceRegistryService';
 import { devicesNeedingApk } from '../../services/githubOta';
 import { SettingsSegment } from '../settings/SettingsUi';
 import { UpdateButton, UpdateSection, mutedClass } from './updateUi';
@@ -34,8 +35,10 @@ interface Props {
   onRemove: (device: RegisteredDeviceDoc) => void;
 }
 
-export const isDeviceUpToDate = (d: Pick<RegisteredDeviceDoc, 'versionCode'>, publishedCode: number) =>
-  publishedCode > 0 && d.versionCode >= publishedCode;
+export const isDeviceUpToDate = (
+  d: Pick<RegisteredDeviceDoc, 'versionCode' | 'buildId'>,
+  publishedCode: number
+) => d.buildId === LIVE_SOURCE_TAB_BUILD_ID || (publishedCode > 0 && d.versionCode >= publishedCode);
 
 export const DeviceUpdateList: React.FC<Props> = ({
   isLight,
@@ -117,7 +120,7 @@ export const DeviceUpdateList: React.FC<Props> = ({
                         {isCurrent && <span className={`font-normal ${muted}`}> (bu cihaz)</span>}
                       </p>
                       <p className={`text-xs leading-snug ${muted}`}>
-                        {dev.appVersion}, {dev.deviceModel || PLATFORM_LABEL[dev.platform] || 'Tarayıcı'},{' '}
+                        {dev.buildId === LIVE_SOURCE_TAB_BUILD_ID ? 'Canlı' : dev.appVersion}, {dev.deviceModel || PLATFORM_LABEL[dev.platform] || 'Tarayıcı'},{' '}
                         {dev.online ? (
                           <span className={isLight ? 'text-emerald-700' : 'text-emerald-400'}>şu an açık</span>
                         ) : (

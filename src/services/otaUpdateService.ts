@@ -1,3 +1,5 @@
+import { isLiteDesktopWindow } from './platform/platformService';
+
 export interface InstalledOtaBundleRecord {
   key: 'active';
   schemaVersion: 1;
@@ -312,8 +314,9 @@ export async function tryBootInstalledOtaBundle(
     hostBuildId !== 'dev-live' &&
     installed.buildId === hostBuildId;
 
-  // In live Vite dev mode, always prefer live dev source over stale cached OTA blobs.
-  if (import.meta.env.DEV || hostBuildId === 'dev-live') {
+  // AI Studio'nun canlı adresi kaynak kodu çalıştırır; sekmede ve önizlemede eski paket onun önüne geçmesin.
+  // Hafif masaüstü de aynı adresi açar ama telefonlar gibi yayınlanan paketi çalıştırır.
+  if ((import.meta.env.DEV || hostBuildId === 'dev-live') && !isLiteDesktopWindow()) {
     await clearInstalledOtaBundle();
     return false;
   }

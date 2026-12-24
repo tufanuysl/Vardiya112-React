@@ -10,7 +10,7 @@ import '@fontsource/outfit/800.css';
 import '@fontsource/outfit/900.css';
 import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/700.css';
-import { clearInstalledOtaBundle, tryBootInstalledOtaBundle } from './services/otaUpdateService';
+import { tryBootInstalledOtaBundle } from './services/otaUpdateService';
 
 const HOST_VERSION_CODE =
   typeof __APP_VERSION_CODE__ !== 'undefined' && __APP_VERSION_CODE__ > 0
@@ -52,11 +52,6 @@ async function bootstrapApplication(): Promise<void> {
     new URLSearchParams(window.location.search).get('desktop_auth_window') === '1'
   ) {
     await importWithRetry(() => import('./mountDesktopAuth'));
-    return;
-  }
-  if (import.meta.env.DEV) {
-    await clearInstalledOtaBundle();
-    await importWithRetry(() => import('./mountApp'));
     return;
   }
   const otaBooted = await tryBootInstalledOtaBundle(HOST_VERSION_CODE, HOST_BUILD_ID);

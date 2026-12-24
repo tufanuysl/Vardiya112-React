@@ -5383,7 +5383,7 @@ function buildLightweightDesktopPackage(
       '- Sadece Yonetici Girisi ve Yonetici Paneli (Personel girisi ve APK indirme butonu gizlidir).',
       '- Windows uzerindeki Microsoft Edge / Chrome motorunu kullandigi icin boyutu 100 KB altindadir.',
       '- Google ile giris dogrudan resmi tarayici motorunda sorunsuz calisir.',
-      '- Yeni guncellemeleri tekrar indirme gerektirmeden otomatik alir.',
+      '- Yeni surumu uygulama icindeki "Guncelle" dugmesiyle alir, bu dosyayi yeniden indirmek gerekmez.',
       '',
     ].join('\r\n');
 

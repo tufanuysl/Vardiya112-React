@@ -579,9 +579,16 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
           </div>
           <div>
             <dt className={`text-xs ${muted}`}>Bu cihaz</dt>
-            <dd className="font-bold tabular-nums">{appUpdate.localVersion}</dd>
+            <dd className="font-bold tabular-nums">
+              {appUpdate.isLiveSourceTab ? 'Canlı' : appUpdate.localVersion}
+            </dd>
           </div>
         </dl>
+        {appUpdate.isLiveSourceTab && (
+          <p className={`text-[13px] leading-relaxed mt-3 ${muted}`}>
+            Bu sekme AI Studio’daki son kodu doğrudan açar, güncelleme kurmaz.
+          </p>
+        )}
         {appUpdate.updateAvailable && (
           <div className="mt-4">
             <UpdateButton
