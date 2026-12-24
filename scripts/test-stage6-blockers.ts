@@ -5,6 +5,7 @@
  * Verifies all 7 Stage 6 blockers end-to-end with positive and negative security tests.
  * NEVER touches live production Firebase.
  */
+import { testRules } from './lib-test-rules';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -194,6 +195,35 @@ async function seedBaseline(testEnv: RulesTestEnvironment) {
     );
 
     await setDoc(
+      doc(adminDb, 'authorizedAdmins', 'mudur@saglik.gov.tr'),
+      makeAdminDoc('mudur@saglik.gov.tr', {
+        name: 'Birim Müdürü',
+        hierarchyTier: 'INSTITUTION_ADMIN',
+        adminRole: 'DIRECTOR',
+        permissions: [
+          'admin.panel.access',
+          'institution.view',
+          'institution.edit',
+          'personnel.view',
+          'personnel.create',
+          'personnel.edit',
+          'group.view',
+          'group.edit',
+          'shift.view',
+          'shift.create',
+          'shift.edit',
+          'leave.view',
+          'leave.approve_gs',
+          'leave.approve_bureau',
+          'leave.approve_director',
+          'leave.approve',
+          'report.view',
+          'report.edit',
+        ],
+      })
+    );
+
+    await setDoc(
       doc(adminDb, 'authorizedAdmins', 'gs.grup0@saglik.gov.tr'),
       makeAdminDoc('gs.grup0@saglik.gov.tr', {
         name: 'Hasan Çelik',
@@ -263,6 +293,49 @@ async function seedBaseline(testEnv: RulesTestEnvironment) {
             unitCode: 'KTH112',
             institutionType: 'CAGRI_ALICI',
             groupIdx: 1,
+            assignedByEmail: SUPER_ADMIN_EMAIL,
+            permissions: [
+              'admin.panel.access',
+              'institution.view',
+              'personnel.view',
+              'group.view',
+              'shift.view',
+              'leave.view',
+              'leave.approve_gs',
+              'report.view',
+            ],
+          },
+        ],
+      })
+    );
+
+    await setDoc(
+      doc(adminDb, 'authorizedAdmins', 'gs.grup2@saglik.gov.tr'),
+      makeAdminDoc('gs.grup2@saglik.gov.tr', {
+        name: 'Zehra Ak',
+        hierarchyTier: 'GROUP_ADMIN',
+        adminRole: 'GROUP_SUPERVISOR',
+        assignedGroupIdx: 2,
+        permissions: [
+          'admin.panel.access',
+          'institution.view',
+          'personnel.view',
+          'group.view',
+          'shift.view',
+          'leave.view',
+          'leave.approve_gs',
+          'report.view',
+        ],
+        assignments: [
+          {
+            id: 'assign_gs_2',
+            tier: 'GROUP_ADMIN',
+            adminRole: 'GROUP_SUPERVISOR',
+            city: 'Kütahya',
+            unitId: UNIT_ID,
+            unitCode: 'KTH112',
+            institutionType: 'CAGRI_ALICI',
+            groupIdx: 2,
             assignedByEmail: SUPER_ADMIN_EMAIL,
             permissions: [
               'admin.panel.access',
@@ -414,17 +487,15 @@ async function seedBaseline(testEnv: RulesTestEnvironment) {
 }
 
 async function main() {
-  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
-  const storageRulesPath = path.resolve(process.cwd(), 'storage.rules');
   const testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
-      rules: fs.readFileSync(rulesPath, 'utf8'),
+      rules: testRules(),
       host: '127.0.0.1',
       port: 8080,
     },
     storage: {
-      rules: fs.readFileSync(storageRulesPath, 'utf8'),
+      rules: testRules('storage.rules'),
       host: '127.0.0.1',
       port: 9199,
     },
@@ -439,7 +510,11 @@ async function main() {
   const fakeGsCtx = testEnv.authenticatedContext('fake-gs-uid', { email: 'fake.gs@saglik.gov.tr', email_verified: true });
   const gs0Ctx = testEnv.authenticatedContext('gs0-uid', { email: 'gs.grup0@saglik.gov.tr', email_verified: true });
   const gs1Ctx = testEnv.authenticatedContext('gs1-uid', { email: 'gs.grup1@saglik.gov.tr', email_verified: true });
+  const gs2Ctx = testEnv.authenticatedContext('gs2-uid', { email: 'gs.grup2@saglik.gov.tr', email_verified: true });
   const instCtx = testEnv.authenticatedContext('inst-admin-uid', { email: 'inst.admin@saglik.gov.tr', email_verified: true });
+  const directorDb = testEnv
+    .authenticatedContext('director-uid', { email: 'mudur@saglik.gov.tr', email_verified: true })
+    .firestore() as unknown as Firestore;
   const superCtx = testEnv.authenticatedContext('super-uid', { email: SUPER_ADMIN_EMAIL, email_verified: true });
 
   const workerADb = workerACtx.firestore() as unknown as Firestore;
@@ -448,6 +523,7 @@ async function main() {
   const fakeGsDb = fakeGsCtx.firestore() as unknown as Firestore;
   const gs0Db = gs0Ctx.firestore() as unknown as Firestore;
   const gs1Db = gs1Ctx.firestore() as unknown as Firestore;
+  const gs2Db = gs2Ctx.firestore() as unknown as Firestore;
   const instDb = instCtx.firestore() as unknown as Firestore;
   const superDb = superCtx.firestore() as unknown as Firestore;
 
@@ -677,8 +753,16 @@ async function main() {
       /yetkiniz bulunmuyor/i
     );
 
-    // 2. Wrong-group authorized GS (Group 1 GS) CANNOT read or approve Group 0 request!
-    await assertFails(getDoc(doc(gs1Db, 'units', UNIT_ID, 'leaveRequests', createdSwapReqId)));
+    // 2. Takasın tarafı olmayan grubun sorumlusu (Grup 2) talebi göremez ve onaylayamaz
+    await assertFails(getDoc(doc(gs2Db, 'units', UNIT_ID, 'leaveRequests', createdSwapReqId)));
+    await assertFails(
+      updateDoc(doc(gs2Db, 'units', UNIT_ID, 'leaveRequests', createdSwapReqId), {
+        status: 'PENDING_BUREAU',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    // Karşı tarafın sorumlusu (Grup 1) talebi görür ama öteki onayı atlayarak büroya geçiremez
+    await assertSucceeds(getDoc(doc(gs1Db, 'units', UNIT_ID, 'leaveRequests', createdSwapReqId)));
     await assertFails(
       updateDoc(doc(gs1Db, 'units', UNIT_ID, 'leaveRequests', createdSwapReqId), {
         status: 'PENDING_BUREAU',
@@ -700,7 +784,20 @@ async function main() {
       myAdminDoc: gs0AdminDoc,
       user: { uid: 'gs0-uid', email: 'gs.grup0@saglik.gov.tr', emailVerified: true, displayName: 'Hasan Çelik' },
     });
-    assert.equal(gsRes.nextStatus, 'PENDING_BUREAU');
+    assert.equal(gsRes.nextStatus, 'PENDING_GS', 'İki gruplu takas tek GS onayıyla ilerlememeli');
+
+    const gs1AdminDoc = (await getDoc(doc(gs1Db, 'authorizedAdmins', 'gs.grup1@saglik.gov.tr'))).data() as AuthorizedAdminDoc;
+    const secondSnap = await getDoc(doc(gs1Db, 'units', UNIT_ID, 'leaveRequests', createdSwapReqId));
+    setServiceRuntimeTestContext({ db: gs1Db });
+    const gs1Res = await advanceUnitLeaveRequestStageInCloud({
+      reqDoc: { id: createdSwapReqId, ...(secondSnap.data() as Omit<UnitLeaveRequestDoc, 'id'>) },
+      signerName: 'Fatma Öz',
+      isAdminPortal: false,
+      unit: unitObj,
+      myAdminDoc: gs1AdminDoc,
+      user: { uid: 'gs1-uid', email: 'gs.grup1@saglik.gov.tr', emailVerified: true, displayName: 'Fatma Öz' },
+    });
+    assert.equal(gs1Res.nextStatus, 'PENDING_BUREAU');
 
     // 4. Complete sequential order: PENDING_BUREAU -> PENDING_DIRECTOR -> APPROVED
     const instAdminSnap = await getDoc(doc(instDb, 'authorizedAdmins', 'inst.admin@saglik.gov.tr'));
@@ -718,14 +815,30 @@ async function main() {
     });
     assert.equal(bureauRes.nextStatus, 'PENDING_DIRECTOR');
 
+    // Bağımsız onay: büro aşamasını imzalayan kişi son onayı da veremez, ikinci bir yetkili gerekir
     const dirSnap = await getDoc(doc(instDb, 'units', UNIT_ID, 'leaveRequests', createdSwapReqId));
+    const dirReq: UnitLeaveRequestDoc = { id: createdSwapReqId, ...(dirSnap.data() as Omit<UnitLeaveRequestDoc, 'id'>) };
+    await assert.rejects(
+      () =>
+        advanceUnitLeaveRequestStageInCloud({
+          reqDoc: dirReq,
+          signerName: 'Kurum Yöneticisi',
+          isAdminPortal: true,
+          unit: unitObj,
+          myAdminDoc: instAdminDoc,
+          user: { uid: 'inst-admin-uid', email: 'inst.admin@saglik.gov.tr', emailVerified: true },
+        }),
+      /Bağımsız onay/
+    );
+    const directorAdminDoc = (await getDoc(doc(directorDb, 'authorizedAdmins', 'mudur@saglik.gov.tr'))).data() as AuthorizedAdminDoc;
+    setServiceRuntimeTestContext({ db: directorDb });
     const dirRes = await advanceUnitLeaveRequestStageInCloud({
-      reqDoc: { id: createdSwapReqId, ...(dirSnap.data() as Omit<UnitLeaveRequestDoc, 'id'>) },
-      signerName: 'Kurum Yöneticisi',
+      reqDoc: dirReq,
+      signerName: 'Birim Müdürü',
       isAdminPortal: true,
       unit: unitObj,
-      myAdminDoc: instAdminDoc,
-      user: { uid: 'inst-admin-uid', email: 'inst.admin@saglik.gov.tr', emailVerified: true },
+      myAdminDoc: directorAdminDoc,
+      user: { uid: 'director-uid', email: 'mudur@saglik.gov.tr', emailVerified: true },
     });
     assert.equal(dirRes.nextStatus, 'APPROVED');
   });
@@ -1089,9 +1202,10 @@ async function main() {
   // =========================================================================
   // S6-09: Firebase Project & Composite Index Configuration Validation
   // =========================================================================
-  await runCase('S6-09', '.firebaserc, firebase.json ve firestore.indexes.json yapılandırmaları eksiksiz ve tutarlı olmalı', async () => {
-    const firebaserc = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '.firebaserc'), 'utf8'));
-    assert.equal(firebaserc?.projects?.default, 'vardiya112');
+  await runCase('S6-09', 'firebase.json ve firestore.indexes.json yapılandırmaları eksiksiz ve tutarlı olmalı', async () => {
+    // .firebaserc depoya alınmaz (.gitignore); yalnız bu bilgisayarda varsa doğru projeyi göstermeli.
+    const rcPath = path.resolve(process.cwd(), '.firebaserc');
+    if (fs.existsSync(rcPath)) assert.equal(JSON.parse(fs.readFileSync(rcPath, 'utf8'))?.projects?.default, 'vardiya112');
 
     const firebaseJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firebase.json'), 'utf8'));
     assert.equal(firebaseJson?.firestore?.rules, 'firestore.rules');

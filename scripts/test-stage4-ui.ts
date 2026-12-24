@@ -1,3 +1,4 @@
+import './lib-test-rules';
 import assert from 'node:assert/strict';
 import {
   AuthorizedAdminDoc,
@@ -15,7 +16,7 @@ import {
   setActiveAdminAssignmentId,
   validateUnitGroupOperation,
 } from '../src/services/institutionUnitService';
-import { canUserSignCurrentStage, getWorkflowStepsForRequest } from '../src/utils/approvalWorkflow';
+import { canUserSignCurrentStage, getUserSupervisedGroupIndices, getWorkflowStepsForRequest } from '../src/utils/approvalWorkflow';
 import { expandDateRangeISO, getSecurityCycleOrder } from '../src/shiftEngine';
 import { MAX_ADMIN_ASSIGNMENTS, ROOT_SUPER_ADMIN_EMAIL } from '../src/utils/adminPermissions';
 
@@ -364,7 +365,7 @@ async function main() {
     assert.ok(!ctx.visibleCategoryKeys.includes('institution_management'));
   });
 
-  await runTest('5. GROUP_ADMIN kendi grubuna kilitlenir, yetkisiz kategoriler gizlenir, grup yapısı kilitlenir', () => {
+  await runTest('5. GROUP_ADMIN kendi grubuna kilitlenir, panel izni yazılı olsa bile yönetici paneline giremez', () => {
     const ctx = resolveAdminUiContext({
       isSuperAdmin: false,
       userEmail: groupAdminGroup1.email,
@@ -374,19 +375,22 @@ async function main() {
       allUnits,
       activeAssignmentId: 'assign_grp_1',
     });
-    assert.equal(ctx.canAccessPortal, true);
-    assert.equal(ctx.hierarchyTier, 'GROUP_ADMIN');
-    assert.equal(ctx.lockedGroupIdx, 1);
+    // Grup sorumlusu onaylarını kendi sayfasından verir, yönetici paneli açılmaz.
+    assert.equal(ctx.canAccessPortal, false);
+    assert.deepEqual(ctx.visibleCategoryKeys, []);
+    assert.equal(ctx.hierarchyTier, 'PERSONNEL', 'Panelde personel gibi görünür');
+    assert.deepEqual(
+      getUserSupervisedGroupIndices(groupAdminGroup1.name, groupAdminGroup1, unitKutahya112, undefined, undefined, {
+        authUser: { uid: 'grp1_uid', email: groupAdminGroup1.email, emailVerified: true },
+      }),
+      [1],
+      'Yalnız kendi grubunun taleplerine bakabilir'
+    );
     assert.equal(ctx.canManageGroupsStructure, false);
     assert.equal(ctx.canManageInstitutions, false);
     assert.equal(ctx.canManageAdmins, false);
     assert.equal(ctx.canManageSettings, false);
     assert.equal(ctx.canApproveFinalDirector, false);
-    assert.ok(ctx.visibleCategoryKeys.includes('personnel_and_groups'));
-    assert.ok(ctx.visibleCategoryKeys.includes('leave_and_swap_approvals'));
-    assert.ok(!ctx.visibleCategoryKeys.includes('institution_management'));
-    assert.ok(!ctx.visibleCategoryKeys.includes('admin_assignments'));
-    assert.ok(!ctx.visibleCategoryKeys.includes('institution_settings'));
   });
 
   await runTest('6. PERSONNEL (yönetici kaydı yok) yönetici paneline erişemez ve 0 kategori görür', () => {
@@ -431,9 +435,8 @@ async function main() {
       allUnits,
       activeAssignmentId: getActiveAdminAssignmentId(),
     });
-    assert.equal(ctx2.hierarchyTier, 'GROUP_ADMIN');
+    assert.equal(ctx2.canAccessPortal, false, 'Grup sorumlusu görevi seçiliyken panel kapanmalı');
     assert.equal(ctx2.activeUnitCode, 'KUTAHYA_GUV');
-    assert.equal(ctx2.lockedGroupIdx, 2);
     assert.equal(ctx2.canManageAdmins, false);
     assert.equal(MAX_ADMIN_ASSIGNMENTS, 5);
 

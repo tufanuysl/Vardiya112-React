@@ -1,3 +1,4 @@
+import { testRules } from './lib-test-rules';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -183,8 +184,8 @@ function makeLeaveRequestDoc(overrides: Record<string, unknown> = {}) {
 }
 
 async function runStage5PrivacySuite(): Promise<void> {
-  const firestoreRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
-  const storageRules = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf8');
+  const firestoreRules = testRules();
+  const storageRules = testRules('storage.rules');
 
   const testEnv: RulesTestEnvironment = await initializeTestEnvironment({
     projectId: 'demo-vardiya112',

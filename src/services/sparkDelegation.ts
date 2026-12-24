@@ -40,7 +40,7 @@ function date(v: unknown) {
       /^20\d\d-\d\d-\d\d$/.test(v) &&
       Number.isFinite(Date.parse(v)) &&
       new Date(v).toISOString().slice(0, 10) === v,
-    'Geçerli tarih seçin.',
+    'Geçerli bir tarih seç.',
   );
   return v;
 }
@@ -67,7 +67,7 @@ export async function delegateSpark(
     }
     check(
       expiry > Date.now() && (!opening || expiry > Date.now() + 510000),
-      'Vekâlet süresi doldu. Tekrar kimlik doğrulayın.',
+      'Vekâlet süresi doldu. Kimliğini yeniden doğrula.',
     );
     if (!opening)
       check(old && old.session === session && old.expires === expiry, 'Vekâlet oturumu sona erdi.');
@@ -88,7 +88,7 @@ export async function delegateSpark(
       );
       check(
         matches.length === 1 && matches[0].name === person,
-        'Personel çizelgede tek bir gruba bağlı olmalıdır.',
+        'Bu kişinin adı çizelgede birden çok yerde ya da farklı yazılmış.',
       );
       group = matches[0].groupIdx;
       const lock = (
@@ -97,7 +97,7 @@ export async function delegateSpark(
       if (!lock) {
         check(
           opening || (old!.targetUid === '' && old!.group === group),
-          'Personel bağlantısı veya grubu değişti. Önizlemeyi yeniden açın.',
+          'Kişinin hesabı ya da grubu değişti. Kendi paneline dönüp sayfayı yeniden aç.',
         );
         user = { uid: '', email: '' };
       } else {
@@ -107,7 +107,7 @@ export async function delegateSpark(
             lock.groupIdx === group &&
             lock.unitId === unitId &&
             lock.ownerUid,
-          'Doğrulanmış personel bağlantısı bulunamadı.',
+          'Bu kişinin hesabı henüz onaylanmamış.',
         );
         // Only verified managers publish a UID binding. Ordinary staff use their profile lock.
         const bindings = opening
@@ -130,7 +130,7 @@ export async function delegateSpark(
       const binding = (await tx.get(doc(db, 'delegationAccounts', email))).data();
       check(
         binding?.uid,
-        'Yönetici, hesabını bağlamak için güncel uygulamaya bir kez giriş yapmalı.',
+        'Bu yönetici önce güncel uygulamaya kendi hesabıyla bir kez girmeli.',
       );
       user = { uid: binding.uid as string, email };
     }
@@ -187,7 +187,7 @@ export async function delegateSpark(
     }
     check(old?.targetUid === user.uid && old.email === email);
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
-    check(reason.length >= 5 && reason.length <= 250, 'Gerekçe 5–250 karakter olmalıdır.');
+    check(reason.length >= 5 && reason.length <= 250, 'Gerekçe 5 ile 250 harf arasında olmalı.');
     let record = id(body.record);
     const code = event.id.toUpperCase();
     const stamp = (label: string) => ({
@@ -227,7 +227,7 @@ export async function delegateSpark(
         endDate = date(body.end);
       check(
         startDate <= endDate && Date.parse(endDate) - Date.parse(startDate) < 31 * 86400000,
-        'İzin tarihlerini kontrol edin (en fazla 31 gün).',
+        'İzin tarihlerine bak. Bir talep en fazla 31 gün olabilir.',
       );
       const desc = body.desc ?? 'Yıllık İzin';
       const applicantTitle = body.applicantTitle ?? '';
@@ -288,7 +288,7 @@ export async function delegateSpark(
           (d) =>
             d.id === ref.id && d.get('personName') === worker.name && !d.get('hasPrivateDetail'),
         ),
-        'Bu gün için mevcut bir kayıt var. Çakışmayı önce çizelgeden çözün.',
+        'O gün için zaten bir kayıt var. Önce çizelgeden onu düzelt.',
       );
       record = ref.id;
       const prior = await tx.get(ref);
@@ -306,10 +306,10 @@ export async function delegateSpark(
       check(action === 'approve' || action === 'reject');
       const current = await tx.get(request);
       const r = current.data() as UnitLeaveRequestDoc | undefined;
-      check(r && r.status === body.status, 'Talep değişti. Listeyi yenileyin.');
+      check(r && r.status === body.status, 'Talep bu sırada değişti. Pencereyi kapatıp yeniden aç.');
       check(body.direct !== true || action === 'approve');
       const step = decision(m, unit, r, actor.uid, body.direct === true);
-      check(step, 'Aşama yetkisi yok veya aynı kişi daha önce işlem yaptı.');
+      check(step, 'Aşama değişmiş ya da bu talepte daha önce işlem yapmışsın.');
       groupIdx = step.group;
       permission =
         step.key === 'partner'

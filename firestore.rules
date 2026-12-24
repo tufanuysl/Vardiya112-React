@@ -374,25 +374,26 @@ service cloud.firestore {
         let callerDoc = getCallerAdminDoc();
         let tasks = callerDoc.get('assignments', []);
         let n = tasks.size();
+        let city = targetData.city.upper();
+        let code = targetData.unitCode.upper();
+        let perms = targetData.permissions;
         return targetData.get('hierarchyTier','') in ['INSTITUTION_ADMIN','GROUP_ADMIN'] &&
           targetData.get('assignments',[]).size() == 1 &&
-          targetData.unitCode.size() >= 2 &&
-          (n == 0 ? canDelegateFrom(callerDoc,targetData,action) : (
-            canDelegateFrom(tasks[0],targetData,action) ||
-            (n>1 && canDelegateFrom(tasks[1],targetData,action)) ||
-            (n>2 && canDelegateFrom(tasks[2],targetData,action)) ||
-            (n>3 && canDelegateFrom(tasks[3],targetData,action)) ||
-            (n>4 && canDelegateFrom(tasks[4],targetData,action))));
+          code.size() >= 2 &&
+          (action == 'admin.delete' || targetData.adminRole != 'TEST_ADMIN') &&
+          (n == 0 ? canDelegateFrom(callerDoc,callerDoc.get('tier',callerDoc.get('hierarchyTier','')),city,code,perms,action) : (
+            canDelegateFrom(tasks[0],tasks[0].tier,city,code,perms,action) ||
+            (n>1 && canDelegateFrom(tasks[1],tasks[1].tier,city,code,perms,action)) ||
+            (n>2 && canDelegateFrom(tasks[2],tasks[2].tier,city,code,perms,action)) ||
+            (n>3 && canDelegateFrom(tasks[3],tasks[3].tier,city,code,perms,action)) ||
+            (n>4 && canDelegateFrom(tasks[4],tasks[4].tier,city,code,perms,action))));
       }
 
-      function canDelegateFrom(task,target,action) {
-        let tier = task.get('tier',task.get('hierarchyTier',''));
-        let perms = task.get('permissions', []);
-        return action in perms && target.permissions.hasOnly(perms) &&
-          (action == 'admin.delete' || target.adminRole != 'TEST_ADMIN') &&
-          task.city.upper() == target.city.upper() &&
-          (tier == 'PROVINCE_ADMIN' ||
-            (tier == 'INSTITUTION_ADMIN' && task.unitCode.upper() == target.unitCode.upper()));
+      // Önce kapsam: başka kurumun görevi hemen elenir, beş görevli yönetici de işlem sınırının altında kalır.
+      function canDelegateFrom(task,tier,city,code,perms,action) {
+        return (tier == 'PROVINCE_ADMIN' || (tier == 'INSTITUTION_ADMIN' && task.unitCode.upper() == code)) &&
+          task.city.upper() == city &&
+          action in task.permissions && perms.hasOnly(task.permissions);
       }
 
       function validTask(task, roles, perms, fields) {
@@ -438,19 +439,24 @@ service cloud.firestore {
           data.name.size() >= 2 && data.name.size() <= 100 &&
           data.institutionType.size() >= 2 && data.institutionType.size() <= 40 &&
           data.unitCode.size() <= 40 &&
-          (!('adminRole' in data) || (data.adminRole in validRoles && (data.adminRole != 'UNIT_SUPERVISOR' || data.unitCode.size() > 0 || data.institutionType != 'ALL'))) &&
-          (!('assignedGroupIdx' in data) || (data.assignedGroupIdx >= -1 && data.assignedGroupIdx <= 9)) &&
-          (!('hierarchyTier' in data) || (
-            (data.hierarchyTier == 'GROUP_ADMIN' && 'assignedGroupIdx' in data && data.assignedGroupIdx >= 0 && data.assignedGroupIdx <= 9 && data.unitCode.size() >= 2) ||
-            (data.hierarchyTier == 'INSTITUTION_ADMIN' && (data.unitCode.size() >= 2 || data.institutionType != 'ALL')) ||
-            data.hierarchyTier == 'PROVINCE_ADMIN'
-          )) &&
-          (!('city' in data) || (data.city.size() >= 2 && data.city.size() <= 50 && data.city.upper() != 'ALL')) &&
-          (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 52)) &&
-          (!hasAssigns || (n > 0 && data.unitCode == assigns[0].unitCode &&
-            data.city == assigns[0].city && data.hierarchyTier == assigns[0].tier &&
-            data.adminRole == assigns[0].adminRole && data.assignedGroupIdx == assigns[0].groupIdx &&
-            data.institutionType == assigns[0].institutionType && topPerms == assigns[0].permissions)) &&
+          // Görev listesi varsa üst alanlar ilk görevin aynısıdır ve onu validTask denetler; tekrar denetlemek işlem sınırını aşar.
+          (hasAssigns
+            ? (n > 0 && assigns[0].diff({
+                'unitCode': data.unitCode, 'city': data.city, 'tier': data.hierarchyTier, 'adminRole': data.adminRole,
+                'groupIdx': data.assignedGroupIdx, 'institutionType': data.institutionType, 'permissions': topPerms
+              }).affectedKeys().hasOnly(['id', 'unitId', 'assignedByEmail']) &&
+              (data.institutionType != 'ALL' || data.unitCode.size() >= 2 ||
+                (data.hierarchyTier != 'INSTITUTION_ADMIN' && (data.adminRole != 'UNIT_SUPERVISOR' || data.unitCode.size() > 0))) &&
+              data.city.size() <= 50 && data.city.upper() != 'ALL')
+            : ((!('adminRole' in data) || (data.adminRole in validRoles && (data.adminRole != 'UNIT_SUPERVISOR' || data.unitCode.size() > 0 || data.institutionType != 'ALL'))) &&
+              (!('assignedGroupIdx' in data) || (data.assignedGroupIdx >= -1 && data.assignedGroupIdx <= 9)) &&
+              (!('hierarchyTier' in data) || (
+                (data.hierarchyTier == 'GROUP_ADMIN' && 'assignedGroupIdx' in data && data.assignedGroupIdx >= 0 && data.assignedGroupIdx <= 9 && data.unitCode.size() >= 2) ||
+                (data.hierarchyTier == 'INSTITUTION_ADMIN' && (data.unitCode.size() >= 2 || data.institutionType != 'ALL')) ||
+                data.hierarchyTier == 'PROVINCE_ADMIN'
+              )) &&
+              (!('city' in data) || (data.city.size() >= 2 && data.city.size() <= 50 && data.city.upper() != 'ALL')) &&
+              (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 52)))) &&
           (!('suspended' in data) || data.suspended is bool) &&
           (!('startsAtMs' in data) || data.startsAtMs is int) &&
           (!('endsAtMs' in data) || data.endsAtMs is int) &&
@@ -472,7 +478,7 @@ service cloud.firestore {
                   emailParam != callerEmail &&
                   (!isUpdate || (resource.data.addedByEmail == callerEmail && data.addedByEmail == resource.data.addedByEmail)) &&
                   n == 1 && validTask(assigns[0],validRoles,validPerms,fields) &&
-                  hasAuthorizedAdminDoc() &&
+                  isActiveAdminRecord(getCallerAdminDoc()) &&
                   canCallerDelegateSubordinateDoc(data, isUpdate ? 'admin.edit' : 'admin.create')
                 )
           );
@@ -551,7 +557,7 @@ service cloud.firestore {
       function doesAssignReadProfile(a, uId, tCity, uCode, gIdx) {
         let t = a.get('tier', '');
         return a is map &&
-          a.get('permissions', []).hasAny(['personnel.view', 'personnel.approve', 'personnel.edit', 'personnel.create']) &&
+          a.get('permissions', []).hasAny(['personnel.approve', 'personnel.edit', 'personnel.create']) &&
           (tCity == '' || a.get('city', '').upper() == tCity) && (
             uId == '' || t == 'PROVINCE_ADMIN' || (
               (a.get('unitId', '') == uId || (a.get('unitId', '') == '' && a.get('unitCode', '').upper() == uCode)) &&
@@ -585,7 +591,7 @@ service cloud.firestore {
             )
             : (
               (('permissions' in adminDoc && adminDoc.permissions is list)
-                ? adminDoc.permissions.hasAny(['personnel.view', 'personnel.approve', 'personnel.edit', 'personnel.create'])
+                ? adminDoc.permissions.hasAny(['personnel.approve', 'personnel.edit', 'personnel.create'])
                 : adminDoc.get('adminRole', 'ADMIN') != 'GROUP_SUPERVISOR') &&
               (tCity == '' || adminDoc.get('city', '').upper() == tCity) &&
               (uId == '' || adminDoc.get('hierarchyTier', '') == 'PROVINCE_ADMIN' || adminDoc.get('unitCode', '').upper() == uCode)
@@ -777,6 +783,23 @@ service cloud.firestore {
           (lc == '' || pc == '' || lc == pc);
       }
 
+      // Grup sorumlusu yalnız kendi grubunun adını ve listesini değiştirir; öteki gruplar aynı kalmalıdır.
+      function editsOnlyOwnGroup(t, uCity, uCode, oldUnit, newUnit) {
+        let g = t.groupIdx;
+        let ng = oldUnit.numGroups;
+        return g >= 0 && g < ng &&
+          matchAssign(t, unitId, uCity, uCode, false, g, ['group.edit', 'personnel.edit', 'personnel.create', 'personnel.delete']) &&
+          newUnit.numGroups == ng && newUnit.groupNames.size() == ng && newUnit.groupMembers.size() == ng &&
+          (g == 0 || (newUnit.groupNames[0:g] == oldUnit.groupNames[0:g] && newUnit.groupMembers[0:g] == oldUnit.groupMembers[0:g])) &&
+          (g + 1 >= ng || (newUnit.groupNames[g + 1:ng] == oldUnit.groupNames[g + 1:ng] && newUnit.groupMembers[g + 1:ng] == oldUnit.groupMembers[g + 1:ng]));
+      }
+
+      function taskUpdatesUnit(t, uCity, uCode, reqPerms, onlyGroups, oldUnit, newUnit) {
+        return t.tier == 'GROUP_ADMIN'
+          ? (onlyGroups && editsOnlyOwnGroup(t, uCity, uCode, oldUnit, newUnit))
+          : matchAssign(t, unitId, uCity, uCode, false, -1, reqPerms);
+      }
+
       function canAdminUpdateUnitDoc(oldUnit, newUnit) {
         let d = getCallerAdminDoc();
         let a = d.get('assignments', []);
@@ -784,21 +807,21 @@ service cloud.firestore {
         let uCity = oldUnit.city.upper();
         let uCode = oldUnit.unitCode.upper();
         let diffKeys = newUnit.diff(oldUnit).affectedKeys();
-        let ng = oldUnit.numGroups;
-        let grpMetaOk = newUnit.numGroups == ng && newUnit.groupNames.size() == ng && newUnit.groupMembers.size() == ng && diffKeys.hasOnly(['groupNames', 'groupMembers', 'refGroupIdx', 'updatedAt']);
+        let onlyGroups = diffKeys.hasOnly(['groupNames', 'groupMembers', 'updatedAt']);
         let reqPerms = diffKeys.hasAny(['groupNames', 'groupMembers'])
           ? ['personnel.edit', 'personnel.create', 'personnel.delete', 'group.edit', 'group.create', 'institution.edit']
           : (('numGroups' in diffKeys) ? ['group.create', 'group.edit', 'group.delete', 'institution.edit'] : ['institution.edit', 'shift.edit', 'shift.create', 'settings.edit', 'personnel.edit', 'group.edit']);
-        let gPerms = ['group.edit', 'personnel.edit', 'personnel.create', 'personnel.delete'];
-        return doesAdminRecordGrantAnyPermission(d, unitId, oldUnit, reqPerms, -1) || (
-          grpMetaOk && n > 0 && (
-            (a[0].tier == 'GROUP_ADMIN' && a[0].groupIdx >= 0 && a[0].groupIdx < ng && matchAssign(a[0], unitId, uCity, uCode, a[0].groupIdx, gPerms) && (a[0].groupIdx == 0 || (newUnit.groupNames[0:a[0].groupIdx] == oldUnit.groupNames[0:a[0].groupIdx] && newUnit.groupMembers[0:a[0].groupIdx] == oldUnit.groupMembers[0:a[0].groupIdx])) && (a[0].groupIdx + 1 >= ng || (newUnit.groupNames[a[0].groupIdx + 1:ng] == oldUnit.groupNames[a[0].groupIdx + 1:ng] && newUnit.groupMembers[a[0].groupIdx + 1:ng] == oldUnit.groupMembers[a[0].groupIdx + 1:ng]))) ||
-            (n > 1 && a[1].tier == 'GROUP_ADMIN' && a[1].groupIdx >= 0 && a[1].groupIdx < ng && matchAssign(a[1], unitId, uCity, uCode, a[1].groupIdx, gPerms) && (a[1].groupIdx == 0 || (newUnit.groupNames[0:a[1].groupIdx] == oldUnit.groupNames[0:a[1].groupIdx] && newUnit.groupMembers[0:a[1].groupIdx] == oldUnit.groupMembers[0:a[1].groupIdx])) && (a[1].groupIdx + 1 >= ng || (newUnit.groupNames[a[1].groupIdx + 1:ng] == oldUnit.groupNames[a[1].groupIdx + 1:ng] && newUnit.groupMembers[a[1].groupIdx + 1:ng] == oldUnit.groupMembers[a[1].groupIdx + 1:ng]))) ||
-            (n > 2 && a[2].tier == 'GROUP_ADMIN' && a[2].groupIdx >= 0 && a[2].groupIdx < ng && matchAssign(a[2], unitId, uCity, uCode, a[2].groupIdx, gPerms) && (a[2].groupIdx == 0 || (newUnit.groupNames[0:a[2].groupIdx] == oldUnit.groupNames[0:a[2].groupIdx] && newUnit.groupMembers[0:a[2].groupIdx] == oldUnit.groupMembers[0:a[2].groupIdx])) && (a[2].groupIdx + 1 >= ng || (newUnit.groupNames[a[2].groupIdx + 1:ng] == oldUnit.groupNames[a[2].groupIdx + 1:ng] && newUnit.groupMembers[a[2].groupIdx + 1:ng] == oldUnit.groupMembers[a[2].groupIdx + 1:ng])))
-          )
-        );
+        // İl, kod ve kurum türünü yalnız ana yönetici değiştirir. Her görev bir kez sınanır; iki ayrı tur beş görevli kayıtta işlem sınırını aşar.
+        return uCity != 'ALL' && !diffKeys.hasAny(['city', 'unitCode', 'institutionType']) && (n == 0 ? legacyRecordGrants(d, oldUnit, uCity, uCode, false, -1, reqPerms) : (
+          taskUpdatesUnit(a[0], uCity, uCode, reqPerms, onlyGroups, oldUnit, newUnit) ||
+          (n > 1 && taskUpdatesUnit(a[1], uCity, uCode, reqPerms, onlyGroups, oldUnit, newUnit)) ||
+          (n > 2 && taskUpdatesUnit(a[2], uCity, uCode, reqPerms, onlyGroups, oldUnit, newUnit)) ||
+          (n > 3 && taskUpdatesUnit(a[3], uCity, uCode, reqPerms, onlyGroups, oldUnit, newUnit)) ||
+          (n > 4 && taskUpdatesUnit(a[4], uCity, uCode, reqPerms, onlyGroups, oldUnit, newUnit))
+        ));
       }
 
+      // Metinler tek matches ile sınanır (tür ve uzunluk birlikte); metin olmayan değer hataya düşer, yazma reddedilir.
       function isValidInstitutionUnit(data) {
         return data.size() >= 27 && data.size() <= 28 &&
           data.keys().hasOnly([
@@ -808,12 +831,12 @@ service cloud.firestore {
             'groupNames', 'groupMembers', 'refDate', 'refGroupIdx', 'refType', 'announcement',
             'unitSupervisorName', 'createdAt', 'updatedAt'
           ]) &&
-          data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
-          data.institutionType is string && data.institutionType.size() >= 2 && data.institutionType.size() <= 40 &&
-          data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
-          data.unitCode is string && data.unitCode.matches('^[A-Z0-9_\\-]{2,40}$') &&
-          data.ownerUid is string && data.ownerUid.size() <= 128 &&
-          data.ownerName is string && data.ownerName.size() <= 100 &&
+          data.name.matches('(?s).{2,100}') &&
+          data.institutionType.matches('(?s).{2,40}') &&
+          data.city.matches('(?s).{2,50}') &&
+          data.unitCode.matches('^[A-Z0-9_\\-]{2,40}$') &&
+          data.ownerUid.matches('(?s).{0,128}') &&
+          data.ownerName.matches('(?s).{0,100}') &&
           data.adminUids is list && data.adminUids.size() >= 1 && data.adminUids.size() <= 10 &&
           data.numGroups is int && data.numGroups >= 2 && data.numGroups <= 10 &&
           data.is24HourSystem is bool &&
@@ -821,11 +844,11 @@ service cloud.firestore {
           data.groupCycleMode in ['112_CLASSIC', 'SEQUENTIAL', 'SECURITY_NWH', 'TECHNICAL_5_2'] &&
           data.groupNames is list && data.groupNames.size() >= 2 && data.groupNames.size() <= 10 &&
           data.groupMembers is list && data.groupMembers.size() >= 2 && data.groupMembers.size() <= 10 &&
-          data.refDate is string && data.refDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+          data.refDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
           data.refGroupIdx is int && data.refGroupIdx >= 0 && data.refGroupIdx < data.numGroups &&
           data.refType in ['GUNDUZ', 'AKSAM'] &&
-          data.announcement is string && data.announcement.size() <= 400 &&
-          (!('unitSupervisorName' in data) || (data.unitSupervisorName is string && data.unitSupervisorName.size() <= 100)) &&
+          data.announcement.matches('(?s).{0,400}') &&
+          (!('unitSupervisorName' in data) || (data.unitSupervisorName.matches('(?s).{0,100}'))) &&
           data.createdAt is timestamp && data.updatedAt is timestamp;
       }
 
@@ -858,9 +881,6 @@ service cloud.firestore {
         request.resource.data.updatedAt == request.time && (
           isSuperAdmin() || (
             hasAuthorizedAdminDoc() &&
-            request.resource.data.city == resource.data.city &&
-            request.resource.data.unitCode == resource.data.unitCode &&
-            request.resource.data.institutionType == resource.data.institutionType &&
             canAdminUpdateUnitDoc(resource.data, request.resource.data)
           )
         );
@@ -1542,12 +1562,19 @@ service cloud.firestore {
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
-        allow read: if (request.auth != null) &&
+        // Personel tek bir arkadaşının bağını okuyabilir (nöbet değişikliği), listeyi yalnız yetkili yönetici alır.
+        allow get: if (request.auth != null) &&
           isValidId(unitId) &&
           (resource == null || resource.data.unitId == unitId) && (
             (resource != null && resource.data.ownerUid == request.auth.uid) ||
             isVerifiedUserInUnit(unitId) ||
             hasExistingUnitAnyPermission(unitId, ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve', 'shift.view', 'group.view', 'leave.view'], resource == null ? -2 : resource.data.groupIdx)
+          );
+        allow list: if (request.auth != null) &&
+          isValidId(unitId) &&
+          resource.data.unitId == unitId && (
+            resource.data.ownerUid == request.auth.uid ||
+            hasExistingUnitAnyPermission(unitId, ['personnel.view', 'personnel.edit', 'personnel.create', 'personnel.approve', 'shift.view', 'group.view', 'leave.view'], resource.data.groupIdx)
           );
 
         allow create: if isVerifiedUser() &&
@@ -1926,8 +1953,8 @@ service cloud.firestore {
             'attachmentName', 'attachmentType', 'attachmentDataUrl', 'createdAt', 'updatedAt'
           ]) &&
           data.unitId == uId &&
-          data.title is string && data.title.size() <= 140 &&
-          data.content is string && data.content.size() <= 2000 &&
+          data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+          data.content is string && data.content.size() >= 1 && data.content.size() <= 2000 &&
           data.authorUid is string && data.authorUid.size() <= 128 &&
           data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 900000 &&
           data.createdAt is timestamp && data.updatedAt is timestamp;

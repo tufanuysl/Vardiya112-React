@@ -996,7 +996,7 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
             >
               <span>Yalnızca süper yönetici kullanabilir</span>
               <span className="truncate">
-                Üst şeritteki Panelime dön ile geri gelirsin.
+                Sol üstteki okla kendi paneline dönersin.
               </span>
             </div>
           </>

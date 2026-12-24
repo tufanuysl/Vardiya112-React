@@ -1,3 +1,4 @@
+import { testRules } from './lib-test-rules';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -100,7 +101,7 @@ function makePersonnelDirectoryDoc(overrides: Record<string, unknown> = {}): Rec
 }
 
 async function runStage64ASuite(): Promise<void> {
-  const firestoreRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const firestoreRules = testRules();
 
   const testEnv: RulesTestEnvironment = await initializeTestEnvironment({
     projectId: 'demo-vardiya112',

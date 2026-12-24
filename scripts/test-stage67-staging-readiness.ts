@@ -11,10 +11,11 @@
 
 process.env.STAGE3_TEST_IMPORT = '1';
 process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
-process.env.STORAGE_EMULATOR_HOST = process.env.STORAGE_EMULATOR_HOST || '127.0.0.1:9199';
+process.env.STORAGE_EMULATOR_HOST = process.env.STORAGE_EMULATOR_HOST || 'http://127.0.0.1:9199';
 process.env.FIREBASE_PROJECT_ID = 'demo-vardiya112';
 process.env.FIREBASE_STORAGE_BUCKET = 'demo-vardiya112.appspot.com';
 
+import { testRules, TEST_ROOT_EMAIL } from './lib-test-rules';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -74,8 +75,8 @@ async function main() {
   console.log('====================================================================\n');
 
   const rootDir = process.cwd();
-  const firestoreRules = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf8');
-  const storageRules = fs.readFileSync(path.join(rootDir, 'storage.rules'), 'utf8');
+  const firestoreRules = testRules();
+  const storageRules = testRules('storage.rules');
 
   const testEnv: RulesTestEnvironment = await initializeTestEnvironment({
     projectId: 'demo-vardiya112',
@@ -119,7 +120,7 @@ async function main() {
     groupNames: ['1. Grup', '2. Grup', '3. Grup', '4. Grup', '5. Grup'],
     groupMembers: ['Ahmet Yılmaz', 'Mehmet Demir', '', '', ''],
   });
-  await adminDb.collection('admins').doc(SUPER_ADMIN_EMAIL.toLowerCase()).set({
+  await adminDb.collection('admins').doc(TEST_ROOT_EMAIL).set({
     email: 'superadmin@vardiya112.test',
     role: 'SUPER_ADMIN',
   });
@@ -196,9 +197,13 @@ async function main() {
     // S67-01: Isolated Staging Configuration, Manifest & Zero-Secret Hygiene
     // ------------------------------------------------------------------------
     await runCase('S67-01', 'Isolated vardiya112-staging config, Cloud Run manifest, lifecycle, checklist & zero secrets', async () => {
-      const firebaserc = JSON.parse(fs.readFileSync(path.join(rootDir, '.firebaserc'), 'utf8'));
-      assert.equal(firebaserc.projects?.default, 'vardiya112', '.firebaserc must preserve default project');
-      assert.equal(firebaserc.projects?.staging, 'vardiya112-staging', '.firebaserc must define staging alias');
+      // .firebaserc depoya alınmaz (.gitignore); yalnız bu bilgisayarda varsa denetlenir.
+      const rcPath = path.join(rootDir, '.firebaserc');
+      if (fs.existsSync(rcPath)) {
+        const firebaserc = JSON.parse(fs.readFileSync(rcPath, 'utf8'));
+        assert.equal(firebaserc.projects?.default, 'vardiya112', '.firebaserc must preserve default project');
+        assert.equal(firebaserc.projects?.staging, 'vardiya112-staging', '.firebaserc must define staging alias');
+      }
 
       const cloudRunYaml = fs.readFileSync(path.join(rootDir, 'cloudrun.staging.yaml'), 'utf8');
       assert.match(cloudRunYaml, /minScale:\s*"2"/, 'Cloud Run staging manifest must require minScale >= 2');

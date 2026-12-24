@@ -11,6 +11,7 @@ process.env.GCLOUD_PROJECT = 'demo-vardiya112';
 process.env.GOOGLE_CLOUD_PROJECT = 'demo-vardiya112';
 process.env.FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
 
+import { testRules } from './lib-test-rules';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -412,7 +413,7 @@ async function main(): Promise<void> {
   console.log('VARDİYA 112 – AŞAMA 6.4A.5 BAĞIMSIZ GÜVENLİK DENETİMİ TEST PAKETİ');
   console.log('======================================================================\n');
 
-  const rules = fs.readFileSync(RULES_PATH, 'utf8');
+  const rules = testRules();
   const testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: { host: '127.0.0.1', port: 8080, rules },
