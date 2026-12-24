@@ -67,6 +67,14 @@ export function isDesktopAdminOnlyMode(): boolean {
   }
 }
 
+/**
+ * Hafif masaüstü: Edge/Chrome'un adres çubuğu olmayan penceresinde sunucudaki uygulamayı açar.
+ * AI Studio'nun gömülü önizlemesi sayılmaz.
+ */
+export function isLiteDesktopWindow(): boolean {
+  return !isElectronDesktop() && isDesktopAdminOnlyMode() && window.self === window.top;
+}
+
 export function getCapacitorPlugins(): Record<string, any> | null {
   if (typeof window === 'undefined') return null;
   return (window as CapacitorWindow).Capacitor?.Plugins || null;

@@ -45,12 +45,14 @@ import {
   getActiveOtaRuntime,
 } from '../services/otaUpdateService';
 import {
+  LIVE_SOURCE_TAB_BUILD_ID,
   buildUserDeviceId,
   registerOrHeartbeatCurrentDevice,
   subscribeOwnRegisteredDevice,
 } from '../services/deviceRegistryService';
 import {
   getPlatformInfo,
+  isLiteDesktopWindow,
   subscribeAppLifecycle,
   subscribeOnlineStatus,
 } from '../services/platform/platformService';
@@ -74,6 +76,8 @@ export interface AppUpdateState {
   localVersionCode: number;
   localBuildId: string;
   isOtaActive: boolean;
+  /** Canlı kaynak kodu açan sekme: sürüm numarası ve güncelleme bu pencere için geçerli değildir. */
+  isLiveSourceTab: boolean;
   currentDeviceId: string;
   isNativeApk: boolean;
   isNativeAndroid: boolean;
@@ -246,7 +250,7 @@ export function useAppUpdate(): AppUpdateState {
     if (!notice) return;
     if (activeOtaRuntime && activeOtaRuntime.versionCode >= notice.versionCode) {
       setPhaseOverride('completed');
-    } else if (isNativeAndroid) {
+    } else if (isNativeAndroid || isLiteDesktopWindow()) {
       setUnopenedCode(notice.versionCode);
     }
   }, [activeOtaRuntime, isNativeAndroid]);
@@ -281,6 +285,8 @@ export function useAppUpdate(): AppUpdateState {
     : getEffectiveLocalBuiltAt();
   const effectiveIsDevClient =
     !useOtaRuntimeIdentity && (import.meta.env.DEV || LOCAL_APP_BUILD_ID === 'dev-live');
+  // Canlı kaynağı açan sekme paket kuramaz. Hafif masaüstü kurar, bu yüzden güncelleme yalnız ona önerilir.
+  const isLiveSourceTab = effectiveIsDevClient && !isLiteDesktopWindow();
 
   const evalResult = useMemo(
     () =>
@@ -294,8 +300,10 @@ export function useAppUpdate(): AppUpdateState {
         installedBuiltAt: effectiveLocalBuiltAt,
         installedSigningCertSha256: installedNativeInfo?.signingCertSha256,
         isDevClient: effectiveIsDevClient,
-        appliedReleaseId: getAppliedReleaseId(),
-        appliedWebSignature: getAppliedWebUpdateSignature(),
+        cannotInstall: isLiveSourceTab,
+        // Canlı kaynak çalışıyorsa kurulu paket yoktur; eskiden kalan "kuruldu" kaydı öneriyi gizlemesin.
+        appliedReleaseId: effectiveIsDevClient ? '' : getAppliedReleaseId(),
+        appliedWebSignature: effectiveIsDevClient ? '' : getAppliedWebUpdateSignature(),
         hasSwRefresh: swNeedRefresh,
         serverManifest,
         cloudRelease,
@@ -311,6 +319,7 @@ export function useAppUpdate(): AppUpdateState {
       installedNativeInfo?.appId,
       installedNativeInfo?.signingCertSha256,
       isDesktopApp,
+      isLiveSourceTab,
       runtimePlatform,
       serverManifest,
       swNeedRefresh,
@@ -393,6 +402,8 @@ export function useAppUpdate(): AppUpdateState {
   effectiveLocalBuiltAtRef.current = effectiveLocalBuiltAt;
   const effectiveIsDevClientRef = useRef(effectiveIsDevClient);
   effectiveIsDevClientRef.current = effectiveIsDevClient;
+  const isLiveSourceTabRef = useRef(isLiveSourceTab);
+  isLiveSourceTabRef.current = isLiveSourceTab;
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -419,9 +430,13 @@ export function useAppUpdate(): AppUpdateState {
   useEffect(() => {
     if (!unopenedCode || !evalResult.hasUpdate || evalResult.latestVersionCode !== unopenedCode) return;
     setUnopenedCode(0);
-    setErrorMessage('Bu güncelleme telefonunda açılamadı. Yeni APK’yı kurman gerekiyor, yöneticinden iste.');
+    setErrorMessage(
+      isNativeAndroid
+        ? 'Bu güncelleme telefonunda açılamadı. Yeni APK’yı kurman gerekiyor, yöneticinden iste.'
+        : 'Bu güncelleme bilgisayarında açılamadı. Uygulamayı kapatıp aç, sonra yeniden dene.'
+    );
     setPhaseOverride('error');
-  }, [evalResult.hasUpdate, evalResult.latestVersionCode, unopenedCode]);
+  }, [evalResult.hasUpdate, evalResult.latestVersionCode, isNativeAndroid, unopenedCode]);
 
   const applyIncomingServerManifest = useCallback((manifest: ServerAppVersionManifest | null) => {
     if (!manifest) return;
@@ -557,8 +572,9 @@ export function useAppUpdate(): AppUpdateState {
           installedBuiltAt: preferOta ? otaMeta!.builtAt : effectiveLocalBuiltAtRef.current,
           installedSigningCertSha256: currentNative?.signingCertSha256,
           isDevClient: !preferOta && effectiveIsDevClientRef.current,
-          appliedReleaseId: getAppliedReleaseId(),
-          appliedWebSignature: getAppliedWebUpdateSignature(),
+          cannotInstall: isLiveSourceTabRef.current,
+          appliedReleaseId: effectiveIsDevClientRef.current ? '' : getAppliedReleaseId(),
+          appliedWebSignature: effectiveIsDevClientRef.current ? '' : getAppliedWebUpdateSignature(),
           hasSwRefresh: swNeedRefreshRef.current,
           serverManifest: manifest || serverManifestRef.current,
           cloudRelease: cloudReleaseRef.current,
@@ -632,7 +648,7 @@ export function useAppUpdate(): AppUpdateState {
       void registerOrHeartbeatCurrentDevice({
         appVersion: effectiveLocalVersionRef.current,
         versionCode: effectiveLocalVersionCodeRef.current,
-        buildId: effectiveLocalBuildIdRef.current,
+        buildId: isLiveSourceTabRef.current ? LIVE_SOURCE_TAB_BUILD_ID : effectiveLocalBuildIdRef.current,
         appliedReleaseId: getAppliedReleaseId(),
         force,
       });
@@ -1048,6 +1064,7 @@ export function useAppUpdate(): AppUpdateState {
     localVersionCode: effectiveLocalVersionCode,
     localBuildId: effectiveLocalBuildId,
     isOtaActive: useOtaRuntimeIdentity,
+    isLiveSourceTab,
     currentDeviceId,
     isNativeApk,
     isNativeAndroid,

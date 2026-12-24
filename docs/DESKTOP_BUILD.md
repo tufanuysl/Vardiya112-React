@@ -29,3 +29,5 @@ npm run desktop:build:win
 ```
 
 Çıktılar `dist-desktop/` klasöründe oluşturulur.
+
+Kurulu masaüstü uygulaması Google girişini `https://vardiya112.web.app` adresinden yapar. Bu adres yayında değilse Google ile giriş açılmaz (bkz. [WEB_ADRESI.md](WEB_ADRESI.md)).

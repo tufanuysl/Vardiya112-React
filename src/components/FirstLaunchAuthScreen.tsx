@@ -44,6 +44,8 @@ import {
   isDesktopAdminOnlyMode,
   isElectronDesktop,
 } from '../services/platform/platformService';
+import { API_ENDPOINTS } from '../config/appConfig';
+import { toAbsoluteApiUrl } from '../services/api/apiClient';
 
 const GoogleGLogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -716,7 +718,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const registering = credentialsSubMode === 'register' && !isAdminLogin;
   const apkLink = !isCapacitorNative() && !isDesktopApp && (
     <a
-      href="/api/apk/download"
+      href={toAbsoluteApiUrl(API_ENDPOINTS.APK_DOWNLOAD)}
       download="Vardiya112.apk"
       className="min-h-11 inline-flex items-center text-sm font-semibold underline underline-offset-4 decoration-1 text-ya-ink hover:opacity-75"
     >

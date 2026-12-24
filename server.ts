@@ -56,7 +56,8 @@ import {
 } from 'firebase-admin/firestore';
 import { getStorage as getAdminStorage } from 'firebase-admin/storage';
 import type { Firestore as ClientFirestore } from 'firebase/firestore';
-import { APP_HOSTS, PRODUCTION_PROJECT_ID } from './src/config/deployment';
+import { APP_HOSTS, PRODUCTION_PROJECT_ID, WEB_ORIGIN } from './src/config/deployment';
+import { isWebAppPublished } from './src/utils/liteDesktopPackage';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -4959,13 +4960,7 @@ app.post(
 // =========================================================================
 // Desktop App Build & Download Endpoints (Windows & Linux — Super Admin Only)
 // =========================================================================
-type DesktopBuildTarget =
-  | 'win-lite'
-  | 'linux-lite'
-  | 'win'
-  | 'linux-appimage'
-  | 'linux-deb'
-  | 'linux';
+type DesktopBuildTarget = 'win' | 'linux-appimage' | 'linux-deb' | 'linux';
 
 interface DesktopReleaseArtifact {
   filename: string;
@@ -4990,8 +4985,6 @@ interface DesktopBuildState {
 const DESKTOP_RELEASE_DIR = path.resolve(os.tmpdir(), 'vardiya112-desktop-builds');
 const DESKTOP_ALLOWED_FILENAME_RE = /^[A-Za-z0-9._-]+\.(zip|exe|AppImage|deb)$/;
 const DESKTOP_ALLOWED_TARGETS = new Set<DesktopBuildTarget>([
-  'win-lite',
-  'linux-lite',
   'win',
   'linux-appimage',
   'linux-deb',
@@ -5068,17 +5061,11 @@ function describeDesktopArtifact(filename: string, sizeBytes: number, updatedAt:
   if (!DESKTOP_ALLOWED_FILENAME_RE.test(filename)) return null;
   const lower = filename.toLowerCase();
   if (lower.endsWith('.zip')) {
-    const isLite = lower.includes('hafif');
-    const isLinuxZip = lower.includes('linux');
     return {
       filename,
-      platform: isLinuxZip ? 'linux' : 'windows',
+      platform: 'windows',
       format: 'zip',
-      label: isLite
-        ? isLinuxZip
-          ? 'Linux Hafif Masaüstü (Önerilen · Chrome/Edge)'
-          : 'Windows Hafif Masaüstü (Önerilen · Edge/Chrome)'
-        : 'Windows Tam Paket (Bağımsız Electron · ZIP)',
+      label: 'Windows Tam Paket (Bağımsız Electron · ZIP)',
       sizeBytes,
       updatedAt,
     };
@@ -5170,7 +5157,7 @@ function cleanupDesktopBuildTempDirs(): void {
 }
 
 const STRICT_SAFE_HTTPS_ORIGIN_RE = /^https:\/\/[a-z0-9.-]+$/i;
-const DEFAULT_DESKTOP_LITE_ORIGIN =
+const DEFAULT_DESKTOP_AUTH_ORIGIN =
   'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
 
 function resolveTrustedDesktopLaunchOrigin(req?: Request): string {
@@ -5187,7 +5174,7 @@ function resolveTrustedDesktopLaunchOrigin(req?: Request): string {
   }
   const envUrl = String(process.env.APP_URL || '').trim();
   if (envUrl) candidates.push(envUrl);
-  candidates.push(DEFAULT_DESKTOP_LITE_ORIGIN);
+  candidates.push(DEFAULT_DESKTOP_AUTH_ORIGIN);
 
   for (const raw of candidates) {
     try {
@@ -5203,271 +5190,10 @@ function resolveTrustedDesktopLaunchOrigin(req?: Request): string {
       // Ignore malformed candidate
     }
   }
-  return DEFAULT_DESKTOP_LITE_ORIGIN;
+  return DEFAULT_DESKTOP_AUTH_ORIGIN;
 }
 
-const ZIP_CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function computeZipCrc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc = ZIP_CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function createSimpleZipBuffer(
-  entries: Array<{ name: string; data: Buffer; mode?: number }>
-): Buffer {
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, 'utf8');
-    const uncompressed = entry.data;
-    const compressed = zlib.deflateRawSync(uncompressed, { level: 9 });
-    const useDeflate = compressed.length < uncompressed.length;
-    const payload = useDeflate ? compressed : uncompressed;
-    const method = useDeflate ? 8 : 0;
-    const crc = computeZipCrc32(uncompressed);
-    const unixMode = (entry.mode ?? 0o100644) << 16;
-
-    const localHeader = Buffer.alloc(30);
-    localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4);
-    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
-    localHeader.writeUInt16LE(method, 8);
-    localHeader.writeUInt16LE(0, 10);
-    localHeader.writeUInt16LE(0, 12);
-    localHeader.writeUInt32LE(crc, 14);
-    localHeader.writeUInt32LE(payload.length, 18);
-    localHeader.writeUInt32LE(uncompressed.length, 22);
-    localHeader.writeUInt16LE(nameBuf.length, 26);
-    localHeader.writeUInt16LE(0, 28);
-
-    localParts.push(localHeader, nameBuf, payload);
-
-    const centralHeader = Buffer.alloc(46);
-    centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(0x0314, 4); // Unix + ZIP 2.0
-    centralHeader.writeUInt16LE(20, 6);
-    centralHeader.writeUInt16LE(0x0800, 8);
-    centralHeader.writeUInt16LE(method, 10);
-    centralHeader.writeUInt16LE(0, 12);
-    centralHeader.writeUInt16LE(0, 14);
-    centralHeader.writeUInt32LE(crc, 16);
-    centralHeader.writeUInt32LE(payload.length, 20);
-    centralHeader.writeUInt32LE(uncompressed.length, 24);
-    centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUInt16LE(0, 30);
-    centralHeader.writeUInt16LE(0, 32);
-    centralHeader.writeUInt16LE(0, 34);
-    centralHeader.writeUInt16LE(0, 36);
-    centralHeader.writeUInt32LE(unixMode >>> 0, 38);
-    centralHeader.writeUInt32LE(offset, 42);
-
-    centralParts.push(centralHeader, nameBuf);
-    offset += localHeader.length + nameBuf.length + payload.length;
-  }
-
-  const centralDirBuf = Buffer.concat(centralParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralDirBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, centralDirBuf, eocd]);
-}
-
-function readPackageVersionForDesktop(): string {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
-      version?: string;
-    };
-    const clean = String(pkg.version || '3.9.7').replace(/[^0-9A-Za-z._-]/g, '');
-    return clean || '3.9.7';
-  } catch {
-    return '3.9.7';
-  }
-}
-
-function buildLightweightDesktopPackage(
-  target: 'win-lite' | 'linux-lite',
-  launchOrigin: string
-): string {
-  fs.mkdirSync(DESKTOP_RELEASE_DIR, { recursive: true });
-  const safeOrigin = STRICT_SAFE_HTTPS_ORIGIN_RE.test(launchOrigin)
-    ? launchOrigin
-    : DEFAULT_DESKTOP_LITE_ORIGIN;
-  const appLaunchUrl = `${safeOrigin}/?desktop_admin=1`;
-  const version = readPackageVersionForDesktop();
-
-  const icoPath = path.resolve(__dirname, 'public', 'favicon.ico');
-  const pngPath = path.resolve(__dirname, 'public', 'pwa-512x512.png');
-
-  if (target === 'win-lite') {
-    const filename = `Vardiya112-${version}-win-hafif.zip`;
-    const outPath = path.resolve(DESKTOP_RELEASE_DIR, filename);
-    if (!outPath.startsWith(DESKTOP_RELEASE_DIR + path.sep)) {
-      throw new Error('Geçersiz çıktı dosya yolu.');
-    }
-
-    const launchCmd = [
-      '@echo off',
-      'setlocal',
-      `set "APP_URL=${appLaunchUrl}"`,
-      'set "PROFILE_DIR=%LOCALAPPDATA%\\Vardiya112Desktop"',
-      'set "BROWSER="',
-      'if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"',
-      'if not defined BROWSER if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"',
-      'if not defined BROWSER if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"',
-      'if not defined BROWSER if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"',
-      'if not defined BROWSER if exist "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"',
-      'if defined BROWSER (',
-      '  start "" "%BROWSER%" --app="%APP_URL%" --user-data-dir="%PROFILE_DIR%" --class="Vardiya112"',
-      ') else (',
-      '  start "" "%APP_URL%"',
-      ')',
-      'exit /b 0',
-      '',
-    ].join('\r\n');
-
-    const shortcutCmd = [
-      '@echo off',
-      'setlocal',
-      'set "SCRIPT_DIR=%~dp0"',
-      'set "ICON_DEST=%LOCALAPPDATA%\\Vardiya112Desktop\\vardiya112.ico"',
-      'if not exist "%LOCALAPPDATA%\\Vardiya112Desktop" mkdir "%LOCALAPPDATA%\\Vardiya112Desktop"',
-      'if exist "%SCRIPT_DIR%vardiya112.ico" copy /Y "%SCRIPT_DIR%vardiya112.ico" "%ICON_DEST%" >nul',
-      'set "BROWSER="',
-      'if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"',
-      'if not defined BROWSER if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"',
-      'if not defined BROWSER if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"',
-      'if not defined BROWSER if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"',
-      'if not defined BROWSER (',
-      '  echo Microsoft Edge veya Google Chrome bulunamadi.',
-      '  pause',
-      '  exit /b 1',
-      ')',
-      `powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $desk = [Environment]::GetFolderPath('Desktop'); $s = $ws.CreateShortcut((Join-Path $desk 'Vardiya 112 Yonetici.lnk')); $s.TargetPath = $env:BROWSER; $s.Arguments = '--app=${appLaunchUrl} --user-data-dir=\"' + $env:LOCALAPPDATA + '\\Vardiya112Desktop\" --class=Vardiya112'; $s.IconLocation = $env:ICON_DEST; $s.Description = 'Vardiya 112 Yonetici Masaustu Uygulamasi'; $s.Save()"`,
-      'echo Masaustune "Vardiya 112 Yonetici" kisayolu olusturuldu.',
-      'pause',
-      '',
-    ].join('\r\n');
-
-    const readmeTxt = [
-      'VARDIYA 112 — HAFIF WINDOWS YONETICI MASAUSTU UYGULAMASI',
-      '=========================================================',
-      '',
-      '1. Bu ZIP dosyasini bir klasore cikarin.',
-      '2. Dogrudan acmak icin "Vardiya 112 Masaustu.cmd" dosyasina cift tiklayin.',
-      '3. Masaustune simgeli kisayol eklemek icin "Masaustune Kisayol Olustur.cmd" dosyasini bir kez calistirin.',
-      '',
-      'Ozellikler:',
-      '- Sadece Yonetici Girisi ve Yonetici Paneli (Personel girisi ve APK indirme butonu gizlidir).',
-      '- Windows uzerindeki Microsoft Edge / Chrome motorunu kullandigi icin boyutu 100 KB altindadir.',
-      '- Google ile giris dogrudan resmi tarayici motorunda sorunsuz calisir.',
-      '- Yeni guncellemeleri tekrar indirme gerektirmeden otomatik alir.',
-      '',
-    ].join('\r\n');
-
-    const entries: Array<{ name: string; data: Buffer; mode?: number }> = [
-      { name: 'Vardiya 112 Masaustu.cmd', data: Buffer.from(launchCmd, 'utf8') },
-      { name: 'Masaustune Kisayol Olustur.cmd', data: Buffer.from(shortcutCmd, 'utf8') },
-      { name: 'BENI_OKU.txt', data: Buffer.from(readmeTxt, 'utf8') },
-    ];
-    if (fs.existsSync(icoPath)) {
-      entries.push({ name: 'vardiya112.ico', data: fs.readFileSync(icoPath) });
-    }
-    fs.writeFileSync(outPath, createSimpleZipBuffer(entries));
-    return filename;
-  }
-
-  // linux-lite
-  const filename = `Vardiya112-${version}-linux-hafif.zip`;
-  const outPath = path.resolve(DESKTOP_RELEASE_DIR, filename);
-  if (!outPath.startsWith(DESKTOP_RELEASE_DIR + path.sep)) {
-    throw new Error('Geçersiz çıktı dosya yolu.');
-  }
-
-  const launchSh = [
-    '#!/usr/bin/env bash',
-    'set -euo pipefail',
-    `APP_URL="${appLaunchUrl}"`,
-    'PROFILE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/vardiya112-desktop"',
-    'for bin in google-chrome chromium chromium-browser microsoft-edge brave-browser; do',
-    '  if command -v "$bin" >/dev/null 2>&1; then',
-    '    exec "$bin" --app="$APP_URL" --user-data-dir="$PROFILE_DIR" --class="Vardiya112" "$@"',
-    '  fi',
-    'done',
-    'exec xdg-open "$APP_URL"',
-    '',
-  ].join('\n');
-
-  const installSh = [
-    '#!/usr/bin/env bash',
-    'set -euo pipefail',
-    'SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"',
-    'APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/vardiya112-desktop"',
-    'DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"',
-    'mkdir -p "$APP_DIR" "$DESKTOP_DIR"',
-    'cp "$SCRIPT_DIR/vardiya112-masaustu.sh" "$APP_DIR/vardiya112-masaustu.sh"',
-    'chmod +x "$APP_DIR/vardiya112-masaustu.sh"',
-    'if [ -f "$SCRIPT_DIR/vardiya112.png" ]; then cp "$SCRIPT_DIR/vardiya112.png" "$APP_DIR/vardiya112.png"; fi',
-    'cat > "$DESKTOP_DIR/vardiya112.desktop" <<EOF',
-    '[Desktop Entry]',
-    'Type=Application',
-    'Name=Vardiya 112 Yonetici',
-    'Comment=112 Acil Cagri Merkezi Yonetici Masaustu Uygulamasi',
-    'Exec=$APP_DIR/vardiya112-masaustu.sh',
-    'Icon=$APP_DIR/vardiya112.png',
-    'Terminal=false',
-    'Categories=Office;Utility;',
-    'StartupWMClass=Vardiya112',
-    'EOF',
-    'echo "Vardiya 112 Yonetici uygulama menunuze eklendi."',
-    '',
-  ].join('\n');
-
-  const linuxReadme = [
-    'VARDIYA 112 — HAFIF LINUX / PARDUS YONETICI MASAUSTU UYGULAMASI',
-    '================================================================',
-    '',
-    '1. ZIP dosyasini bir klasore cikarin.',
-    '2. Uygulama menusu kisayolu eklemek icin: bash vardiya112-kur.sh',
-    '3. Dogrudan calistirmak icin: bash vardiya112-masaustu.sh',
-    '',
-  ].join('\n');
-
-  const entries: Array<{ name: string; data: Buffer; mode?: number }> = [
-    { name: 'vardiya112-masaustu.sh', data: Buffer.from(launchSh, 'utf8'), mode: 0o100755 },
-    { name: 'vardiya112-kur.sh', data: Buffer.from(installSh, 'utf8'), mode: 0o100755 },
-    { name: 'BENI_OKU.txt', data: Buffer.from(linuxReadme, 'utf8') },
-  ];
-  if (fs.existsSync(pngPath)) {
-    entries.push({ name: 'vardiya112.png', data: fs.readFileSync(pngPath) });
-  }
-  fs.writeFileSync(outPath, createSimpleZipBuffer(entries));
-  return filename;
-}
-
-function getDesktopBuilderArgs(target: Exclude<DesktopBuildTarget, 'win-lite' | 'linux-lite'>): {
+function getDesktopBuilderArgs(target: DesktopBuildTarget): {
   args: string[];
   stageLabel: string;
 } {
@@ -5516,34 +5242,6 @@ async function runDesktopBuildInBackground(
 ): Promise<void> {
   fs.mkdirSync(DESKTOP_RELEASE_DIR, { recursive: true });
 
-  if (target === 'win-lite' || target === 'linux-lite') {
-    try {
-      desktopBuildState.stage =
-        target === 'win-lite'
-          ? 'Hafif Windows yönetici masaüstü paketi (~100 KB) hazırlanıyor...'
-          : 'Hafif Linux yönetici masaüstü paketi (~100 KB) hazırlanıyor...';
-      desktopBuildState.progressPercent = 65;
-
-      const builtFilename = buildLightweightDesktopPackage(target, launchOrigin);
-      desktopBuildState.lastBuiltFiles = [builtFilename];
-      desktopBuildState.stage = 'Hafif masaüstü paketi indirime hazır.';
-      desktopBuildState.progressPercent = 100;
-      desktopBuildState.finishedAt = new Date().toISOString();
-      desktopBuildState.lastError = null;
-    } catch (err: unknown) {
-      const rawMsg = err instanceof Error ? err.message : 'Bilinmeyen paketleme hatası';
-      console.error('[DesktopBuildLite] Failed:', rawMsg.slice(0, 400));
-      desktopBuildState.lastError = 'Hafif masaüstü paketi oluşturulamadı. Lütfen tekrar deneyin.';
-      desktopBuildState.stage = '';
-      desktopBuildState.progressPercent = 0;
-      desktopBuildState.finishedAt = new Date().toISOString();
-    } finally {
-      desktopBuildState.inFlight = false;
-      desktopBuildState.activeTarget = null;
-    }
-    return;
-  }
-
   const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
   const electronBuilderBin = path.resolve(
     __dirname,
@@ -5558,13 +5256,12 @@ async function runDesktopBuildInBackground(
     desktopBuildState.stage = 'Web arayüzü masaüstü paketi için derleniyor...';
     desktopBuildState.progressPercent = 20;
 
-    const safeBridgeOrigin = STRICT_SAFE_HTTPS_ORIGIN_RE.test(launchOrigin)
-      ? launchOrigin
-      : DEFAULT_DESKTOP_LITE_ORIGIN;
+    // Google girişi sabit adresten yapılırsa masaüstü uygulaması AI Studio kapalıyken de giriş yapar.
+    const bridgeOrigin = (await isWebAppPublished()) ? WEB_ORIGIN : launchOrigin;
     const electronConfigPath = path.resolve(__dirname, 'electron', 'desktop-config.json');
     fs.writeFileSync(
       electronConfigPath,
-      JSON.stringify({ authBridgeOrigin: safeBridgeOrigin }, null, 2) + '\n',
+      JSON.stringify({ authBridgeOrigin: bridgeOrigin }, null, 2) + '\n',
       'utf8'
     );
 
@@ -5681,16 +5378,16 @@ app.post(
     if (!DESKTOP_ALLOWED_TARGETS.has(rawTarget as DesktopBuildTarget)) {
       res.status(400).json({
         error:
-          'Geçersiz hedef platform. İzin verilenler: win-lite, linux-lite, win, linux-appimage, linux-deb, linux.',
+          'Geçersiz hedef platform. İzin verilenler: win, linux-appimage, linux-deb, linux.',
       });
       return;
     }
 
     const target = rawTarget as DesktopBuildTarget;
-    if (target !== 'win-lite' && target !== 'linux-lite' && !canRunLocalDesktopBuild()) {
+    if (!canRunLocalDesktopBuild()) {
       res.status(503).json({
         error:
-          'Bu sunucu ortamında Electron paketleme araçları bulunmuyor. Hafif Masaüstü paketini kullanabilirsiniz.',
+          'Bu sunucu ortamında Electron paketleme araçları bulunmuyor. Küçük Windows ya da Linux dosyasını kullanabilirsiniz.',
       });
       return;
     }

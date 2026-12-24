@@ -69,6 +69,9 @@ export function getOrCreateLocalDeviceToken(): string {
   }
 }
 
+/** Canlı kaynak kodu açan sekme: paket kurmaz, cihaz listesinde bekleyen sayılmaz. */
+export const LIVE_SOURCE_TAB_BUILD_ID = 'live-source-tab';
+
 export function buildUserDeviceId(uid?: string | null): string {
   const cleanUid = String(uid || '')
     .trim()

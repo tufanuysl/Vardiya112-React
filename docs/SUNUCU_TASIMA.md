@@ -35,7 +35,7 @@ Taşıma sırasında kimse uygulamada işlem yapmamalıdır; alınan dosyadan so
 4. `firestore.rules` ve `storage.rules` dosyalarını yeni projede yayınla. Uygulama Storage kullanıyorsa dosyalarını `gcloud storage cp -r` ile kopyala.
 5. `src/config/deployment.ts` içindeki proje adını, depoyu ve adresleri değiştir. Derleme ayarları `VITE_FIREBASE_*` ile verilir (`.env.example`).
 6. APK için `android-shell/src/.../MainActivity.java` içindeki `APP_HOST` değerini ve `google-services` ayarını değiştir, `android-shell/build.sh` ile kabuğu yeniden derle. Paket adı ve imza anahtarı aynı kalırsa telefonlarda üzerine kurulur.
-7. `scripts/publish-spark.sh` içindeki proje adını değiştir.
+7. `scripts/publish-spark.sh`, `scripts/publish-web.mjs` ve `electron/main.cjs` içindeki proje adını ve adresleri değiştir.
 8. Bir personel, bir grup sorumlusu ve ana yönetici hesabıyla giriş, çizelge ve onay adımlarını dene. Eski projeyi hemen silme; önce yazmaya kapat.
 
 `yedek.jsonl` ve `hesaplar.json` personelin kişisel verisini ve şifre özetlerini taşır. Depoya eklenmez, e-postayla gönderilmez, taşıma bitince silinir.

@@ -13,8 +13,8 @@ const DESKTOP_AUTH_FORM_PATH = '/__desktop-auth-form';
 const DESKTOP_AUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const DESKTOP_AUTH_MAX_BODY_BYTES = 32 * 1024;
 const NONCE_HEX_RE = /^[a-f0-9]{64}$/;
-const DEFAULT_AUTH_BRIDGE_ORIGIN =
-  'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
+// Sabit adres: AI Studio kapalıyken de Google girişi yapılabilir.
+const DEFAULT_AUTH_BRIDGE_ORIGIN = 'https://vardiya112.web.app';
 
 const TRUSTED_AUTH_BRIDGE_ORIGINS = new Set([
   'https://ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',

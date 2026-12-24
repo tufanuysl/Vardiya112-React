@@ -40,6 +40,7 @@ import {
   fieldClass,
   mutedClass,
 } from './updateUi';
+import { isStaticWebHost } from '../../config/appConfig';
 import { GITHUB_REPO } from '../../config/deployment';
 
 interface UpdateCenterProps {
@@ -68,6 +69,7 @@ interface VerifiedApkSummary {
 
 /** Sunucu APK hazırlayamıyorsa nedenini ve ne yapılacağını söyler. */
 function describeApkBuildProblem(appUpdate: AppUpdateState): string[] {
+  if (isStaticWebHost()) return ['APK yalnız AI Studio’da hazırlanır. Bu sayfayı oradaki önizlemeden açın.'];
   const manifest = appUpdate.serverManifest;
   if (!manifest) {
     return ['Sunucuya ulaşılamadı. İnternet bağlantısını kontrol edip yukarıdaki “Yenile” düğmesine basın.'];
@@ -579,9 +581,16 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
           </div>
           <div>
             <dt className={`text-xs ${muted}`}>Bu cihaz</dt>
-            <dd className="font-bold tabular-nums">{appUpdate.localVersion}</dd>
+            <dd className="font-bold tabular-nums">
+              {appUpdate.isLiveSourceTab ? 'Canlı' : appUpdate.localVersion}
+            </dd>
           </div>
         </dl>
+        {appUpdate.isLiveSourceTab && (
+          <p className={`text-[13px] leading-relaxed mt-3 ${muted}`}>
+            Bu sekme AI Studio’daki son kodu doğrudan açar, güncelleme kurmaz.
+          </p>
+        )}
         {appUpdate.updateAvailable && (
           <div className="mt-4">
             <UpdateButton

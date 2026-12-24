@@ -15,7 +15,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { getAuthHeaders } from '../firebase';
-import { API_ENDPOINTS } from '../config/appConfig';
+import { API_ENDPOINTS, DEFAULT_CLOUD_API_BASE, isStaticWebHost } from '../config/appConfig';
+import { WEB_ORIGIN } from '../config/deployment';
+import { triggerBrowserFileDownload } from '../services/releasePackageStore';
+import { buildLiteDesktopZip, isWebAppPublished, type LiteDesktopTarget } from '../utils/liteDesktopPackage';
 import { toAbsoluteApiUrl } from '../services/api/apiClient';
 import {
   LOCAL_APP_VERSION,
@@ -39,8 +42,7 @@ import type { RegisteredDeviceDoc } from '../types';
 import { Btn, Card, IconBtn, LinkBtn, Note, Notice, Row } from './admin/ui';
 
 export type DesktopBuildTarget =
-  | 'win-lite'
-  | 'linux-lite'
+  | LiteDesktopTarget
   | 'win'
   | 'linux-appimage'
   | 'linux-deb'
@@ -155,9 +157,15 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
   const mountedRef = useRef<boolean>(true);
   const downloadAbortRef = useRef<AbortController | null>(null);
   const runningInsideDesktopApp = isElectronDesktop();
+  // Sabit adres yalnız dosya sunar; büyük kurulum dosyaları AI Studio'da hazırlanır.
+  const hasBuildServer = !isStaticWebHost();
 
   const fetchStatus = useCallback(
     async (silent = false) => {
+      if (!hasBuildServer) {
+        setLoading(false);
+        return;
+      }
       if (!silent) setLoading(true);
       try {
         const headers = await getAuthHeaders();
@@ -204,7 +212,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
         }
       }
     },
-    [onTriggerToast]
+    [hasBuildServer, onTriggerToast]
   );
 
   useEffect(() => {
@@ -345,10 +353,38 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
     }
   };
 
+  /** Küçük dosya tarayıcıda hazırlanır. Sabit adres yayındaysa onu, değilse bu sayfanın adresini açar. */
+  const downloadLitePackage = async (target: LiteDesktopTarget) => {
+    try {
+      const published = isStaticWebHost() || (await isWebAppPublished());
+      const here = window.location.protocol === 'https:' ? window.location.origin : DEFAULT_CLOUD_API_BASE;
+      const origin = published ? WEB_ORIGIN : here;
+      const icon = await fetch(target === 'win-lite' ? '/favicon.ico' : '/pwa-512x512.png')
+        .then(async (res) => (res.ok ? new Uint8Array(await res.arrayBuffer()) : null))
+        .catch(() => null);
+      const { fileName, bytes } = buildLiteDesktopZip(target, origin, icon);
+      triggerBrowserFileDownload(bytes, fileName, 'application/zip');
+      const message = published
+        ? `${fileName} indi. İçindeki BENI_OKU dosyası kurulumu anlatır.`
+        : `${fileName} indi. Uygulama henüz sabit adresinde olmadığı için AI Studio adresini açar.`;
+      setNoticeMsg(message);
+      onTriggerToast?.('İndirildi', message);
+    } catch {
+      const message = 'Dosya hazırlanamadı. Sayfayı yenileyip yeniden dene.';
+      setErrorMsg(message);
+      onTriggerToast?.('İndirilemedi', message);
+    }
+  };
+
   const handleStartBuild = async (target: DesktopBuildTarget) => {
     setErrorMsg(null);
     setNoticeMsg(null);
     setStartingTarget(target);
+    if (target === 'win-lite' || target === 'linux-lite') {
+      await downloadLitePackage(target);
+      if (mountedRef.current) setStartingTarget(null);
+      return;
+    }
     try {
       const headers = { ...(await getAuthHeaders()), 'Content-Type': 'application/json' };
       const res = await fetch(toAbsoluteApiUrl(API_ENDPOINTS.DESKTOP_RELEASE_BUILD), {
@@ -377,7 +413,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
   // Listede "İndir" tek adımdır: dosya hazır olunca kendiliğinden iner
   const downloadWhenReadyRef = useRef(false);
   const startAndDownload = (target: DesktopBuildTarget) => {
-    downloadWhenReadyRef.current = true;
+    downloadWhenReadyRef.current = target !== 'win-lite' && target !== 'linux-lite';
     void handleStartBuild(target);
   };
 
@@ -543,7 +579,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
   };
 
   const isBusy = Boolean(status?.inFlight || startingTarget || downloadProgress || otaPublishing);
-  const canBuild = status?.canBuild ?? true;
+  const canBuild = hasBuildServer && (status?.canBuild ?? true);
   const artifacts = status?.artifacts || [];
 
   useEffect(() => {
@@ -611,7 +647,13 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
               <Row title="Linux, tarayıcı gerekmez" note="Kurulumsuz büyük dosya (.AppImage)" right={getBtn('linux-appimage', 'Linux AppImage dosyasını', true)} />
               <Row title="Pardus, Debian ve Ubuntu" note="Kurulum dosyası (.deb)" right={getBtn('linux-deb', 'Linux deb dosyasını', true)} />
             </Card>
-            {!loading && !canBuild && <Note>Bu üç dosya bu sunucuda hazırlanamıyor.</Note>}
+            {!loading && !canBuild && (
+              <Note>
+                {hasBuildServer
+                  ? 'Bu üç dosya bu sunucuda hazırlanamıyor.'
+                  : 'Bu üç dosya burada hazırlanamıyor. Bu sayfayı AI Studio’daki önizlemeden aç.'}
+              </Note>
+            )}
             {artifacts.length > 0 && (
               <Card>
                 {artifacts.map((item) => (

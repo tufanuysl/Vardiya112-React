@@ -278,6 +278,8 @@ export interface ReleaseComparisonInput {
   installedBuiltAt?: string;
   installedSigningCertSha256?: string;
   isDevClient?: boolean;
+  /** Canlı kaynak kodu çalıştıran sekme: paket kuramaz, kodu zaten sunucudan alır. */
+  cannotInstall?: boolean;
   appliedReleaseId?: string;
   appliedWebSignature?: string;
   hasSwRefresh?: boolean;
@@ -465,6 +467,8 @@ export function evaluateReleaseUpdate(input: ReleaseComparisonInput): ReleaseCom
     key: `${localVersionLabel}:${input.installedBuildId}`,
   });
 
+  // Canlı kaynakta kurulabilecek tek şey uygulama paketidir.
+  if (input.cannotInstall || (input.isDevClient && !hasOtaPackage)) return baseEmpty();
   if (githubOta && input.runtimePlatform === 'ios') return baseEmpty();
   if (githubOta && (!hasOtaPackage || effectiveVersionCode <= localVersionCode)) return baseEmpty();
 
