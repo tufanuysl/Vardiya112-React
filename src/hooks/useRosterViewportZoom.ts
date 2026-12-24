@@ -40,7 +40,6 @@ export interface UseRosterViewportZoomOptions {
   isRowOrderMode: boolean;
   showCustomizePanel: boolean;
   showAdminLivePanel: boolean;
-  externalShowLivePanel: boolean;
   desktopWorkspaceMode: boolean;
   isVisible: boolean;
   renderedBottomMode: 'bulk' | 'single' | 'idle';
@@ -64,7 +63,6 @@ export function useRosterViewportZoom({
   isRowOrderMode,
   showCustomizePanel,
   showAdminLivePanel,
-  externalShowLivePanel,
   desktopWorkspaceMode,
   isVisible,
   renderedBottomMode,
@@ -165,8 +163,7 @@ export function useRosterViewportZoom({
     isRowOrderMode,
     showCustomizePanel,
     showAdminLivePanel,
-    externalShowLivePanel,
-    desktopWorkspaceMode,
+      desktopWorkspaceMode,
     isVisible,
     renderedBottomMode,
     isDragSelecting,

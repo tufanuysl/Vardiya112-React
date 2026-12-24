@@ -1,4 +1,5 @@
 import { activeAdminSession, type AdminSession } from './utils/adminSession';
+import { roleText } from './components/admin/tr';
 import { DirectorNotices } from './components/DirectorNotices';
 import { bureauNoticeGroups } from './utils/directApproval';
 import { PersonnelLeaveContext, type LeaveConfirmation } from './hooks/useLeaveSubmission';
@@ -40,7 +41,6 @@ import {
   saveActiveProfileId,
   loadLastSyncTimestamp,
   saveLastSyncTimestamp,
-  findMatchingGroupByName,
   resetAllStorage,
   DEFAULT_SETTINGS,
   DEFAULT_REFS,
@@ -49,7 +49,6 @@ import {
   toISODate,
   querySingleDayForGroup,
   addMinutes,
-  formatTimeHHMM,
   isSamePersonNameTR,
   verifyGoogleAccountMatchesPerson,
 } from './shiftEngine';
@@ -95,6 +94,8 @@ import {
   EVENING_REMINDER_CHANGED_EVENT,
   getEveningReminderPrefs,
 } from './utils/eveningReminder';
+import { closeTopBackLayer } from './components/admin/backLayers';
+import { requestLeave } from './components/admin/leaveGuard';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
 import { refreshCalendarFeedIfNeeded } from './services/calendar/calendarFeedService';
 import { SwapBoardSheet } from './components/SwapBoardSheet';
@@ -115,7 +116,6 @@ import {
   findMemberInUnit,
   findPersonnelUnitMatch,
   getActiveAdminAssignmentId,
-  getInstitutionMeta,
   isGroupSupervisorOnlyAdmin,
   isKutahyaSecurityGuardName,
   isLeakedSecurityRosterOnNonSecurityUnit,
@@ -136,13 +136,9 @@ import {
   AlertCircle,
   ArrowLeft,
   Bell,
-  Building2,
-  CheckCircle2,
   Crown,
   Eye,
-  Megaphone,
   Settings,
-  ShieldCheck,
   Siren,
   Users,
   X,
@@ -153,7 +149,7 @@ import {
   PersonnelInspectionTarget,
   PersonnelPanelPickerModal,
 } from './components/PersonnelPanelPickerModal';
-import { isLeaveRequestPendingStatus } from './utils/approvalWorkflow';
+import { canUserSignCurrentStage, isLeaveRequestPendingStatus } from './utils/approvalWorkflow';
 
 const IMPERSONATED_PERSONNEL_STORAGE_KEY = 'VARDIYA_112_IMPERSONATED_PERSONNEL';
 
@@ -266,11 +262,12 @@ export const App: React.FC = () => {
   const [showTestModal, setShowTestModal] = useState<boolean>(false);
   const [showRosterTable, setShowRosterTable] = useState<boolean>(false);
   const [hasMountedRoster, setHasMountedRoster] = useState<boolean>(false);
-  const [showBureauModal, setShowBureauModal] = useState<boolean>(false);
   const [bureauInitialSection, setBureauInitialSection] = useState<AdminSection>('overview');
-  const [adminWorkspaceView, setAdminWorkspaceView] = useState<AdminWorkspaceView>('roster');
-  const [adminRosterUnitSelected, setAdminRosterUnitSelected] = useState<boolean>(false);
-  const [showDesktopLivePanel, setShowDesktopLivePanel] = useState<boolean>(false);
+  const [adminWorkspaceView, setAdminWorkspaceView] = useState<AdminWorkspaceView>('overview');
+  const openAdminSection = useCallback((section: AdminSection = 'overview') => {
+    setBureauInitialSection(section);
+    setAdminWorkspaceView(mapAdminSectionToWorkspaceView(section));
+  }, []);
   const [newUnitRequestNonce, setNewUnitRequestNonce] = useState<number>(0);
   const [isAdminWideViewport, setIsAdminWideViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
@@ -562,10 +559,25 @@ export const App: React.FC = () => {
       ),
     [allUnits, myAdminDoc, isSuperAdmin, activeAssignmentId, previewAdminOverride]
   );
-  const pendingLeaveRequestsCount = useMemo(
-    () => activeUnitLeaveRequests.filter((r) => isLeaveRequestPendingStatus(r.status)).length,
-    [activeUnitLeaveRequests]
-  );
+  // Menüdeki sayı: bu yöneticinin onayını bekleyen talepler (Onaylar sayfasındaki "Beni bekleyen" ile aynı)
+  const pendingLeaveRequestsCount = useMemo(() => {
+    const adminDoc = previewAdminOverride ? previewAdminOverride.adminDoc : myAdminDoc;
+    return activeUnitLeaveRequests.filter((r) => {
+      if (!isLeaveRequestPendingStatus(r.status)) return false;
+      const p = canUserSignCurrentStage({
+        req: r,
+        workerName: adminDoc?.name || currentUser?.displayName || '',
+        myAdminDoc: adminDoc,
+        isSuperAdmin: previewAdminOverride ? false : isSuperAdmin,
+        isAuthorizedAdmin: previewAdminOverride ? true : isAuthorizedAdmin,
+        isAdminPortal: true,
+        unit: activeUnit,
+        activeAssignmentId: previewAdminOverride ? adminDoc?.assignments?.[0]?.id || null : activeAssignmentId,
+        knownUnits: allUnits,
+      });
+      return p.canSign && !p.isSelfBlocked;
+    }).length;
+  }, [activeUnitLeaveRequests, activeUnit, allUnits, myAdminDoc, previewAdminOverride, isSuperAdmin, isAuthorizedAdmin, activeAssignmentId, currentUser]);
   const [selectedFormRequestModal, setSelectedFormRequestModal] =
     useState<UnitLeaveRequestDoc | null>(null);
 
@@ -1219,7 +1231,6 @@ export const App: React.FC = () => {
 
     // Close all open modals cleanly so Settings never stays stuck above the login screen
     setShowSettingsModal(false);
-    setShowBureauModal(false);
     setShowRosterTable(false);
     setShowProfileModal(false);
     setSelectedCalendarDateForNote(null);
@@ -1858,17 +1869,15 @@ export const App: React.FC = () => {
   const effectiveIsAdmin = isAdminBureauMode && isAuthorizedAdmin;
   const effectiveIsSuperAdmin = isAdminBureauMode && isSuperAdmin;
 
-  // Greet the administrator on the Roster screen with the clean Admin Welcome View until a unit is selected from the top
+  // Yönetici girişinde panel Bugün sayfasıyla açılır
   const prevAdminEntryRef = React.useRef<boolean>(false);
   useEffect(() => {
     const isActiveAdminView = isAdminBureauMode && !showFirstLaunchAuth;
     if (isActiveAdminView && !prevAdminEntryRef.current) {
-      setAdminWorkspaceView('roster');
-      setAdminRosterUnitSelected(false);
-      setBureauInitialSection('overview');
+      openAdminSection('overview');
     }
     prevAdminEntryRef.current = isActiveAdminView;
-  }, [isAdminBureauMode, showFirstLaunchAuth]);
+  }, [isAdminBureauMode, showFirstLaunchAuth, openAdminSection]);
 
   const invalidateLocalLoginSession = useCallback(() => {
     const current = settingsRef.current;
@@ -1889,7 +1898,6 @@ export const App: React.FC = () => {
       setPreviewAdminSession(null);
       setShowPersonnelPickerModal(false);
       setShowSettingsModal(false);
-      setShowBureauModal(false);
       setShowProfileModal(false);
       invalidateLocalLoginSession();
       setShowFirstLaunchAuth(true);
@@ -2097,19 +2105,16 @@ export const App: React.FC = () => {
     // When offline, preserve access to the user's last saved shift data instead of locking them out
     if (!isOnline && canUseOfflineCachedShiftData) return;
     if (!currentUser) {
-      setShowBureauModal(false);
       setShowSettingsModal(false);
       invalidateLocalLoginSession();
       setShowFirstLaunchAuth(true);
       return;
     }
     if (!hasCompletedLocalLogin) {
-      setShowBureauModal(false);
       setShowFirstLaunchAuth(true);
       return;
     }
     if (currentRoleMode === 'admin' && adminDocResolved && !isAuthorizedAdmin) {
-      setShowBureauModal(false);
       setShowSettingsModal(false);
       invalidateLocalLoginSession();
       setShowFirstLaunchAuth(true);
@@ -2120,7 +2125,6 @@ export const App: React.FC = () => {
       if (!adminDocResolved) return;
       if (accessDenied) {
         // Oturum kapatılmaz; giriş ekranı onayı bekler ve gelince devam eder.
-        setShowBureauModal(false);
         setShowSettingsModal(false);
         invalidateLocalLoginSession();
         setShowFirstLaunchAuth(true);
@@ -2134,7 +2138,6 @@ export const App: React.FC = () => {
             !isRegisteredPersonnelInLoadedUnits ||
             !isWorkerIdentityValidForUser(guardWorkerName, currentUser)))
       ) {
-        setShowBureauModal(false);
         setShowSettingsModal(false);
         invalidateLocalLoginSession();
         setShowFirstLaunchAuth(true);
@@ -2294,7 +2297,6 @@ export const App: React.FC = () => {
       avatarColor?: UserProfile['avatarColor'];
       localRefDate?: string;
       localRefType?: 'GUNDUZ' | 'AKSAM';
-      openBureauCreator?: boolean;
       kvkkAccepted?: boolean;
     }) => {
       const {
@@ -2307,7 +2309,6 @@ export const App: React.FC = () => {
         avatarColor,
         localRefDate,
         localRefType,
-        openBureauCreator,
         kvkkAccepted,
       } = params;
 
@@ -2544,11 +2545,6 @@ export const App: React.FC = () => {
 
       setCalendarGroupIdx(roleMode === 'admin' ? -2 : -1);
       setShowFirstLaunchAuth(false);
-      if (roleMode === 'admin' && openBureauCreator) {
-        setShowBureauModal(true);
-      } else if (roleMode !== 'admin') {
-        setShowBureauModal(false);
-      }
     },
     [
       currentUser,
@@ -2677,7 +2673,6 @@ export const App: React.FC = () => {
 
       setCalendarGroupIdx(-1);
       setShowFirstLaunchAuth(false);
-      setShowBureauModal(false);
       setShowSettingsModal(false);
       setShowPersonnelPickerModal(false);
       setShowRosterTable(false);
@@ -2737,14 +2732,7 @@ export const App: React.FC = () => {
         handleSelectActiveUnit(null);
       }
 
-      setAdminRosterUnitSelected(true);
-      setBureauInitialSection('overview');
-      setAdminWorkspaceView('overview');
-      triggerShiftToast(
-        'Yönetici Paneli Önizlemesi',
-        `${target.label} (${target.roleShortLabel}) görünümü açıldı.`,
-        'custom'
-      );
+      openAdminSection('overview');
     },
     [
       allUnits,
@@ -2752,15 +2740,14 @@ export const App: React.FC = () => {
       currentUser,
       handleSelectActiveUnit,
       isSuperAdmin,
-      triggerShiftToast,
     ]
   );
 
   const handleExitAdminPreview = useCallback(() => {
     setPreviewAdminSession(null);
     triggerShiftToast(
-      'Ana Yönetici Görünümü',
-      'Tam yetkili Ana Yönetici paneline geri dönüldü.',
+      'Kendi panelindesin',
+      'Önizleme kapandı.',
       'custom'
     );
   }, [triggerShiftToast]);
@@ -2838,7 +2825,6 @@ export const App: React.FC = () => {
         selectedCity: targetAdminUnit?.city || settingsRef.current.weatherCity,
         groupIdx: targetAdminUnit?.refGroupIdx ?? 0,
         workerName: '',
-        openBureauCreator: !targetAdminUnit,
         kvkkAccepted: true,
       });
     },
@@ -3186,10 +3172,7 @@ export const App: React.FC = () => {
         setShowSettingsModal(false);
         return true;
       }
-      if (showBureauModal) {
-        setShowBureauModal(false);
-        return true;
-      }
+      if (isAdminBureauMode && closeTopBackLayer()) return true;
       if (showProfileModal) {
         setShowProfileModal(false);
         return true;
@@ -3210,6 +3193,10 @@ export const App: React.FC = () => {
         setActiveTab('home');
         return true;
       }
+      if (isAdminBureauMode && adminWorkspaceView !== 'overview') {
+        requestLeave(() => openAdminSection('overview'));
+        return true;
+      }
       return false;
     }, [
       showPersonnelPickerModal,
@@ -3217,13 +3204,14 @@ export const App: React.FC = () => {
       selectedCalendarDateForNote,
       showAnnouncementModal,
       showSettingsModal,
-      showBureauModal,
       showProfileModal,
       showDevModal,
       showTestModal,
       showRosterTable,
       isAdminBureauMode,
       activeTab,
+      adminWorkspaceView,
+      openAdminSection,
     ])
   );
 
@@ -3341,6 +3329,11 @@ export const App: React.FC = () => {
           person={isImpersonatingPersonnel && impersonatedPersonnel?.unitId===activeUnit?.id ? impersonatedPersonnel?.personName : undefined}
           target={isPreviewingAdminPanel && previewAdminSession?.mode==='registered_admin' ? previewAdminSession : null}
           requests={isImpersonatingPersonnel ? personnelActionableRequests : activeUnitLeaveRequests}
+          title={isPreviewingAdminPanel && previewAdminSession
+            ? rootPanel ? `${previewAdminSession.label} paneli` : `${previewAdminSession.label} gözünden bakıyorsun`
+            : undefined}
+          note={previewAdminSession ? `${roleText(previewAdminSession.roleShortLabel)}, değişiklik yapamazsın` : undefined}
+          onChangePanel={isPreviewingAdminPanel ? () => openPanelPicker('admin') : undefined}
           exit={()=>isPreviewingAdminPanel ? handleExitAdminPreview() : handleSwitchPortalRole('admin')}
         />
       )}
@@ -3536,92 +3529,22 @@ export const App: React.FC = () => {
           {/* MAIN VIEWPORT (Desktop/Tablet Unified Admin Console in Admin Mode | 2-Page Swipe Carousel in Personnel Mode) */}
           {isAdminBureauMode ? (
             <div className="flex-1 w-full min-h-0 flex flex-col overflow-hidden">
-              {isPreviewingAdminPanel && previewAdminSession && (
-                <div
-                  className={`w-full shrink-0 z-30 border-b px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 ${
-                    isLight
-                      ? 'bg-amber-50/95 border-amber-200 text-slate-900'
-                      : 'bg-[#1a1306]/95 border-amber-500/35 text-amber-50'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                        isLight
-                          ? 'bg-amber-600 text-white'
-                          : 'bg-amber-500/25 text-amber-300 border border-amber-400/40'
-                      }`}
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0 leading-tight">
-                      <div className="text-[11px] sm:text-xs font-extrabold truncate">
-                        {rootPanel ? 'Süper yönetici · Kendi hesabınızla işlem yapıyorsunuz' : 'Önizleme: ' + previewAdminSession.label}
-                      </div>
-                      <div
-                        className={`text-[10px] truncate ${
-                          isLight ? 'text-amber-900/75' : 'text-amber-200/75'
-                        }`}
-                      >
-                        {previewAdminSession.roleShortLabel} · {previewAdminSession.scopeSummary}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openPanelPicker('admin')}
-                      className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-                        isLight
-                          ? 'bg-white hover:bg-amber-100/70 border-amber-300 text-amber-900'
-                          : 'bg-amber-950/60 hover:bg-amber-900/70 border-amber-500/45 text-amber-200'
-                      }`}
-                      title="Başka Yönetici veya Personel Paneli Seç"
-                    >
-                      <Eye className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>Değiştir</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleExitAdminPreview}
-                      className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-                      title="Ana Yönetici Görünümüne Dön"
-                    >
-                      <ArrowLeft className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>Ana Yönetici</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
               <AdminWorkspaceShell
                 isLight={isLight}
                 activeView={adminWorkspaceView}
                 onSelectView={(view) => {
-                  setAdminWorkspaceView(view);
-                  if (view !== 'roster') {
-                    setBureauInitialSection(view);
-                  }
+                  if (view === 'roster') setAdminWorkspaceView('roster');
+                  else openAdminSection(view);
                 }}
                 allUnits={accessibleAdminUnits}
                 activeUnit={activeUnit}
-                onSelectUnit={(unit) => {
-                  setAdminRosterUnitSelected(true);
-                  handleSelectActiveUnit(unit, unit?.refGroupIdx);
-                }}
+                onSelectUnit={(unit) => handleSelectActiveUnit(unit, unit?.refGroupIdx)}
                 onRequestNewUnit={() => {
-                  setBureauInitialSection('identity');
-                  setAdminWorkspaceView('units');
+                  openAdminSection('identity');
                   setNewUnitRequestNonce((n) => n + 1);
                 }}
                 pendingLeaveRequestsCount={pendingLeaveRequestsCount}
                 pendingAccessCount={pendingAccessCount}
-                activeAnnouncementsCount={activeUnitAnnouncements.length}
-                dutyQueryDate={dutyQueryDate}
-                dutyQueryTime={dutyQueryTime}
-                showDesktopLivePanel={showDesktopLivePanel}
-                onToggleDesktopLivePanel={() => setShowDesktopLivePanel((v) => !v)}
                 adminDisplayName={
                   previewAdminOverride
                     ? previewAdminOverride.displayName
@@ -3629,10 +3552,10 @@ export const App: React.FC = () => {
                 }
                 adminRoleLabel={
                   previewAdminOverride
-                    ? previewAdminSession?.roleShortLabel || 'Yönetici Önizleme'
+                    ? roleText(previewAdminSession?.roleShortLabel || 'Yönetici')
                     : effectiveIsSuperAdmin
-                    ? 'Ana Yönetici'
-                    : getAdminRoleMeta(myAdminDoc?.assignments?.find(a => a.id === activeAssignmentId)?.adminRole ?? myAdminDoc?.adminRole).shortLabel
+                    ? 'Süper yönetici'
+                    : roleText(getAdminRoleMeta(myAdminDoc?.assignments?.find(a => a.id === activeAssignmentId)?.adminRole ?? myAdminDoc?.adminRole).shortLabel)
                 }
                 isSuperAdmin={previewAdminOverride ? false : effectiveIsSuperAdmin}
                 myAdminDoc={previewAdminOverride ? previewAdminOverride.adminDoc : myAdminDoc}
@@ -3643,21 +3566,9 @@ export const App: React.FC = () => {
                     ? previewAdminOverride.adminDoc.assignments?.[0]?.id || null
                     : activeAssignmentId
                 }
-                canPreviewAdminPanels={isSuperAdmin}
-                onOpenPersonnelPanelPicker={
-                  canInspectPersonnelPanels
-                    ? () => openPanelPicker(isSuperAdmin ? 'admin' : 'personnel')
-                    : undefined
-                }
                 onSwitchToPersonnelMode={
                   canSwitchToPersonnelPortal ? () => handleSwitchPortalRole('personnel') : undefined
                 }
-                onOpenFirstLaunchScreen={() => {
-                  void enterLoginGate(false);
-                }}
-                onSignOut={() => {
-                  void enterLoginGate(true);
-                }}
               >
               {/* Roster Table (kept mounted for instant tab switching & preserved scroll/zoom) */}
               <div
@@ -3696,29 +3607,15 @@ export const App: React.FC = () => {
                   readOnlyPreview={isReadOnlyPreview}
                   embeddedAsAdminHome={true}
                   desktopWorkspaceMode={isAdminWideViewport}
-                  externalShowLivePanel={showDesktopLivePanel}
                   isVisible={adminWorkspaceView === 'roster'}
-                  showAdminWelcome={!adminRosterUnitSelected}
-                  onDismissAdminWelcome={() => setAdminRosterUnitSelected(true)}
-                  adminDisplayName={currentUser?.displayName || 'Yetkili Yönetici'}
+                  showAdminWelcome={!activeUnit}
                   dutyQueryDate={dutyQueryDate}
                   dutyQueryTime={dutyQueryTime}
-                  pendingLeaveRequestsCount={pendingLeaveRequestsCount}
-                  activeAnnouncementsCount={activeUnitAnnouncements.length}
-                  onSelectUnit={(unit) => {
-                    setAdminRosterUnitSelected(true);
-                    handleSelectActiveUnit(unit, unit?.refGroupIdx);
-                  }}
-                  onOpenBureauModal={(section = 'overview') => {
-                    setBureauInitialSection(section);
-                    setAdminWorkspaceView(mapAdminSectionToWorkspaceView(section));
-                  }}
+                  onSelectUnit={(unit) => handleSelectActiveUnit(unit, unit?.refGroupIdx)}
+                  onOpenBureauModal={openAdminSection}
                   onOpenAnnouncementModal={handleOpenAnnouncementModal}
-                  onOpenSettings={() => {
-                    setBureauInitialSection('app_settings');
-                    setAdminWorkspaceView('app_settings');
-                  }}
-                  onClose={() => setAdminWorkspaceView('overview')}
+                  onOpenSettings={() => openAdminSection('app_settings')}
+                  onClose={() => openAdminSection('overview')}
                 />
               </div>
 
@@ -3735,25 +3632,15 @@ export const App: React.FC = () => {
                   activeUnitAnnouncements={activeUnitAnnouncements}
                   isLight={isLight}
                   initialSection={bureauInitialSection}
-                  embeddedInWorkspace={true}
                   requestNewUnitNonce={newUnitRequestNonce}
                   onConsumeNewUnitRequest={() => setNewUnitRequestNonce(0)}
-                  onSectionChange={(sec) => {
-                    setBureauInitialSection(sec);
-                    setAdminWorkspaceView(mapAdminSectionToWorkspaceView(sec));
-                  }}
-                  onSelectActiveUnit={(unit, grpIdx) => {
-                    setAdminRosterUnitSelected(true);
-                    handleSelectActiveUnit(unit, grpIdx);
-                  }}
+                  onSectionChange={openAdminSection}
+                  onSelectActiveUnit={handleSelectActiveUnit}
                   onUpdateSettings={handleUpdateSettings}
                   onSaveNotes={handleSaveNotes}
                   onResetAll={handleResetAll}
                   onResyncFromServer={handleResyncFromServer}
-                  onOpenRosterTable={() => {
-                    setAdminRosterUnitSelected(true);
-                    setAdminWorkspaceView('roster');
-                  }}
+                  onOpenRosterTable={() => setAdminWorkspaceView('roster')}
                   onPreviewDocument={(doc) => setPreviewDocument(doc)}
                   onOpenPersonnelPanelPicker={
                     canInspectPersonnelPanels
@@ -3954,10 +3841,7 @@ export const App: React.FC = () => {
                   }}
                   onOpenBureauModal={
                     isAdminBureauMode
-                      ? (section = 'overview') => {
-                          setBureauInitialSection(section);
-                          setShowBureauModal(true);
-                        }
+                      ? openAdminSection
                       : undefined
                   }
                   onOpenAnnouncementModal={handleOpenAnnouncementModal}
@@ -3973,7 +3857,6 @@ export const App: React.FC = () => {
                   isActive={
                     (isAdminBureauMode || activeTab === 'home') &&
                     !showRosterTable &&
-                    !showBureauModal &&
                     !showSettingsModal &&
                     !showProfileModal
                   }
@@ -4034,10 +3917,7 @@ export const App: React.FC = () => {
                   onOpenRosterTable={() => setShowRosterTable(true)}
                   onOpenBureauModal={
                     isAdminBureauMode
-                      ? (section = 'overview') => {
-                          setBureauInitialSection(section);
-                          setShowBureauModal(true);
-                        }
+                      ? openAdminSection
                       : undefined
                   }
                 />
@@ -4259,54 +4139,6 @@ export const App: React.FC = () => {
       </>
       )}
 
-      {/* BUREAU / MULTI-INSTITUTION SERVER MODAL (Mobile fallback; on md+ embedded inside AdminWorkspaceShell) */}
-      {isAdminBureauMode && showBureauModal && !isAdminWideViewport && (
-        <BureauAdminModal key={rootPanel ? 'root-session' : 'standard'}
-          settings={effectiveSettings}
-          refHistory={refHistory}
-          notes={combinedNotes}
-          allUnits={accessibleAdminUnits}
-          activeUnit={activeUnit}
-          activeUnitCloudNotes={activeUnitCloudNotes}
-          activeUnitLeaveRequests={activeUnitLeaveRequests}
-          activeUnitAnnouncements={activeUnitAnnouncements}
-          isLight={isLight}
-          initialSection={bureauInitialSection}
-          onSelectActiveUnit={handleSelectActiveUnit}
-          onUpdateSettings={handleUpdateSettings}
-          onSaveNotes={handleSaveNotes}
-          onResetAll={handleResetAll}
-          onResyncFromServer={handleResyncFromServer}
-          onOpenRosterTable={() => {
-            setShowBureauModal(false);
-            if (!isAdminBureauMode) {
-              setShowRosterTable(true);
-            }
-          }}
-          onPreviewDocument={(doc) => setPreviewDocument(doc)}
-          onOpenPersonnelPanelPicker={
-            canInspectPersonnelPanels
-              ? () => openPanelPicker(isSuperAdmin ? 'admin' : 'personnel')
-              : undefined
-          }
-          onInspectPersonnelPanel={
-            canInspectPersonnelPanels ? handleInspectPersonnelPanel : undefined
-          }
-          canPreviewAdminPanels={isSuperAdmin}
-          previewAdminOverride={previewAdminOverride}
-          onSwitchToPersonnelMode={
-            canSwitchToPersonnelPortal ? () => handleSwitchPortalRole('personnel') : undefined
-          }
-          onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
-          onOpenFirstLaunchScreen={() => {
-            void enterLoginGate(false);
-          }}
-          onSwitchAssignment={handleSwitchAdminAssignment}
-          appUpdate={appUpdate}
-          onClose={() => setShowBureauModal(false)}
-        />
-      )}
-
       {/* PROFILE MANAGER MODAL (Personnel mode only) */}
       {!isAdminBureauMode && showProfileModal && (
         <ProfileManagerModal
@@ -4373,10 +4205,9 @@ export const App: React.FC = () => {
               }}
               onOpenBureauModal={
                 isAdminBureauMode
-                  ? (section = 'overview') => {
+                  ? (section) => {
                       setShowSettingsModal(false);
-                      setBureauInitialSection(section);
-                      setShowBureauModal(true);
+                      openAdminSection(section);
                     }
                   : undefined
               }
@@ -4443,7 +4274,7 @@ export const App: React.FC = () => {
                 }
               : null
           }
-          roleLabel={isSuperAdmin ? 'Ana Yönetici' : 'Test Admini'}
+          roleLabel={isSuperAdmin ? 'Süper yönetici' : 'Test yöneticisi'}
           canInspectAdminPanels={isSuperAdmin}
           initialTab={panelPickerInitialTab}
           currentAdminPreviewKey={previewAdminSession?.key || null}

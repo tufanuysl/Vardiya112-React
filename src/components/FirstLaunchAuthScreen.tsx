@@ -248,7 +248,6 @@ interface FirstLaunchAuthScreenProps {
     avatarColor?: ProfileAvatarColor;
     localRefDate?: string;
     localRefType?: 'GUNDUZ' | 'AKSAM';
-    openBureauCreator?: boolean;
     kvkkAccepted?: boolean;
   }) => void;
 }
@@ -565,7 +564,6 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         selectedCity: targetUnit?.city || settings.weatherCity,
         groupIdx: targetUnit?.refGroupIdx ?? 0,
         workerName: '',
-        openBureauCreator: !targetUnit,
         kvkkAccepted: true,
       });
     },

@@ -1177,10 +1177,10 @@ export async function downloadOfficialPaperPng(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!element) return { ok: false, error: 'Form öğesi bulunamadı.' };
   try {
-    const rect = element.getBoundingClientRect();
+    // offsetWidth: önizleme küçültülmüş olsa da belge gerçek boyunda alınır
     const scale = 2;
-    const width = Math.max(600, Math.round(rect.width));
-    const height = Math.max(380, Math.round(rect.height));
+    const width = Math.max(600, element.offsetWidth);
+    const height = Math.max(380, element.offsetHeight);
 
     const dataUrl = await domtoimage.toPng(element, {
       bgcolor: '#ffffff',
