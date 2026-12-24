@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { GitBranch, Loader2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type { RegisteredDeviceDoc } from '../types';
 import {
   devicesNeedingApk,
@@ -8,167 +8,225 @@ import {
   type GithubCandidate,
 } from '../services/githubOta';
 import { suggestNextApkVersion, formatApkSizeMB } from '../utils/appUpdateManifest';
+import { UpdateButton, UpdateCheckbox, UpdateSection, fieldClass, mutedClass } from './updates/updateUi';
+
+export type GithubPackageState = 'checking' | 'ready' | 'published' | 'error';
 
 interface Props {
+  isLight: boolean;
   currentCode: number;
   publishedBuild?: string;
+  /** Yayında imzalı APK varsa sürümü: yeni paket onun yerini alır. */
+  publishedApkVersion?: string;
   devices: readonly RegisteredDeviceDoc[];
+  /** Değiştiğinde GitHub yeniden kontrol edilir. */
+  refreshKey: number;
   disabled: boolean;
   working: boolean;
   setWorking: (value: boolean) => void;
+  onStateChange: (state: GithubPackageState) => void;
 }
 
 export function GithubReleasePanel({
+  isLight,
   currentCode,
   publishedBuild,
+  publishedApkVersion,
   devices,
+  refreshKey,
   disabled,
   working,
   setWorking,
+  onStateChange,
 }: Props) {
   const [candidate, setCandidate] = useState<GithubCandidate | null>(null);
-  const [notes, setNotes] = useState('');
+  const [checking, setChecking] = useState(true);
+  const [error, setError] = useState('');
   const [status, setStatus] = useState('');
+  const [doneBuild, setDoneBuild] = useState('');
+  const [notes, setNotes] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [wantsMandatory, setWantsMandatory] = useState(false);
+  const checkNo = useRef(0);
   const needApk = devicesNeedingApk(devices);
   const mandatory = wantsMandatory && needApk.length === 0;
   const next = suggestNextApkVersion(null, currentCode);
+  const busy = working || disabled || checking;
+  const isPublished = Boolean(
+    candidate && (candidate.buildId === publishedBuild || candidate.buildId === doneBuild),
+  );
+  const state: GithubPackageState = checking
+    ? 'checking'
+    : isPublished
+    ? 'published'
+    : candidate
+    ? 'ready'
+    : 'error';
+
   useEffect(() => setConfirm(false), [currentCode, publishedBuild, notes, mandatory]);
-  const busy = working || disabled;
-  async function run(publish: boolean) {
-    if (busy) return;
+  useEffect(() => onStateChange(state), [state, onStateChange]);
+
+  const check = useCallback(async () => {
+    const no = ++checkNo.current;
+    setChecking(true);
+    setConfirm(false);
+    setError('');
+    setStatus('');
+    try {
+      const found = await fetchGithubCandidate();
+      if (no === checkNo.current) setCandidate(found);
+    } catch (err) {
+      if (no !== checkNo.current) return;
+      setCandidate(null);
+      setError(err instanceof Error ? err.message : 'GitHub kontrol edilemedi. Tekrar deneyin.');
+    } finally {
+      if (no === checkNo.current) setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void check();
+    return () => {
+      checkNo.current += 1;
+    };
+  }, [check, refreshKey]);
+
+  async function publish() {
+    if (busy || !candidate || !confirm) return;
     setWorking(true);
     setConfirm(false);
+    setError('');
     try {
-      if (publish && candidate && confirm) {
-        const version = await publishGithubCandidate(candidate, currentCode, notes, setStatus, mandatory);
-        setCandidate(null);
-        setWantsMandatory(false);
-        setNotes('');
-        setStatus(
-          version +
-            (mandatory
-              ? ' Firebase’de yayında. Uyumlu cihazlar açıldığında güncellemek zorunda.'
-              : ' Firebase’de yayında. Uyumlu cihazlar bağlandığında güncelleme önerilecek.'),
-        );
-      } else {
-        setCandidate(null);
-        setStatus('GitHub kontrol ediliyor…');
-        const found = await fetchGithubCandidate();
-        setCandidate(found);
-        setStatus('');
-      }
-    } catch (error) {
+      const version = await publishGithubCandidate(candidate, currentCode, notes, setStatus, mandatory);
+      setDoneBuild(candidate.buildId);
+      setWantsMandatory(false);
+      setNotes('');
+      setStatus(
+        version +
+          (mandatory
+            ? ' yayında. Uyumlu cihazlar açıldığında güncellemek zorunda.'
+            : ' yayında. Uyumlu cihazlara açıldıklarında önerilecek.'),
+      );
+    } catch (err) {
       setCandidate(null);
-      setStatus(error instanceof Error ? error.message : 'İşlem tamamlanamadı. Tekrar deneyin.');
+      setStatus('');
+      setError(err instanceof Error ? err.message : 'Paket yayınlanamadı. Tekrar deneyin.');
     } finally {
       setWorking(false);
     }
   }
+
+  const muted = mutedClass(isLight);
   return (
-    <section
-      aria-label="GitHub güncellemesi"
-      className="rounded-2xl border border-slate-400/30 p-4 space-y-3"
+    <UpdateSection
+      isLight={isLight}
+      title="Uygulama güncellemesi"
+      text="Ekran, tasarım ve işlev değişiklikleri. Telefonlar ve bilgisayarlar uygulama içinden alır, kurulum gerekmez."
     >
-      <div className="flex items-center gap-2 font-bold text-sm">
-        <GitBranch size={17} aria-hidden="true" /> Uygulama içi güncelleme
-      </div>
-      <p className="text-xs leading-relaxed opacity-80">
-        GitHub’daki son paketi kontrol edin. Web ve uyumlu Android cihazlar güncellemeyi uygulama
-        içinden alır. Yeni izin veya cihaz eklentisi için APK gerekir.
-      </p>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void run(false)}
-        className="min-h-11 w-full rounded-xl border border-slate-400/40 text-xs font-bold disabled:opacity-50"
-      >
-        GitHub paketini kontrol et
-      </button>
-      {candidate &&
-        !working &&
-        (candidate.buildId === publishedBuild ? (
-          <p className="text-xs">Bu paket zaten yayında.</p>
-        ) : (
+      <div className="p-4 sm:p-5 space-y-4">
+        <div role="status" className="min-w-0 text-sm leading-relaxed">
+          {checking ? (
+            <p className={muted}>GitHub’daki son paket kontrol ediliyor…</p>
+          ) : error ? (
+            <p className={isLight ? 'text-rose-700' : 'text-rose-300'}>{error}</p>
+          ) : status ? (
+            <p className="font-semibold">{status}</p>
+          ) : isPublished ? (
+            <p>GitHub’daki son paket zaten yayında. Yapmanız gereken bir şey yok.</p>
+          ) : candidate ? (
+            <>
+              <p className="font-bold">{next.version} yayına hazır</p>
+              <p className={`text-[13px] ${muted}`}>
+                {new Date(candidate.builtAt).toLocaleString('tr-TR', {
+                  day: 'numeric',
+                  month: 'long',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+                , {formatApkSizeMB(candidate.sizeBytes)},{' '}
+                <a
+                  className="underline"
+                  href={'https://github.com/tufanuysl/Vardiya112-React/commit/' + candidate.commit}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  değişikliği gör ({candidate.commit.slice(0, 8)})
+                </a>
+              </p>
+            </>
+          ) : null}
+        </div>
+        {state === 'error' && (
+          <UpdateButton
+            isLight={isLight}
+            disabled={busy}
+            icon={<RefreshCw className="w-4 h-4" aria-hidden="true" />}
+            onClick={() => void check()}
+          >
+            Yeniden kontrol et
+          </UpdateButton>
+        )}
+
+        {state === 'ready' && (
           <>
-            <div className="flex items-center justify-between text-xs">
-              <strong>
-                {next.version} · {formatApkSizeMB(candidate.sizeBytes)}
-              </strong>
-              <a
-                className="underline font-mono"
-                href={'https://github.com/tufanuysl/Vardiya112-React/commit/' + candidate.commit}
-                target="_blank"
-                rel="noreferrer"
-              >
-                main / {candidate.commit.slice(0, 8)}
-              </a>
-            </div>
-            <textarea
-              value={notes}
-              maxLength={800}
-              rows={2}
-              disabled={busy || confirm}
-              aria-label="Personel için güncelleme notu"
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Personel bu sürümde neler değiştiğini görsün…"
-              className="w-full p-3 text-xs bg-transparent border border-slate-400/40 rounded-xl"
-            />
-            <label className="flex items-start gap-3 min-h-11 py-2 text-xs leading-relaxed">
-              <input
-                type="checkbox"
-                className="mt-0.5 h-4 w-4 shrink-0"
-                checked={mandatory}
-                disabled={busy || confirm || needApk.length > 0}
-                onChange={(e) => setWantsMandatory(e.target.checked)}
+            <label className="block text-[13px] font-semibold">
+              Personelin göreceği not (isteğe bağlı)
+              <textarea
+                value={notes}
+                maxLength={800}
+                rows={2}
+                disabled={busy || confirm}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Bu sürümde ne değişti?"
+                className={`${fieldClass(isLight)} mt-1.5 py-2.5 font-normal`}
               />
-              <span>
-                <strong>Zorunlu güncelleme.</strong> Eski sürümü kullanan herkes güncellemeden devam
-                edemez.
-              </span>
             </label>
+            <UpdateCheckbox
+              checked={mandatory}
+              disabled={busy || confirm || needApk.length > 0}
+              onChange={setWantsMandatory}
+              title="Zorunlu güncelleme."
+              text="Eski sürümü kullananlar güncellemeden devam edemez."
+            />
             {needApk.length > 0 && (
-              <p className="text-xs leading-relaxed">
-                Zorunlu yapılamıyor. {needApk.length} Android cihaz bu paketi kuramaz ve ekranda
-                kilitli kalır. Önce şu cihazlara 3.9.7 veya daha yeni imzalı APK’yı kurun:{' '}
+              <p className={`text-[13px] leading-relaxed ${muted}`}>
+                Zorunlu yapılamıyor. {needApk.length} Android cihaz bu paketi kuramaz ve ekranda kilitli
+                kalır. Önce şu cihazlara yeni APK kurun:{' '}
                 {needApk.slice(0, 5).map((d) => d.userLabel || 'Adsız cihaz').join(', ')}
                 {needApk.length > 5 ? ' ve ' + (needApk.length - 5) + ' cihaz daha' : ''}.
               </p>
             )}
-            {confirm && (
-              <p role="alert" className="text-xs font-semibold">
-                {next.version} tüm uyumlu personele ve yöneticilere{' '}
-                {mandatory ? 'zorunlu' : 'isteğe bağlı'} olarak sunulacak.
-                Onaylıyor musunuz?
+            {publishedApkVersion && (
+              <p className={`text-[13px] leading-relaxed ${isLight ? 'text-amber-800' : 'text-amber-200'}`}>
+                Yayındaki {publishedApkVersion} APK’sı bu yayınla birlikte kalkar. APK’yı henüz kurmayan
+                telefon varsa önce kurmasını bekleyin.
               </p>
             )}
-            <div className="flex gap-2">
-              {confirm && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="px-4 text-xs font-bold"
-                  onClick={() => setConfirm(false)}
-                >
-                  Vazgeç
-                </button>
-              )}
-              <button
-                type="button"
+            {confirm && (
+              <p role="alert" className="text-sm font-semibold leading-relaxed">
+                {next.version} tüm uyumlu cihazlara {mandatory ? 'zorunlu' : 'isteğe bağlı'} güncelleme
+                olarak gönderilecek. Onaylıyor musunuz?
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <UpdateButton
+                isLight={isLight}
+                primary
+                busy={working}
                 disabled={busy}
-                className="flex-1 min-h-11 text-xs rounded-xl font-bold bg-rose-700 text-white disabled:opacity-50"
-                onClick={() => (confirm ? void run(true) : setConfirm(true))}
+                onClick={() => (confirm ? void publish() : setConfirm(true))}
               >
-                {confirm ? 'Yayını onayla' : 'Firebase ile yayınla'}
-              </button>
+                {working ? 'Yayınlanıyor…' : confirm ? 'Evet, yayınla' : 'Herkese yayınla'}
+              </UpdateButton>
+              {confirm && (
+                <UpdateButton isLight={isLight} disabled={busy} onClick={() => setConfirm(false)}>
+                  Vazgeç
+                </UpdateButton>
+              )}
             </div>
           </>
-        ))}
-      <div role="status" className="flex gap-2 items-center text-xs leading-relaxed break-words">
-        {working && <Loader2 className="animate-spin shrink-0" size={15} />}
-        {status}
+        )}
       </div>
-    </section>
+    </UpdateSection>
   );
 }

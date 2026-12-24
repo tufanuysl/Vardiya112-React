@@ -119,6 +119,7 @@ import {
 import { AdminConfirmDialog, ConfirmDialogState } from './AdminConfirmDialog';
 import { AdminOverviewSection, OverviewTargetSection } from './AdminOverviewSection';
 import { AdminAppSettingsSection } from './AdminAppSettingsSection';
+import { UpdateCenter } from './updates/UpdateCenter';
 import type { AppUpdateState } from '../hooks/useAppUpdate';
 import { AdminSecurityDataSection } from './AdminSecurityDataSection';
 import { resolveAdminUiContext } from './AdminHierarchyAssignmentPanel';
@@ -3198,6 +3199,8 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
 
   const showSaveFooter =
     Boolean(currentUser && isAuthorizedAdmin) &&
+    // Güncelleme Merkezi'nin kendi "yayınla" düğmeleri var: çizelge taslağınınki karışıklık yaratır.
+    adminSection !== 'updates' &&
     (isUnitConfigSection || hasUnsavedUnitChanges);
 
   const activeBreadcrumbLabel = isDraftMode
@@ -8638,14 +8641,15 @@ export const BureauAdminModal: React.FC<BureauAdminModalProps> = ({
                 {/* =========================================================
                     CATEGORY G: UYGULAMA AYARLARI (TEMA, KONUM, GERİ BİLDİRİM)
                    ========================================================= */}
-                {(adminSection === 'app_settings' || (adminSection === 'updates' && isSuperAdmin)) && (
+                {adminSection === 'updates' && isSuperAdmin && appUpdate && (
+                  <UpdateCenter isLight={isLight} appUpdate={appUpdate} onTriggerToast={onTriggerToast} />
+                )}
+                {adminSection === 'app_settings' && (
                   <AdminAppSettingsSection
-                    updatesOnly={adminSection === 'updates'}
                     settings={settings}
                     isLight={isLight}
                     senderDefaultName={currentUser?.displayName || settings.activeWorkerName || ''}
                     unitName={activeUnit?.name || settings.activeUnitName || ''}
-                    isSuperAdmin={isSuperAdmin}
                     appUpdate={appUpdate}
                     onUpdateSettings={onUpdateSettings}
                     onTriggerToast={onTriggerToast}

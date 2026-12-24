@@ -16,6 +16,7 @@ import type {
   AuthorizedAdminDoc,
   CloudAppReleaseDoc,
   InstitutionUnitDoc,
+  ApkBuildRequirement,
   ServerApkInfo,
   ServerAppVersionManifest,
   ServerOtaInfo,
@@ -4047,6 +4048,7 @@ async function resolveEffectiveServerVersionManifest(
     };
   }
 
+  const apkBuildMissing = getApkBuildMissing();
   return {
     ok: true,
     schemaVersion: APP_UPDATE_SCHEMA_VERSION,
@@ -4067,7 +4069,8 @@ async function resolveEffectiveServerVersionManifest(
     apk,
     ota,
     capabilities: {
-      canBuildLocalApk: canRunLocalApkBuild(),
+      canBuildLocalApk: apkBuildMissing.length === 0,
+      apkBuildMissing,
       canUploadToGcs: Boolean(resolveAppReleaseStorageAdapter() && resolveAuthoritativeAdminFirestore()),
     },
     serverTime: new Date().toISOString(),
@@ -4444,19 +4447,25 @@ function hasLocalApkSigningCredentials(): boolean {
   }
 }
 
-function canRunLocalApkBuild(): boolean {
+/** Bu sunucunun APK hazırlayabilmesi için eksik olanlar. Yalnızca eksiğin adı döner, gizli değer dönmez. */
+function getApkBuildMissing(): ApkBuildRequirement[] {
   if (serverAdminTestOverrides?.runLocalApkBuilder) {
-    return true;
+    return [];
   }
-  const buildScript = path.resolve(__dirname, 'scripts', 'build-apk.mjs');
-  const templateApk = path.resolve(__dirname, 'apk-release', 'Vardiya112.apk');
-  const viteBin = path.resolve(__dirname, 'node_modules', 'vite', 'bin', 'vite.js');
-  return (
-    fs.existsSync(buildScript) &&
-    fs.existsSync(templateApk) &&
-    fs.existsSync(viteBin) &&
-    hasLocalApkSigningCredentials()
-  );
+  const missing: ApkBuildRequirement[] = [];
+  const hasFile = (...parts: string[]) => fs.existsSync(path.resolve(__dirname, ...parts));
+  // Android kabuğu depodan gelir. O yoksa kabuk eski APK'dan alınır.
+  const hasShell =
+    hasFile('android-shell', 'prebuilt', 'classes.dex') || hasFile('apk-release', 'Vardiya112.apk');
+  if (
+    !hasFile('scripts', 'build-apk.mjs') ||
+    !hasFile('node_modules', 'vite', 'bin', 'vite.js') ||
+    !hasShell
+  ) {
+    missing.push('tools');
+  }
+  if (!hasLocalApkSigningCredentials()) missing.push('signing-key');
+  return missing;
 }
 
 app.post(
@@ -4477,7 +4486,7 @@ app.post(
       return;
     }
 
-    if (!canRunLocalApkBuild()) {
+    if (getApkBuildMissing().length > 0) {
       res.status(503).json({
         error:
           'Bu sunucu ortamında doğrudan APK derleme araçları bulunmuyor. İmzalı .apk dosyasını geliştirme ortamında oluşturup yükleyebilirsiniz.',

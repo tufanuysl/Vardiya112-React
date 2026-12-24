@@ -661,6 +661,9 @@ export interface DeveloperFeedbackDoc {
 
 export type AppUpdatePlatform = 'android' | 'ios' | 'web' | 'all';
 
+/** tools: derleme araçları, signing-key: APK imza anahtarı. */
+export type ApkBuildRequirement = 'tools' | 'signing-key';
+
 export interface ServerApkInfo {
   available: boolean;
   objectPath?: string;
@@ -709,6 +712,8 @@ export interface ServerAppVersionManifest {
   otaPackageId?: string;
   capabilities?: {
     canBuildLocalApk: boolean;
+    /** APK hazırlamak için sunucuda eksik olanlar. Eski sunucular bu alanı göndermez. */
+    apkBuildMissing?: ApkBuildRequirement[];
     canUploadToGcs: boolean;
   };
   serverTime?: string;
