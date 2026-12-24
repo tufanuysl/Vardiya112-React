@@ -12,7 +12,10 @@ export interface ConfirmDialogState {
   inputLabel?: string;
   inputPlaceholder?: string;
   inputMaxLength?: number;
-  onConfirm: (inputValue?: string) => void | Promise<void>;
+  /** İşlemle birlikte seçilebilen ek adım; kapalı başlar. */
+  checkLabel?: string;
+  checkHint?: string;
+  onConfirm: (inputValue?: string, checked?: boolean) => void | Promise<void>;
 }
 
 interface AdminConfirmDialogProps {
@@ -24,6 +27,7 @@ interface AdminConfirmDialogProps {
 
 export const AdminConfirmDialog: React.FC<AdminConfirmDialogProps> = ({ dialog, isLight, busy = false, onClose }) => {
   const [inputValue, setInputValue] = useState('');
+  const [checked, setChecked] = useState(false);
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const close = () => {
@@ -36,6 +40,7 @@ export const AdminConfirmDialog: React.FC<AdminConfirmDialogProps> = ({ dialog, 
   useEffect(() => {
     if (!dialog) return;
     setInputValue('');
+    setChecked(false);
     const before = document.activeElement as HTMLElement | null;
     box.current?.focus();
     const esc = (e: KeyboardEvent) => {
@@ -93,11 +98,26 @@ export const AdminConfirmDialog: React.FC<AdminConfirmDialogProps> = ({ dialog, 
             />
           </Field>
         )}
+        {dialog.checkLabel && (
+          <label className="min-h-11 py-2 flex items-start gap-3 text-[15px] leading-snug cursor-pointer">
+            <input
+              type="checkbox"
+              className="w-[22px] h-[22px] shrink-0 accent-ya-redbtn"
+              checked={checked}
+              disabled={busy}
+              onChange={(e) => setChecked(e.target.checked)}
+            />
+            <span className="flex flex-col gap-0.5">
+              <span className="font-semibold">{dialog.checkLabel}</span>
+              {dialog.checkHint && <span className="text-sm text-ya-sub">{dialog.checkHint}</span>}
+            </span>
+          </label>
+        )}
         <div className="flex gap-2.5 pt-1.5">
           <Btn className="flex-1" disabled={busy} onClick={close}>
             {dialog.cancelLabel || 'Vazgeç'}
           </Btn>
-          <Btn kind={dialog.variant === 'danger' ? 'dangerSolid' : 'solid'} className="flex-1" busy={busy} onClick={() => void dialog.onConfirm(inputValue.trim() || undefined)}>
+          <Btn kind={dialog.variant === 'danger' ? 'dangerSolid' : 'solid'} className="flex-1" busy={busy} onClick={() => void dialog.onConfirm(inputValue.trim() || undefined, checked)}>
             {dialog.confirmLabel}
           </Btn>
         </div>

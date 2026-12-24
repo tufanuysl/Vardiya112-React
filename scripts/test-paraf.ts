@@ -5,7 +5,7 @@ import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestE
 import { doc, runTransaction, serverTimestamp, type Firestore } from 'firebase/firestore';
 import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from '../src/types';
 import {
-  advanceUnitLeaveRequestStageInCloud, deletePendingLeaveRequestInCloud, rejectOrDeleteUnitLeaveRequestInCloud,
+  advanceUnitLeaveRequestStageInCloud, deleteLeaveRequestInCloud, rejectOrDeleteUnitLeaveRequestInCloud,
   setServiceRuntimeTestContext, submitUnitLeaveRequestToCloud,
 } from '../src/services/institutionUnitService';
 import { checkApprovals, fetchParafs, requestContentHash, writeParaf, type Signer } from '../src/services/paraf';
@@ -158,7 +158,7 @@ test('ret de kayda geçer; sonuçlanmış talebi yalnız ana yönetici siler', a
 
   const waiting = await submit();
   act('mudur');
-  await deletePendingLeaveRequestInCloud(unit.id, waiting, { unit, myAdminDoc: admins.mudur, user: user('mudur') });
+  await deleteLeaveRequestInCloud(unit.id, waiting, { unit, myAdminDoc: admins.mudur, user: user('mudur') });
 });
 
 test('eski uygulamanın kayıtsız onayı geçerli kalır, doğrulanmış görünmez', async () => {

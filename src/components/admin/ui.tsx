@@ -413,14 +413,19 @@ export const MoreMenu: React.FC<{
         list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length]?.focus();
       }
     };
+    // Dokunuştan önceki kaydırmanın son olayı menüyü kapatmasın; yalnız düğme yer değiştirirse kapanır.
+    const at = button.current?.getBoundingClientRect().top;
+    const moved = () => {
+      if (button.current?.getBoundingClientRect().top !== at) close();
+    };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', keys, true);
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('scroll', moved, true);
     window.addEventListener('resize', close);
     return () => {
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('keydown', keys, true);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', moved, true);
       window.removeEventListener('resize', close);
     };
   }, [place]);

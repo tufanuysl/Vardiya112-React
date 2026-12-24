@@ -12,7 +12,7 @@ import {
   formatTurkishStampDateTime,
   resolveUnitOfficials,
 } from '../utils/approvalWorkflow';
-import { countInclusiveDays } from '../shiftEngine';
+import { countInclusiveDays, toISODate } from '../shiftEngine';
 import type { StampCheck } from '../services/paraf';
 import { saveOrShareFile } from '../services/files/fileService';
 
@@ -119,9 +119,19 @@ function cleanLeaveDetailText(desc?: string): string {
 }
 
 /** Baskıda onayın ne olduğunu ve ne olmadığını söyler. 5070 sayılı Kanun’daki imza ve zaman damgası terimleri kullanılmaz. */
-const APPROVAL_FOOTNOTE =
-  'Bu belgedeki onaylar uygulama içi elektronik onay kaydıdır; ıslak imza veya güvenli elektronik imza yerine geçmez.';
-const CHECK_NOTE = { UNRECORDED: 'doğrulama kaydı yok', CHANGED: 'İÇERİK ONAYDAN SONRA DEĞİŞMİŞ' } as const;
+const approvalFootnote = (approvals?: LeaveRequestApprovalsMap): string =>
+  Object.values(approvals ?? {}).some((s) => (s as { check?: StampCheck } | undefined)?.check === 'UNRECORDED')
+    ? 'Bu belgedeki onaylar uygulamada verilmiştir, ayrı onay kaydı yoktur; ıslak imza veya güvenli elektronik imza yerine geçmez.'
+    : 'Bu belgedeki onaylar uygulama içi elektronik onay kaydıdır; ıslak imza veya güvenli elektronik imza yerine geçmez.';
+
+const statusText = (status?: string): string =>
+  status === 'APPROVED' ? 'ONAYLANDI · ÇIKTIYA HAZIR' : status === 'REJECTED' ? 'REDDEDİLDİ' : 'TASLAK / ONAY SÜRECİNDE';
+
+/** Dilekçenin tarihi, belgenin açıldığı gün değil talebin verildiği gündür. */
+export const requestDateISO = (createdAt: unknown): string | undefined => {
+  const seconds = (createdAt as { seconds?: unknown } | null | undefined)?.seconds;
+  return typeof seconds === 'number' ? toISODate(new Date(seconds * 1000)) : undefined;
+};
 
 function renderSignatureVisual(
   stamp: (FormApprovalStamp & { check?: StampCheck }) | undefined,
@@ -191,9 +201,9 @@ function renderSignatureVisual(
           {dtStr} · {stamp.verificationCode}
         </div>
       )}
-      {(stamp.check === 'UNRECORDED' || stamp.check === 'CHANGED') && (
-        <div style={{ fontSize: compact ? 6.8 : 7.5, lineHeight: 1.1, fontWeight: 700, color: stamp.check === 'CHANGED' ? '#b91c1c' : '#92400e' }}>
-          {CHECK_NOTE[stamp.check]}
+      {stamp.check === 'CHANGED' && (
+        <div style={{ fontSize: compact ? 6.8 : 7.5, lineHeight: 1.1, fontWeight: 700, color: '#b91c1c' }}>
+          İÇERİK ONAYDAN SONRA DEĞİŞMİŞ
         </div>
       )}
     </div>
@@ -238,7 +248,7 @@ export const OfficialLeavePetitionPaper = forwardRef<HTMLDivElement, OfficialLea
     const docTemplate = resolveLeaveDocumentTemplate(data.leaveKindLabel, data.desc);
     const detailReasonText = cleanLeaveDetailText(data.desc);
     const appDateText = formatTurkishShortDate(
-      data.applicationDateISO || new Date().toISOString().slice(0, 10)
+      data.applicationDateISO || toISODate(new Date())
     );
     const titleText = (data.applicantTitle || '').trim();
     const personText = (data.personName || '').trim();
@@ -677,9 +687,9 @@ export const OfficialLeavePetitionPaper = forwardRef<HTMLDivElement, OfficialLea
           >
             <span>Onay kayıt kodu: {data.verificationCode}</span>
             <span>
-              Durum: {data.status === 'APPROVED' ? 'ONAYLANDI · ÇIKTIYA HAZIR' : 'TASLAK / ONAY SÜRECİNDE'}
+              Durum: {statusText(data.status)}
             </span>
-            {showDigitalSignatures && <span style={{ flexBasis: '100%' }}>{APPROVAL_FOOTNOTE}</span>}
+            {showDigitalSignatures && <span style={{ flexBasis: '100%' }}>{approvalFootnote(data.approvals)}</span>}
           </div>
         )}
       </div>
@@ -735,7 +745,7 @@ export const OfficialShiftSwapPaper = forwardRef<HTMLDivElement, OfficialShiftSw
     const bureauName = data.bureauNameOverride || officials.bureauOfficerName;
     const directorName = data.directorNameOverride || officials.directorName;
     const appDateText = formatTurkishShortDate(
-      data.applicationDateISO || new Date().toISOString().slice(0, 10)
+      data.applicationDateISO || toISODate(new Date())
     );
     const approvals = data.approvals || {};
     const partnerGsStamp = approvals.partnerGs?.approved
@@ -1093,9 +1103,9 @@ export const OfficialShiftSwapPaper = forwardRef<HTMLDivElement, OfficialShiftSw
           >
             <span>Onay kayıt kodu: {data.verificationCode}</span>
             <span>
-              Durum: {data.status === 'APPROVED' ? 'ONAYLANDI · ÇIKTIYA HAZIR' : 'TASLAK / ONAY SÜRECİNDE'}
+              Durum: {statusText(data.status)}
             </span>
-            {showDigitalSignatures && <span style={{ flexBasis: '100%' }}>{APPROVAL_FOOTNOTE}</span>}
+            {showDigitalSignatures && <span style={{ flexBasis: '100%' }}>{approvalFootnote(data.approvals)}</span>}
           </div>
         )}
       </div>

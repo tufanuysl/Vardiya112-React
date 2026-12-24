@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronRight, Plus } from 'lucide-react';
+import { Check, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import type { UnitLeaveRequestDoc } from '../../types';
 import { isSamePersonNameTR } from '../../shiftEngine';
 import type { AdminConsole } from '../BureauAdminModal';
@@ -13,33 +13,45 @@ interface Entry {
   req: UnitLeaveRequestDoc;
   /** Talep değil, çizelgeye elle girilmiş kayıt */
   isRecord: boolean;
-  onDelete?: () => void;
+  /** Çizelgedeki karşılığı */
+  record?: AdminConsole['groupedCloudNotes'][number];
 }
 
 const DONE_PAGE = 40;
 
-const RequestCard: React.FC<{ title: string; line: string; note: string; selected: boolean; wide: boolean; onClick: () => void }> = ({
+const RequestCard: React.FC<{ title: string; line: string; note: string; selected: boolean; wide: boolean; picked?: boolean; disabled?: boolean; onClick: () => void }> = ({
   title,
   line,
   note,
   selected,
   wide,
+  picked,
+  disabled,
   onClick,
 }) => (
   <button
     type="button"
     onClick={onClick}
-    aria-pressed={wide ? selected : undefined}
-    className={`w-full rounded-[18px] bg-ya-card text-left flex items-center gap-3 px-4 py-3.5 cursor-pointer transition ${
+    disabled={disabled}
+    {...(picked === undefined ? { 'aria-pressed': wide ? selected : undefined } : { role: 'checkbox', 'aria-checked': picked })}
+    className={`w-full rounded-[18px] bg-ya-card text-left flex items-center gap-3 px-4 py-3.5 cursor-pointer transition disabled:opacity-50 disabled:cursor-default ${
       wide ? `border-2 ${selected ? 'border-ya-ink' : 'border-ya-line hover:border-ya-fieldline'}` : 'border border-ya-line'
     }`}
   >
+    {picked !== undefined && (
+      <span
+        aria-hidden="true"
+        className={`w-6 h-6 shrink-0 rounded-md grid place-items-center border-2 ${picked ? 'bg-ya-redbtn border-ya-redbtn text-white' : 'border-ya-fieldline bg-ya-field'}`}
+      >
+        {picked && <Check className="w-4 h-4" strokeWidth={3} />}
+      </span>
+    )}
     <span className="flex-1 min-w-0 flex flex-col gap-0.5 lg:gap-0">
       <span className="text-[17px] lg:text-base font-bold leading-snug break-words">{title}</span>
       <span className="text-[15px] leading-snug break-words">{line}</span>
       {note && <span className="text-[13px] leading-snug text-ya-sub mt-0.5">{note}</span>}
     </span>
-    {!wide && <ChevronRight className="w-5 h-5 shrink-0 text-ya-sub" aria-hidden="true" />}
+    {!wide && picked === undefined && <ChevronRight className="w-5 h-5 shrink-0 text-ya-sub" aria-hidden="true" />}
   </button>
 );
 
@@ -48,6 +60,8 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   const [query, setQuery] = useState('');
   const [type, setType] = useState('ALL');
   const [shown, setShown] = useState(DONE_PAGE);
+  /** Silmek için seçilenler; null iken seçim kapalıdır. */
+  const [picks, setPicks] = useState<ReadonlySet<string> | null>(null);
   const tab = c.approvalsTab;
 
   const mine = c.pendingLeaveRequests.filter((r) => {
@@ -66,11 +80,11 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
           (e) => e.req.status === 'APPROVED' && e.req.type === g.type && e.req.startDate === g.startDate && isSamePersonNameTR(e.req.personName, g.personName)
         );
         if (match) {
-          match.onDelete = () => c.confirmDeleteRecord(g);
+          match.record = g;
           return null;
         }
         const req = c.recordToRequest(g);
-        return { id: req.id, req, isRecord: true, onDelete: () => c.confirmDeleteRecord(g) };
+        return { id: req.id, req, isRecord: true, record: g };
       })
       .filter((e): e is NonNullable<typeof e> => e !== null);
     return [...requests, ...records].sort((a, b) => b.req.startDate.localeCompare(a.req.startDate));
@@ -80,8 +94,8 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   const found = useMemo(() => {
     const q = query.trim().toLocaleLowerCase('tr-TR');
     return finished.filter(
-      ({ req }) =>
-        (type === 'ALL' || req.type === type) &&
+      ({ req, isRecord }) =>
+        (type === 'ALL' || (type === 'RECORD' ? isRecord : type === 'APPROVED' || type === 'REJECTED' ? !isRecord && req.status === type : req.type === type)) &&
         (!q ||
           `${req.personName} ${req.swapWithPerson} ${recordWord(req)} ${req.desc} ${dayRange(req.startDate, req.endDate)}`
             .toLocaleLowerCase('tr-TR')
@@ -96,10 +110,21 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
     all.find((e) => e.id === c.selectedRequestId) || (wide ? (tab === 'done' ? found[0] : pendingEntries[0]) : undefined);
 
   const open = (id: string) => c.setSelectedRequestId(id);
+  const canDelete = (e: Entry) => (e.isRecord ? c.canEditSelectedUnit && !c.isReadOnlyPreviewMode : c.canDeleteRequest(e.req));
+  const deletable = found.filter(canDelete);
+  const picked = picks ? deletable.filter((e) => picks.has(e.id)) : [];
+  const toggle = (id: string) =>
+    setPicks((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const card = (e: Entry) => (
     <RequestCard
       key={e.id}
       wide={wide}
+      picked={picks && tab === 'done' ? picks.has(e.id) : undefined}
+      disabled={Boolean(picks) && tab === 'done' && !canDelete(e)}
       selected={chosen?.id === e.id}
       title={e.req.personName}
       line={requestLine(e.req)}
@@ -110,22 +135,70 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
             : stagePlace(e.req.status)
           : [mine.includes(e.req) ? '' : stagePlace(e.req.status), waitingText(e.req.createdAt)].filter(Boolean).join(', ')
       }
-      onClick={() => open(e.id)}
+      onClick={() => {
+        if (picks && tab === 'done') toggle(e.id);
+        if (wide || !picks || tab !== 'done') open(e.id);
+      }}
     />
   );
 
   const doneList = (
     <>
       <SearchInput value={query} onChange={setQuery} placeholder="Ad, tarih ya da tür ara" label="Biten kayıtlarda ara" />
-      {types.length > 1 && (
-        <Select aria-label="Kayıt türü" value={type} onChange={(e) => setType(e.target.value)}>
+      {finished.length > 1 && (
+        <Select aria-label="Kayıtları süz" value={type} onChange={(e) => setType(e.target.value)}>
           <option value="ALL">Bütün kayıtlar</option>
-          {types.map((t) => (
-            <option key={t} value={t}>
-              {t === 'İzin / Rapor' ? 'İzin ve rapor' : recordWord({ type: t }).split(',')[0]}
-            </option>
-          ))}
+          <optgroup label="Sonuca göre">
+            <option value="APPROVED">Onaylananlar</option>
+            <option value="REJECTED">Reddedilenler</option>
+            <option value="RECORD">Çizelgeye elle girilenler</option>
+          </optgroup>
+          {types.length > 1 && (
+            <optgroup label="Türe göre">
+              {types.map((t) => (
+                <option key={t} value={t}>
+                  {t === 'İzin / Rapor' ? 'İzin ve rapor' : recordWord({ type: t }).split(',')[0]}
+                </option>
+              ))}
+            </optgroup>
+          )}
         </Select>
+      )}
+      {picks ? (
+        <div className="sticky top-0 z-10 -my-1 py-1 bg-ya-bg flex flex-col gap-1">
+          <Btn
+            kind="dangerSolid"
+            icon={<Trash2 className="w-[18px] h-[18px]" aria-hidden="true" />}
+            disabled={picked.length === 0}
+            onClick={() =>
+              c.confirmDelete(
+                picked.map((e) => (e.isRecord ? { record: e.record } : { req: e.req, record: e.record })),
+                () => {
+                  setPicks(null);
+                  c.setSelectedRequestId(null);
+                }
+              )
+            }
+          >
+            {picked.length ? `Seçilen ${picked.length} kaydı sil` : 'Silinecekleri seç'}
+          </Btn>
+          <div className="flex items-center justify-between gap-3">
+            <LinkBtn onClick={() => setPicks(picked.length === deletable.length ? new Set() : new Set(deletable.map((e) => e.id)))}>
+              {picked.length === deletable.length ? 'Seçimi temizle' : `Hepsini seç (${deletable.length})`}
+            </LinkBtn>
+            <LinkBtn onClick={() => setPicks(null)}>Vazgeç</LinkBtn>
+          </div>
+          {!c.isSuperAdmin && deletable.length < found.length && (
+            <p className="text-sm text-ya-sub leading-snug pb-1">Biten talepleri yalnız süper yönetici silebilir.</p>
+          )}
+        </div>
+      ) : (
+        deletable.length > 0 && (
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm text-ya-sub">{found.length} kayıt</span>
+            <LinkBtn onClick={() => setPicks(new Set())}>Seç ve sil</LinkBtn>
+          </div>
+        )
       )}
       {found.length === 0 ? (
         <Empty>{finished.length === 0 ? 'Henüz biten talep ya da çizelge kaydı yok.' : 'Aramana uyan kayıt yok.'}</Empty>
@@ -149,12 +222,12 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
           c.pastDeletableRequests.length > 0 && {
             label: `Günü geçen ${c.pastDeletableRequests.length} talebi sil`,
             danger: true,
-            onClick: () => c.confirmDeleteRequests(c.pastDeletableRequests),
+            onClick: () => c.confirmDelete(c.pastDeletableRequests.map((req) => ({ req }))),
           },
           c.deletableRequests.length > 1 && {
             label: `Bekleyen ${c.deletableRequests.length} talebi sil`,
             danger: true,
-            onClick: () => c.confirmDeleteRequests(c.deletableRequests),
+            onClick: () => c.confirmDelete(c.deletableRequests.map((req) => ({ req }))),
           },
         ]}
       />
@@ -182,7 +255,7 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
       req={chosen.req}
       wide={wide}
       isRecord={chosen.isRecord}
-      onDeleteRecord={chosen.onDelete}
+      record={chosen.record}
       onClose={() => c.setSelectedRequestId(null)}
     />
   );

@@ -7,7 +7,7 @@ import type { AuthorizedAdminDoc, InstitutionUnitDoc, UnitLeaveRequestDoc } from
 import { canUserSignCurrentStage, getWorkflowStepsForRequest } from '../src/utils/approvalWorkflow';
 import {
   advanceUnitLeaveRequestStageInCloud,
-  deletePendingLeaveRequestInCloud,
+  deleteLeaveRequestInCloud,
   rejectOrDeleteUnitLeaveRequestInCloud,
   setServiceRuntimeTestContext,
   submitUnitLeaveRequestToCloud,
@@ -398,7 +398,7 @@ test('Süper yönetici her aşamayı sonuçlandırır, personel adına açtığ�
       await rejectOrDeleteUnitLeaveRequestInCloud(unit.id, 'filedReject' + i, 'Uygun değil', '', 'Süper Yönetici', { user: user('root'), unit });
       assert.equal((await stored('filedReject' + i)).status, 'REJECTED');
       await seed('filedDelete' + i, over);
-      await deletePendingLeaveRequestInCloud(unit.id, 'filedDelete' + i, { user: user('root'), unit });
+      await deleteLeaveRequestInCloud(unit.id, 'filedDelete' + i, { user: user('root'), unit });
     }
     // Other admins keep the independence rule in Firestore.
     await seed('mudurImzali', { status: 'PENDING_DIRECTOR', approvals: { applicant: stamp('ali'), quality: stamp('mudur') } });
@@ -427,7 +427,7 @@ test('Süper yönetici her aşamayı sonuçlandırır, personel adına açtığ�
   }
 });
 
-test('Bekleyen talebi yalnızca silme yetkisi olan yönetici siler, sonuçlanan talep korunur', async () => {
+test('Bekleyen talebi silme yetkisi olan yönetici, sonuçlanan talebi yalnız süper yönetici siler', async () => {
   const exists = async (id: string) => {
     let found = false;
     await env.withSecurityRulesDisabled(async (ctx) => { found = (await ctx.firestore().doc(requests + id).get()).exists; });
@@ -435,7 +435,7 @@ test('Bekleyen talebi yalnızca silme yetkisi olan yönetici siler, sonuçlanan 
   };
   const remove = (uid: string, id: string) => {
     act(uid);
-    return deletePendingLeaveRequestInCloud(unit.id, id, {
+    return deleteLeaveRequestInCloud(unit.id, id, {
       unit, myAdminDoc: admins[uid], user: user(uid), activeAssignmentId: null,
     });
   };
@@ -458,6 +458,20 @@ test('Bekleyen talebi yalnızca silme yetkisi olan yönetici siler, sonuçlanan 
   for (const status of ['APPROVED', 'REJECTED']) {
     await seed('sil' + status, { status });
     await assert.rejects(remove('mudur', 'sil' + status), /sonuçlandırılmış/);
+    await assertFails(db('mudur').doc(requests + 'sil' + status).delete());
     assert.equal(await exists('sil' + status), true);
+  }
+
+  const previous = process.env.SUPER_ADMIN_EMAIL;
+  process.env.SUPER_ADMIN_EMAIL = 'root@example.org';
+  try {
+    act('root');
+    for (const status of ['APPROVED', 'REJECTED']) {
+      await deleteLeaveRequestInCloud(unit.id, 'sil' + status, { unit, user: user('root') });
+      assert.equal(await exists('sil' + status), false);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.SUPER_ADMIN_EMAIL;
+    else process.env.SUPER_ADMIN_EMAIL = previous;
   }
 });

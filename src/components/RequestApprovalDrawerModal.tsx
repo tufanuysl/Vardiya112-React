@@ -34,6 +34,7 @@ import {
   OfficialLeavePetitionPaper,
   OfficialShiftSwapPaper,
   printOfficialPaperElement,
+  requestDateISO,
 } from './OfficialLeaveSwapForms';
 import { SignaturePadBox, getSavedSignatureFromStorage } from './SignaturePadBox';
 import {
@@ -43,7 +44,7 @@ import {
   rejectOrDeleteUnitLeaveRequestInCloud,
 } from '../services/institutionUnitService';
 import { db } from '../firebase';
-import { checkApprovals, fetchParafs, type CheckedStamp, type ParafRecord } from '../services/paraf';
+import { checkApprovals, fetchParafs, ownDesc, type CheckedStamp, type ParafRecord } from '../services/paraf';
 import { trDateFormatter } from '../shiftEngine';
 import { isCapacitorNative } from '../services/platform/platformService';
 
@@ -70,12 +71,11 @@ const NO_ADMINS: AuthorizedAdminDoc[] = [];
 
 const CHECK_LABEL = {
   VERIFIED: 'Kayıt doğrulandı',
-  UNRECORDED: 'Doğrulama kaydı yok',
   CHANGED: 'İçerik sonradan değişmiş',
 } as const;
 
 const StampCheckLine: React.FC<{ stamp: Partial<CheckedStamp>; isLight: boolean }> = ({ stamp, isLight }) => {
-  if (!stamp.check) return null;
+  if (!stamp.check || stamp.check === 'UNRECORDED') return null;
   const ok = stamp.check === 'VERIFIED';
   const Icon = ok ? ShieldCheck : AlertCircle;
   const tone = ok ? '' : stamp.check === 'CHANGED' ? (isLight ? 'text-rose-700' : 'text-rose-300') : isLight ? 'text-amber-800' : 'text-amber-300';
@@ -604,7 +604,8 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     swapWithPerson: requestDoc.swapWithPerson,
                     partnerGroupIdx: requestDoc.partnerGroupIdx,
                     swapShiftType: requestDoc.swapShiftType,
-                    desc: requestDoc.desc,
+                    desc: ownDesc(requestDoc),
+                    applicationDateISO: requestDateISO(requestDoc.createdAt),
                     verificationCode: requestDoc.verificationCode,
                     approvals: checkedDoc.approvals,
                     status: requestDoc.status,
@@ -623,7 +624,8 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
                     startDate: requestDoc.startDate,
                     endDate: requestDoc.endDate,
                     groupIdx: requestDoc.groupIdx,
-                    desc: requestDoc.desc,
+                    desc: ownDesc(requestDoc),
+                    applicationDateISO: requestDateISO(requestDoc.createdAt),
                     verificationCode: requestDoc.verificationCode,
                     approvals: checkedDoc.approvals,
                     status: requestDoc.status,

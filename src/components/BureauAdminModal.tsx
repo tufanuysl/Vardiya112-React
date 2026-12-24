@@ -32,7 +32,7 @@ import {
   canAdminCreateInstitutionCategory,
   canDeletePendingLeaveRequest,
   canManageSubordinateAdmins,
-  deletePendingLeaveRequestInCloud,
+  deleteLeaveRequestInCloud,
   deleteUnitAnnouncementFromCloud,
   deleteUnitRosterNoteFromCloud,
   getActiveAdminAssignmentId,
@@ -596,61 +596,21 @@ export const useAdminConsole = ({
       authorizedAdmins: allAuthorizedAdmins,
     });
 
+  /** Biten talep onay belgesidir; kurallar onu yalnız süper yöneticiye sildirir. */
   const canDeleteRequest = (r: UnitLeaveRequestDoc) =>
     !isReadOnlyPreviewMode &&
-    isLeaveRequestPendingStatus(r.status) &&
-    canDeletePendingLeaveRequest(activeUnit, r, myAdminDoc, isSuperAdmin, {
-      user: currentUser,
-      activeAssignmentId: activeAssignmentIdState,
-      knownUnits: allUnits,
-    });
+    (isLeaveRequestPendingStatus(r.status)
+      ? canDeletePendingLeaveRequest(activeUnit, r, myAdminDoc, isSuperAdmin, {
+          user: currentUser,
+          activeAssignmentId: activeAssignmentIdState,
+          knownUnits: allUnits,
+        })
+      : isSuperAdmin);
   const deletableRequests = pendingLeaveRequests.filter(canDeleteRequest);
   const todayForRequests = toISODate(new Date());
   const pastDeletableRequests = deletableRequests.filter((r) =>
     [r.startDate, r.endDate, r.swapTargetDate].every((d) => !d || d < todayForRequests)
   );
-
-  const confirmDeleteRequests = (requests: typeof pendingLeaveRequests) => {
-    const shown = requests.slice(0, 5).map(
-      (r) => `${r.personName} · ${r.type} · ${trDateFormatter(r.startDate)}`
-    );
-    setConfirmDialog({
-      title: requests.length === 1 ? 'Bekleyen Talebi Sil' : `${requests.length} Bekleyen Talebi Sil`,
-      description:
-        'Talep sunucudan kalıcı olarak silinir, onay bekleyenlere artık bildirim olarak düşmez. Personele ret bildirimi gitmez ve bu işlem geri alınamaz.',
-      confirmLabel: requests.length === 1 ? 'Kalıcı Olarak Sil' : `${requests.length} Talebi Sil`,
-      variant: 'danger',
-      details: requests.length > 5 ? [...shown, `ve ${requests.length - 5} talep daha`] : shown,
-      onConfirm: async () => {
-        setConfirmBusy(true);
-        let deleted = 0;
-        let firstError: unknown = null;
-        for (const r of requests) {
-          try {
-            await deletePendingLeaveRequestInCloud(r.unitId, r.id, {
-              unit: activeUnit,
-              myAdminDoc,
-              activeAssignmentId: activeAssignmentIdState,
-            });
-            deleted += 1;
-          } catch (err) {
-            firstError ??= err;
-          }
-        }
-        setConfirmBusy(false);
-        setConfirmDialog(null);
-        if (deleted > 0) {
-          onTriggerToast('Bekleyen Talepler Silindi', `${deleted} talep kalıcı olarak silindi.`);
-        }
-        if (firstError) {
-          const reason = formatFriendlyError(firstError, 'Talep silinemedi.');
-          setAuthError(
-            requests.length === 1 ? reason : `${requests.length - deleted} talep silinemedi: ${reason}`
-          );
-        }
-      },
-    });
-  };
 
   const isTestAdmin = isTestAdminRole(isSuperAdmin, myAdminDoc);
   const canManageAdmins = canManageSubordinateAdmins(isSuperAdmin, myAdminDoc, {
@@ -2739,23 +2699,73 @@ export const useAdminConsole = ({
     };
   };
 
-  const confirmDeleteRecord = (grp: RosterRecordGroup) => {
-    if (!activeUnit) return;
+  /**
+   * Talepleri ve çizelgeye işlenmiş kayıtları siler. Onaylı talebin çizelgedeki karşılığı
+   * kendiliğinden silinmez; yönetici pencerede ayrıca seçer.
+   */
+  const confirmDelete = (entries: Array<{ req?: UnitLeaveRequestDoc; record?: RosterRecordGroup; keepPhoto?: boolean }>, onDone?: () => void) => {
+    if (!activeUnit || entries.length === 0) return;
+    const unitId = activeUnit.id;
+    const requests = entries.filter((e) => e.req);
+    const recordsOnly = entries.filter((e) => !e.req && e.record);
+    const linked = requests.filter((e) => e.record).length;
+    const one = entries.length === 1;
+    const line = (e: (typeof entries)[number]) => {
+      const x = e.req || e.record!;
+      return `${x.personName}, ${recordWord(x).toLocaleLowerCase('tr-TR')}, ${dayRange(x.startDate, x.endDate)}`;
+    };
+    const shown = entries.slice(0, 5).map(line);
     setConfirmDialog({
-      title: 'Kayıt çizelgeden silinsin mi?',
-      description: `${grp.personName}, ${recordWord(grp).toLocaleLowerCase('tr-TR')}, ${dayRange(grp.startDate, grp.endDate)}. Bu işlem geri alınamaz.`,
-      confirmLabel: 'Kaydı sil',
+      title: one ? (requests.length ? 'Talep silinsin mi?' : 'Kayıt çizelgeden silinsin mi?') : `${entries.length} kayıt silinsin mi?`,
+      description: [
+        requests.length > 0 &&
+          (requests.length === 1
+            ? 'Talep ve dilekçesi kalıcı olarak silinir, personelin listesinden de kalkar.'
+            : 'Talepler ve dilekçeleri kalıcı olarak silinir, personelin listesinden de kalkar.'),
+        requests.some((e) => isLeaveRequestPendingStatus(e.req!.status)) && 'Bekleyen talep için personele ret bildirimi gitmez.',
+        recordsOnly.length > 0 &&
+          (requests.length > 0 ? `${recordsOnly.length} tanesi çizelgeye elle girilmiş, çizelgeden de silinir.` : 'O günler çizelgede normal nöbet düzenine döner.'),
+        'Geri alınamaz.',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      details: entries.length > 5 ? [...shown, `ve ${entries.length - 5} kayıt daha`] : shown,
+      checkLabel: linked ? (one ? 'Çizelgedeki kaydı da sil' : `${linked} talebin çizelgedeki kaydını da sil`) : undefined,
+      checkHint: linked ? 'Seçmezsen çizelge olduğu gibi kalır.' : undefined,
+      confirmLabel: one ? 'Sil' : `${entries.length} kaydı sil`,
       variant: 'danger',
-      onConfirm: async () => {
+      onConfirm: async (_input, withRecords) => {
         setConfirmBusy(true);
-        try {
-          await Promise.all(grp.items.map((cn) => deleteUnitRosterNoteFromCloud(activeUnit.id, cn.id)));
-          onTriggerToast('Kayıt silindi', `${grp.personName}, ${dayRange(grp.startDate, grp.endDate)}`);
-        } catch (err) {
-          setAuthError(formatFriendlyError(err, 'Kayıt silinemedi.'));
-        } finally {
-          setConfirmBusy(false);
-          setConfirmDialog(null);
+        let deleted = 0;
+        let firstError: unknown = null;
+        for (const e of entries) {
+          try {
+            if (e.record && (!e.req || withRecords)) {
+              await Promise.all(e.record.items.map((n) => deleteUnitRosterNoteFromCloud(unitId, n.id, e.keepPhoto)));
+            }
+            if (e.req) {
+              await deleteLeaveRequestInCloud(e.req.unitId, e.req.id, {
+                unit: activeUnit,
+                myAdminDoc,
+                activeAssignmentId: activeAssignmentIdState,
+                // Rapor fotoğrafı iki kayıtta ortaktır; çizelgedeki kalıyorsa silinmez.
+                keepAttachment: Boolean(e.record) && !withRecords,
+              });
+            }
+            deleted += 1;
+          } catch (err) {
+            firstError ??= err;
+          }
+        }
+        setConfirmBusy(false);
+        setConfirmDialog(null);
+        if (deleted > 0) {
+          onTriggerToast(one ? 'Silindi' : `${deleted} kayıt silindi`, one ? line(entries[0]) : 'Kalıcı olarak silindi.');
+          onDone?.();
+        }
+        if (firstError) {
+          const reason = formatFriendlyError(firstError, 'Kayıt silinemedi.');
+          setAuthError(one ? reason : `${entries.length - deleted} kayıt silinemedi: ${reason}`);
         }
       },
     });
@@ -2871,12 +2881,11 @@ export const useAdminConsole = ({
     canDeleteRequest,
     deletableRequests,
     pastDeletableRequests,
-    confirmDeleteRequests,
+    confirmDelete,
     approveRequest,
     rejectRequest,
     openReportPhoto,
     recordToRequest,
-    confirmDeleteRecord,
     groupedCloudNotes,
     filteredCloudNotes,
     recordSearchQuery,
