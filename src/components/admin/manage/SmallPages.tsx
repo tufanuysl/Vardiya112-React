@@ -151,7 +151,7 @@ export const SupersPage: React.FC<PageProps> = ({ c }) => {
 };
 
 export const VisibilityPage: React.FC<PageProps> = ({ c }) => {
-  const [policy, setPolicy] = useState<AccessPolicy>({ approvedOnly: false, provinceOnly: false });
+  const [policy, setPolicy] = useState<AccessPolicy>({ approvedOnly: true, provinceOnly: false });
   useEffect(() => watchAccessPolicy(setPolicy), []);
   const accounts = useAccounts(c);
   const { approvedOnly, provinceOnly } = policy;
@@ -173,7 +173,7 @@ export const VisibilityPage: React.FC<PageProps> = ({ c }) => {
       approvedOnly
         ? {
             title: 'Çizelge herkese açılsın mı?',
-            description: 'Uygulamaya giriş yapan herkes, onaylı olmasa da çizelgeyi görebilecek.',
+            description: 'E-postasını doğrulayan herkes, onaylı olmasa da çizelgeyi görebilecek.',
             confirmLabel: 'Herkese aç',
             variant: 'warning',
           }
@@ -226,7 +226,7 @@ export const VisibilityPage: React.FC<PageProps> = ({ c }) => {
       <Card>
         <Row
           title="Yalnız onaylı hesaplar görsün"
-          note={approvedOnly ? 'Çizelgeyi onaylı personel ve yöneticiler görüyor.' : 'Şu an giriş yapan herkes çizelgeyi görebiliyor. Açmadan önce bekleyen hesapları onayla.'}
+          note={approvedOnly ? 'Çizelgeyi onaylı personel ve yöneticiler görüyor.' : 'Şu an e-postasını doğrulayan herkes çizelgeyi görebiliyor. Açmadan önce bekleyen hesapları onayla.'}
           right={<Switch label="Yalnız onaylı hesaplar görsün" checked={approvedOnly} onChange={toggleApproved} />}
         />
         {approvedOnly && (cities > 1 || provinceOnly) && (

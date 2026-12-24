@@ -326,6 +326,7 @@ export async function refreshCalendarFeedIfNeeded(
 
   try {
     const token = await uploadFeed(ics, false, state.token);
+    if (getCalendarFeedState().token !== state.token) return false;
     saveCalendarFeedState({
       enabled: true,
       token,
@@ -335,7 +336,10 @@ export async function refreshCalendarFeedIfNeeded(
     return true;
   } catch (err) {
     // Link başka cihazdan yenilendi ya da kapatıldı: bu cihaz eski linki yeniden açmaz, kendi kaydını bırakır.
-    if (err instanceof CalendarFeedChangedError) saveCalendarFeedState({ ...EMPTY_STATE });
+    // Yanıt beklerken kişi bu cihazda linki yenilediyse yeni linkin kaydına dokunulmaz.
+    if (err instanceof CalendarFeedChangedError && getCalendarFeedState().token === state.token) {
+      saveCalendarFeedState({ ...EMPTY_STATE });
+    }
     return false;
   }
 }

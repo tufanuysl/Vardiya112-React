@@ -42,7 +42,7 @@ Taşıma sırasında kimse uygulamada işlem yapmamalıdır; alınan dosyadan so
 
 ## Başka illere açılırken
 
-1. **Personel > Hesaplar** sayfasında "Yalnız onaylı hesaplar görsün" açılır.
+1. **Yönetim > Çizelgeyi kim görür** sayfasında "Yalnız onaylı hesaplar görsün" açık olmalıdır. Yeni kurulumda açık gelir.
 2. İkinci ilin birimi eklenince aynı yerde "Herkes yalnız kendi ilini görsün" çıkar. Açılınca personel bağlı olduğu ili, yönetici görevli olduğu illeri okur. Güncellenmemiş uygulamalar bütün listeyi istediği için çizelgeyi göremez; önce herkes güncellenmelidir.
 3. **Yönetici Atamaları > Süper yöneticiler** listesinden bütün illerde yetkili kişiler eklenir. Yalnız ana yönetici ekleyip kaldırabilir; tek il için İl Yöneticisi ataması yeterlidir.
 

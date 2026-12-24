@@ -52,11 +52,17 @@ service cloud.firestore {
         ownsVerifiedLock(get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data);
     }
 
+    // Eski kayıtlarda anahtar yalnız personKey alanındadır.
+    function profileKey(p) {
+      return p.get('personnelKey', p.get('personKey', ''));
+    }
+
     function ownsVerifiedLock(p) {
+      let key = profileKey(p);
       return p.get('verificationStatus', '') == 'VERIFIED' &&
-        isValidId(p.get('activeUnitId', '')) && isValidPersonKey(p.get('personnelKey', '')) &&
-        exists(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(p.personnelKey)) &&
-        isVerifiedLockOwner(get(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(p.personnelKey)).data);
+        isValidId(p.get('activeUnitId', '')) && isValidPersonKey(key) &&
+        exists(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(key)) &&
+        isVerifiedLockOwner(get(/databases/$(database)/documents/units/$(p.activeUnitId)/profileLocks/$(key)).data);
     }
 
     function isVerifiedLockOwner(lock) {
@@ -903,8 +909,7 @@ service cloud.firestore {
         // Profildeki ad (workerName) kişinin kendisince değiştirilebilir; panodaki ad,
         // kişinin değiştiremediği doğrulanmış personel anahtarıyla eşleşmelidir.
         function swapCallerKey() {
-          let p = swapCallerProfile();
-          return p.get('personnelKey', p.get('personKey', ''));
+          return profileKey(swapCallerProfile());
         }
         function isValidSwapOffer(d) {
           return d.keys().hasOnly([
@@ -1488,7 +1493,7 @@ service cloud.firestore {
           // Belgede görünen ad serbest yazılamaz: onaylı personel kaydından ya da yönetici kaydından gelir.
           function isSignerName(d) {
             return (d.identity == 'PERSONEL' && isApprovedMember() && personSlug(d.signerName) ==
-                get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.personnelKey) ||
+                profileKey(get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data)) ||
               (d.identity == 'YETKILI' && hasAuthorizedAdminDoc() && getCallerAdminDoc().name == d.signerName) ||
               (d.identity == 'ANA_YONETICI' && isSuperAdmin());
           }

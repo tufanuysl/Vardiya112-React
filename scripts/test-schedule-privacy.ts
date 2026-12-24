@@ -27,6 +27,9 @@ before(async () => {
     await store.doc(root + '/tableMeta/style').set({ unitId: 'birim1' });
     await store.doc(root + '/announcements/a').set({ unitId: 'birim1' });
     await store.doc(root + '/announcements/a/chunks/0').set({ unitId: 'birim1', announcementId: 'a' });
+    // Eski biçimli onaylı kayıt: anahtar yalnız personKey alanında.
+    await store.doc('userProfiles/ali').set({ ownerUid: 'ali', activeUnitId: 'birim1', activeUnitCity: 'Kütahya', personKey: 'ali_can', myGroupIdx: 0, verificationStatus: 'VERIFIED' });
+    await store.doc(root + '/profileLocks/ali_can').set({ unitId: 'birim1', personKey: 'ali_can', groupIdx: 0, ownerUid: 'ali', verificationStatus: 'VERIFIED' });
     for (let i = 0; i < 45; i++) await store.doc(`${root}/rosterNotes/r${i}`).set(note('Raporlu'));
     await store.doc(root + '/rosterNotes/foto').set(note('Raporlu', { hasPrivateDetail: true }));
     await store.doc(root + '/rosterNoteDetails/foto').set({ unitId: 'birim1', noteId: 'foto', privateDesc: 'Heyet raporu' });
@@ -44,7 +47,8 @@ test('Kurum, çizelge, tablo düzeni ve duyurular oturum açmadan okunamaz', asy
   ]);
   await readAll(env.unauthenticatedContext().firestore(), assertFails);
   await readAll(user('x', { firebase: { sign_in_provider: 'anonymous', identities: {} } }), assertFails);
-  // Kullanıcı adıyla açılan hesapların e-postası doğrulanmamış olur; onlar da okuyabilmeli.
+  await readAll(user('onaysiz'), assertFails);
+  // Kullanıcı adıyla açılan hesapların e-postası doğrulanmamış olur; onaylıysa onlar da okuyabilmeli.
   await readAll(user('ali', { email_verified: false, firebase: { sign_in_provider: 'password', identities: {} } }), assertSucceeds);
 });
 
