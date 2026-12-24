@@ -937,7 +937,9 @@ service cloud.firestore {
           hasExistingUnitAnyPermission(unitId, ['leave.view', 'leave.approve', 'leave.approve_gs', 'shift.view'], -2)
         );
 
+        // Kimlik sabittir (sahip_tarih_vardiya): aynı kişi aynı nöbeti ikinci kez ilan edemez.
         allow create: if isValidId(unitId) && isValidId(offerId) &&
+          offerId == request.auth.uid + '_' + request.resource.data.date + '_' + request.resource.data.shiftType &&
           isVerifiedUserInUnit(unitId) &&
           isValidSwapOffer(request.resource.data) &&
           request.resource.data.ownerUid == request.auth.uid &&
