@@ -4436,7 +4436,9 @@ export async function addUnitRosterNoteRangeToCloud(params: {
 
 export async function deleteUnitRosterNoteFromCloud(
   unitId: string,
-  noteId: string
+  noteId: string,
+  /** The approved request still shows the same report photo. */
+  keepAttachment = false
 ): Promise<void> {
   const activeDb = getActiveDb();
   const path = `units/${unitId}/rosterNotes/${noteId}`;
@@ -4447,7 +4449,7 @@ export async function deleteUnitRosterNoteFromCloud(
       const detailSnap = await getDoc(detailRef);
       if (detailSnap.exists()) {
         const det = detailSnap.data() as Partial<RosterNotePrivateDetailDoc>;
-        if (det.attachmentStoragePath) {
+        if (det.attachmentStoragePath && !keepAttachment) {
           await deletePrivateAttachmentFromStorage(det.attachmentStoragePath);
         }
         await deleteDoc(detailRef);
@@ -5798,11 +5800,11 @@ export function canDeletePendingLeaveRequest(
 }
 
 /**
- * Permanently deletes a request that is still waiting for approval, so it stops
- * notifying its reviewers. Unlike a rejection it is not an approval decision, so
- * an admin who signed an earlier stage may still clean it up. Finished requests stay.
+ * Permanently deletes a request. A pending one stops notifying its reviewers; unlike a
+ * rejection this is not an approval decision, so an admin who signed an earlier stage may
+ * still clean it up. Finished requests are records: only a super admin may delete them.
  */
-export async function deletePendingLeaveRequestInCloud(
+export async function deleteLeaveRequestInCloud(
   unitId: string,
   reqId: string,
   options?: {
@@ -5810,6 +5812,8 @@ export async function deletePendingLeaveRequestInCloud(
     myAdminDoc?: AuthorizedAdminDoc | null;
     user?: (PermissibleAuthUser & { displayName?: string | null }) | null;
     activeAssignmentId?: string | null;
+    /** The roster record stays and still shows the same report photo. */
+    keepAttachment?: boolean;
   }
 ): Promise<void> {
   assertPreviewWritable();
@@ -5830,8 +5834,8 @@ export async function deletePendingLeaveRequestInCloud(
       const snap = await transaction.get(reqRef);
       if (!snap.exists()) return; // Already removed by another admin.
       const live = snap.data() as UnitLeaveRequestDoc;
-      if (!isLeaveRequestPendingStatus(live.status)) {
-        refusal = 'Bu talep zaten sonuçlandırılmış; yalnızca onay bekleyen talepler silinebilir.';
+      if (!isSuper && !isLeaveRequestPendingStatus(live.status)) {
+        refusal = 'Bu talep sonuçlandırılmış; biten talepleri yalnız süper yönetici silebilir.';
       } else if (
         !isSuper &&
         !canDeletePendingLeaveRequest(unit, live, adminDoc, false, {
@@ -5849,7 +5853,7 @@ export async function deletePendingLeaveRequestInCloud(
     handleFirestoreError(error, OperationType.DELETE, `units/${unitId}/leaveRequests/${reqId}`);
   }
   if (refusal) throw new Error(refusal);
-  if (attachmentPath) await deletePrivateAttachmentFromStorage(attachmentPath);
+  if (attachmentPath && !options?.keepAttachment) await deletePrivateAttachmentFromStorage(attachmentPath);
 }
 
 /**

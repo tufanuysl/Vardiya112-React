@@ -82,7 +82,7 @@ export function writeParaf(
 
 /**
  * Yeni Firestore kuralları yayınlanana kadar onay kaydı reddedilir. O durumda onay kayıtsız tamamlanır;
- * belge bu aşamayı "doğrulama kaydı yok" diye gösterir.
+ * belgenin altındaki not ayrı onay kaydı olmadığını söyler.
  */
 export async function withParaf<T>(run: (record: boolean) => Promise<T>): Promise<T> {
   try {
@@ -104,14 +104,16 @@ export interface CheckedStamp extends FormApprovalStamp {
   deviceCheck?: boolean;
 }
 
+/** Personelin yazdığı açıklama. Ret gerekçesi açıklamanın sonuna eklenir; imzalanan içerik ondan öncesidir. */
+export const ownDesc = (r: Pick<UnitLeaveRequestDoc, 'status' | 'desc'>): string =>
+  r.status === 'REJECTED' ? (r.desc || '').replace(/(^| · )Red Nedeni: [\s\S]*$/, '') : r.desc || '';
+
 /** Onayları kayıtlarıyla karşılaştırır. Kaydı olan aşamada ad ve saat, telefondan değil kayıttan gelir. */
 export function checkApprovals(
   request: UnitLeaveRequestDoc,
   records: ParafRecord[]
 ): Partial<Record<keyof LeaveRequestApprovalsMap, CheckedStamp>> {
-  // Ret gerekçesi açıklamanın sonuna eklenir; imzalanan içerik ondan öncesidir.
-  const desc = request.status === 'REJECTED' ? (request.desc || '').replace(/(^| · )Red Nedeni: [\s\S]*$/, '') : request.desc;
-  const hash = requestContentHash(request.id, { ...request, desc });
+  const hash = requestContentHash(request.id, { ...request, desc: ownDesc(request) });
   const out: Partial<Record<keyof LeaveRequestApprovalsMap, CheckedStamp>> = {};
   for (const [key, stamp] of Object.entries(request.approvals ?? {}) as [keyof LeaveRequestApprovalsMap, FormApprovalStamp][]) {
     const record = records.find((r) => r.stage === key);

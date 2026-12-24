@@ -3,10 +3,10 @@ import { Check, FileImage, FileText, Minus, X } from 'lucide-react';
 import type { UnitLeaveRequestDoc } from '../../types';
 import { db } from '../../firebase';
 import { querySingleDayForGroup } from '../../shiftEngine';
-import { checkApprovals, fetchParafs, type CheckedStamp, type ParafRecord } from '../../services/paraf';
+import { checkApprovals, fetchParafs, ownDesc, type CheckedStamp, type ParafRecord } from '../../services/paraf';
 import { getRequestStageMeta, getWorkflowStepsForRequest, isLeaveRequestPendingStatus } from '../../utils/approvalWorkflow';
 import type { AdminConsole } from '../BureauAdminModal';
-import { OfficialLeavePetitionPaper, OfficialShiftSwapPaper } from '../OfficialLeaveSwapForms';
+import { OfficialLeavePetitionPaper, OfficialShiftSwapPaper, requestDateISO } from '../OfficialLeaveSwapForms';
 import { getSavedSignatureFromStorage, SignaturePadBox } from '../SignaturePadBox';
 import { PaperPanel } from './OfficialPaper';
 import { addDays, dayCount, dayMonth, dayRange, millis, plainDesc, recordWord, shiftWord, stagePlace, stampTime, stepName } from './tr';
@@ -56,7 +56,7 @@ const Fact: React.FC<{ label: string; children: React.ReactNode }> = ({ label, c
 
 const CHECK_WORDS: Record<CheckedStamp['check'], string> = {
   VERIFIED: 'kayıt doğrulandı',
-  UNRECORDED: 'doğrulama kaydı yok',
+  UNRECORDED: '',
   CHANGED: 'içerik onaydan sonra değişmiş',
 };
 
@@ -67,7 +67,8 @@ interface RequestDetailProps {
   onClose: () => void;
   /** Çizelgeye elle girilmiş kayıt: onay sırası yoktur */
   isRecord?: boolean;
-  onDeleteRecord?: () => void;
+  /** Çizelgedeki karşılığı */
+  record?: AdminConsole['groupedCloudNotes'][number];
 }
 
 /** Bir talebin ayrıntısı, onay sırası, onay düğmeleri ve belgesi. */
@@ -76,7 +77,7 @@ const showWhole = (el: HTMLElement | null) => {
   if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' }));
 };
 
-export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onClose, isRecord = false, onDeleteRecord }) => {
+export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onClose, isRecord = false, record }) => {
   const [records, setRecords] = useState<ParafRecord[] | 'unavailable' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -104,6 +105,8 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
     [req, records]
   );
   const contentChanged = Object.values(checked.approvals ?? {}).some((s) => (s as Partial<CheckedStamp>)?.check === 'CHANGED');
+  const unrecorded = Object.values(checked.approvals ?? {}).some((s) => (s as Partial<CheckedStamp>)?.check === 'UNRECORDED');
+  const ownText = plainDesc(ownDesc(req));
   const rejectedBy = (Array.isArray(records) && records.find((r) => r.stage === 'rejected')?.signerName) || req.rejectedBy;
 
   const isSwap = req.type === 'Nöbet Değişimi';
@@ -177,7 +180,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
           const role = stepName(step.key);
           if (step.status === 'done') {
             const note = [
-              role,
+              stamp?.signedBy ? role : '',
               stamp?.signedAtIso ? stampTime(new Date(stamp.signedAtIso)) : '',
               stamp?.check ? (stamp.check === 'VERIFIED' && stamp.deviceCheck ? 'ekran kilidiyle doğrulandı' : CHECK_WORDS[stamp.check]) : '',
             ]
@@ -207,9 +210,14 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
               <StepItem key={step.key} last={last} kind="me" title={role} note="Onayı bekleniyor" />
             );
           }
-          return <StepItem key={step.key} last={last} kind="next" title={role} note={step.key === 'director' ? 'Son onayı verir, çizelgeye işlenir' : undefined} />;
+          return <StepItem key={step.key} last={last} kind="next" title={role} note={!isPending ? 'Sıra gelmedi' : step.key === 'director' ? 'Son onayı verir, çizelgeye işlenir' : undefined} />;
         })}
       </ol>
+      {unrecorded && (
+        <p className="px-3.5 lg:px-4 py-3 border-t border-ya-line text-[13px] lg:text-sm leading-snug text-ya-sub">
+          Bu onayların ayrı güvenlik kaydı yok. Adlar ve saatler talepte yazdığı gibi gösteriliyor.
+        </p>
+      )}
     </Card>
   );
 
@@ -238,7 +246,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
             {emptyShifts.length > 5 ? ` ve ${emptyShifts.length - 5} nöbet daha` : ''}
           </Fact>
         )}
-        {plainDesc(req.desc) && <Fact label="Açıklama">{plainDesc(req.desc)}</Fact>}
+        {ownText && <Fact label="Açıklama">{ownText}</Fact>}
       </dl>
     </Card>
   );
@@ -329,7 +337,8 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
               swapWithPerson: req.swapWithPerson,
               partnerGroupIdx: req.partnerGroupIdx,
               swapShiftType: req.swapShiftType,
-              desc: req.desc,
+              desc: ownDesc(req),
+              applicationDateISO: requestDateISO(req.createdAt),
               verificationCode: req.verificationCode,
               approvals: checked.approvals,
               status: req.status,
@@ -347,7 +356,8 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
               startDate: req.startDate,
               endDate: req.endDate,
               groupIdx: req.groupIdx,
-              desc: req.desc,
+              desc: ownDesc(req),
+              applicationDateISO: requestDateISO(req.createdAt),
               verificationCode: req.verificationCode,
               approvals: checked.approvals,
               status: req.status,
@@ -404,8 +414,8 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
     <MoreMenu
       label="Diğer işlemler"
       items={[
-        c.canDeleteRequest(req) && { label: 'Talebi sil', danger: true, onClick: () => c.confirmDeleteRequests([req]) },
-        onDeleteRecord && c.canEditSelectedUnit && { label: 'Kaydı çizelgeden sil', danger: true, onClick: onDeleteRecord },
+        !isRecord && c.canDeleteRequest(req) && { label: 'Talebi sil', danger: true, onClick: () => c.confirmDelete([{ req, record }]) },
+        record && c.canEditSelectedUnit && { label: 'Kaydı çizelgeden sil', danger: true, onClick: () => c.confirmDelete([{ record, keepPhoto: !isRecord }]) },
       ]}
     />
   );
@@ -431,7 +441,8 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
   }
 
   return (
-    <div className="flex-1 min-w-0 @container">
+    // Uzun listede aşağıdaki kayda basınca ayrıntı ekranda kalsın
+    <div className="flex-1 min-w-0 @container sticky top-5 max-h-[calc(100dvh-7rem)] overflow-y-auto -mx-2 px-2 pb-2">
       <div className="grid gap-6 items-start @min-[640px]:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
         <div className="min-w-0 flex flex-col gap-3.5">
           <div className="flex items-start justify-between gap-2">
