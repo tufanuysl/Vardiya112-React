@@ -17,6 +17,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db } from '../firebase';
+import { buildPersonLockKey } from '../utils/rosterIdentity';
 
 export type SwapOfferShiftType = 'GUNDUZ' | 'AKSAM' | '24';
 export type SwapOfferStatus = 'OPEN' | 'TAKEN' | 'CANCELLED';
@@ -99,20 +100,34 @@ export function subscribeToSwapOffers(
   );
 }
 
-/** Kurallar adı ve grubu profil kaydıyla karşılaştırır; bu yüzden profilden okunur. */
+/**
+ * Kurallar grubu profil kaydıyla, adı ise doğrulanmış personel anahtarıyla karşılaştırır.
+ * Profildeki ad anahtarla uyuşmazsa ad, kişinin kilit kaydından (personel listesindeki ad) alınır.
+ */
 async function readMyIdentity(): Promise<{ uid: string; name: string; groupIdx: number }> {
   const user = auth.currentUser;
   if (!user) throw new SwapBoardError('NOT_SIGNED_IN', 'Takas panosu için giriş yapman gerekiyor.');
   const snap = await getDoc(doc(db, 'userProfiles', user.uid));
   const data = snap.exists() ? snap.data() : null;
-  const name = typeof data?.workerName === 'string' ? data.workerName.trim() : '';
+  const profileName = typeof data?.workerName === 'string' ? data.workerName.trim() : '';
   const groupIdx = typeof data?.myGroupIdx === 'number' ? data.myGroupIdx : -1;
-  if (!name || groupIdx < 0 || data?.verificationStatus !== 'VERIFIED') {
-    throw new SwapBoardError(
-      'NOT_VERIFIED',
-      NOT_VERIFIED_MESSAGE
-    );
+  const key =
+    typeof data?.personnelKey === 'string' && data.personnelKey
+      ? data.personnelKey
+      : typeof data?.personKey === 'string'
+      ? data.personKey
+      : '';
+  const unitId = typeof data?.activeUnitId === 'string' ? data.activeUnitId : '';
+  if (groupIdx < 0 || !key || !unitId || data?.verificationStatus !== 'VERIFIED') {
+    throw new SwapBoardError('NOT_VERIFIED', NOT_VERIFIED_MESSAGE);
   }
+  let name = profileName && buildPersonLockKey(profileName) === key ? profileName : '';
+  if (!name) {
+    const lock = await getDoc(doc(db, 'units', unitId, 'profileLocks', key)).catch(() => null);
+    const lockName = lock?.exists() && typeof lock.data().personName === 'string' ? lock.data().personName.trim() : '';
+    if (lockName && buildPersonLockKey(lockName) === key) name = lockName;
+  }
+  if (!name) throw new SwapBoardError('NOT_VERIFIED', NOT_VERIFIED_MESSAGE);
   return { uid: user.uid, name, groupIdx };
 }
 
