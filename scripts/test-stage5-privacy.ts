@@ -19,7 +19,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { getBytes, ref, uploadBytes } from 'firebase/storage';
+import { deleteObject, getBytes, ref, uploadBytes } from 'firebase/storage';
 import {
   addUnitRosterNoteToCloud,
   mergeRosterNotesWithPrivateDetails,
@@ -281,6 +281,19 @@ async function runStage5PrivacySuite(): Promise<void> {
           'leave.view', 'leave.approve_gs',
           'report.view', 'report.create', 'report.edit',
         ],
+      })
+    );
+
+    // Kurumda görevi olan ama rapor/izin yetkisi olmayan yönetici (yalnız personel listesi)
+    await setDoc(
+      doc(adminDb, 'authorizedAdmins', 'izinsiz-kth@test.local'),
+      makeAdminDoc('izinsiz-kth@test.local', {
+        hierarchyTier: 'INSTITUTION_ADMIN',
+        city: 'Kütahya',
+        unitCode: 'KTH112',
+        institutionType: 'CAGRI_ALICI',
+        adminRole: 'UNIT_SUPERVISOR',
+        permissions: ['admin.panel.access', 'personnel.view'],
       })
     );
 
@@ -712,6 +725,22 @@ async function runStage5PrivacySuite(): Promise<void> {
     await assertFails(getDoc(doc(group0Db, 'units', 'kutahya-112-merkez', 'rosterNoteDetails', 'note-priv-g1')));
     await assertFails(getDoc(doc(group0Db, 'units', 'kutahya-112-merkez', 'leaveRequests', 'leave-g1')));
     await assertFails(getBytes(ref(group0Storage, 'units/kutahya-112-merkez/groups/1/users/worker-g1/note-priv-g1/rapor-g1.pdf')));
+  });
+
+  await runCase('S5-08b', 'Rapor/izin yetkisi olmayan kurum yöneticisi Storage rapor dosyasını okuyamaz, yükleyemez, silemez', async () => {
+    const noPermStorage = testEnv
+      .authenticatedContext('noperm-admin-uid', { email: 'izinsiz-kth@test.local', email_verified: true })
+      .storage();
+    const file = 'units/kutahya-112-merkez/groups/0/users/worker-a/note-priv-a/rapor.pdf';
+    await assertFails(getBytes(ref(noPermStorage, file)));
+    await assertFails(
+      uploadBytes(ref(noPermStorage, 'units/kutahya-112-merkez/groups/0/admin/noperm-rec/ek.pdf'), new Uint8Array([1, 2, 3]), {
+        contentType: 'application/pdf',
+      })
+    );
+    await assertFails(deleteObject(ref(noPermStorage, file)));
+    // Aynı kurumda rapor yetkisi olan yönetici okumaya devam eder
+    await assertSucceeds(getBytes(ref(instStorage, file)));
   });
 
   await runCase('S5-09', 'INSTITUTION_ADMIN (Kütahya Merkez) kendi kurumunun tüm gruplarına erişebilir, Tavşanlı ve Bursa verilerine ERİŞEMEZ', async () => {
