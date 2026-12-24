@@ -71,8 +71,21 @@ service firebase.storage {
       return firestore.get(/databases/(default)/documents/authorizedAdmins/$(request.auth.token.email.lower())).data;
     }
 
-    function doesSingleAssignMatch(assign, unitId, unitData, groupIdxInt) {
+    // Dosyalar sağlık raporu içerebilir: birimde görev yetmez, görevin ilgili izni de olmalıdır
+    // (firestore.rules > rosterNoteDetails ile aynı izin listeleri).
+    function readPerms() {
+      return ['report.view', 'leave.view', 'shift.view', 'shift.edit', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director', 'leave.approve'];
+    }
+    function writePerms() {
+      return ['shift.create', 'shift.edit', 'leave.approve_director', 'leave.approve_bureau', 'leave.approve', 'report.create', 'report.edit'];
+    }
+    function deletePerms() {
+      return ['shift.delete', 'leave.delete', 'shift.edit', 'report.delete'];
+    }
+
+    function doesSingleAssignMatch(assign, unitId, unitData, groupIdxInt, perms) {
       return assign is map &&
+        assign.get('permissions', []).hasAny(perms) &&
         unitData.city.upper() != 'ALL' &&
         assign.get('city', '').upper() == unitData.city.upper() && (
           assign.get('tier', '') == 'PROVINCE_ADMIN' ||
@@ -90,16 +103,24 @@ service firebase.storage {
         );
     }
 
-    function doesAdminMatchUnitGroup(adminDoc, unitId, unitData, groupIdxInt) {
+    // Atamasız eski kayıtlar: izin listesi varsa ona, yoksa role bakılır (firestore.rules > legacyRecordGrants).
+    function legacyGrants(adminDoc, perms) {
+      return ('permissions' in adminDoc && adminDoc.permissions is list)
+        ? adminDoc.permissions.hasAny(perms)
+        : (adminDoc.get('adminRole', 'ADMIN') != 'GROUP_SUPERVISOR' || perms.hasAny(['leave.approve_gs', 'leave.view', 'shift.view']));
+    }
+
+    function doesAdminMatchUnitGroup(adminDoc, unitId, unitData, groupIdxInt, perms) {
       return adminDoc.get('assignments', []).size() > 0
         ? (
-          (adminDoc.get('assignments', []).size() > 0 && doesSingleAssignMatch(adminDoc.get('assignments', [])[0], unitId, unitData, groupIdxInt)) ||
-          (adminDoc.get('assignments', []).size() > 1 && doesSingleAssignMatch(adminDoc.get('assignments', [])[1], unitId, unitData, groupIdxInt)) ||
-          (adminDoc.get('assignments', []).size() > 2 && doesSingleAssignMatch(adminDoc.get('assignments', [])[2], unitId, unitData, groupIdxInt)) ||
-          (adminDoc.get('assignments', []).size() > 3 && doesSingleAssignMatch(adminDoc.get('assignments', [])[3], unitId, unitData, groupIdxInt)) ||
-          (adminDoc.get('assignments', []).size() > 4 && doesSingleAssignMatch(adminDoc.get('assignments', [])[4], unitId, unitData, groupIdxInt))
+          (adminDoc.get('assignments', []).size() > 0 && doesSingleAssignMatch(adminDoc.get('assignments', [])[0], unitId, unitData, groupIdxInt, perms)) ||
+          (adminDoc.get('assignments', []).size() > 1 && doesSingleAssignMatch(adminDoc.get('assignments', [])[1], unitId, unitData, groupIdxInt, perms)) ||
+          (adminDoc.get('assignments', []).size() > 2 && doesSingleAssignMatch(adminDoc.get('assignments', [])[2], unitId, unitData, groupIdxInt, perms)) ||
+          (adminDoc.get('assignments', []).size() > 3 && doesSingleAssignMatch(adminDoc.get('assignments', [])[3], unitId, unitData, groupIdxInt, perms)) ||
+          (adminDoc.get('assignments', []).size() > 4 && doesSingleAssignMatch(adminDoc.get('assignments', [])[4], unitId, unitData, groupIdxInt, perms))
         )
         : (
+          legacyGrants(adminDoc, perms) &&
           unitData.city.upper() != 'ALL' && (
             (
               adminDoc.get('hierarchyTier', '') == 'PROVINCE_ADMIN' &&
@@ -120,7 +141,7 @@ service firebase.storage {
         );
     }
 
-    function isScopedAdminForUnitGroup(unitId, groupIdxInt) {
+    function isScopedAdminForUnitGroup(unitId, groupIdxInt, perms) {
       return isSuperAdmin() || (
         hasAuthorizedAdminDoc() &&
         firestore.exists(/databases/(default)/documents/units/$(unitId)) &&
@@ -128,7 +149,8 @@ service firebase.storage {
           getCallerAdminDoc(),
           unitId,
           firestore.get(/databases/(default)/documents/units/$(unitId)).data,
-          groupIdxInt
+          groupIdxInt,
+          perms
         )
       );
     }
@@ -157,7 +179,7 @@ service firebase.storage {
         isValidSegment(recordId) &&
         isValidFileName(fileName) && (
           (request.auth.uid == ownerUid && isVerifiedUserInUnitGroup(unitId, int(groupIdx))) ||
-          isScopedAdminForUnitGroup(unitId, int(groupIdx))
+          isScopedAdminForUnitGroup(unitId, int(groupIdx), readPerms())
         );
 
       allow create, update: if isVerifiedUser() &&
@@ -168,7 +190,7 @@ service firebase.storage {
         isValidFileName(fileName) &&
         isAllowedPrivateFileUpload() && (
           (request.auth.uid == ownerUid && isVerifiedUserInUnitGroup(unitId, int(groupIdx))) ||
-          isScopedAdminForUnitGroup(unitId, int(groupIdx))
+          isScopedAdminForUnitGroup(unitId, int(groupIdx), writePerms())
         );
 
       allow delete: if isVerifiedUser() &&
@@ -178,7 +200,7 @@ service firebase.storage {
         isValidSegment(recordId) &&
         isValidFileName(fileName) && (
           (request.auth.uid == ownerUid && isVerifiedUserInUnitGroup(unitId, int(groupIdx))) ||
-          isScopedAdminForUnitGroup(unitId, int(groupIdx))
+          isScopedAdminForUnitGroup(unitId, int(groupIdx), deletePerms())
         );
     }
 
@@ -190,7 +212,7 @@ service firebase.storage {
         isValidGroupSegment(groupIdx) &&
         isValidSegment(recordId) &&
         isValidFileName(fileName) &&
-        isScopedAdminForUnitGroup(unitId, int(groupIdx));
+        isScopedAdminForUnitGroup(unitId, int(groupIdx), readPerms());
 
       allow create, update: if isVerifiedUser() &&
         isValidSegment(unitId) &&
@@ -198,14 +220,14 @@ service firebase.storage {
         isValidSegment(recordId) &&
         isValidFileName(fileName) &&
         isAllowedPrivateFileUpload() &&
-        isScopedAdminForUnitGroup(unitId, int(groupIdx));
+        isScopedAdminForUnitGroup(unitId, int(groupIdx), writePerms());
 
       allow delete: if isVerifiedUser() &&
         isValidSegment(unitId) &&
         isValidGroupSegment(groupIdx) &&
         isValidSegment(recordId) &&
         isValidFileName(fileName) &&
-        isScopedAdminForUnitGroup(unitId, int(groupIdx));
+        isScopedAdminForUnitGroup(unitId, int(groupIdx), deletePerms());
     }
   }
 }
