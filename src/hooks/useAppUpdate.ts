@@ -185,6 +185,7 @@ function areServerManifestsSemanticallyEqual(
     a.ota?.sizeBytes === b.ota?.sizeBytes &&
     a.ota?.sha256 === b.ota?.sha256 &&
     a.capabilities?.canBuildLocalApk === b.capabilities?.canBuildLocalApk &&
+    a.capabilities?.apkBuildMissing?.join() === b.capabilities?.apkBuildMissing?.join() &&
     a.capabilities?.canUploadToGcs === b.capabilities?.canUploadToGcs
   );
 }

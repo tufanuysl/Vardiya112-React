@@ -596,7 +596,8 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
         </div>
       </div>
 
-      {/* Live In-App OTA Update Section (No Re-Download / No Re-Install) */}
+      {/* Canlı güncelleme formu. Güncelleme Merkezi'nde (card) yok: orada yayın tek yerden yapılır. */}
+      {mode === 'modal' && (
       <div
         className={`p-3.5 rounded-xl border space-y-3 ${
           isLight
@@ -729,6 +730,7 @@ export const DesktopBuildPanel: React.FC<DesktopBuildPanelProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Recommended Ultra-Lightweight Desktop App (< 100 KB) */}
       <div className="space-y-2">

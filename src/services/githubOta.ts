@@ -18,8 +18,10 @@ const limit = 16 * 1024 * 1024;
 export const FIRST_OTA_ANDROID_CODE = 30907;
 const DAY = 86400000;
 /** Recently used Android devices that a mandatory package would lock out: they cannot install it. */
-export function devicesNeedingApk(
-  devices: readonly Pick<RegisteredDeviceDoc, 'platform' | 'versionCode' | 'userLabel' | 'lastSeenAtMs' | 'online'>[],
+export function devicesNeedingApk<
+  T extends Pick<RegisteredDeviceDoc, 'platform' | 'versionCode' | 'userLabel' | 'lastSeenAtMs' | 'online'>,
+>(
+  devices: readonly T[],
   now = Date.now(),
 ) {
   return devices.filter(

@@ -1343,11 +1343,11 @@ async function main() {
     assert.ok(firebaseSrc.includes('signInBureauWithGoogle'), 'Normal Google Sign-In korunmalı');
 
     const adminSectionSrc = fs.readFileSync(
-      path.join(rootDir, 'src/components/AdminAppSettingsSection.tsx'),
+      path.join(rootDir, 'src/components/updates/UpdateCenter.tsx'),
       'utf8'
     );
-    assert.ok(!/drive/i.test(adminSectionSrc), 'AdminAppSettingsSection içinde Google Drive referansı olmamalı');
-    assert.ok(adminSectionSrc.includes('Uygulama Güncellemeleri'));
+    assert.ok(!/drive/i.test(adminSectionSrc), 'UpdateCenter içinde Google Drive referansı olmamalı');
+    assert.ok(adminSectionSrc.includes('Güncelleme Merkezi'));
     assert.ok(adminSectionSrc.includes('Yayın Durumunu Yenile'));
     assert.ok(adminSectionSrc.includes('uploadAndPublishAndroidApkRelease'));
 
@@ -1381,7 +1381,7 @@ async function main() {
     assert.equal(next2.versionCode, 40000);
 
     const adminSectionSrc = fs.readFileSync(
-      path.join(rootDir, 'src/components/AdminAppSettingsSection.tsx'),
+      path.join(rootDir, 'src/components/updates/UpdateCenter.tsx'),
       'utf8'
     );
     assert.ok(adminSectionSrc.includes('Yayın Durumunu Yenile'));
@@ -1393,6 +1393,12 @@ async function main() {
     assert.doesNotMatch(refresh, /handleBuildApkFlow|buildAndOptionallyPublishAndroidApk|pushUpdateToRegisteredDevices/);
     assert.ok(adminSectionSrc.includes('APK İndir'));
     assert.ok(adminSectionSrc.includes('buildAndOptionallyPublishAndroidApk'));
+    // Düğme gizlenmez: sunucu APK hazırlayamıyorsa sayfa nedenini yazar.
+    assert.ok(adminSectionSrc.includes('buildLocked = !canBuildLocalApk'));
+    assert.ok(adminSectionSrc.includes('describeApkBuildProblem(appUpdate)'));
+    assert.doesNotMatch(adminSectionSrc, /canBuildLocalApk && \(\s*<UpdateButton/);
+    const { RELEASE_CERT_FINGERPRINT } = await import('./build-apk.mjs');
+    assert.equal(RELEASE_CERT_FINGERPRINT.replace(/:/g, ''), EXPECTED_APK_SIGNING_CERT_SHA256);
 
     const {
       app,
@@ -1544,6 +1550,7 @@ async function main() {
       const verResp = await fetch(`${baseUrl}/api/app-version?platform=android`);
       const verJson = (await verResp.json()) as any;
       assert.equal(verJson.capabilities?.canBuildLocalApk, true);
+      assert.deepEqual(verJson.capabilities?.apkBuildMissing, []);
       assert.equal(verJson.capabilities?.canUploadToGcs, true);
     } finally {
       setServerAdminTestOverrides(null);

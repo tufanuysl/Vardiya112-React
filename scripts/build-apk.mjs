@@ -304,6 +304,10 @@ function extractExistingApkCertSha256(apkBuf) {
   }
 }
 
+/** Dağıtılan APK'nın imza sertifikası. src/utils/appUpdateManifest.ts içindeki değerle aynıdır. */
+export const RELEASE_CERT_FINGERPRINT =
+  'CED51ECADE425932C0210E328D9224D0816556CA958B1E9C5384958FA3D50AE2'.match(/../g).join(':');
+
 function ensureSigningCredentials(expectedCertSha256) {
   fs.mkdirSync(SIGNING_DIR, { recursive: true });
   const envKeyPem = normalizePemEnvValue(
@@ -913,9 +917,6 @@ export function readShellEntries(templateEntries, prebuiltDir = PREBUILT_SHELL_D
 }
 
 function main() {
-  if (!fs.existsSync(APK_PATH)) {
-    throw new Error(`Template APK not found at ${APK_PATH}`);
-  }
   if (!fs.existsSync(DIST_DIR)) {
     throw new Error(`dist/ not found — run \`npm run build\` first.`);
   }
@@ -938,8 +939,9 @@ function main() {
     }
   }
 
-  const templateBuf = fs.readFileSync(APK_PATH);
-  const templateEntries = readZipEntries(templateBuf);
+  // Eski APK isteğe bağlıdır: yalnızca depodaki kabuk yoksa gerekir.
+  const templateBuf = fs.existsSync(APK_PATH) ? fs.readFileSync(APK_PATH) : null;
+  const templateEntries = templateBuf ? readZipEntries(templateBuf) : new Map();
 
   // Android kabuğu (izinler, kamera, alarm) depodaki android-shell/prebuilt klasöründen gelir.
   // Klasör yoksa eski davranış sürer: kabuk mevcut APK'dan alınır.
@@ -961,7 +963,9 @@ function main() {
     });
   }
 
-  const existingCertSha256 = extractExistingApkCertSha256(templateBuf);
+  // Eski APK yoksa da yalnızca telefonlardaki uygulamayı imzalayan anahtar kabul edilir.
+  const existingCertSha256 =
+    (templateBuf && extractExistingApkCertSha256(templateBuf)) || RELEASE_CERT_FINGERPRINT;
   const creds = ensureSigningCredentials(existingCertSha256);
   const metaInfEntries = buildV1SignatureFiles(payloadEntries);
   const allEntries = [...metaInfEntries, ...payloadEntries];
