@@ -121,7 +121,12 @@ export interface AccessPolicy {
 export function watchAccessPolicy(onValue: (policy: AccessPolicy) => void, onError: () => void = () => {}): () => void {
   return onSnapshot(
     switchRef(),
-    (snap) => onValue({ approvedOnly: snap.data()?.approvedOnly === true, provinceOnly: snap.data()?.provinceOnly === true }),
+    // Kurallar kayıt yokken çizelgeyi kapalı sayar; ekran da öyle göstersin.
+    (snap) =>
+      onValue({
+        approvedOnly: !snap.exists() || snap.data()?.approvedOnly === true,
+        provinceOnly: snap.data()?.provinceOnly === true,
+      }),
     onError
   );
 }
