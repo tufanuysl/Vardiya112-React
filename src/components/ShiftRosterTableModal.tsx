@@ -2726,7 +2726,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
     if (entryRoleMode === 'admin') {
       if (readOnlyPreview) {
-        setEntryError('Önizleme salt okunur. İşlem için üst çubuktan “Vekâleten işlem yap” ile oturum açın.');
+        setEntryError('Burada yalnız bakabilirsin. İşlem için üstteki “İşlem yap” düğmesine dokun.');
         return;
       }
       if (!currentUser || !isAuthorizedAdmin) {

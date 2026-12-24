@@ -1237,6 +1237,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       : 4
     : Math.min(5, Math.max(1, settings.numGroups));
 
+  // Üst boşluk kürenin üstündeki tarih yayı içindir; kısa ekranda yay kesilmez, sayfa kayar
   return (
     <div
       data-home-scroll="true"
@@ -1244,7 +1245,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       onTouchMove={handlePullMove}
       onTouchEnd={handlePullEnd}
       onTouchCancel={handlePullEnd}
-      className="relative isolate h-full max-h-full w-full flex flex-col items-center justify-center gap-2.5 pt-0 pb-1 px-0 overflow-y-auto overflow-x-hidden"
+      className="relative isolate h-full max-h-full w-full flex flex-col items-center justify-center-safe gap-2.5 pt-7 pb-8 px-0 overflow-y-auto overflow-x-hidden"
     >
       {/* Gece-gündüz devri: zemin, nöbet gündüzden geceye (veya tersine) geçerken yavaşça renk değiştirir */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10">

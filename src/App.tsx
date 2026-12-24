@@ -131,12 +131,9 @@ import {
   syncUnitSettingsToCloud,
 } from './services/institutionUnitService';
 import {
-  ArrowLeft,
   Bell,
-  Eye,
   Settings,
   Siren,
-  Users,
   X,
 } from 'lucide-react';
 import { RequestApprovalDrawerModal } from './components/RequestApprovalDrawerModal';
@@ -530,6 +527,7 @@ export const App: React.FC = () => {
   );
   const isPreviewingAdminPanel = Boolean(isSuperAdmin && previewAdminSession);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  const [delegating, setDelegating] = useState(false);
   const rootPanel = isPreviewingAdminPanel && !impersonatedPersonnel &&
     previewAdminSession?.mode === 'registered_admin' &&
     activeAdminSession(adminSession, currentUser, activeUnit?.id, previewAdminSession.email);
@@ -3132,7 +3130,12 @@ export const App: React.FC = () => {
     !showRosterTable &&
     activeTab === 'home' &&
     !effectiveSettings.disable3DAnimation;
-  const activeStatusBarHex = isPersonnelHomeSkyVisible
+  // Önizleme çubuğu en üstte durur; telefonun durum çubuğu onun rengini alır
+  const activeStatusBarHex = previewOnly
+    ? delegating
+      ? isLight ? '#FFE4CC' : '#4A2A12'
+      : isLight ? '#FFFFFF' : '#121A2B'
+    : isPersonnelHomeSkyVisible
     ? themePreset.homeStatusBarHex
     : themePreset.bgPrimary;
 
@@ -3162,6 +3165,12 @@ export const App: React.FC = () => {
     useCallback(() => {
       if (showPersonnelPickerModal) {
         setShowPersonnelPickerModal(false);
+        return true;
+      }
+      // Vekâlet ve bildirim pencereleri tarayıcının kendi penceresidir, her şeyin üstünde durur
+      const dialog = document.querySelector<HTMLDialogElement>('dialog[open]');
+      if (dialog) {
+        if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
         return true;
       }
       // Giriş ekranında açık pencere önce kapanır
@@ -3202,8 +3211,18 @@ export const App: React.FC = () => {
         requestLeave(() => openAdminSection('overview'));
         return true;
       }
+      // Başkasının sayfasından geri çıkınca uygulama kapanmaz, kendi paneline dönülür
+      if (previewOnly) {
+        if (isPreviewingAdminPanel) handleExitAdminPreview();
+        else handleSwitchPortalRole('admin');
+        return true;
+      }
       return false;
     }, [
+      previewOnly,
+      isPreviewingAdminPanel,
+      handleExitAdminPreview,
+      handleSwitchPortalRole,
       showPersonnelPickerModal,
       isSessionVerifiedForMainUI,
       previewDocument,
@@ -3299,7 +3318,7 @@ export const App: React.FC = () => {
     <PersonnelLeaveContext.Provider value={isImpersonatingPersonnel ? leaveConfirmation : null}>
     <div
       className={`relative w-full h-dvh max-h-screen ${
-        isPersonnelHomeSkyVisible ? '' : 'safe-pt'
+        isPersonnelHomeSkyVisible || previewOnly ? '' : 'safe-pt'
       } transition-colors duration-200 overflow-hidden flex flex-col justify-between bg-[var(--bg)] text-[var(--text)]`}
     >
       {currentUser && !previewOnly && !isSuperAdmin && <DelegationNotices key={currentUser.uid} uid={currentUser.uid} manager={!!myAdminDoc} units={allUnits} isLight={isLight} />}
@@ -3313,11 +3332,15 @@ export const App: React.FC = () => {
           person={isImpersonatingPersonnel && impersonatedPersonnel?.unitId===activeUnit?.id ? impersonatedPersonnel?.personName : undefined}
           target={isPreviewingAdminPanel && previewAdminSession?.mode==='registered_admin' ? previewAdminSession : null}
           requests={isImpersonatingPersonnel ? personnelActionableRequests : activeUnitLeaveRequests}
-          title={isPreviewingAdminPanel && previewAdminSession
-            ? rootPanel ? `${previewAdminSession.label} paneli` : `${previewAdminSession.label} gözünden bakıyorsun`
-            : undefined}
-          note={previewAdminSession ? `${roleText(previewAdminSession.roleShortLabel)}, değişiklik yapamazsın` : undefined}
-          onChangePanel={isPreviewingAdminPanel ? () => openPanelPicker('admin') : undefined}
+          title={isPreviewingAdminPanel && previewAdminSession ? previewAdminSession.label : impersonatedPersonnel?.personName || 'Personel'}
+          note={isPreviewingAdminPanel && previewAdminSession
+            ? previewAdminSession.mode === 'registered_admin'
+              ? `${roleText(previewAdminSession.roleShortLabel)}, yalnız bakıyorsun`
+              : 'Örnek panel, yalnız bakıyorsun'
+            : <>{impersonatedPersonnel && <span className="max-sm:hidden">{impersonatedPersonnel.unitName}, y</span>}<span className="sm:hidden">Y</span>alnız bakıyorsun</>}
+          isLight={isLight}
+          onActiveChange={setDelegating}
+          onChangePanel={() => openPanelPicker(isPreviewingAdminPanel ? 'admin' : 'personnel')}
           exit={()=>isPreviewingAdminPanel ? handleExitAdminPreview() : handleSwitchPortalRole('admin')}
         />
       )}
@@ -3559,67 +3582,6 @@ export const App: React.FC = () => {
             </div>
           ) : (
             <>
-              {isImpersonatingPersonnel && impersonatedPersonnel && (
-                <div
-                  className={`w-full shrink-0 z-30 border-b px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 ${
-                    isPersonnelHomeSkyVisible ? 'safe-pt' : ''
-                  } ${
-                    isLight
-                      ? 'bg-[#dbeafe]/95 border-indigo-200/90 text-slate-900'
-                      : 'bg-[#081024]/95 border-indigo-500/30 text-slate-100'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                        isLight
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-indigo-500/25 text-indigo-300 border border-indigo-400/35'
-                      }`}
-                    >
-                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0 leading-tight">
-                      <div className="text-[11px] sm:text-xs font-extrabold truncate">
-                        {impersonatedPersonnel.personName}
-                      </div>
-                      <div
-                        className={`text-[10px] truncate ${
-                          isLight ? 'text-slate-600' : 'text-slate-400'
-                        }`}
-                      >
-                        {impersonatedPersonnel.unitName} · Personel Paneli
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openPanelPicker('personnel')}
-                      className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-                        isLight
-                          ? 'bg-white hover:bg-indigo-50 border-indigo-200 text-indigo-700'
-                          : 'bg-indigo-950/60 hover:bg-indigo-900/70 border-indigo-500/40 text-indigo-200'
-                      }`}
-                      title="Başka Personel Seç"
-                    >
-                      <Users className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>Değiştir</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchPortalRole('admin')}
-                      className="h-7 px-2.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-                      title="Yönetici Paneline Dön"
-                    >
-                      <ArrowLeft className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>Yönetici</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {showRosterTable && (
                 <main className="flex-1 w-full min-h-0 overflow-hidden relative z-10 flex flex-col">
                   <ShiftRosterTableModal

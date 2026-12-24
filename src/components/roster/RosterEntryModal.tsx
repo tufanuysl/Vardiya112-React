@@ -368,7 +368,7 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                           )}
                           {readOnlyPreview || isPreviewReadOnlyLocked() ? (
                             <span className="px-2 py-1 rounded-lg border border-amber-500/35 bg-amber-950/50 text-amber-300 text-[10px] font-bold">
-                              Salt okunur önizleme
+                              Yalnız bakıyorsun
                             </span>
                           ) : (<>
                           {stagePerm.canSign ? (
