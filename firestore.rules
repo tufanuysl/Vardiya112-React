@@ -874,6 +874,12 @@ service cloud.firestore {
         function swapCallerProfile() {
           return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
         }
+        // Profildeki ad (workerName) kişinin kendisince değiştirilebilir; panodaki ad,
+        // kişinin değiştiremediği doğrulanmış personel anahtarıyla eşleşmelidir.
+        function swapCallerKey() {
+          let p = swapCallerProfile();
+          return p.get('personnelKey', p.get('personKey', ''));
+        }
         function isValidSwapOffer(d) {
           return d.keys().hasOnly([
             'unitId', 'ownerUid', 'ownerName', 'groupIdx', 'date', 'shiftType', 'note',
@@ -915,7 +921,7 @@ service cloud.firestore {
           isVerifiedUserInUnit(unitId) &&
           isValidSwapOffer(request.resource.data) &&
           request.resource.data.ownerUid == request.auth.uid &&
-          request.resource.data.ownerName == swapCallerProfile().get('workerName', '') &&
+          personSlug(request.resource.data.ownerName) == swapCallerKey() &&
           request.resource.data.groupIdx == swapCallerProfile().get('myGroupIdx', -1) &&
           request.resource.data.status == 'OPEN' &&
           hasNoTaker(request.resource.data) &&
@@ -939,7 +945,7 @@ service cloud.firestore {
               isVerifiedUserInUnit(unitId) &&
               request.resource.data.status == 'TAKEN' &&
               request.resource.data.takerUid == request.auth.uid &&
-              request.resource.data.takerName == swapCallerProfile().get('workerName', '') &&
+              personSlug(request.resource.data.takerName) == swapCallerKey() &&
               request.resource.data.takerGroupIdx == swapCallerProfile().get('myGroupIdx', -1)
             ) ||
             // Talip vazgeçer.

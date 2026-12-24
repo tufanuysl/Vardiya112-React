@@ -77,3 +77,23 @@ test('Talip olma, vazgeçme ve kaldırma yetkileri', async () => {
   await assertFails(at('veli').delete());
   await assertSucceeds(at('ali').delete());
 });
+
+test('Profil adını değiştiren kişi panoda başkasının adını kullanamaz', async () => {
+  // Kişi profilindeki adı kendisi değiştirebilir; kural adı personel anahtarıyla karşılaştırır.
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('userProfiles/ali').update({ workerName: 'Veli Tan' });
+    await ctx.firestore().doc('userProfiles/ece').update({ workerName: 'Veli Tan' });
+  });
+  try {
+    await assertFails(db('ali').collection(offers).doc('sahte').set({ ...offer('ali'), ownerName: 'Veli Tan' }));
+    await assertSucceeds(db('ali').collection(offers).doc('gercek').set(offer('ali')));
+    await assertFails(db('ece').doc(offers + '/gercek').update(take('ece', { takerName: 'Veli Tan' })));
+    await assertSucceeds(db('ece').doc(offers + '/gercek').update(take('ece')));
+  } finally {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc('userProfiles/ali').update({ workerName: 'Ali Can' });
+      await ctx.firestore().doc('userProfiles/ece').update({ workerName: 'Ece Işık' });
+      await ctx.firestore().doc(offers + '/gercek').delete();
+    });
+  }
+});
