@@ -114,7 +114,8 @@
 }
 /* Türkiye ilk slaytta sağda görünür, geceye doğru ortadan geçer */
 .gx-map {
-  background-image: url(/textures/earth-map.jpg);
+  /* Eski APK'da harita dosyası yok; alttaki uydu görseli görünür */
+  background-image: url(/textures/earth-map.jpg), url(/textures/earth-day.jpg);
   background-size: calc(var(--D) * 3.2) calc(var(--D) * 1.6);
   background-position: calc(var(--D) * (-1.1889 - 0.0889 * var(--p))) calc(var(--D) * -0.311);
 }
