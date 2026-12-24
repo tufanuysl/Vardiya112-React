@@ -1253,11 +1253,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       );
       if (conflict) {
         onTriggerToast?.(
-          'Eşzamanlı İzin Engeli (Güvenlik)',
-          `Bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
+          'İzin kaydedilemedi',
+          `${conflict.conflictPerson} bu günlerde izinli: ${conflict.conflictDates
             .slice(0, 3)
             .map(trDateFormatter)
-            .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
+            .join(', ')}${conflict.conflictDates.length > 3 ? ' ve diğerleri' : ''}. Aynı gün iki kişi izin alamaz.`
         );
         showTemporaryFeedback('Çakışan izin tespit edildi', true);
         return;
@@ -1309,12 +1309,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           attachmentDataUrl: activeAttachment?.attachmentDataUrl,
         });
         onTriggerToast?.(
-          'Kurum Sunucusuna Kaydedildi',
+          'Çizelgeye kaydedildi',
           addedDays > 1
-            ? `${resolvedOwner || 'Personel'} için ${trDateFormatter(noteDate)} – ${trDateFormatter(
-                effectiveEnd
-              )} (${addedDays} Gün) ${canonicalType} kaydı işlendi.`
-            : `${resolvedOwner || 'Personel'} için ${canonicalType} kaydı resmi kurum sunucusuna işlendi.`
+            ? `${resolvedOwner || 'Personel'}, ${trDateFormatter(noteDate)} – ${trDateFormatter(effectiveEnd)}, ${addedDays} gün.`
+            : `${resolvedOwner || 'Personel'}, ${trDateFormatter(noteDate)}.`
         );
         setNoteDesc('');
         setNoteEndDate('');
@@ -3333,16 +3331,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   onClick={async () => {
                     const res = await appUpdate.checkForUpdates({ manual: true });
                     if (res.error) {
-                      onTriggerToast?.('Bağlantı Hatası', res.error);
+                      onTriggerToast?.('Güncellemeye bakılamadı', res.error);
                     } else if (res.hasUpdate) {
                       onTriggerToast?.(
-                        'Yeni Güncelleme Var',
+                        'Yeni güncelleme var',
                         `${res.latestVersion} sürümü yüklenmeye hazır.`
                       );
                     } else {
                       onTriggerToast?.(
-                        'Uygulama Güncel',
-                        `En güncel sürümü (${appUpdate.localVersion}) kullanıyorsunuz.`
+                        'Uygulaman güncel',
+                        `Son sürümü kullanıyorsun: ${appUpdate.localVersion}`
                       );
                     }
                   }}

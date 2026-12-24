@@ -773,9 +773,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     if (await copyTextToClipboard(buildMonthText())) {
       setCopiedSchedule(true);
       window.setTimeout(() => setCopiedSchedule(false), 2000);
-      onNotify?.('Kopyalandı', `${monthTitle} nöbet listesi panoya kopyalandı.`);
+      onNotify?.('Kopyalandı', `${monthTitle} nöbetlerini istediğin yere yapıştırabilirsin.`);
     } else {
-      onNotify?.('Kopyalanamadı', 'Panoya erişilemedi. Lütfen tekrar deneyin.');
+      onNotify?.('Kopyalanamadı', 'Yeniden dene.');
     }
   };
 
@@ -797,7 +797,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         setShareDone(true);
         window.setTimeout(() => setShareDone(false), 2000);
       } else {
-        onNotify?.('Paylaşılamadı', 'Takvim görseli hazırlanamadı. Lütfen tekrar deneyin.');
+        onNotify?.('Paylaşılamadı', 'Takvimin resmi hazırlanamadı. Yeniden dene.');
       }
     } finally {
       setSharing(false);

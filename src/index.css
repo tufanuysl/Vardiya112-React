@@ -294,6 +294,17 @@
   animation: fadeIn 0.22s ease-out forwards;
 }
 
+.toast-drop {
+  animation: toastDrop 0.24s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
+@keyframes toastDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-24px);
+  }
+}
+
 @keyframes bounceShort {
   0%, 100% {
     transform: translateY(0);

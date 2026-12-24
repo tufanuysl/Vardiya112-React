@@ -840,6 +840,11 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
                             {req.desc}
                           </div>
                         )}
+                        {req.rejectionReason && !req.desc?.includes(req.rejectionReason) && (
+                          <div className={`text-xs leading-relaxed break-words ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                            Sebep: {req.rejectionReason}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

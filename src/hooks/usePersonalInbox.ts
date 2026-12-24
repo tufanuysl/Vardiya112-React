@@ -14,8 +14,9 @@ import {
   UserCloudProfileDoc,
   UserProfile,
 } from '../types';
-import { isPersonBasedInstitutionUnit, isSamePersonNameTR, trDateFormatter } from '../shiftEngine';
-import { ToastMessage } from '../components/ToastNotification';
+import { isPersonBasedInstitutionUnit, isSamePersonNameTR } from '../shiftEngine';
+import type { ToastMessage } from '../utils/toast';
+import { dayRange, plainError, recordWord, requestLine, stagePlace } from '../components/admin/tr';
 import { saveOrShareFile } from '../services/files/fileService';
 import {
   addUnitAnnouncementToCloud,
@@ -835,6 +836,7 @@ export function usePersonalInbox({
   const [inboxRejectReason, setInboxRejectReason] = useState<string>('');
   const toastedActionableReqIdsRef = useRef<Set<string>>(new Set());
   const toastedGroupChangeIdsRef = useRef<Set<string>>(new Set());
+  const toastedAnnouncementIdsRef = useRef<Set<string>>(new Set());
 
   // Official leave / report / shift swap petitions stored in Settings → Dilekçelerim (strictly isolated per personnel)
   const personnelApprovedPetitions = useMemo(() => {
@@ -862,8 +864,6 @@ export function usePersonalInbox({
     activeUnitLeaveRequests,
   ]);
 
-  const hasUnreadAnnouncement =
-    unreadAnnouncements.length > 0 || unreadGroupChangeNotifications.length > 0;
   const hasUnreadRejectedLeaveRequest = unreadRejectedLeaveRequests.length > 0;
   const totalPersonnelInboxCount =
     personnelActionableRequests.length +
@@ -988,8 +988,8 @@ export function usePersonalInbox({
       });
     }
     triggerShiftToast(
-      'Bildirim Kutusu Temizlendi',
-      'Tüm bildirimler hesabınız için kalıcı olarak silindi.',
+      'Bildirimler silindi',
+      'Bildirim kutun boşaldı.',
       'custom'
     );
   }, [
@@ -1008,36 +1008,6 @@ export function usePersonalInbox({
     buildInboxCloudFallbackProfile,
     triggerShiftToast,
   ]);
-
-  const handleMarkAllAnnouncementsReadAndClose = useCallback(() => {
-    if (preview) return;
-    const allIds = Array.from(
-      new Set([
-        ...dismissedAnnouncementIds,
-        ...personnelVisibleAnnouncements.map((a) => a.id),
-        ...personnelGroupChangeNotifications.map((a) => a.id),
-      ])
-    );
-    persistDismissedAnnouncementIds(allIds);
-    setShowAnnouncementModal(false);
-  }, [
-    preview,
-    dismissedAnnouncementIds,
-    personnelVisibleAnnouncements,
-    personnelGroupChangeNotifications,
-    persistDismissedAnnouncementIds,
-    setShowAnnouncementModal,
-  ]);
-
-  const handleMarkAllRejectedRequestsReadAndClose = useCallback(() => {
-    if (preview) return;
-    if (unreadRejectedLeaveRequests.length > 0) {
-      const allIds = Array.from(
-        new Set([...dismissedRejectedReqIds, ...unreadRejectedLeaveRequests.map((r) => r.id)])
-      );
-      persistDismissedRejectedReqIds(allIds);
-    }
-  }, [preview, dismissedRejectedReqIds, unreadRejectedLeaveRequests, persistDismissedRejectedReqIds]);
 
   const handleQuickApproveFromPersonalInbox = useCallback(
     async (req: UnitLeaveRequestDoc) => {
@@ -1063,8 +1033,8 @@ export function usePersonalInbox({
       });
       if (!perm.canSign || (perm.personalActionRole !== 'PARTNER' && perm.personalActionRole !== 'GS')) {
         triggerShiftToast(
-          'Yetki Sınırı',
-          perm.reasonLabel || 'Bu onay aşaması bireysel bildirim kutusundan onaylanamaz.',
+          'Bu talep onaylanamadı',
+          perm.reasonLabel || 'Şu an sıra sende değil.',
           'custom'
         );
         return;
@@ -1085,33 +1055,23 @@ export function usePersonalInbox({
         });
         if (perm.personalActionRole === 'GS' && res.nextStatus === 'PENDING_GS') {
           triggerShiftToast(
-            '👑 Grup Sorumlusu (GS) Onayı Verildi',
-            `${req.personName} (${req.type}) talebini onayladınız. Diğer grubun GS onayı bekleniyor.`,
-            'custom'
-          );
-        } else if (perm.personalApprovalKey === 'gs' || res.nextStatus === 'PENDING_BUREAU') {
-          triggerShiftToast(
-            '👑 Grup Sorumlusu (GS) Onayı Verildi',
-            `${req.personName} (${req.type}) talebi onaylandı ve İdari Büroya iletildi.`,
-            'custom'
-          );
-        } else if (perm.personalApprovalKey === 'partner' || res.nextStatus === 'PENDING_GS') {
-          triggerShiftToast(
-            '✓ Karşı Personel Onayı Verildi',
-            `${req.personName} nöbet değişimi talebi onaylandı ve Grup Sorumlusuna (GS) iletildi.`,
+            'Onayladın',
+            `${req.personName} için öteki grubun sorumlusu da onaylayacak.`,
             'custom'
           );
         } else {
           triggerShiftToast(
-            '✓ Talep Onaylandı',
-            `${req.personName} (${req.type}) talebi bir sonraki aşamaya iletildi.`,
+            perm.personalApprovalKey === 'partner' ? 'Takası kabul ettin' : 'Onayladın',
+            res.nextStatus === 'APPROVED'
+              ? `${req.personName} için kayıt çizelgeye işlendi.`
+              : `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus).toLocaleLowerCase('tr-TR')}.`,
             'custom'
           );
         }
       } catch (err) {
         triggerShiftToast(
-          'Onay İşlemi Tamamlanamadı',
-          err instanceof Error ? err.message : 'Talep onaylanırken bir hata oluştu.',
+          'Onaylanamadı',
+          plainError(err, 'Yeniden dene.'),
           'custom'
         );
       } finally {
@@ -1155,14 +1115,14 @@ export function usePersonalInbox({
         setInboxRejectingId(null);
         setInboxRejectReason('');
         triggerShiftToast(
-          'Talep Reddedildi',
-          `${req.personName} personeline ret bildirimi gönderildi.`,
+          'Reddettin',
+          `${req.personName} bunu bildirim kutusunda görecek.`,
           'custom'
         );
       } catch (err) {
         triggerShiftToast(
-          'İşlem Başarısız',
-          err instanceof Error ? err.message : 'Talep reddedilemedi.',
+          'Reddedilemedi',
+          plainError(err, 'Yeniden dene.'),
           'custom'
         );
       } finally {
@@ -1226,21 +1186,21 @@ export function usePersonalInbox({
     tokens.forEach((t) => toastedActionableReqIdsRef.current.add(t));
     markToastedInboxKeys(tokens);
     const latest = newlyArrived[0];
-    const isGsStage = latest.status === 'PENDING_GS' || userSupervisedGroups.includes(latest.groupIdx);
-    triggerShiftToast(
-      isGsStage
-        ? '👑 GS Onay Talebi Bildirim Kutunuzda'
-        : '✍️ Nöbet Değişimi Onay Talebi',
-      `${latest.personName} · ${latest.type} (${trDateFormatter(
-        latest.startDate
-      )}) bildirim kutunuzdan onayınızı bekliyor.`,
-      'custom'
-    );
+    if (newlyArrived.length > 1) {
+      triggerShiftToast(`${newlyArrived.length} talep onayını bekliyor`, newlyArrived.map((r) => r.personName).join(', '), 'inbox');
+    } else if (latest.status === 'PENDING_PARTNER') {
+      const swapDays =
+        latest.swapTargetDate && latest.swapTargetDate !== latest.startDate
+          ? `${dayRange(latest.startDate)} ve ${dayRange(latest.swapTargetDate)}`
+          : dayRange(latest.startDate);
+      triggerShiftToast('Seninle nöbet takası isteniyor', `${latest.personName}, ${swapDays}`, 'inbox');
+    } else {
+      triggerShiftToast('Bir talep onayını bekliyor', `${latest.personName}: ${requestLine(latest)}`, 'inbox');
+    }
   }, [
     preview,
     isAdminBureauMode,
     personnelActionableRequests,
-    userSupervisedGroups,
     triggerShiftToast,
     hasToastedInboxKey,
     markToastedInboxKeys,
@@ -1258,10 +1218,11 @@ export function usePersonalInbox({
     tokens.forEach((t) => toastedGroupChangeIdsRef.current.add(t));
     markToastedInboxKeys(tokens);
     const latest = newlyChanged[0];
+    const movedTo = / grubundan (.+) grubuna değiştirilmiştir/.exec(latest.content)?.[1];
     triggerShiftToast(
-      '🔄 Vardiya Grubunuz Değiştirildi',
-      latest.content,
-      'custom'
+      'Nöbet grubun değişti',
+      movedTo ? `Artık ${movedTo} ile çalışıyorsun. İzinlerin ve çizelgen yeni grubuna taşındı.` : latest.content,
+      'inbox'
     );
   }, [
     preview,
@@ -1285,16 +1246,12 @@ export function usePersonalInbox({
     tokens.forEach((t) => toastedRejectedReqIdsRef.current.add(t));
     markToastedInboxKeys(tokens);
     const latest = newlyRejected[0];
-    const dateRange =
-      latest.endDate && latest.endDate !== latest.startDate
-        ? `${trDateFormatter(latest.startDate)} – ${trDateFormatter(latest.endDate)}`
-        : trDateFormatter(latest.startDate);
-    const reasonText =
-      latest.rejectionReason ? ` (Red Nedeni: ${latest.rejectionReason})` : '';
-
+    const reason = latest.rejectionReason?.trim();
     triggerShiftToast(
-      'Talebiniz Yönetici Tarafından Reddedildi',
-      `${latest.type} (${dateRange}) talebiniz reddedildi.${reasonText}`,
+      newlyRejected.length > 1 ? `${newlyRejected.length} talebin reddedildi` : 'Talebin reddedildi',
+      newlyRejected.length > 1
+        ? newlyRejected.map((r) => `${recordWord(r)}, ${dayRange(r.startDate, r.endDate)}`).join('; ')
+        : `${requestLine(latest)}.${reason ? ` Sebep: ${reason}` : ''}`,
       'rejected'
     );
   }, [
@@ -1304,6 +1261,24 @@ export function usePersonalInbox({
     hasToastedInboxKey,
     markToastedInboxKeys,
   ]);
+
+  // Yeni duyuru bir kez üstten düşer; sonra okunana kadar alttaki zilde sayıyla durur.
+  useEffect(() => {
+    if (preview || isAdminBureauMode || unreadAnnouncements.length === 0) return;
+    const fresh = unreadAnnouncements.filter((ann) => {
+      const token = `ann:${ann.id}`;
+      return !toastedAnnouncementIdsRef.current.has(token) && !hasToastedInboxKey(token);
+    });
+    if (fresh.length === 0) return;
+    const tokens = fresh.map((ann) => `ann:${ann.id}`);
+    tokens.forEach((t) => toastedAnnouncementIdsRef.current.add(t));
+    markToastedInboxKeys(tokens);
+    triggerShiftToast(
+      fresh.length > 1 ? `${fresh.length} yeni duyuru var` : 'Yeni duyuru var',
+      fresh.map((ann) => ann.title).join(', '),
+      'inbox'
+    );
+  }, [preview, isAdminBureauMode, unreadAnnouncements, triggerShiftToast, hasToastedInboxKey, markToastedInboxKeys]);
 
   const handleDownloadAnnouncementAttachment = useCallback(
     async (ann: UnitAnnouncementDoc) => {
@@ -1324,8 +1299,8 @@ export function usePersonalInbox({
 
       if (!res.ok) {
         triggerShiftToast(
-          'Dosya İndirilemedi',
-          res.error || 'Duyuru eki cihazınıza kaydedilemedi. Lütfen önizleme üzerinden Paylaş seçeneğini deneyin.',
+          'Dosya indirilemedi',
+          res.error || 'Dosyayı açıp Paylaş düğmesini dene.',
           'custom'
         );
       }
@@ -1347,8 +1322,8 @@ export function usePersonalInbox({
       if (!file) return;
       if (file.size > 5 * 1024 * 1024) {
         triggerShiftToast(
-          'Dosya Boyutu Sınırı',
-          'Eklenen resmi yazı veya PDF dosyası en fazla 5 MB olabilir.',
+          'Dosya eklenemedi',
+          'Dosya en fazla 5 MB olabilir.',
           'custom'
         );
         e.target.value = '';
@@ -1373,15 +1348,15 @@ export function usePersonalInbox({
     const targetUnitId = activeUnit?.id || settings.activeUnitId;
     if (!targetUnitId) {
       triggerShiftToast(
-        'Aktif Kurum Seçilmedi',
-        'Duyuru yayınlamak için önce Yönetici Panelinden bir kurum seçmeli veya oluşturmalısınız.',
+        'Kurum seçilmedi',
+        'Duyuru yayınlamak için önce bir kurum seç.',
         'custom'
       );
       return;
     }
     const cleanContent = adminAnnContent.trim();
     if (!cleanContent) {
-      triggerShiftToast('Duyuru Metni Boş', 'Lütfen yayınlanacak duyuru metnini yazın.', 'custom');
+      triggerShiftToast('Duyuru yayınlanmadı', 'Önce duyuru metnini yaz.', 'custom');
       return;
     }
     setPublishingAdminAnn(true);
@@ -1400,14 +1375,14 @@ export function usePersonalInbox({
       setAdminAnnAttachType('');
       setAdminAnnAttachDataUrl('');
       triggerShiftToast(
-        'Duyuru Sunucuya Kaydedildi',
-        'Yeni kurum duyurusu tüm personellere bildirim olarak yayınlandı.',
+        'Duyuru yayınlandı',
+        'Bütün personelin bildirim kutusuna düştü.',
         'custom'
       );
     } catch (err) {
       triggerShiftToast(
-        'Duyuru Yayınlanamadı',
-        err instanceof Error ? err.message : 'Sunucu bağlantı hatası oluştu.',
+        'Duyuru yayınlanamadı',
+        plainError(err, 'Bağlantını kontrol edip yeniden dene.'),
         'custom'
       );
     } finally {
@@ -1430,11 +1405,11 @@ export function usePersonalInbox({
       if (!targetUnitId) return;
       try {
         await deleteUnitAnnouncementFromCloud(targetUnitId, annId);
-        triggerShiftToast('Duyuru Silindi', 'Seçilen duyuru sunucudan kaldırıldı.', 'custom');
+        triggerShiftToast('Duyuru silindi', 'Artık kimse görmüyor.', 'custom');
       } catch (err) {
         triggerShiftToast(
-          'Silinemedi',
-          err instanceof Error ? err.message : 'Duyuru silinirken hata oluştu.',
+          'Duyuru silinemedi',
+          plainError(err, 'Yeniden dene.'),
           'custom'
         );
       }
@@ -1449,13 +1424,9 @@ export function usePersonalInbox({
     personnelVisibleAnnouncements,
     personnelGroupChangeNotifications,
     personnelVisibleRejectedRequests,
-    unreadAnnouncements,
-    unreadGroupChangeNotifications,
-    unreadRejectedLeaveRequests,
     userSupervisedGroups,
     personnelActionableRequests,
     personnelApprovedPetitions,
-    hasUnreadAnnouncement,
     hasUnreadRejectedLeaveRequest,
     totalPersonnelInboxCount,
     totalUnreadPersonalNotifCount,
@@ -1480,8 +1451,6 @@ export function usePersonalInbox({
     handleDeletePersonalAnnouncement,
     handleDeletePersonalRejectedRequest,
     handleClearAllPersonalNotifications,
-    handleMarkAllAnnouncementsReadAndClose,
-    handleMarkAllRejectedRequestsReadAndClose,
     handleQuickApproveFromPersonalInbox,
     handleQuickRejectFromPersonalInbox,
     handleDownloadAnnouncementAttachment,

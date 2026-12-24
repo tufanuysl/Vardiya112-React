@@ -626,7 +626,7 @@ export const useAdminConsole = ({
         setAllAuthorizedAdmins(list);
       }, {
         addedByEmail: isSuperAdmin ? undefined : currentUser?.email || undefined,
-        onError: () => onTriggerToast('Yönetici listesi yüklenemedi', 'Bağlantıyı ve listeleme yetkinizi kontrol edin.'),
+        onError: () => onTriggerToast('Yönetici listesi yüklenemedi', 'Bağlantını kontrol et. Sürerse bu listeyi görme yetkin olmayabilir.'),
       });
       return () => unsub();
     }
@@ -737,8 +737,8 @@ export const useAdminConsole = ({
     const nextClean = sanitizeInstitutionType(nextRaw);
     if (!canAdminCreateInstitutionCategory(nextClean, myAdminDoc, isSuperAdmin)) {
       onTriggerToast(
-        'Yetki Kapsamı Dışında',
-        'Yalnızca sorumlu olduğunuz 112 AÇM birim kategorisi seçilebilir.'
+        'Bu birim türü seçilemedi',
+        'Yalnız sorumlu olduğun birim türünü seçebilirsin.'
       );
       return;
     }
@@ -890,8 +890,8 @@ export const useAdminConsole = ({
   const handleChangeGroupCount = (nextCount: number) => {
     if (!uiContext.canManageGroupsStructure) {
       onTriggerToast(
-        'Yetki Kısıtı',
-        'Nöbet grubu ekleme veya azaltma yetkiniz bulunmuyor (yalnızca kendi grubunuzu yönetebilirsiniz).'
+        'Grup sayısı değiştirilemedi',
+        'Yalnız kendi grubunun listesini düzenleyebilirsin.'
       );
       return;
     }
@@ -908,7 +908,7 @@ export const useAdminConsole = ({
         knownUnits: allUnits,
       });
       if (!validation.allowed) {
-        onTriggerToast('Grup Silme Engellendi', validation.reason || 'Bu grup silinemez.');
+        onTriggerToast('Grup silinemedi', validation.reason || 'Bu grup silinemez.');
         return;
       }
     }
@@ -1105,18 +1105,18 @@ export const useAdminConsole = ({
 
       if (mIdx > 0 && shouldGrantAuth) {
         onTriggerToast(
-          'Grup Sorumlusu Atandı',
-          `${personName}, ${groupLabel} Grup Sorumlusu (1. sıra) olarak atandı ve ${cleanEmail} hesabına GS onay yetkisi tanımlandı.`
+          'Grup sorumlusu değişti',
+          `${personName} artık ${groupLabel} sorumlusu. ${cleanEmail} hesabıyla talep onaylayabilir.`
         );
       } else if (mIdx > 0) {
         onTriggerToast(
-          'Grup Sorumlusu Atandı',
-          `${personName}, ${groupLabel} Grup Sorumlusu olarak 1. sıraya atandı.`
+          'Grup sorumlusu değişti',
+          `${personName} artık ${groupLabel} sorumlusu.`
         );
       } else if (shouldGrantAuth) {
         onTriggerToast(
-          'Grup Sorumlusu Yetkisi Tanımlandı',
-          `${personName} (${groupLabel}) için ${cleanEmail} hesabına GS onay yetkisi kaydedildi.`
+          'Onay yetkisi verildi',
+          `${personName}, ${cleanEmail} hesabıyla ${groupLabel} taleplerini onaylayabilir.`
         );
       }
 
@@ -1233,13 +1233,11 @@ export const useAdminConsole = ({
 
 
       setUnitSupervisorName(formattedName);
-      const modeDesc =
-        unitSupervisorModal.mode === 'external' ? 'vardiya dışı Birim Sorumlusu' : 'Birim Sorumlusu';
       onTriggerToast(
-        'Birim Sorumlusu Atandı',
+        'Birim sorumlusu kaydedildi',
         shouldGrantAuth
-          ? `${formattedName} ${modeDesc} olarak kaydedildi ve ${cleanEmail} hesabına onay yetkisi tanımlandı.`
-          : `${formattedName} bu birimin tek ${modeDesc} olarak kaydedildi.`
+          ? `${formattedName}, ${cleanEmail} hesabıyla talep onaylayabilir.`
+          : `${formattedName} bu birimin tek sorumlusu.`
       );
       setUnitSupervisorModal(null);
     } catch (err) {
@@ -1267,8 +1265,8 @@ export const useAdminConsole = ({
         });
       }
       onTriggerToast(
-        'Birim Sorumlusu Kaldırıldı',
-        'Bu birimdeki Birim Sorumlusu ataması temizlendi.'
+        'Birim sorumlusu kaldırıldı',
+        'Bu birimin artık sorumlusu yok.'
       );
     } catch (err) {
       setAuthError(formatFriendlyError(err, 'Birim sorumlusu kaldırılırken hata oluştu.'));
@@ -1392,16 +1390,16 @@ export const useAdminConsole = ({
     if (numGroups <= 2) return;
     if (!uiContext.canManageGroupsStructure) {
       onTriggerToast(
-        'Yetki Kısıtı',
-        'Grup Sorumlusu nöbet grubu silemez; yalnızca kendi grubunun personel listesini düzenleyebilir.'
+        'Grup silinemedi',
+        'Yalnız kendi grubunun listesini düzenleyebilirsin.'
       );
       return;
     }
     const membersInTarget = allPersonnelByGroup[gIdx] || [];
     if (membersInTarget.length > 0) {
       onTriggerToast(
-        'Personel Koruması Aktif',
-        `${groupNames[gIdx] || `${gIdx + 1}. Grup`} içinde ${membersInTarget.length} kayıtlı personel bulunuyor. Personel verilerini korumak için önce bu personelleri başka bir gruba aktarın.`
+        'Grup silinemedi',
+        `${groupNames[gIdx] || `${gIdx + 1}. Grup`} içinde ${membersInTarget.length} kişi var. Önce onları başka bir gruba taşı.`
       );
       return;
     }
@@ -1417,7 +1415,7 @@ export const useAdminConsole = ({
         knownUnits: allUnits,
       });
       if (!validation.allowed) {
-        onTriggerToast('Grup Silinemedi', validation.reason || 'Bu grup silinemez.');
+        onTriggerToast('Grup silinemedi', validation.reason || 'Bu grup silinemez.');
         return;
       }
     }
@@ -1856,8 +1854,8 @@ export const useAdminConsole = ({
         });
         onSelectActiveUnit(updatedUnit, gIdx);
         onTriggerToast(
-          'Nöbet Grubu Güncellendi',
-          `${updatedUnit.groupNames[gIdx] || `${gIdx + 1}. Grup`} personel listesi buluta kaydedildi.`
+          'Kaydedildi',
+          `${updatedUnit.groupNames[gIdx] || `${gIdx + 1}. Grup`} listesi güncellendi.`
         );
         return updatedUnit.id;
       } catch (err) {
@@ -1873,8 +1871,8 @@ export const useAdminConsole = ({
       knownUnits: allUnits,
     })) {
       onTriggerToast(
-        'Yetki Kapsamı Dışında',
-        'Yalnızca sorumlu olduğunuz 112 AÇM birim kategorisinde kayıt yapabilirsiniz.'
+        'Kaydedilemedi',
+        'Yalnız sorumlu olduğun birim türünde değişiklik yapabilirsin.'
       );
       return null;
     }
@@ -1884,8 +1882,8 @@ export const useAdminConsole = ({
         : '';
     if (lockedCode && sanitizeUnitCode(unitCode) !== lockedCode) {
       onTriggerToast(
-        'Kurum Kodu Yetki Kısıtı',
-        `Bu yönetici hesabı yalnızca ${lockedCode} kurum kodunda değişiklik yapabilir.`
+        'Kaydedilemedi',
+        `Yalnız ${lockedCode} kodlu kurumda değişiklik yapabilirsin.`
       );
       return null;
     }
@@ -1971,8 +1969,8 @@ export const useAdminConsole = ({
       };
       onSelectActiveUnit(publishedDoc, publishedDoc.refGroupIdx);
       onTriggerToast(
-        'Kurum Vardiyası Güncellendi',
-        `${publishedDoc.name} (${publishedDoc.unitCode}) sunucuda canlı olarak yayınlandı.`
+        'Kaydedildi',
+        `${publishedDoc.name}: değişiklikler herkeste göründü.`
       );
       return savedId;
     } catch (err) {
@@ -2055,10 +2053,8 @@ export const useAdminConsole = ({
       setAnnouncementAttachmentType('');
       setAnnouncementAttachmentDataUrl('');
       onTriggerToast(
-        isIndividual ? 'Bireysel Duyuru Gönderildi' : 'Resmi Duyuru Yayınlandı',
-        isIndividual
-          ? `${targetPerson} personeline özel duyuru başarıyla gönderildi.`
-          : 'Duyuru ve ekli belge sunucuya kaydedildi, personel ekranına gönderildi.'
+        isIndividual ? 'Duyuru gönderildi' : 'Duyuru yayınlandı',
+        isIndividual ? `Yalnız ${targetPerson} görecek.` : 'Bütün personelin bildirim kutusuna düştü.'
       );
     } catch (err) {
       setAuthError(formatFriendlyError(err, 'Duyuru yayınlanırken hata oluştu.'));
@@ -2073,7 +2069,7 @@ export const useAdminConsole = ({
     setAuthError('');
     try {
       await deleteUnitAnnouncementFromCloud(targetUnitId, annId);
-      onTriggerToast('Duyuru Silindi', 'Seçilen duyuru sunucudan kaldırıldı.');
+      onTriggerToast('Duyuru silindi', 'Artık kimse görmüyor.');
     } catch (err) {
       setAuthError(formatFriendlyError(err, 'Duyuru silinemedi.'));
     }
@@ -2215,10 +2211,10 @@ export const useAdminConsole = ({
       setNoteEndDate('');
       setAdminReportPhoto(null);
       onTriggerToast(
-        'Resmi Çizelge Kaydı Eklendi',
-        addedDays > 1
-          ? `${notePersonName} için ${addedDays} günlük ${noteType === 'İzin / Rapor' ? adminLeaveSubType : noteType} kaydı işlendi.`
-          : `${notePersonName} için ${trDateFormatter(noteDate)} tarihli ${noteType === 'İzin / Rapor' ? adminLeaveSubType : noteType} kaydı işlendi.`
+        'Çizelgeye işlendi',
+        `${notePersonName}, ${noteType === 'İzin / Rapor' ? adminLeaveSubType : noteType}: ${trDateFormatter(noteDate)}${
+          addedDays > 1 ? `, ${addedDays} gün` : ''
+        }`
       );
       return true;
     } catch (err) {

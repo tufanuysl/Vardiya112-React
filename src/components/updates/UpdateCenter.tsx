@@ -182,7 +182,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
     } catch (err) {
       onTriggerToast(
         'Hatırlatma gönderilemedi',
-        err instanceof Error ? err.message : 'Bağlantıyı kontrol edip tekrar deneyin.'
+        err instanceof Error ? err.message : 'Bağlantını kontrol edip yeniden dene.'
       );
     } finally {
       setPushingDeviceTarget(null);
@@ -194,7 +194,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
       await removeRegisteredDevice(device.deviceId);
       onTriggerToast('Cihaz kaydı silindi', `${device.userLabel || 'Cihaz'} listeden kaldırıldı.`);
     } catch {
-      onTriggerToast('Cihaz kaydı silinemedi', 'Bağlantıyı kontrol edip tekrar deneyin.');
+      onTriggerToast('Cihaz kaydı silinemedi', 'Bağlantını kontrol edip yeniden dene.');
     }
   };
 
@@ -266,8 +266,8 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
     if (downloadingAdminApk) return;
     if (!activeApkSummary || !activeApkSummary.sha256 || activeApkSummary.sizeBytes <= 0) {
       onTriggerToast(
-        'APK Paketi Bulunamadı',
-        'Önce “Yayınlamadan Derle” ile bir APK hazırlayın.'
+        'APK bulunamadı',
+        'Önce bir APK hazırla.'
       );
       return;
     }
@@ -286,12 +286,12 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
         },
       });
       onTriggerToast(
-        'APK Doğrulandı ve İndirildi',
-        `Vardiya112-${activeApkSummary.version}.apk (${formatApkSizeMB(activeApkSummary.sizeBytes)}) SHA-256 doğrulamasından geçti.`
+        'APK indirildi',
+        `Vardiya112-${activeApkSummary.version}.apk, ${formatApkSizeMB(activeApkSummary.sizeBytes)}. Dosya kontrolden geçti.`
       );
     } catch (err) {
       onTriggerToast(
-        'APK İndirilemedi',
+        'APK indirilemedi',
         err instanceof Error ? err.message : 'APK dosyası indirilirken bir hata oluştu.'
       );
     } finally {
@@ -307,15 +307,15 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
     const cleanVer = publishVersion.trim();
     if (!isValidApkPatchableVersionName(cleanVer)) {
       onTriggerToast(
-        'Geçersiz Sürüm Numarası',
-        'Sürüm numarası 3 haneli olmalıdır (örnek: v3.9.6 veya v4.0.0).'
+        'Sürüm numarası geçersiz',
+        'Üç bölümlü yaz, örneğin v4.0.0.'
       );
       return;
     }
 
     const parsedCode = parseVersionCodeFromVersion(cleanVer);
     if (publishToDevices && parsedCode <= Number(appUpdate.cloudRelease?.versionCode || 0)) {
-      onTriggerToast('Sürümü kontrol edin', 'Yayın için mevcut sürümden daha yüksek bir sürüm girin.');
+      onTriggerToast('Sürüm numarası geçersiz', 'Şu ankinden daha yüksek bir sürüm yaz.');
       return;
     }
 
@@ -421,15 +421,15 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
     void refreshServerDeviceList();
     const res = await appUpdate.checkForUpdates({ manual: true });
     if (res.error) {
-      onTriggerToast('Yayın Durumu Alınamadı', res.error);
+      onTriggerToast('Yayındaki sürüme bakılamadı', res.error);
       return;
     }
     if (res.hasUpdate) {
-      onTriggerToast('Yeni Güncelleme Bulundu', `${res.latestVersion} sürümü yayında.`);
+      onTriggerToast('Yeni güncelleme var', `${res.latestVersion} sürümü yayında.`);
     } else {
       onTriggerToast(
-        'Yayın Durumu Güncel',
-        `Aktif sürüm: ${res.latestVersion || appUpdate.localVersion}.`
+        'Yayındaki sürüm güncel',
+        `Sürüm: ${res.latestVersion || appUpdate.localVersion}`
       );
     }
   };
@@ -482,12 +482,12 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
       await appUpdate.checkForUpdates({ manual: false });
       void refreshServerDeviceList();
       onTriggerToast(
-        'APK Doğrulandı ve Yayınlandı',
-        `${res.version} (${res.versionCode}) sunucuya bağlı tüm cihazlara gönderildi.`
+        'APK yayınlandı',
+        `${res.version} bütün cihazlara gitti.`
       );
     } catch (err) {
       onTriggerToast(
-        'APK Yüklenemedi',
+        'APK yüklenemedi',
         err instanceof Error ? err.message : 'APK doğrulaması veya yüklemesi başarısız.'
       );
     } finally {

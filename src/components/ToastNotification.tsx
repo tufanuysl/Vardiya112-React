@@ -1,19 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Bell, Check, Info, Moon, Sun, Sunrise, X, type LucideIcon } from 'lucide-react';
 import { hasModernShell, requestShellPermission } from '../services/platform/nativeShell';
-import { Bell, X, CheckCircle2, Sun, Moon, Sunrise, AlertCircle } from 'lucide-react';
+import { toastDuration, toastTone, type ToastMessage } from '../utils/toast';
+import { IconBtn, yaScope } from './admin/ui';
 
-export interface ToastMessage {
-  id: string;
-  title: string;
-  message: string;
-  type: 'day-start' | 'night-start' | 'shift-end' | 'custom' | 'test' | 'rejected';
-  timestamp: string;
-}
-
-interface ToastNotificationProps {
-  toast: ToastMessage | null;
-  onClose: () => void;
-}
+export type { ToastMessage } from '../utils/toast';
 
 export const requestSystemNotificationPermission = async (): Promise<
   'granted' | 'denied' | 'unsupported'
@@ -66,337 +57,176 @@ export const triggerSystemNotification = async (title: string, message: string) 
   }
 };
 
-export const ToastNotification: React.FC<ToastNotificationProps> = ({
+const LOOKS: Record<string, { Icon: LucideIcon; color: string }> = {
+  ok: { Icon: Check, color: 'bg-ya-greensoft text-ya-green' },
+  error: { Icon: AlertCircle, color: 'bg-ya-redsoft text-ya-red' },
+  plain: { Icon: Info, color: 'bg-ya-select text-ya-ink' },
+  rejected: { Icon: AlertCircle, color: 'bg-ya-redsoft text-ya-red' },
+  inbox: { Icon: Bell, color: 'bg-ya-select text-ya-ink' },
+  test: { Icon: Bell, color: 'bg-ya-select text-ya-ink' },
+  'day-start': { Icon: Sun, color: 'bg-ya-day text-ya-dayink' },
+  'night-start': { Icon: Moon, color: 'bg-ya-night text-ya-nightink' },
+  'shift-end': { Icon: Sunrise, color: 'bg-ya-select text-ya-ink' },
+};
+
+/** Telefonun kendi bildirimi her kutu için bir kez gönderilir; sıraya dönen kutu yeniden göndermez. */
+const sentToSystem = new Set<string>();
+
+const LEAVE_MS = 160;
+
+const ToastCard: React.FC<{ toast: ToastMessage; isLight: boolean; onClose: () => void; onOpen?: () => void }> = ({
   toast,
+  isLight,
   onClose,
+  onOpen: openInbox,
 }) => {
-  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
-  const [progress, setProgress] = useState(100);
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  // Başka bir pencere açıkken bildirim kutusu onun arkasında kalırdı; o sırada yalnız haber verilir.
+  const [covered] = useState(() => Boolean(document.querySelector('[aria-modal="true"]')));
+  const onOpen = covered ? undefined : openInbox;
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [held, setHeld] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const left = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // Timed auto-dismiss: 2.5s for standard notifications, 3.8s for shift alerts and rejections
-  const durationMs =
-    toast?.type === 'rejected' ? 4000 : toast?.type === 'custom' ? 2500 : 3800;
+  const leave = (to: { x: number; y: number }) => {
+    if (left.current) return;
+    left.current = true;
+    start.current = null;
+    setDragging(false);
+    setLeaving(true);
+    setOffset(to);
+    window.setTimeout(() => onCloseRef.current(), LEAVE_MS);
+  };
+  const leaveRef = useRef(leave);
+  leaveRef.current = leave;
+  const goUp = () => leave({ x: 0, y: -48 });
 
   useEffect(() => {
-    if (!toast) return;
+    if (toast.type === 'custom' || toast.type === 'inbox' || sentToSystem.has(toast.id)) return;
+    sentToSystem.add(toast.id);
+    void triggerSystemNotification(toast.title, toast.message);
+  }, [toast]);
 
-    setDragOffset({ x: 0, y: 0 });
-    setIsDragging(false);
-    setProgress(100);
-    dragStartRef.current = null;
+  // Parmak ya da fare üstündeyken süre işlemez.
+  useEffect(() => {
+    if (held) return;
+    const timer = window.setTimeout(() => leaveRef.current({ x: 0, y: -48 }), toastDuration(toast));
+    return () => window.clearTimeout(timer);
+  }, [held, toast]);
 
-    // Trigger system OS notification only for shift reminders / shift events / tests
-    if (toast.type !== 'custom') {
-      void triggerSystemNotification(toast.title, toast.message);
-    }
-
-    const rafId = window.requestAnimationFrame(() => {
-      setProgress(0);
-    });
-
-    const timer = window.setTimeout(() => {
-      onCloseRef.current();
-    }, durationMs);
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCloseRef.current();
-      }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') leaveRef.current({ x: 0, y: -48 });
     };
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(timer);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [toast?.id, durationMs]);
-
-  if (!toast) return null;
-
-  const getVisualConfig = () => {
-    switch (toast.type) {
-      case 'day-start':
-        return {
-          icon: <Sun className="w-4 h-4 text-amber-400" />,
-          borderClass: 'border-amber-500/45',
-          badgeBgClass: 'bg-amber-500/15 border-amber-500/30',
-          barClass: 'bg-amber-400',
-        };
-      case 'night-start':
-        return {
-          icon: <Moon className="w-4 h-4 text-indigo-400" />,
-          borderClass: 'border-indigo-500/45',
-          badgeBgClass: 'bg-indigo-500/15 border-indigo-500/30',
-          barClass: 'bg-indigo-400',
-        };
-      case 'shift-end':
-        return {
-          icon: <Sunrise className="w-4 h-4 text-sky-400" />,
-          borderClass: 'border-sky-500/45',
-          badgeBgClass: 'bg-sky-500/15 border-sky-500/30',
-          barClass: 'bg-sky-400',
-        };
-      case 'test':
-        return {
-          icon: <Bell className="w-4 h-4 text-emerald-400" />,
-          borderClass: 'border-emerald-500/45',
-          badgeBgClass: 'bg-emerald-500/15 border-emerald-500/30',
-          barClass: 'bg-emerald-400',
-        };
-      case 'rejected':
-        return {
-          icon: <AlertCircle className="w-4 h-4 text-rose-400" />,
-          borderClass: 'border-rose-500/55',
-          badgeBgClass: 'bg-rose-500/15 border-rose-500/35',
-          barClass: 'bg-rose-500',
-        };
-      default:
-        return {
-          icon: <CheckCircle2 className="w-4 h-4 text-emerald-400" />,
-          borderClass: 'border-emerald-500/35',
-          badgeBgClass: 'bg-emerald-500/15 border-emerald-500/25',
-          barClass: 'bg-emerald-400',
-        };
-    }
+  const release = (e: React.PointerEvent) => {
+    const from = start.current;
+    start.current = null;
+    setDragging(false);
+    if (!from || left.current) return;
+    const dx = e.clientX - from.x;
+    const dy = e.clientY - from.y;
+    if (Math.abs(dx) > 56) leave({ x: Math.sign(dx) * 360, y: 0 });
+    else if (dy < -20) goUp();
+    else setOffset({ x: 0, y: 0 });
   };
 
-  const visual = getVisualConfig();
-
-  const beginSwipe = (clientX: number, clientY: number) => {
-    dragStartRef.current = { x: clientX, y: clientY };
-    setIsDragging(true);
-  };
-
-  const moveSwipe = (clientX: number, clientY: number) => {
-    if (!dragStartRef.current) return;
-    const dx = clientX - dragStartRef.current.x;
-    const dy = Math.min(16, clientY - dragStartRef.current.y);
-    setDragOffset({ x: dx, y: dy });
-
-    if (dy < -24 || Math.abs(dx) > 55) {
-      dragStartRef.current = null;
-      setIsDragging(false);
-      onCloseRef.current();
-    }
-  };
-
-  const endSwipe = (clientX?: number, clientY?: number) => {
-    if (!dragStartRef.current) return;
-    const dx = typeof clientX === 'number' ? clientX - dragStartRef.current.x : dragOffset.x;
-    const dy = typeof clientY === 'number' ? clientY - dragStartRef.current.y : dragOffset.y;
-    dragStartRef.current = null;
-    setIsDragging(false);
-
-    if (dy < -18 || Math.abs(dx) > 30) {
-      onCloseRef.current();
-      return;
-    }
-
-    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) {
-      onCloseRef.current();
-      return;
-    }
-    setDragOffset({ x: 0, y: 0 });
-  };
-
-  const cancelSwipe = () => {
-    dragStartRef.current = null;
-    setIsDragging(false);
-    setDragOffset({ x: 0, y: 0 });
-  };
+  const { Icon, color } = LOOKS[toast.type === 'custom' ? toastTone(toast.title) : toast.type];
+  const text = (
+    <>
+      <span className={`w-9 h-9 rounded-full grid place-items-center shrink-0 ${color}`}>
+        <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
+      </span>
+      <span className="flex-1 min-w-0 pt-[7px] flex flex-col gap-0.5 break-words">
+        <strong className="text-[15px] leading-snug font-semibold text-ya-ink">{toast.title}</strong>
+        {toast.message && <span className="text-sm leading-snug text-ya-sub">{toast.message}</span>}
+        {onOpen && (
+          <span className="mt-1 text-sm font-semibold text-ya-ink underline underline-offset-4 decoration-1">Bildirimleri aç</span>
+        )}
+      </span>
+    </>
+  );
+  const body = 'flex-1 min-w-0 flex items-start gap-3 pl-3.5 pt-3 pb-3.5 text-left cursor-pointer';
 
   return (
-    <div className="fixed top-2.5 inset-x-0 z-[120] flex justify-center px-3 pointer-events-none select-none">
+    <div className="toast-drop w-full max-w-[420px]">
       <div
-        role="status"
-        aria-live="polite"
-        onPointerDown={(e) => beginSwipe(e.clientX, e.clientY)}
-        onPointerMove={(e) => moveSwipe(e.clientX, e.clientY)}
-        onPointerUp={(e) => endSwipe(e.clientX, e.clientY)}
-        onPointerCancel={cancelSwipe}
-        onTouchStart={(e) => {
-          const t = e.touches[0];
-          if (t) beginSwipe(t.clientX, t.clientY);
+        onPointerEnter={() => setHeld(true)}
+        onPointerLeave={() => setHeld(false)}
+        onPointerDown={(e) => {
+          if (e.button === 0) start.current = { x: e.clientX, y: e.clientY };
         }}
-        onTouchMove={(e) => {
-          const t = e.touches[0];
-          if (t) moveSwipe(t.clientX, t.clientY);
+        onPointerMove={(e) => {
+          if (!start.current || left.current) return;
+          const dx = e.clientX - start.current.x;
+          const dy = Math.min(12, e.clientY - start.current.y);
+          if (!dragging) {
+            if (Math.abs(dx) < 8 && dy > -8) return;
+            // Kaydırma başladı: parmak kalkınca kutudaki düğmeler çalışmasın.
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setDragging(true);
+          }
+          setOffset({ x: dx, y: dy });
         }}
-        onTouchEnd={(e) => {
-          const t = e.changedTouches[0];
-          if (t) endSwipe(t.clientX, t.clientY);
-          else endSwipe();
+        onPointerUp={release}
+        onPointerCancel={() => {
+          start.current = null;
+          setDragging(false);
+          setHeld(false);
+          if (!left.current) setOffset({ x: 0, y: 0 });
         }}
-        onTouchCancel={cancelSwipe}
         style={{
-          transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
-          opacity: Math.max(0.2, 1 - Math.abs(dragOffset.x) / 140 - Math.max(0, -dragOffset.y) / 60),
+          transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
+          opacity: leaving ? 0 : 1,
+          transition: dragging ? 'none' : `transform ${LEAVE_MS}ms ease-out, opacity ${LEAVE_MS}ms ease-out`,
         }}
-        title="Kapatmak için dokunun veya sağa/sola/üste kaydırın"
-        className={`pointer-events-auto touch-none select-none w-full max-w-sm rounded-2xl bg-[#0F172A]/95 border ${visual.borderClass} shadow-xl backdrop-blur-xl px-3 py-2.5 text-white flex items-center gap-2.5 cursor-pointer relative overflow-hidden ${
-          isDragging ? '' : 'transition-all duration-200 ease-out animate-fade-in'
-        }`}
+        className={`${yaScope(isLight)} pointer-events-auto touch-none select-none flex items-start rounded-[18px] border border-ya-line bg-ya-card shadow-[0_10px_30px_rgba(2,6,23,0.22)]`}
       >
-        <div
-          className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${visual.badgeBgClass}`}
-        >
-          {visual.icon}
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-extrabold tracking-tight text-white truncate">
-              {toast.title}
-            </span>
-            <span className="text-[10px] text-slate-400 shrink-0">· {toast.timestamp}</span>
-          </div>
-          <p className="text-[11px] text-slate-300 mt-0.5 leading-snug line-clamp-2">
-            {toast.message}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onPointerDown={(e) => e.stopPropagation()}
-          onTouchStart={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            onCloseRef.current();
-          }}
-          className="h-7 px-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 active:scale-95 border border-slate-700/80 text-slate-200 hover:text-white text-[11px] font-bold flex items-center gap-1 shrink-0 transition cursor-pointer"
-          aria-label="Bildirimi Kapat"
-        >
-          <span>Kapat</span>
-          <X className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Auto-dismiss countdown progress bar */}
-        <div className="absolute bottom-0 inset-x-0 h-0.5 bg-slate-800/80">
-          <div
-            style={{
-              width: `${progress}%`,
-              transitionDuration: `${durationMs}ms`,
+        {onOpen ? (
+          <button
+            type="button"
+            className={body}
+            onClick={() => {
+              goUp();
+              onOpen();
             }}
-            className={`h-full ${visual.barClass} transition-[width] ease-linear`}
-          />
-        </div>
+          >
+            {text}
+          </button>
+        ) : (
+          <div className={body} onClick={goUp}>
+            {text}
+          </div>
+        )}
+        <IconBtn label="Bildirimi kapat" onClick={goUp} className="m-1 text-ya-sub">
+          <X className="w-5 h-5" aria-hidden="true" />
+        </IconBtn>
       </div>
     </div>
   );
 };
 
-interface SwipeableTimedTopPillProps {
-  pillKey: string;
-  durationMs?: number;
-  onDismiss?: () => void;
-  children: React.ReactNode;
-}
-
-/**
- * Timed, swipe-to-dismiss wrapper for top floating notification boxes (left, right, or up swipe).
- * Automatically hides after `durationMs` (default 4500ms) or when swiped left/right/up.
- */
-export const SwipeableTimedTopPill: React.FC<SwipeableTimedTopPillProps> = ({
-  pillKey,
-  durationMs = 4500,
-  onDismiss,
-  children,
-}) => {
-  const [hiddenKey, setHiddenKey] = useState<string>('');
-  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
-  const onDismissRef = useRef(onDismiss);
-  onDismissRef.current = onDismiss;
-
-  useEffect(() => {
-    setDragOffset({ x: 0, y: 0 });
-    setIsDragging(false);
-    dragStartRef.current = null;
-    if (!pillKey) return;
-    const timer = window.setTimeout(() => {
-      setHiddenKey(pillKey);
-    }, durationMs);
-    return () => window.clearTimeout(timer);
-  }, [pillKey, durationMs]);
-
-  if (!pillKey || hiddenKey === pillKey) return null;
-
-  const beginSwipe = (clientX: number, clientY: number) => {
-    dragStartRef.current = { x: clientX, y: clientY };
-    setIsDragging(true);
-  };
-
-  const moveSwipe = (clientX: number, clientY: number) => {
-    if (!dragStartRef.current) return;
-    const dx = clientX - dragStartRef.current.x;
-    const dy = Math.min(12, clientY - dragStartRef.current.y);
-    setDragOffset({ x: dx, y: dy });
-
-    if (dy < -22 || Math.abs(dx) > 45) {
-      dragStartRef.current = null;
-      setIsDragging(false);
-      setHiddenKey(pillKey);
-      onDismissRef.current?.();
-    }
-  };
-
-  const endSwipe = (clientX?: number, clientY?: number) => {
-    if (!dragStartRef.current) return;
-    const dx = typeof clientX === 'number' ? clientX - dragStartRef.current.x : dragOffset.x;
-    const dy = typeof clientY === 'number' ? clientY - dragStartRef.current.y : dragOffset.y;
-    dragStartRef.current = null;
-    setIsDragging(false);
-
-    if (dy < -16 || Math.abs(dx) > 26) {
-      setHiddenKey(pillKey);
-      onDismissRef.current?.();
-      return;
-    }
-    setDragOffset({ x: 0, y: 0 });
-  };
-
-  const cancelSwipe = () => {
-    dragStartRef.current = null;
-    setIsDragging(false);
-    setDragOffset({ x: 0, y: 0 });
-  };
-
-  return (
-    <div
-      onPointerDown={(e) => beginSwipe(e.clientX, e.clientY)}
-      onPointerMove={(e) => moveSwipe(e.clientX, e.clientY)}
-      onPointerUp={(e) => endSwipe(e.clientX, e.clientY)}
-      onPointerCancel={cancelSwipe}
-      onTouchStart={(e) => {
-        const t = e.touches[0];
-        if (t) beginSwipe(t.clientX, t.clientY);
-      }}
-      onTouchMove={(e) => {
-        const t = e.touches[0];
-        if (t) moveSwipe(t.clientX, t.clientY);
-      }}
-      onTouchEnd={(e) => {
-        const t = e.changedTouches[0];
-        if (t) endSwipe(t.clientX, t.clientY);
-        else endSwipe();
-      }}
-      onTouchCancel={cancelSwipe}
-      style={{
-        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
-        opacity: Math.max(0.2, 1 - Math.abs(dragOffset.x) / 120 - Math.max(0, -dragOffset.y) / 50),
-      }}
-      className={`pointer-events-auto touch-none select-none flex items-center gap-1 ${
-        isDragging ? '' : 'transition-all duration-150 ease-out animate-fade-in'
-      }`}
-    >
-      {children}
-    </div>
-  );
-};
-
+/** Üstten düşen bildirim kutucuğu. Yana ya da yukarı kaydırınca, dokununca veya süresi dolunca kapanır. */
+export const ToastNotification: React.FC<{
+  toast: ToastMessage | null;
+  isLight: boolean;
+  onClose: (id: string) => void;
+  /** Verilirse kutucuğa dokununca bildirim kutusu açılır. */
+  onOpen?: () => void;
+}> = ({ toast, isLight, onClose, onOpen }) => (
+  <div
+    role="status"
+    aria-live="polite"
+    style={{ top: 'calc(env(safe-area-inset-top, 0px) + 10px)' }}
+    className="fixed inset-x-0 z-[140] flex justify-center px-3 pointer-events-none"
+  >
+    {toast && <ToastCard key={toast.id} toast={toast} isLight={isLight} onClose={() => onClose(toast.id)} onOpen={onOpen} />}
+  </div>
+);

@@ -46,6 +46,7 @@ import {
   printOfficialPaperElement,
 } from '../OfficialLeaveSwapForms';
 import { canUserSignCurrentStage, getRequestStageMeta } from '../../utils/approvalWorkflow';
+import { stagePlace } from '../admin/tr';
 import { type EntryRoleMode, isSamePersonTR } from './rosterMeta';
 
 export type LeaveSubType =
@@ -415,17 +416,13 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                                       });
                                       if (res.nextStatus === 'APPROVED') {
                                         onTriggerToast?.(
-                                          'Talep Onaylandı & Ana Takvime İşlendi',
-                                          `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                          'Onayladın',
+                                          `${req.personName} için ${res.addedDays} günlük kayıt çizelgeye işlendi.`
                                         );
                                       } else {
-                                        const nextMeta = getRequestStageMeta({
-                                          ...req,
-                                          status: res.nextStatus,
-                                        });
                                         onTriggerToast?.(
-                                          'Aşama Onaylandı',
-                                          `${req.personName} talebi bir sonraki aşamaya iletildi: ${nextMeta.label}`
+                                          'Onayladın',
+                                          `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus).toLocaleLowerCase('tr-TR')}.`
                                         );
                                       }
                                     } catch (e) {
@@ -482,8 +479,8 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                                           forceFinalApprove: true,
                                         });
                                         onTriggerToast?.(
-                                          'Doğrudan Müdür Onayı Verildi',
-                                          `${req.personName} için ${res.addedDays} günlük ${req.type} kaydı ana takvime ve tabloya aktarıldı.`
+                                          'Müdür olarak onayladın',
+                                          `${req.personName} için ${res.addedDays} günlük kayıt çizelgeye işlendi.`
                                         );
                                       } catch (e) {
                                         setEntryError(
@@ -527,8 +524,8 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
                                     }
                                   );
                                   onTriggerToast?.(
-                                    'Talep Reddedildi',
-                                    `${req.personName} personeline ret bildirimi gönderildi.`
+                                    'Reddettin',
+                                    `${req.personName} bunu bildirim kutusunda görecek.`
                                   );
                                 } catch (e) {
                                   setEntryError(

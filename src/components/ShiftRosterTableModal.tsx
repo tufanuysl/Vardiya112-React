@@ -495,14 +495,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       );
       setShowReferenceModal(false);
       onTriggerToast?.(
-        'Nöbet Referansı Kaydedildi',
-        `${trDateFormatter(nextRef.refDate)} · ${selectedLabel} · ${
-          settings.is24HourSystem
-            ? '24 Saat'
-            : nextRef.refType === 'GUNDUZ'
-            ? 'Sabah / Gündüz (S)'
-            : 'Akşam / Gece (A)'
-        } olarak güncellendi.`
+        'Nöbet başlangıcı kaydedildi',
+        `${trDateFormatter(nextRef.refDate)}, ${selectedLabel}, ${
+          settings.is24HourSystem ? '24 saat' : nextRef.refType === 'GUNDUZ' ? 'gündüz' : 'gece'
+        }`
       );
     } catch (err) {
       setRefError(err instanceof Error ? err.message : 'Referans kaydedilirken hata oluştu.');
@@ -866,7 +862,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const resetTablePrefs = useCallback(() => {
     setTablePrefs(DEFAULT_TABLE_PREFS);
     scheduleTableMetaCloudSync(DEFAULT_TABLE_PREFS, cellHighlightsRef.current);
-    onTriggerToast?.('Özelleştirmeler Sıfırlandı', 'Tablo görünümü varsayılan ayarlara döndürüldü.');
+    onTriggerToast?.('Görünüm sıfırlandı', 'Tablo ilk hâline döndü.');
   }, [onTriggerToast, scheduleTableMetaCloudSync]);
 
   // Enforce strict role mode: Personnel -> always 'user', Admin -> always 'admin' (no cross-role switching)
@@ -2483,8 +2479,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (multiSelectMode) {
       if (!isAdminBureauMode && !isOwnRosterRow(rowObj)) {
         onTriggerToast?.(
-          'Yalnızca Kendi Satırınız',
-          'Çoklu gün seçimi yalnızca kendi vardiya satırınızda yapılabilir.'
+          'Bu satır seçilemedi',
+          'Yalnız kendi satırından gün seçebilirsin.'
         );
         return;
       }
@@ -2540,8 +2536,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (e.shiftKey && selectedCell) {
       if (!isAdminBureauMode && !isOwnRosterRow(row)) {
         onTriggerToast?.(
-          'Yalnızca Kendi Satırınız',
-          'Talep işlemek için yalnızca kendi vardiya satırınızdan gün seçebilirsiniz.'
+          'Bu satır seçilemedi',
+          'Yalnız kendi satırından gün seçebilirsin.'
         );
         return;
       }
@@ -2556,8 +2552,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (e.ctrlKey || e.metaKey || multiSelectMode) {
       if (!isAdminBureauMode && !isOwnRosterRow(row)) {
         onTriggerToast?.(
-          'Yalnızca Kendi Satırınız',
-          'Talep işlemek için yalnızca kendi vardiya satırınızdan gün seçebilirsiniz.'
+          'Bu satır seçilemedi',
+          'Yalnız kendi satırından gün seçebilirsin.'
         );
         return;
       }
@@ -2678,8 +2674,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
     if (effectiveRole === 'user' && !customDateRange && selectedDetail && !isOwnRosterRow(selectedDetail.row)) {
       onTriggerToast?.(
-        'Yalnızca Kendi Satırınız',
-        'Personel ekranında yalnızca kendi vardiya satırınıza talep işleyebilirsiniz.'
+        'Bu satır seçilemedi',
+        'Yalnız kendi satırından gün seçebilirsin.'
       );
       return;
     }
@@ -2845,10 +2841,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         setEntryReportPhoto(null);
         onInspectPersonCalendar?.(targetPerson, entryGroupIdx);
         onTriggerToast?.(
-          'Yönetici Kaydı Tabloya İşlendi',
-          addedCount > 1
-            ? `${targetPerson} için ${addedCount} günlük ${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType} kaydı kurum tablosuna ve kişinin bireysel takvimine işlendi.`
-            : `${targetPerson} için ${trDateFormatter(entryStartDate)} tarihli ${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType} kaydı kurum tablosuna işlendi.`
+          'Çizelgeye işlendi',
+          `${targetPerson}, ${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType}: ${trDateFormatter(entryStartDate)}${
+            addedCount > 1 ? `, ${addedCount} gün` : ''
+          }`
         );
         setShowTableEntryModal(false);
       } catch (err) {
@@ -2931,8 +2927,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       if (activeUnit) {
         if (!isAuthorizedAdmin) {
           onTriggerToast?.(
-            'Yönetici Yetkisi Gerekli',
-            'Kurum personel listesini değiştirmek için Yetkili Kurum İdari Büro Sorumlusu olarak giriş yapmalısınız.'
+            'Personel listesi değiştirilemedi',
+            'Bunu yalnız idari büro sorumlusu yapabilir.'
           );
           return;
         }
@@ -2952,12 +2948,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       onTriggerToast?.(
         toastTitle,
         explicitGroupChanges.length > 0
-          ? `${toastMessage} (${explicitGroupChanges.map((c) => `${c.personName}: ${c.fromGroupName} → ${c.toGroupName}`).join(', ')} bildirim kutusuna iletildi.)`
+          ? `${toastMessage} Haber verilen: ${explicitGroupChanges.map((c) => `${c.personName}, yeni grubu ${c.toGroupName}`).join('; ')}.`
           : toastMessage
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || 'Güncellenemedi.');
-      onTriggerToast?.('Düzenleme Hatası', msg);
+      onTriggerToast?.('Kaydedilemedi', msg);
     } finally {
       setStructureSaving(false);
     }
@@ -3069,14 +3065,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         }
         triggerHaptic('medium');
         onTriggerToast?.(
-          'Sıralama Kaydedildi',
-          orderToSave.length === 0
-            ? 'Varsayılan personel sıralaması kaydedildi (vardiyalar değişmedi).'
-            : 'Yeni personel görünüm sırası kaydedildi (vardiyalar değişmedi).'
+          'Sıralama kaydedildi',
+          orderToSave.length === 0 ? 'Personel ilk sırasına döndü. Nöbetler değişmedi.' : 'Nöbetler değişmedi.'
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err || 'Sıralama kaydedilemedi.');
-        onTriggerToast?.('Sıralama Kayıt Hatası', msg);
+        onTriggerToast?.('Sıralama kaydedilemedi', msg);
       } finally {
         setSavingRowOrder(false);
       }
@@ -3127,8 +3121,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         onMonthChange(2026, 12);
         triggerHaptic('medium');
         onTriggerToast?.(
-          'Aralık 2026 Teknik Listesi Uygulandı',
-          '5 kişilik (4→3→1→5→2) Teknik vardiya döngüsü Aralık 2026 çizelgesine entegre edildi.'
+          'Teknik listesi yüklendi',
+          'Aralık 2026 çizelgesine 5 kişilik teknik listesi işlendi.'
         );
       } catch (err) {
         setRefError(
@@ -3162,8 +3156,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     await persistRosterStructure(
       settings.groupNames,
       matrix,
-      'Personel Sırası Güncellendi',
-      `${movedName} yeni sırasına taşındı (${targetIdx === 0 ? 'Grup Sorumlusu' : targetIdx === 1 ? 'Grup Sorumlusu Yrd.' : `${targetIdx + 1}. Sıra`}).`
+      'Personel sırası değişti',
+      `${movedName}: ${targetIdx === 0 ? 'grup sorumlusu' : targetIdx === 1 ? 'grup sorumlusu yardımcısı' : `${targetIdx + 1}. sıra`}.`
     );
   };
 
@@ -3171,8 +3165,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (!swapSourceSlot) {
       setSwapSourceSlot({ groupIdx, memberIdx, personName });
       onTriggerToast?.(
-        'Yer Değiştirme Seçildi',
-        `${personName} seçildi. Yerini değiştirmek istediğiniz diğer personelin ⇄ butonuna dokunun.`
+        `${personName} seçildi`,
+        'Şimdi yer değiştireceği kişinin yanındaki ⇄ düğmesine dokun.'
       );
       return;
     }
@@ -3207,8 +3201,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     await persistRosterStructure(
       settings.groupNames,
       matrix,
-      'Personel Yerleri Değiştirildi',
-      `${nameA} ↔ ${nameB} tabloda anında yer değiştirdi.`
+      'Yerleri değişti',
+      `${nameA} ve ${nameB} yer değiştirdi.`
     );
   };
 
@@ -3232,8 +3226,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     await persistRosterStructure(
       settings.groupNames,
       matrix,
-      'Personel Adı Güncellendi',
-      `${oldName} → ${clean} olarak güncellendi.`
+      'Personelin adı değişti',
+      `${oldName} artık ${clean} olarak yazıyor.`
     );
   };
 
@@ -3259,7 +3253,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const targetGroupIdx = selectedDetail.row.groupIdx;
 
     if (!targetPerson) {
-      onTriggerToast?.('Personel Gerekli', 'Hızlı hücre işlemi için Personel görünümünde bir personel satırı seçin.');
+      onTriggerToast?.('Personel seçilmedi', 'Personel görünümüne geç ve bir kişinin satırından gün seç.');
       return;
     }
 
@@ -3284,8 +3278,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       );
       if (conflict) {
         onTriggerToast?.(
-          'Eşzamanlı İzin Engeli (Güvenlik)',
-          `Bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} ${trDateFormatter(targetDate)} tarihinde zaten izinli.`
+          'İzin işlenemedi',
+          `${conflict.conflictPerson} ${trDateFormatter(targetDate)} günü izinli. Aynı gün iki kişi izin alamaz.`
         );
         return;
       }
@@ -3322,8 +3316,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       if (actionType === 'RESET') {
         onInspectPersonCalendar?.(targetPerson, targetGroupIdx);
         onTriggerToast?.(
-          'Hücre Varsayılana Döndürüldü',
-          `${targetPerson} · ${trDateFormatter(targetDate)} tarihindeki özel değişiklikler temizlendi.`
+          'Değişiklik silindi',
+          `${targetPerson}, ${trDateFormatter(targetDate)} günü normal nöbet düzenine döndü.`
         );
         return;
       }
@@ -3416,7 +3410,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || 'İşlem yapılamadı.');
-      onTriggerToast?.('İşlem Hatası', msg);
+      onTriggerToast?.('Çizelgeye işlenemedi', msg);
     } finally {
       setQuickCellSaving(false);
     }
@@ -3454,8 +3448,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       return next;
     });
     onTriggerToast?.(
-      hex ? 'Hücre Rengi Uygulandı' : 'Hücre Rengi Temizlendi',
-      `${targets.length} bölme güncellendi.`
+      hex ? 'Hücreler boyandı' : 'Hücre rengi silindi',
+      `${targets.length} hücre.`
     );
   };
 
@@ -3472,9 +3466,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       return `${item.row.displayLabel} · ${trDateFormatter(item.day.isoDate)} (${item.day.weekdayUpper}): ${code}`;
     });
     if (await copyTextToClipboard(lines.join('\n'))) {
-      onTriggerToast?.('Seçim Kopyalandı', `${lines.length} bölme panoya kopyalandı.`);
+      onTriggerToast?.('Kopyalandı', `${lines.length} hücre. İstediğin yere yapıştırabilirsin.`);
     } else {
-      onTriggerToast?.('Kopyalanamadı', 'Tarayıcı pano erişimine izin vermedi.');
+      onTriggerToast?.('Kopyalanamadı', 'Tarayıcı kopyalamaya izin vermedi.');
     }
   };
 
@@ -3506,16 +3500,16 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
     if (validTargets.length === 0) {
       onTriggerToast?.(
-        'Personel Satırı Seçin',
-        'Toplu nöbet/izin işlemi için Personel görünümünde hücre seçin.'
+        'Personel seçilmedi',
+        'Personel görünümüne geç ve hücreleri oradan seç.'
       );
       return;
     }
 
     if (activeUnit && !isAuthorizedAdmin) {
       onTriggerToast?.(
-        'Yetki Gerekli',
-        'Kurum çizelgesinde toplu veri değiştirmek için Kurum İdari Büro Sorumlusu yetkisi gerekir. Hücre renklendirme ve kopyalama özelliğini serbestçe kullanabilirsiniz.'
+        'Çizelge değiştirilemedi',
+        'Bunu yalnız idari büro sorumlusu yapabilir. Hücre boyama ve kopyalama sana açık.'
       );
       return;
     }
@@ -3532,8 +3526,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           const existingP = personByDate.get(t.day.isoDate);
           if (existingP && !isSamePersonTR(existingP, t.person)) {
             onTriggerToast?.(
-              'Eşzamanlı İzin Engeli (Güvenlik)',
-              `Bir kişi izinliyken ikinci bir kişi izin alamaz. ${trDateFormatter(t.day.isoDate)} tarihinde hem ${existingP} hem ${t.person} seçilemez.`
+              'İzin işlenemedi',
+              `${trDateFormatter(t.day.isoDate)} günü için ${existingP} ve ${t.person} birlikte seçili. Aynı gün iki kişi izin alamaz.`
             );
             return;
           }
@@ -3554,8 +3548,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           );
           if (conflict) {
             onTriggerToast?.(
-              'Eşzamanlı İzin Engeli (Güvenlik)',
-              `Bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} ${trDateFormatter(t.day.isoDate)} tarihinde zaten izinli.`
+              'İzin işlenemedi',
+              `${conflict.conflictPerson} ${trDateFormatter(t.day.isoDate)} günü izinli. Aynı gün iki kişi izin alamaz.`
             );
             return;
           }
@@ -3710,7 +3704,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       clearBulkSelection();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || 'Toplu işlem yapılamadı.');
-      onTriggerToast?.('Toplu İşlem Hatası', msg);
+      onTriggerToast?.('Çizelgeye işlenemedi', msg);
     } finally {
       setBulkSaving(false);
     }
@@ -4067,7 +4061,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       const doc = iframe.contentWindow?.document;
       if (!doc || !iframe.contentWindow) {
         iframe.remove();
-        onTriggerToast?.('Yazdırma Başlatılamadı', 'PDF İndir (A4) ile dosyayı kaydedip yazdırabilirsiniz.');
+        onTriggerToast?.('Yazdırma açılamadı', 'PDF İndir (A4) ile dosyayı alıp yazdırabilirsin.');
         return;
       }
 
@@ -4094,7 +4088,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           iframe.contentWindow?.focus();
           iframe.contentWindow?.print();
         } catch {
-          onTriggerToast?.('Yazdırma Desteklenmiyor', 'PDF İndir (A4) butonunu kullanarak yazdırabilirsiniz.');
+          onTriggerToast?.('Yazdırma açılamadı', 'PDF İndir (A4) ile dosyayı alıp yazdırabilirsin.');
         }
         window.setTimeout(() => {
           iframe.remove();
@@ -4109,7 +4103,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         window.setTimeout(triggerPrint, 80);
       }
     } catch {
-      onTriggerToast?.('Yazdırma Başlatılamadı', 'PDF İndir (A4) butonunu kullanarak yazdırabilirsiniz.');
+      onTriggerToast?.('Yazdırma açılamadı', 'PDF İndir (A4) ile dosyayı alıp yazdırabilirsin.');
     }
   };
 
@@ -4143,21 +4137,21 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         if (mode === 'download') {
           setDownloadDone(true);
           window.setTimeout(() => setDownloadDone(false), 2000);
-          onTriggerToast?.('PNG Hazır', `${safeFileName} indirildi.`);
+          onTriggerToast?.('Resim indirildi', safeFileName);
         } else {
           setShareDone(true);
           window.setTimeout(() => setShareDone(false), 2000);
         }
       } else {
         onTriggerToast?.(
-          mode === 'share' ? 'Paylaşım Başarısız' : 'PNG İndirilemedi',
-          'Dosya oluşturulamadı veya paylaşım desteklenmedi. Lütfen tekrar deneyin.'
+          mode === 'share' ? 'Paylaşılamadı' : 'Resim indirilemedi',
+          'Yeniden dene.'
         );
       }
     } catch {
       onTriggerToast?.(
-        mode === 'share' ? 'Paylaşım Hatası' : 'PNG İndirme Hatası',
-        'Görsel hazırlanırken bir sorun oluştu. Lütfen tekrar deneyin.'
+        mode === 'share' ? 'Paylaşılamadı' : 'Resim indirilemedi',
+        'Yeniden dene.'
       );
     } finally {
       setExportBusyAction(null);
@@ -4191,21 +4185,21 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         if (mode === 'download') {
           setPdfDownloadDone(true);
           window.setTimeout(() => setPdfDownloadDone(false), 2000);
-          onTriggerToast?.('PDF Hazır', `${fileName} indirildi.`);
+          onTriggerToast?.('PDF indirildi', fileName);
         } else {
           setShareDone(true);
           window.setTimeout(() => setShareDone(false), 2000);
         }
       } else {
         onTriggerToast?.(
-          'PDF İndirilemedi',
-          'PDF belgesi oluşturulamadı. Lütfen tekrar deneyin.'
+          'PDF indirilemedi',
+          'Yeniden dene.'
         );
       }
     } catch {
       onTriggerToast?.(
-        'PDF İndirme Hatası',
-        'PDF belgesi hazırlanırken bir sorun oluştu. Lütfen tekrar deneyin.'
+        'PDF indirilemedi',
+        'Yeniden dene.'
       );
     } finally {
       setExportBusyAction(null);
