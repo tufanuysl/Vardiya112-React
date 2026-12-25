@@ -6,7 +6,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +32,8 @@ export const HOSTING_CONFIG = {
     { glob: '/manifest.webmanifest', headers: NO_CACHE },
     // AI Studio'daki panel bu dosyaya bakıp adresin yayında olduğunu anlar.
     { glob: '/app-version.json', headers: { ...NO_CACHE, 'Access-Control-Allow-Origin': '*' } },
+    { glob: '/aile.html', headers: { ...PAGE, 'Referrer-Policy': 'no-referrer' } },
+    { glob: '/Vardiya112.apk', headers: NO_CACHE },
   ],
   rewrites: [{ glob: '!/@(assets|api|__)/**', path: '/index.html' }],
 };
@@ -208,7 +211,37 @@ async function currentSite(fetch) {
   return body?.appId === APP_ID ? body : null;
 }
 
-export async function publish({ workDir, fetch, token, ask, build, log, wait }) {
+/**
+ * Android uygulamasını aynı derlemeden hazırlar ve dist/Vardiya112.apk olarak ekler (adres: /Vardiya112.apk).
+ * İmza anahtarı Cloud Shell'de ~/.vardiya112-apk-imza klasöründe kalır; yoksa bir kez yenisi üretilir.
+ */
+export function buildApkInto(dist, keyDir = join(homedir(), '.vardiya112-apk-imza'), log = console.log) {
+  const app = join(dist, '..');
+  const keyFile = join(keyDir, 'vardiya112-release.key');
+  const certFile = join(keyDir, 'vardiya112-release.crt');
+  const haveKey = existsSync(keyFile) && existsSync(certFile);
+  const env = haveKey
+    ? { APK_SIGNING_KEY_PEM: readFileSync(keyFile, 'utf8'), APK_SIGNING_CERT_PEM: readFileSync(certFile, 'utf8') }
+    : {};
+  execFileSync('node', ['scripts/build-apk.mjs', '--allow-new-key'], {
+    cwd: app,
+    stdio: ['ignore', 'ignore', 'inherit'],
+    env: { ...process.env, ...env },
+  });
+  if (!haveKey) {
+    mkdirSync(keyDir, { recursive: true, mode: 0o700 });
+    copyFileSync(join(app, 'apk-release', '.signing', 'vardiya112-release.key'), keyFile);
+    copyFileSync(join(app, 'apk-release', '.signing', 'vardiya112-release.crt'), certFile);
+    log(`Yeni APK imza anahtarı üretildi ve ${keyDir} klasörüne kaydedildi. Bu klasörü silme; sonraki APK'lar aynı anahtarla imzalanmalı.`);
+  }
+  const apk = join(app, 'apk-release', 'Vardiya112.apk');
+  copyFileSync(apk, join(dist, 'Vardiya112.apk'));
+  const copy = join(homedir(), 'Vardiya112.apk');
+  copyFileSync(apk, copy);
+  return copy;
+}
+
+export async function publish({ workDir, fetch, token, ask, build, log, wait, withApk = false, apk = buildApkInto }) {
   const google = googleClient({ fetch, token });
   log('Yayındaki sürüm okunuyor…');
   const release = await readPublishedRelease(google);
@@ -216,11 +249,11 @@ export async function publish({ workDir, fetch, token, ask, build, log, wait }) 
   const siteExists = await findSite(google);
   const { releases = [] } = siteExists ? await google(`${HOSTING}/sites/${PROJECT}/releases?pageSize=1`) : {};
   const live = await currentSite(fetch);
-  if (live?.buildId === release.buildId) {
+  if (live?.buildId === release.buildId && !withApk) {
     log(`${ORIGIN} zaten ${release.version} sürümünde. Yapılacak bir şey yok.`);
     return false;
   }
-  log(`Konacak sürüm : ${release.version}`);
+  log(`Konacak sürüm : ${release.version}${withApk ? ' (Android uygulamasıyla birlikte)' : ''}`);
   log(`Adres         : ${ORIGIN}`);
   log(
     `Şu an orada   : ${
@@ -234,12 +267,18 @@ export async function publish({ workDir, fetch, token, ask, build, log, wait }) 
   log('Uygulama derleniyor, birkaç dakika sürebilir…');
   const dist = await build(workDir, release);
   checkBuild(dist, release);
+  if (withApk) {
+    log('Android uygulaması hazırlanıyor…');
+    const saved = apk(dist, undefined, log);
+    log(`APK hazır: ${saved} (Cloud Shell'den indirmek için: cloudshell download ${saved})`);
+  }
   log('Dosyalar yükleniyor…');
   if (!siteExists) await google(`${HOSTING}/projects/${PROJECT}/sites?siteId=${PROJECT}`, { method: 'POST', json: {} });
   const result = await deployFolder(google, dist);
   for (let i = 0; i < 12; i++) {
     if ((await currentSite(fetch))?.buildId === release.buildId) {
       log(`Tamam. ${release.version} yayında (${result.files} dosya): ${ORIGIN}`);
+      if (withApk) log(`Android uygulaması: ${ORIGIN}/Vardiya112.apk`);
       return true;
     }
     await wait(5000);
@@ -268,6 +307,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
         }
       },
       build: buildRelease,
+      withApk: process.argv.includes('--apk'),
       log: console.log,
       wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     });

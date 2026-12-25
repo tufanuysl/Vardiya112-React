@@ -71,7 +71,7 @@ interface VerifiedApkSummary {
 function describeApkBuildProblem(appUpdate: AppUpdateState): string[] {
   if (!hasAppServer()) {
     return [
-      'Ücretsiz sürümde APK uygulama içinden hazırlanmaz. Google Cloud Shell’de bash scripts/build-apk-cloud.sh komutuyla hazırlanır; betik dosyayı indirmeni sağlar ve isteğe bağlı olarak vardiya112.web.app/Vardiya112.apk adresine koyar.',
+      'Ücretsiz sürümde APK uygulama içinden hazırlanmaz. Google Cloud Shell’de bash scripts/publish-web.sh --apk komutu son yayınlanan sürümden APK’yı hazırlar ve vardiya112.web.app/Vardiya112.apk adresine koyar.',
     ];
   }
   if (isStaticWebHost()) return ['APK yalnız AI Studio’da hazırlanır. Bu sayfayı oradaki önizlemeden açın.'];

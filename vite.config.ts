@@ -236,7 +236,7 @@ export default defineConfig(({ command }) => {
           globIgnores: ['**/app-version.json', '**/pdf.worker.min.mjs'],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           // /__/ Google giriş penceresinin adresidir (Firebase Hosting); önbellekten uygulama açılırsa giriş bozulur.
-          navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/app-version\.json$/],
+          navigateFallbackDenylist: [/^\/aile\.html/, /^\/Vardiya112\.apk$/, /^\/api\//, /^\/__\//, /^\/app-version\.json$/],
           runtimeCaching: [
             {
               // Cache Google Fonts stylesheets & font files for fast mobile startup
