@@ -8,6 +8,7 @@ import {
   History,
   HandHelping,
   Megaphone,
+  Scale,
   RefreshCw,
   ShieldCheck,
   SunMoon,
@@ -20,6 +21,7 @@ import { parseAnnouncementMeta } from '../../services/institutionUnitService';
 import { UpdateCenter } from '../updates/UpdateCenter';
 import { AdminsPage } from './manage/AdminsPage';
 import { AnnouncementsPage } from './manage/AnnouncementsPage';
+import { FairnessPage } from './manage/FairnessPage';
 import type { PageProps } from './manage/pages';
 import { ShiftsPage } from './manage/ShiftsPage';
 import { OpenShiftsPage } from './manage/OpenShiftsPage';
@@ -51,6 +53,7 @@ const sectionsFor = (c: AdminConsole): Array<{ title: string; items: Item[] }> =
       items: list([
         ui.canManageInstitutions && { id: 'units', title: 'Birimler', Icon: Building2, value: `${c.allUnits.length} birim`, view: UnitsPage },
         ui.canManageSettings && { id: 'shifts', title: 'Vardiya düzeni', Icon: CalendarClock, value: c.activeUnit ? `${c.numGroups} ${c.isPersonBasedUnit ? 'sıra' : 'grup'}` : undefined, view: ShiftsPage },
+        (ui.canManageSettings || ui.canViewHistory) && { id: 'fairness', title: 'Nöbet dağılımı', Icon: Scale, view: FairnessPage },
         ui.canManageSettings && { id: 'announcements', title: 'Duyurular', Icon: Megaphone, value: live ? `${live} yayında` : undefined, view: AnnouncementsPage },
       ]),
     },
