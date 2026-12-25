@@ -109,7 +109,7 @@ export function subscribeToSwapOffers(
  * Kurallar grubu profil kaydıyla, adı ise doğrulanmış personel anahtarıyla karşılaştırır.
  * Profildeki ad anahtarla uyuşmazsa ad, kişinin kilit kaydından (personel listesindeki ad) alınır.
  */
-async function readMyIdentity(): Promise<{ uid: string; name: string; groupIdx: number }> {
+export async function readMyIdentity(): Promise<{ uid: string; name: string; groupIdx: number }> {
   const user = auth.currentUser;
   if (!user) throw new SwapBoardError('NOT_SIGNED_IN', 'Takas panosu için giriş yapman gerekiyor.');
   const snap = await getDoc(doc(db, 'userProfiles', user.uid));
