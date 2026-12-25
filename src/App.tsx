@@ -99,6 +99,8 @@ import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
 import { refreshCalendarFeedIfNeeded } from './services/calendar/calendarFeedService';
 import { SwapBoardSheet } from './components/SwapBoardSheet';
 import { clearTrainingDocReminders } from './services/trainingDocsService';
+import { clearWatchCardNotifications, syncWatchCardNotifications } from './services/watchCardService';
+import { WATCH_CARD_CHANGED_EVENT } from './utils/watchCard';
 import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
@@ -1915,6 +1917,7 @@ export const App: React.FC = () => {
       if (shouldSignOut) {
         void clearAllNativeAlarms();
         clearTrainingDocReminders();
+        clearWatchCardNotifications();
         try {
           await signOutBureau();
         } catch {
@@ -3131,6 +3134,21 @@ export const App: React.FC = () => {
     }, 4000);
     return () => window.clearTimeout(timer);
   }, [previewOnly, currentUser?.uid, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  // Akıllı saat kartı: nöbet başında kısa bildirim (isteğe bağlı, varsayılan kapalı)
+  const [watchCardVersion, setWatchCardVersion] = useState(0);
+  useEffect(() => {
+    const handleChange = () => setWatchCardVersion((v) => v + 1);
+    window.addEventListener(WATCH_CARD_CHANGED_EVENT, handleChange);
+    return () => window.removeEventListener(WATCH_CARD_CHANGED_EVENT, handleChange);
+  }, []);
+  useEffect(() => {
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
+    const timer = window.setTimeout(() => {
+      void syncWatchCardNotifications(effectiveSettings, refHistory, personalCombinedNotes);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, watchCardVersion, effectiveSettings, refHistory, personalCombinedNotes]);
 
   useEffect(() => {
     if (previewOnly) return;

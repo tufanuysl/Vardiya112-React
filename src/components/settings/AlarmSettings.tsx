@@ -19,6 +19,7 @@ import {
 import { requestDevicePermission } from '../../services/permissions/permissionService';
 import { EveningReminderCard } from '../EveningReminderCard';
 import { RecoveryReminderCard } from '../RecoveryReminderCard';
+import { WatchCardSetting } from '../WatchCardSetting';
 import { SettingsGroup, SettingsNotice, SettingsRow, SettingsSegment, SettingsSwitch } from './SettingsUi';
 
 const LEAD_OPTIONS = [
@@ -198,6 +199,8 @@ export const AlarmSettings: React.FC<{
           />
         )}
       </SettingsGroup>
+
+      <WatchCardSetting isLight={isLight} />
 
       <EveningReminderCard
         settings={settings}
