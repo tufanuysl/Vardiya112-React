@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Copy, ExternalLink, RefreshCw } from 'lucide-react';
+import { Calendar, Copy, ExternalLink, HeartHandshake, RefreshCw } from 'lucide-react';
 import type { AppSettings, NoteItem, RefRecord } from '../types';
 import {
   CALENDAR_FEED_CHANGED_EVENT,
@@ -8,6 +8,7 @@ import {
   enableCalendarFeed,
   getCalendarFeedState,
   getCalendarFeedUrl,
+  getFamilyStatusUrl,
   getGoogleCalendarSubscribeUrl,
   rotateCalendarFeed,
 } from '../services/calendar/calendarFeedService';
@@ -175,6 +176,23 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
                 <span>Linki Kopyala</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await copyTextToClipboard(getFamilyStatusUrl(state.token as string));
+                onFeedback(
+                  ok ? 'Aile sayfası kopyalandı' : 'Link kopyalanamadı',
+                  ok
+                    ? 'Bu sayfa şu an nöbette olup olmadığını ve sıradaki nöbetini gösterir. Yalnız güvendiğin kişilerle paylaş.'
+                    : 'Bir süre sonra tekrar dene.'
+                );
+              }}
+              className={`h-11 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${secondaryBtn}`}
+            >
+              <HeartHandshake className="w-3.5 h-3.5 shrink-0" />
+              <span>Aile Sayfasını Kopyala</span>
+            </button>
 
             <div className={`text-[13px] leading-snug ${muted}`}>
               Bir ay geriye, altı ay ileriye nöbetlerin ve izin günlerin bu linkte.
