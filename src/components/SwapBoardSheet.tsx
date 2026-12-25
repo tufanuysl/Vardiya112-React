@@ -14,6 +14,7 @@ import {
   takeSwapOffer,
 } from '../services/swapBoardService';
 import { ensureAccessRequest, type AccessRequestStatus } from '../services/accessApproval';
+import { OpenShiftsSection } from './OpenShiftsSection';
 
 interface SwapBoardSheetProps {
   unitId: string | null;
@@ -264,6 +265,8 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
                 {error}
               </div>
             )}
+
+            {!blocked && unitId && <OpenShiftsSection unitId={unitId} currentUid={currentUid} isLight={isLight} />}
 
             {blocked ? null : loading ? (
               <ListSkeleton label="İlanlar yükleniyor" />

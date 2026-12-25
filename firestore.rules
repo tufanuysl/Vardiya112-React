@@ -1073,6 +1073,92 @@ service cloud.firestore {
         );
       }
 
+      // 9c. Subcollection: /units/{unitId}/openShifts/{tarih_vardiya} (Açık nöbet ilanı)
+      // Yönetici boş nöbeti ilan eder; doğrulanmış personel yalnız kendi kimliğiyle gönüllü olur
+      // ya da vazgeçer; yönetici gönüllülerden birini seçer.
+      match /openShifts/{shiftId} {
+        function openShiftCallerProfile() {
+          return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
+        }
+        function myVolunteerEntry() {
+          let p = openShiftCallerProfile();
+          return request.auth.uid + '|' + p.get('workerName', '') + '|' + string(p.get('myGroupIdx', -1));
+        }
+        function canManageOpenShifts() {
+          return hasExistingUnitAnyPermission(unitId, ['shift.edit'], -2);
+        }
+        function isValidOpenShift(d) {
+          return d.keys().hasOnly([
+            'unitId', 'date', 'shiftType', 'note', 'status', 'createdByUid', 'volunteers', 'filledName',
+            'createdAt', 'updatedAt'
+          ]) &&
+          d.keys().hasAll([
+            'unitId', 'date', 'shiftType', 'note', 'status', 'createdByUid', 'volunteers', 'filledName',
+            'createdAt', 'updatedAt'
+          ]) &&
+          d.unitId == unitId &&
+          d.date is string && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+          d.shiftType in ['GUNDUZ', 'AKSAM', '24'] &&
+          d.note is string && d.note.size() <= 120 &&
+          d.status in ['OPEN', 'FILLED', 'CANCELLED'] &&
+          d.createdByUid is string && d.createdByUid.size() >= 1 && d.createdByUid.size() <= 128 &&
+          d.volunteers is list && d.volunteers.size() <= 40 &&
+          d.filledName is string && d.filledName.size() <= 100 &&
+          d.createdAt is timestamp && d.updatedAt is timestamp;
+        }
+        function keepsOpenShiftCore(d, o) {
+          return d.unitId == o.unitId && d.date == o.date && d.shiftType == o.shiftType &&
+            d.createdByUid == o.createdByUid && d.createdAt == o.createdAt;
+        }
+
+        allow read: if request.auth != null && isValidId(unitId) && (
+          isVerifiedUserInUnit(unitId) ||
+          hasExistingUnitAnyPermission(unitId, ['shift.view', 'shift.edit'], -2)
+        );
+
+        allow create: if isValidId(unitId) && isValidId(shiftId) &&
+          shiftId == request.resource.data.date + '_' + request.resource.data.shiftType &&
+          canManageOpenShifts() &&
+          isValidOpenShift(request.resource.data) &&
+          request.resource.data.createdByUid == request.auth.uid &&
+          request.resource.data.status == 'OPEN' &&
+          request.resource.data.volunteers.size() == 0 &&
+          request.resource.data.filledName == '' &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+
+        allow update: if isValidId(unitId) &&
+          isValidOpenShift(request.resource.data) &&
+          keepsOpenShiftCore(request.resource.data, resource.data) &&
+          request.resource.data.updatedAt == request.time && (
+            // Yönetici: notu düzeltir, kişiyi seçer ya da ilanı kapatır.
+            (
+              canManageOpenShifts() &&
+              request.resource.data.volunteers == resource.data.volunteers
+            ) ||
+            // Personel: açık ilana yalnız kendi kimliğiyle gönüllü olur.
+            (
+              resource.data.status == 'OPEN' &&
+              isVerifiedUserInUnit(unitId) &&
+              personSlug(openShiftCallerProfile().get('workerName', '')) == profileKey(openShiftCallerProfile()) &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['volunteers', 'updatedAt']) &&
+              !(myVolunteerEntry() in resource.data.volunteers) &&
+              request.resource.data.volunteers == resource.data.volunteers.concat([myVolunteerEntry()])
+            ) ||
+            // Personel: açık ilandaki gönüllülüğünden vazgeçer.
+            (
+              resource.data.status == 'OPEN' &&
+              request.auth != null &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['volunteers', 'updatedAt']) &&
+              myVolunteerEntry() in resource.data.volunteers &&
+              request.resource.data.volunteers.toSet() == resource.data.volunteers.toSet().difference([myVolunteerEntry()].toSet()) &&
+              request.resource.data.volunteers.size() == resource.data.volunteers.size() - 1
+            )
+          );
+
+        allow delete: if isValidId(unitId) && request.auth != null && canManageOpenShifts();
+      }
+
       // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}
       match /rosterNotes/{noteId} {
         function isValidUnitRosterNote(data, uId) {
