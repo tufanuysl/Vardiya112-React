@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, FileImage, FileText, Minus, X } from 'lucide-react';
 import type { UnitLeaveRequestDoc } from '../../types';
 import { db } from '../../firebase';
-import { findSwappedPartnerGroupIdx, querySingleDayForGroup } from '../../shiftEngine';
+import { isPersonBasedInstitutionUnit, findSwappedPartnerGroupIdx, querySingleDayForGroup } from '../../shiftEngine';
 import { checkSwapRest } from '../../utils/restCheck';
 import { RestWarning } from '../RestWarning';
 import { checkApprovals, fetchParafs, ownDesc, type CheckedStamp, type ParafRecord } from '../../services/paraf';
@@ -147,6 +147,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
   const canAdvance = permission.canAdvanceCurrentStage !== false;
   const canDirect = permission.canDirectFinalApprove && getRequestStageMeta(req).nextStatus !== 'APPROVED';
   const unit = c.activeUnit;
+  const personBased = isPersonBasedInstitutionUnit(unit);
 
   // Kişi izinli olunca boş kalacak nöbetler
   const emptyShifts = useMemo(() => {
@@ -283,13 +284,17 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
         {req.swapWithPerson && (
           <Fact label="Kiminle">
             {req.swapWithPerson}
-            {typeof req.partnerGroupIdx === 'number' && req.partnerGroupIdx >= 0
+            {!personBased && typeof req.partnerGroupIdx === 'number' && req.partnerGroupIdx >= 0
               ? `, ${c.groupNames[req.partnerGroupIdx] || `${req.partnerGroupIdx + 1}. Grup`}`
               : ''}
           </Fact>
         )}
         {(req.type === 'İcap Nöbeti' || req.type === 'Ek Nöbet') && <Fact label="Nöbet">{shiftWord(req.swapShiftType) === 'gece' ? 'Gece' : 'Gündüz'}</Fact>}
-        <Fact label="Grup">{c.groupNames[req.groupIdx] || `${req.groupIdx + 1}. Grup`}</Fact>
+        {personBased ? (
+          <Fact label="Sırası">{req.groupIdx + 1}</Fact>
+        ) : (
+          <Fact label="Grup">{c.groupNames[req.groupIdx] || `${req.groupIdx + 1}. Grup`}</Fact>
+        )}
         {emptyShifts.length > 0 && (
           <Fact label="Boşalan nöbet">
             {emptyShifts.slice(0, 5).join(', ')}

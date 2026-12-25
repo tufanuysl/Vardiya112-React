@@ -164,7 +164,6 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           {onOpenControlCenter && (
             <SettingsRow isLight={isLight} icon={icon(Building2)} label="Kontrol Merkezi" onClick={onOpenControlCenter} />
           )}
-          <SettingsRow isLight={isLight} icon={icon(Clock)} label="Nöbet referansı" onClick={() => onOpen('reference')} />
           <SettingsRow
             isLight={isLight}
             icon={icon(PenTool)}
@@ -188,7 +187,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
             <SettingsRow
               isLight={isLight}
               icon={icon(Clock)}
-              label="Nöbet referansı ve saatler"
+              label="Nöbet başlangıcım"
               onClick={() => onOpen('reference')}
             />
           )}

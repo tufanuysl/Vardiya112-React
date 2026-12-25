@@ -6,6 +6,7 @@ import type { AdminConsole } from '../BureauAdminModal';
 import { useAccounts, type Accounts } from './accounts';
 import { AccountsPane } from './AccountsPane';
 import { nextShiftsOf, slotsOfDay } from './duty';
+import { UnitButton } from './UnitPicker';
 import { dateOf, dayMonth, requestLine, stagePlace, WEEKDAYS_SHORT } from './tr';
 import {
   Btn, Card, CountTile, Empty, Field, H2, LinkBtn, MoreMenu, Note, PageTitle, Row, SearchInput, Segmented, Select, Sheet, SubPage, TextArea, TextInput, useWide,
@@ -31,7 +32,9 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   const accounts = useAccounts(c);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Person | null>(null);
+  /** g: grup ya da sıra; -1: yeni sıra */
   const [adding, setAdding] = useState<{ g: number; text: string } | null>(null);
+  /** g: grup; -1: teknik ve güvenlikte bütün liste */
   const [listEdit, setListEdit] = useState<{ g: number; text: string } | null>(null);
   const [groupRename, setGroupRename] = useState<{ g: number; text: string } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -40,6 +43,8 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   const canEdit = c.canEditSelectedUnit;
   const canShape = canEdit && c.uiContext.canManageGroupsStructure;
   const unit = c.editingUnitDoc || c.activeUnit;
+  // Teknik ve güvenlikte grup yok: tek liste, her kişinin bir sırası var
+  const bySlot = c.isPersonBasedUnit;
   const groups = Array.from({ length: c.numGroups }, (_, g) => g).filter((g) => locked === null || g === locked);
 
   // Seçili kişi taşınınca ya da adı düzelince peşinden git
@@ -69,16 +74,19 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
     c.groupedCloudNotes.some((r) => r.type === 'İzin / Rapor' && r.startDate <= today && r.endDate >= today && isSamePersonNameTR(r.personName, name));
 
   const groupTitle = (g: number) => {
+    if (bySlot) return `${g + 1}. sıra`;
     const name = c.groupNames[g] || `${g + 1}. Grup`;
     return (lists[g] || []).length === 1 && isSamePersonNameTR(name, lists[g][0]) ? `${g + 1}. sıra` : name;
   };
+  const emptySlots = bySlot ? groups.filter((g) => (lists[g] || []).length === 0) : [];
+  const canGrow = canShape && c.numGroups < 10;
   const roleOf = ({ g, m, name }: Person) => {
-    if (c.isPersonBasedUnit) return c.unitSupervisorName && isSamePersonNameTR(name, c.unitSupervisorName) ? 'Birim sorumlusu' : '';
+    if (bySlot) return c.unitSupervisorName && isSamePersonNameTR(name, c.unitSupervisorName) ? 'Birim sorumlusu' : '';
     return m === 0 ? 'Grup sorumlusu' : m === 1 ? 'Sorumlu yardımcısı' : '';
   };
   const hoursOf = ({ g, m }: Person) => c.monthlyPersonnelHoursMap[`${g}-${m}`];
   const matchesQuery = (name: string, g: number) =>
-    `${name} ${groupTitle(g)}`.toLocaleLowerCase('tr-TR').includes(query.trim().toLocaleLowerCase('tr-TR'));
+    `${name} ${bySlot ? '' : groupTitle(g)}`.toLocaleLowerCase('tr-TR').includes(query.trim().toLocaleLowerCase('tr-TR'));
 
   const accountCount = c.isSuperAdmin ? c.access.pendingCount : 0;
   const tabs = c.isSuperAdmin && (
@@ -94,12 +102,34 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
     />
   );
 
-  const openAdd = (g?: number) => setAdding({ g: g ?? shown?.g ?? groups[0] ?? 0, text: '' });
+  const openAdd = (g?: number) =>
+    setAdding({ g: g ?? (bySlot ? emptySlots[0] ?? (canGrow ? -1 : groups[0] ?? 0) : shown?.g ?? groups[0] ?? 0), text: '' });
+  const addPeople = (g: number, text: string) => {
+    if (!bySlot) {
+      c.handleQuickAddMembersToGroup(g, text);
+      return;
+    }
+    // Yazılan adlar seçilen sıradan başlayarak boş sıralara yerleşir, yer kalmazsa yeni sıra açılır
+    const names = text.split(/[,;\n]+/).map((n) => n.trim()).filter(Boolean);
+    const next = Array.from({ length: c.numGroups }, (_, i) => (lists[i] || []).join(', '));
+    const free = [...(g >= 0 ? [g] : []), ...(g >= 0 ? emptySlots.filter((x) => x !== g) : [])];
+    names.forEach((name) => {
+      const at = free.shift();
+      if (at !== undefined) next[at] = name;
+      else next.push(name);
+    });
+    c.handleSetSlotPeople(next);
+    if (next.length > (canShape ? 10 : c.numGroups)) c.onTriggerToast('Hepsi eklenemedi', `Listede en çok ${canShape ? 10 : c.numGroups} sıra olabilir.`);
+  };
   const pageMenu = (
     <MoreMenu
       label="Liste işlemleri"
       items={[
-        canShape && c.numGroups < 10 && { label: 'Grup ekle', onClick: () => c.handleChangeGroupCount(c.numGroups + 1) },
+        canGrow && { label: bySlot ? 'Boş sıra ekle' : 'Grup ekle', onClick: () => c.handleChangeGroupCount(c.numGroups + 1) },
+        bySlot && canEdit && locked === null && {
+          label: 'Listeyi yazarak düzenle',
+          onClick: () => setListEdit({ g: -1, text: groups.map((g) => (lists[g] || []).join(', ')).join('\n') }),
+        },
         c.canPreviewAdminPanels && c.onOpenPersonnelPanelPicker && { label: 'Bir personelin ekranını önizle', onClick: c.onOpenPersonnelPanelPicker },
         canEdit &&
           locked === null &&
@@ -109,7 +139,7 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
             onClick: () =>
               c.setConfirmDialog({
                 title: 'Listedeki herkes çıkarılsın mı?',
-                description: `${c.numGroups} gruptaki ${c.totalPersonnelCount} kişi listeden çıkar. Kaydedene kadar çizelge değişmez.`,
+                description: `${bySlot ? 'Listedeki' : `${c.numGroups} gruptaki`} ${c.totalPersonnelCount} kişi çıkar. Kaydedene kadar çizelge değişmez.`,
                 confirmLabel: 'Listeyi temizle',
                 variant: 'danger',
                 onConfirm: () => {
@@ -133,7 +163,7 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   );
 
   const groupMenu = (g: number) =>
-    canEdit && (
+    canEdit && !bySlot && (
       <MoreMenu
         label={`${groupTitle(g)} için işlemler`}
         items={[
@@ -201,10 +231,22 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   const showAccounts = accounts.enabled && !accounts.unavailable;
   const cols = showAccounts ? 'grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_50px_40px_68px] xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_86px_64px_92px]' : 'grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_40px_68px] xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_64px_92px]';
 
+  const slotNo = (g: number) => <span className="w-6 shrink-0 text-[15px] font-semibold tabular-nums text-ya-sub">{g + 1}</span>;
+  const emptySlotRow = (g: number) => (
+    <div key={`bos-${g}`} className="min-h-[52px] pl-3.5 pr-1.5 flex items-center gap-2.5 border-t border-ya-line first:border-t-0">
+      {slotNo(g)}
+      <span className="flex-1 text-[15px] text-ya-sub">Boş sıra</span>
+      {canEdit && <LinkBtn onClick={() => openAdd(g)}>Kişi ekle</LinkBtn>}
+      {canShape && c.numGroups > 2 && (
+        <MoreMenu label={`${g + 1}. sıra için işlemler`} items={[{ label: 'Boş sırayı sil', danger: true, onClick: () => c.handleRemoveSpecificGroup(g) }]} />
+      )}
+    </div>
+  );
+
   const table = (
     <Card>
       <div className={`grid ${cols} gap-2.5 xl:gap-3 px-4 py-2.5 text-[13.5px] text-ya-sub`} aria-hidden="true">
-        <span>Ad</span>
+        <span>{bySlot ? 'Sıra ve ad' : 'Ad'}</span>
         <span>Görevi</span>
         {showAccounts && <span>Hesabı</span>}
         <span className="text-right">Saat</span>
@@ -215,12 +257,15 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
         const slot = slotOf(g);
         return (
           <section key={g} aria-label={groupTitle(g)}>
-            <div className="min-h-11 pl-4 pr-1.5 flex items-center gap-3 border-t border-ya-line bg-ya-bg">
-              <h3 className="text-sm font-bold truncate">{groupTitle(g)}</h3>
-              <span className="flex-1 text-[13.5px] text-ya-sub truncate">{statusOfGroup(g)}</span>
-              {groupMenu(g)}
-            </div>
-            {people.length === 0 && (
+            {!bySlot && (
+              <div className="min-h-11 pl-4 pr-1.5 flex items-center gap-3 border-t border-ya-line bg-ya-bg">
+                <h3 className="text-sm font-bold truncate">{groupTitle(g)}</h3>
+                <span className="flex-1 text-[13.5px] text-ya-sub truncate">{statusOfGroup(g)}</span>
+                {groupMenu(g)}
+              </div>
+            )}
+            {bySlot && people.length === 0 && <div className="border-t border-ya-line">{emptySlotRow(g)}</div>}
+            {!bySlot && people.length === 0 && (
               <p className="px-4 min-h-12 flex items-center justify-between gap-3 border-t border-ya-line text-[15px] text-ya-sub">
                 Bu grupta kimse yok
                 {canEdit && <LinkBtn onClick={() => openAdd(g)}>Kişi ekle</LinkBtn>}
@@ -240,7 +285,10 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
                     on ? 'bg-ya-select' : 'hover:bg-ya-hover'
                   }`}
                 >
-                  <span className={`truncate ${on ? 'font-bold' : 'font-semibold'}`}>{p.name}</span>
+                  <span className="min-w-0 flex items-center gap-1.5">
+                    {bySlot && slotNo(p.g)}
+                    <span className={`truncate ${on ? 'font-bold' : 'font-semibold'}`}>{p.name}</span>
+                  </span>
                   <span className="truncate text-sm text-ya-sub">{roleOf(p)}</span>
                   {showAccounts && <span className="text-sm text-ya-sub">{account ? 'Bağlı' : 'Yok'}</span>}
                   <span className="text-right tabular-nums">{hoursOf(p)?.hours ?? 0}</span>
@@ -273,7 +321,28 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
         </Card>
       )}
       {visibleGroups.length === 0 && <Empty>Aramana uyan kişi yok.</Empty>}
-      {visibleGroups.map(({ g, people }) => (
+      {bySlot && visibleGroups.length > 0 && (
+        <Card>
+          {visibleGroups.map(({ g, people }) =>
+            people.length === 0
+              ? emptySlotRow(g)
+              : people.map((p) => {
+                  const slot = slotOf(g);
+                  return (
+                    <Row
+                      key={`${p.g}-${p.m}`}
+                      lead={slotNo(g)}
+                      title={p.name}
+                      note={[isOnLeave(p.name) ? 'Bugün izinli' : slot ? `Bugün ${kindWord[slot.kind]}` : '', roleOf(p)].filter(Boolean).join(', ') || undefined}
+                      right={`${hoursOf(p)?.hours ?? 0} saat`}
+                      onClick={() => setSelected(p)}
+                    />
+                  );
+                })
+          )}
+        </Card>
+      )}
+      {!bySlot && visibleGroups.map(({ g, people }) => (
         <section key={g} aria-label={groupTitle(g)} className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2 min-h-11">
             <h2 className="text-base font-bold truncate">{groupTitle(g)}</h2>
@@ -361,7 +430,7 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
                 className="flex-1 sm:flex-none"
                 disabled={!adding.text.trim()}
                 onClick={() => {
-                  c.handleQuickAddMembersToGroup(adding.g, adding.text);
+                  addPeople(adding.g, adding.text);
                   setAdding(null);
                 }}
               >
@@ -370,7 +439,19 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
             </div>
           }
         >
-          {groups.length > 1 && (
+          {bySlot && emptySlots.length + (canGrow ? 1 : 0) > 1 && (
+            <Field label="Hangi sıraya?">
+              <Select value={adding.g} onChange={(e) => setAdding({ ...adding, g: Number(e.target.value) })}>
+                {emptySlots.map((g) => (
+                  <option key={g} value={g}>
+                    {g + 1}. sıra, boş
+                  </option>
+                ))}
+                {canGrow && <option value={-1}>{c.numGroups + 1}. sıra, yeni</option>}
+              </Select>
+            </Field>
+          )}
+          {!bySlot && groups.length > 1 && (
             <Field label="Hangi grup?">
               <Select value={adding.g} onChange={(e) => setAdding({ ...adding, g: Number(e.target.value) })}>
                 {groups.map((g) => (
@@ -389,7 +470,7 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
       {listEdit && (
         <Sheet
           isLight={c.isLight}
-          title={`${groupTitle(listEdit.g)} listesi`}
+          title={listEdit.g < 0 ? 'Listeyi düzenle' : `${groupTitle(listEdit.g)} listesi`}
           onClose={() => setListEdit(null)}
           footer={
             <div className="flex gap-2.5 sm:justify-end">
@@ -400,7 +481,8 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
                 kind="green"
                 className="flex-1 sm:flex-none"
                 onClick={() => {
-                  c.updateGroupMemberArray(listEdit.g, listEdit.text.split(/[,;\n]+/));
+                  if (listEdit.g < 0) c.handleSetSlotPeople(listEdit.text.split('\n'));
+                  else c.updateGroupMemberArray(listEdit.g, listEdit.text.split(/[,;\n]+/));
                   setListEdit(null);
                 }}
               >
@@ -411,7 +493,7 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
         >
           <Field
             label="Her satıra bir ad"
-            hint={c.isPersonBasedUnit ? undefined : 'İlk sıradaki grup sorumlusu, ikinci sıradaki yardımcısı olur.'}
+            hint={bySlot ? 'İlk satır 1. sıradaki kişidir. Boş bıraktığın satır boş sıra olur.' : 'İlk sıradaki grup sorumlusu, ikinci sıradaki yardımcısı olur.'}
           >
             <TextArea autoFocus rows={8} value={listEdit.text} onChange={(e) => setListEdit({ ...listEdit, text: e.target.value })} />
           </Field>
@@ -453,6 +535,22 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
     </>
   );
 
+  const canPickUnit = c.allUnits.length > 1 || c.uiContext.canManageInstitutions;
+  const unitButton = canPickUnit && (
+    <UnitButton
+      className="lg:max-w-[440px]"
+      isLight={c.isLight}
+      units={c.allUnits}
+      activeUnit={unit}
+      onSelect={(u) => {
+        setSelected(null);
+        setQuery('');
+        c.onSelectActiveUnit(u, u.refGroupIdx);
+      }}
+      onAdd={c.uiContext.canManageInstitutions ? () => c.handlePrepareNewUnit() : undefined}
+    />
+  );
+
   if (!unit && !c.isCreatingNewDraft) {
     return (
       <>
@@ -461,7 +559,10 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
         {c.staffTab === 'accounts' && c.isSuperAdmin ? (
           <AccountsPane c={c} accounts={accounts} />
         ) : (
-          <Empty action={<Btn onClick={() => c.navigateToSection('overview')}>Birim seç</Btn>}>Personelini görmek için önce birim seç.</Empty>
+          <>
+            {unitButton}
+            <Empty>Personelini görmek için önce birim seç.</Empty>
+          </>
         )}
       </>
     );
@@ -476,7 +577,8 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
           <AccountsPane c={c} accounts={accounts} />
         ) : (
           <>
-            <SearchInput value={query} onChange={setQuery} placeholder="Ad ya da grup ara" label="Personel ara" />
+            {unitButton}
+            <SearchInput value={query} onChange={setQuery} placeholder={bySlot ? 'Ad ara' : 'Ad ya da grup ara'} label="Personel ara" />
             {supervisorCard}
             {phoneList}
           </>
@@ -494,10 +596,11 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   return (
     <>
       <PageTitle actions={actions}>Personel</PageTitle>
+      {c.staffTab === 'people' && unitButton}
       <div className="flex flex-wrap items-center gap-3">
         {tabs}
         {c.staffTab === 'people' && (
-          <SearchInput className="w-full max-w-[340px]" value={query} onChange={setQuery} placeholder="Ad ya da grup ara" label="Personel ara" />
+          <SearchInput className="w-full max-w-[340px]" value={query} onChange={setQuery} placeholder={bySlot ? 'Ad ara' : 'Ad ya da grup ara'} label="Personel ara" />
         )}
       </div>
       {c.staffTab === 'accounts' && c.isSuperAdmin ? (
@@ -539,6 +642,7 @@ const PersonDetails: React.FC<{
   onMoved: (m: number) => void;
 }> = ({ c, p, accounts, role, wide, groupTitle, renaming, setRenaming, onRenamed, onMoved }) => {
   const canEdit = c.canEditSelectedUnit;
+  const bySlot = c.isPersonBasedUnit;
   const unit = c.editingUnitDoc || c.activeUnit;
   const hours = c.monthlyPersonnelHoursMap[`${p.g}-${p.m}`];
   const count = (c.allPersonnelByGroup[p.g] || []).length;
@@ -641,7 +745,41 @@ const PersonDetails: React.FC<{
         'Yakında nöbeti yok'
       )}
 
-      {canEdit && c.numGroups > 1 ? (
+      {bySlot && canEdit && c.numGroups > 1 ? (
+        <Field label="Nöbet sırası" hint={c.isCreatingNewDraft ? undefined : 'Seçtiğin sıradaki kişiyle yer ve nöbet değişir. Hemen kaydedilir, bildirim gider.'}>
+          <Select
+            value={p.g}
+            onChange={(e) => {
+              const to = Number(e.target.value);
+              if (c.isCreatingNewDraft) {
+                c.handleSwapSlotPeople(p.g, to);
+                return;
+              }
+              const other = (c.allPersonnelByGroup[to] || []).join(', ');
+              c.setConfirmDialog({
+                title: other ? `${p.name} ile ${other} yer değiştirsin mi?` : `${p.name} ${to + 1}. sıraya geçsin mi?`,
+                description: other
+                  ? 'Nöbetleri de değişir. Çizelge hemen güncellenir ve ikisine de bildirim gider.'
+                  : 'Çizelge hemen güncellenir ve kişiye bildirim gider.',
+                confirmLabel: 'Değiştir',
+                variant: 'primary',
+                onConfirm: () => {
+                  c.handleSwapSlotPeople(p.g, to);
+                  c.setConfirmDialog(null);
+                },
+              });
+            }}
+          >
+            {Array.from({ length: c.numGroups }, (_, g) => (
+              <option key={g} value={g}>
+                {g + 1}. sıra{g === p.g ? '' : `, ${(c.allPersonnelByGroup[g] || []).join(', ') || 'boş'}`}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      ) : bySlot ? (
+        block('Nöbet sırası', null, groupTitle(p.g))
+      ) : canEdit && c.numGroups > 1 ? (
         <Field label="Grubu" hint={c.isCreatingNewDraft ? undefined : 'Değiştirince hemen kaydedilir, kişiye bildirim gider.'}>
           <Select
             value={p.g}

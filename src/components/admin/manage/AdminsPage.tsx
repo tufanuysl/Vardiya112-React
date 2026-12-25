@@ -10,7 +10,7 @@ import {
   type AdminChange,
 } from '../../../services/institutionUnitService';
 import { saveOrShareFile } from '../../../services/files/fileService';
-import { toISODate } from '../../../shiftEngine';
+import { groupLabelOf, toISODate } from '../../../shiftEngine';
 import {
   canDelegateAssignment,
   getConservativeLegacyPermissionsForRole,
@@ -108,7 +108,7 @@ export const AdminsPage: React.FC<PageProps> = ({ c, wide }) => {
     if (a.tier === 'PROVINCE_ADMIN') return `${a.city}, bütün birimler`;
     const unit = unitOf(a);
     const name = unit?.name || a.unitCode || a.city;
-    return a.tier === 'GROUP_ADMIN' && a.groupIdx >= 0 ? `${name}, ${unit?.groupNames[a.groupIdx] || `${a.groupIdx + 1}. Grup`}` : name;
+    return a.tier === 'GROUP_ADMIN' && a.groupIdx >= 0 ? `${name}, ${groupLabelOf(unit, a.groupIdx)}` : name;
   };
   const shown = records.filter((r) =>
     `${r.adminDoc.name} ${r.adminDoc.email} ${r.visibleAssignments.map((a) => `${roleName(a.adminRole)} ${placeOf(a)}`).join(' ')}`
@@ -447,7 +447,7 @@ const AdminForm: React.FC<{
   const toggle = (key: AdminPermissionKey, on: boolean) => set({ permissions: on ? [...d.permissions, key] : d.permissions.filter((p) => p !== key) });
   const allowed = ui.delegablePermissions.filter((p) => d.tier !== 'GROUP_ADMIN' || p !== 'admin.panel.access');
   const names = [...new Set((unit ? c.flatPersonnelList : []).map((p) => p.name))];
-  const place = province ? `${scope.city} ilindeki bütün birimlerde` : `${target?.name || ''}${d.tier === 'GROUP_ADMIN' ? ` ${target?.groupNames[d.groupIdx] || `${d.groupIdx + 1}. Grup`}` : ''} için`;
+  const place = province ? `${scope.city} ilindeki bütün birimlerde` : `${target?.name || ''}${d.tier === 'GROUP_ADMIN' ? ` ${groupLabelOf(target, d.groupIdx)}` : ''} için`;
 
   return (
     <>
@@ -493,7 +493,7 @@ const AdminForm: React.FC<{
             <Select value={d.groupIdx} onChange={(e) => set({ groupIdx: Number(e.target.value) })}>
               {Array.from({ length: target.numGroups }, (_, g) => (
                 <option key={g} value={g}>
-                  {target.groupNames[g] || `${g + 1}. Grup`}
+                  {groupLabelOf(target, g)}
                 </option>
               ))}
             </Select>

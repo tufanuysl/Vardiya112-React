@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check } from 'lucide-react';
 import type { AppSettings, RefRecord } from '../types';
-import { addDays, toISODate } from '../shiftEngine';
+import { groupLabelOf, addDays, toISODate } from '../shiftEngine';
 import {
   acknowledgeHandoverNote,
   deleteHandoverNote,
@@ -107,7 +107,7 @@ export const HandoverSheet: React.FC<HandoverSheetProps> = ({
     [notes, myGroupIdx, settings, refHistory, now]
   );
 
-  const groupName = (idx: number) => settings.groupNames[idx] || `${idx + 1}. Grup`;
+  const groupName = (idx: number) => groupLabelOf(settings, idx);
 
   const save = async () => {
     if (!unitId || !writable) return;

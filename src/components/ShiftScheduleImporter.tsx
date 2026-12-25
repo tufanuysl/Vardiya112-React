@@ -385,9 +385,9 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
     const groupLabel =
       nextSettings.groupNames[approvedGroupIdx] || `${approvedGroupIdx + 1}. Grup`;
     setIntegrationCompleteMsg(
-      `${groupLabel} · ${trDateFormatter(approvedRefDate)} (${
-        approvedShiftType === 'GUNDUZ' ? 'Gündüz' : 'Gece'
-      }) nöbet referansı onaylanarak sisteme entegre edildi.`
+      `Çizelge ${groupLabel} grubunun ${trDateFormatter(approvedRefDate)} ${
+        approvedShiftType === 'GUNDUZ' ? 'gündüz' : 'gece'
+      } nöbetinden başlatıldı.`
     );
     onFeedback('Liste onaylandı ve entegre edildi ✓');
     setAnalysisResult(null);
@@ -625,7 +625,7 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-amber-500" />
-                1. Referans Alınacak Grubunuz ve Nöbetiniz
+                1. Çizelge hangi nöbetten başlasın?
               </span>
               <span className="text-[10px] text-slate-400">Onaylı Eşleştirme</span>
             </div>
@@ -709,7 +709,7 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
               analysisResult.referenceCandidates.length > 0 && (
                 <div>
                   <span className="text-[10px] font-semibold text-slate-400 block mb-1">
-                    Belgeden Okunan Nöbet Kayıtları (Referans almak istediğiniz satıra dokunun):
+                    Belgeden okunan nöbetler. Başlangıç olacak satıra dokun:
                   </span>
                   <div className="max-h-36 overflow-y-auto flex flex-col gap-1 pr-0.5">
                     {analysisResult.referenceCandidates.map((cand, idx) => {
@@ -769,7 +769,7 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
               <div>
                 <label className="text-[10px] font-semibold text-slate-400 block mb-1">
-                  Onaylanacak Referans Tarihi
+                  Başlangıç günü
                 </label>
                 <input
                   type="date"
@@ -839,11 +839,11 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
                 className="mt-0.5 accent-emerald-500 w-4 h-4 rounded cursor-pointer"
               />
               <div className="text-xs leading-snug">
-                <div className="font-bold">Nöbet Referansını Sisteme İşle</div>
+                <div className="font-bold">Çizelgeyi bu nöbetten başlat</div>
                 <div className="text-[10px] text-slate-400">
                   {settings.groupNames[approvedGroupIdx] || `${approvedGroupIdx + 1}. Grup`} için{' '}
                   {trDateFormatter(approvedRefDate)} ({approvedShiftType === 'GUNDUZ' ? 'Gündüz' : 'Gece'})
-                  nöbeti ana referans olarak kaydedilir.
+                  nöbeti başlangıç olur.
                 </div>
               </div>
             </label>

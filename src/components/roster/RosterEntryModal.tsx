@@ -1,1322 +1,378 @@
-import React from 'react';
-import { createPortal } from 'react-dom';
-import {
-  X,
-  Clock,
-  Eye,
-  Lock,
-  FileText,
-  Printer,
-  Plus,
-  Trash2,
-  CalendarClock,
-} from 'lucide-react';
-import {
-  AppSettings,
-  AuthorizedAdminDoc,
-  InstitutionUnitDoc,
-  NoteItem,
-  RosterRecordType,
-  UnitLeaveRequestDoc,
-  UnitRosterNoteDoc,
-} from '../../types';
-import {
-  trDateFormatter,
-  countInclusiveDays,
-  expandDateRangeISO,
-  findSecurityConcurrentLeaveConflict,
-  groupConsecutiveRecords,
-} from '../../shiftEngine';
-import { isWeekendOrOfficialHoliday } from '../../utils/turkishHolidays';
-import { User } from 'firebase/auth';
-import {
-  advanceUnitLeaveRequestStageInCloud,
-  deleteUnitRosterNoteFromCloud,
-  isPreviewReadOnlyLocked,
-  rejectOrDeleteUnitLeaveRequestInCloud,
-} from '../../services/institutionUnitService';
-import { VardiyaGoogleAuthCard } from '../VardiyaGoogleAuthCard';
-import { ReportPhotoUploadBox } from '../ReportPhotoUploadBox';
+import React, { useState } from 'react';
+import { ChevronRight, FileText, Trash2 } from 'lucide-react';
+import type { User } from 'firebase/auth';
+import type { InstitutionUnitDoc, NoteItem, RosterRecordType, UnitRosterNoteDoc } from '../../types';
+import type { groupConsecutiveRecords } from '../../shiftEngine';
+import { deleteUnitRosterNoteFromCloud } from '../../services/institutionUnitService';
 import { resolvePrivateAttachmentDownloadUrl } from '../../services/privateAttachmentService';
-import { type ReportPhotoAttachment } from '../../utils/reportPhotoUtils';
-import { type PreviewDocumentItem } from '../DocumentViewerModal';
-import {
-  OfficialLeavePetitionPaper,
-  OfficialShiftSwapPaper,
-  printOfficialPaperElement,
-} from '../OfficialLeaveSwapForms';
-import { canUserSignCurrentStage, getRequestStageMeta } from '../../utils/approvalWorkflow';
-import { stagePlace } from '../admin/tr';
-import { type EntryRoleMode, isSamePersonTR } from './rosterMeta';
+import type { ReportPhotoAttachment } from '../../utils/reportPhotoUtils';
+import type { PreviewDocumentItem } from '../DocumentViewerModal';
+import { OfficialLeavePetitionPaper, OfficialShiftSwapPaper } from '../OfficialLeaveSwapForms';
+import { ReportPhotoUploadBox } from '../ReportPhotoUploadBox';
+import { VardiyaGoogleAuthCard } from '../VardiyaGoogleAuthCard';
+import { PaperPanel } from '../admin/OfficialPaper';
+import { dayCount, dayMonth, dayRange, plainDesc, recordWord } from '../admin/tr';
+import { Btn, Card, Field, H2, IconBtn, Notice, Row, Segmented, Select, Sheet, TextArea, TextInput } from '../admin/ui';
+import { isSamePersonTR } from './rosterMeta';
 
-export type LeaveSubType =
-  | 'Yıllık İzin'
-  | 'İdari İzin'
-  | 'Ücretsiz İzin'
-  | 'Raporlu'
-  | 'Mazeret İzni';
+export type LeaveSubType = 'Yıllık İzin' | 'İdari İzin' | 'Ücretsiz İzin' | 'Raporlu' | 'Mazeret İzni';
+
+type Setter<T> = React.Dispatch<React.SetStateAction<T>>;
 
 export interface RosterEntryModalProps {
-  showTableEntryModal: boolean;
-  setShowTableEntryModal: React.Dispatch<React.SetStateAction<boolean>>;
-  isAdminBureauMode: boolean;
-  readOnlyPreview?: boolean;
-  entryRoleMode: EntryRoleMode;
+  isLight: boolean;
+  onClose: () => void;
   activeUnit: InstitutionUnitDoc | null;
-  canEditReference: boolean;
-  isSecurityMode: boolean;
+  /** Teknik ve güvenlik: grup sorulmaz */
+  personBased: boolean;
   entryStartDate: string;
-  setEntryStartDate: React.Dispatch<React.SetStateAction<string>>;
+  setEntryStartDate: Setter<string>;
   entryEndDate: string;
-  setEntryEndDate: React.Dispatch<React.SetStateAction<string>>;
+  setEntryEndDate: Setter<string>;
   entryGroupIdx: number;
-  setEntryGroupIdx: React.Dispatch<React.SetStateAction<number>>;
+  setEntryGroupIdx: Setter<number>;
   entryPersonName: string;
-  setEntryPersonName: React.Dispatch<React.SetStateAction<string>>;
+  setEntryPersonName: Setter<string>;
   entryType: RosterRecordType;
-  setEntryType: React.Dispatch<React.SetStateAction<RosterRecordType>>;
+  setEntryType: Setter<RosterRecordType>;
   entryLeaveSubType: LeaveSubType;
-  setEntryLeaveSubType: React.Dispatch<React.SetStateAction<LeaveSubType>>;
+  setEntryLeaveSubType: Setter<LeaveSubType>;
   entryShiftType: 'GUNDUZ' | 'AKSAM';
-  setEntryShiftType: React.Dispatch<React.SetStateAction<'GUNDUZ' | 'AKSAM'>>;
+  setEntryShiftType: Setter<'GUNDUZ' | 'AKSAM'>;
   entrySwapWithPerson: string;
-  setEntrySwapWithPerson: React.Dispatch<React.SetStateAction<string>>;
+  setEntrySwapWithPerson: Setter<string>;
   entrySwapTargetDate: string;
-  setEntrySwapTargetDate: React.Dispatch<React.SetStateAction<string>>;
+  setEntrySwapTargetDate: Setter<string>;
   entryApplicantTitle: string;
-  setEntryApplicantTitle: React.Dispatch<React.SetStateAction<string>>;
+  setEntryApplicantTitle: Setter<string>;
   entryReportPhoto: ReportPhotoAttachment | null;
-  setEntryReportPhoto: React.Dispatch<React.SetStateAction<ReportPhotoAttachment | null>>;
+  setEntryReportPhoto: Setter<ReportPhotoAttachment | null>;
   entryDesc: string;
-  setEntryDesc: React.Dispatch<React.SetStateAction<string>>;
+  setEntryDesc: Setter<string>;
   entryError: string;
-  setEntryError: React.Dispatch<React.SetStateAction<string>>;
+  setEntryError: Setter<string>;
   entrySaving: boolean;
-  showEntryLiveForm: boolean;
-  setShowEntryLiveForm: React.Dispatch<React.SetStateAction<boolean>>;
-  entryLivePaperRef: React.MutableRefObject<HTMLDivElement | null>;
-  settings: AppSettings;
-  notes: NoteItem[];
+  groupNames: string[];
   localNotes: NoteItem[];
-  activeUnitCloudNotes: UnitRosterNoteDoc[];
-  pendingLeaveRequests: UnitLeaveRequestDoc[];
+  waitingCount: number;
+  /** Onay bekleyen talepler Onaylar sayfasında imzalanır */
+  onOpenApprovals?: () => void;
   matchingLocalNotesForDate: ReturnType<typeof groupConsecutiveRecords<NoteItem>>;
   matchingCloudNotesForDate: ReturnType<typeof groupConsecutiveRecords<UnitRosterNoteDoc>>;
   allTablePersonnel: Array<{ name: string; groupIdx: number; groupName: string }>;
-  matchedActivePersonnel: { name: string; groupIdx: number; groupName: string } | null;
-  cleanActiveProfile: string;
-  activeProfileName?: string;
   currentUser: User | null;
-  myAdminDoc: AuthorizedAdminDoc | null;
-  isSuperAdmin: boolean;
   isAuthorizedAdmin: boolean;
-  setPreviewDoc: React.Dispatch<React.SetStateAction<PreviewDocumentItem | null>>;
-  openReferenceModal: (prefill?: {
-    groupIdx?: number;
-    date?: string;
-    shiftType?: 'GUNDUZ' | 'AKSAM';
-  }) => void;
+  setPreviewDoc: Setter<PreviewDocumentItem | null>;
   handleSaveTableEntry: () => Promise<void>;
   onSaveLocalNotes?: (nextLocalNotes: NoteItem[]) => void;
   onTriggerToast?: (title: string, message: string) => void;
 }
 
-export const RosterEntryModal: React.FC<RosterEntryModalProps> = ({
-  showTableEntryModal,
-  setShowTableEntryModal,
-  isAdminBureauMode,
-  readOnlyPreview = false,
-  entryRoleMode,
-  activeUnit,
-  canEditReference,
-  isSecurityMode,
-  entryStartDate,
-  setEntryStartDate,
-  entryEndDate,
-  setEntryEndDate,
-  entryGroupIdx,
-  setEntryGroupIdx,
-  entryPersonName,
-  setEntryPersonName,
-  entryType,
-  setEntryType,
-  entryLeaveSubType,
-  setEntryLeaveSubType,
-  entryShiftType,
-  setEntryShiftType,
-  entrySwapWithPerson,
-  setEntrySwapWithPerson,
-  entrySwapTargetDate,
-  setEntrySwapTargetDate,
-  entryApplicantTitle,
-  setEntryApplicantTitle,
-  entryReportPhoto,
-  setEntryReportPhoto,
-  entryDesc,
-  setEntryDesc,
-  entryError,
-  setEntryError,
-  entrySaving,
-  showEntryLiveForm,
-  setShowEntryLiveForm,
-  entryLivePaperRef,
-  settings,
-  notes,
-  localNotes,
-  activeUnitCloudNotes,
-  pendingLeaveRequests,
-  matchingLocalNotesForDate,
-  matchingCloudNotesForDate,
-  allTablePersonnel,
-  matchedActivePersonnel,
-  cleanActiveProfile,
-  activeProfileName,
-  currentUser,
-  myAdminDoc,
-  isSuperAdmin,
-  isAuthorizedAdmin,
-  setPreviewDoc,
-  openReferenceModal,
-  handleSaveTableEntry,
-  onSaveLocalNotes,
-  onTriggerToast,
-}) => {
-  if (!showTableEntryModal) return null;
+const NO_NAME = '........................';
 
-  const modalContent = (
-    <div
-      data-no-swipe="true"
-      onClick={() => setShowTableEntryModal(false)}
-      className="fixed inset-0 z-[110] bg-black/80 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 safe-pt safe-pb animate-fade-in"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[90dvh] bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-slate-100"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800 bg-slate-950/60 flex-shrink-0">
-          <div className="min-w-0">
-            <h2 className="text-sm font-black text-white truncate">
-              Tabloya İzin, İcap, Not veya Değişim İşle
-            </h2>
-            <p className="text-[11px] text-slate-400 truncate">
-              Yetkili kurum yöneticisi (admin) resmi çizelge kaydı
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowTableEntryModal(false)}
-            aria-label="Kapat"
-            className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition cursor-pointer shrink-0"
+/** Yöneticinin çizelgeye izin, takas, icap, ek nöbet ve not işlediği pencere */
+export const RosterEntryModal: React.FC<RosterEntryModalProps> = (p) => {
+  const [deleting, setDeleting] = useState('');
+  const { entryType, activeUnit, allTablePersonnel: people } = p;
+  const isLeave = entryType === 'İzin / Rapor';
+  const isSwap = entryType === 'Nöbet Değişimi';
+  const hasEnd = isLeave || entryType === 'İcap Nöbeti' || entryType === 'Nöbet Boşa Çıkarma' || entryType === '24 Saat Nöbet';
+  const hasShift = entryType === 'Ek Nöbet' || entryType === 'İcap Nöbeti' || isSwap;
+  const days = hasEnd && p.entryEndDate >= p.entryStartDate ? dayCount(p.entryStartDate, p.entryEndDate) : 1;
+  const person = p.entryPersonName.trim();
+
+  const explain =
+    entryType === '24 Saat Nöbet'
+      ? 'Seçilen günlere 24 yazılır ve aylık saate 24 saat eklenir.'
+      : entryType === 'Nöbet Boşa Çıkarma'
+        ? 'Kişinin o günkü nöbeti çizelgeden kaldırılır.'
+        : '';
+
+  const personSelect = (value: string, onChange: (name: string) => void, empty: string) =>
+    people.length > 0 ? (
+      <Select value={people.some((x) => x.name === value) ? value : ''} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{empty}</option>
+        {people.map((x, i) => (
+          <option key={`${x.name}-${i}`} value={x.name}>
+            {p.personBased ? x.name : `${x.name}, ${x.groupName}`}
+          </option>
+        ))}
+      </Select>
+    ) : (
+      <TextInput value={value} maxLength={80} placeholder="Adı soyadı" onChange={(e) => onChange(e.target.value)} />
+    );
+
+  const openReport = async (name: string, note: UnitRosterNoteDoc) => {
+    try {
+      const url = note.attachmentDataUrl || (await resolvePrivateAttachmentDownloadUrl(note.attachmentStoragePath));
+      if (!url) {
+        p.setEntryError('Rapor açılamadı. Bu belgeyi görme yetkin olmayabilir.');
+        return;
+      }
+      p.setPreviewDoc({ title: `${name}, rapor`, fileName: note.attachmentName || 'rapor_fotografi.jpg', mimeType: note.attachmentType || 'image/jpeg', dataUrl: url });
+    } catch {
+      p.setEntryError('Rapor açılamadı. Yeniden dene.');
+    }
+  };
+
+  const deleteRecord = async (key: string, items: UnitRosterNoteDoc[]) => {
+    if (!activeUnit) return;
+    setDeleting(key);
+    try {
+      await Promise.all(items.map((n) => deleteUnitRosterNoteFromCloud(activeUnit.id, n.id)));
+      p.onTriggerToast?.('Kayıt silindi', 'Çizelge güncellendi.');
+    } catch {
+      p.setEntryError('Kayıt silinemedi. Yeniden dene.');
+    } finally {
+      setDeleting('');
+    }
+  };
+
+  const form = !p.currentUser ? (
+    <VardiyaGoogleAuthCard isLight={p.isLight} compact onError={(msg) => p.setEntryError(msg)} />
+  ) : !p.isAuthorizedAdmin ? (
+    <Notice>Bu birimin çizelgesine kayıt girme yetkin yok. Yetkiyi ana yönetici verir.</Notice>
+  ) : (
+    <>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Kim?">
+          {personSelect(
+            p.entryPersonName,
+            (name) => {
+              p.setEntryPersonName(name);
+              const found = people.find((x) => x.name === name);
+              if (found) p.setEntryGroupIdx(found.groupIdx);
+            },
+            'Kişi seç'
+          )}
+        </Field>
+        <Field label="Ne girilecek?">
+          <Select
+            value={isLeave ? `LEAVE:${p.entryLeaveSubType}` : entryType}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (raw.startsWith('LEAVE:')) {
+                p.setEntryType('İzin / Rapor');
+                p.setEntryLeaveSubType(raw.slice(6) as LeaveSubType);
+              } else {
+                p.setEntryType(raw as RosterRecordType);
+              }
+            }}
           >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-          {/* Role Mode Explanation Banner */}
-            <div className="space-y-2">
-              <div className="p-2.5 rounded-2xl bg-rose-950/40 border border-rose-500/35 text-[11px] text-rose-200 font-semibold leading-snug">
-                🛡️ <strong>Yönetici (Admin) Resmi Veri Girişi:</strong> Girdiğiniz izin, icap veya
-                not doğrudan sunucuya işlenir; hem <strong>tüm kurumun ortak tablosunda</strong>{' '}
-                hem de <strong>ilgili personelin bireysel takviminde</strong> anında görünür.
-              </div>
-              {canEditReference && (
-                <div className="p-2.5 rounded-2xl bg-teal-950/40 border border-teal-500/35 flex items-center justify-between gap-2 flex-wrap">
-                  <div className="text-[11px] text-teal-100 leading-snug min-w-0">
-                    <div className="font-extrabold text-teal-300">
-                      {isSecurityMode
-                        ? 'Güvenlik Referans Başlangıcı Yap'
-                        : 'Bu Hücreyi Nöbet Referansı Yap'}
-                    </div>
-                    <div className="text-teal-200/80 truncate">
-                      {trDateFormatter(entryStartDate)} ·{' '}
-                      {entryPersonName || settings.groupNames[entryGroupIdx] || `${entryGroupIdx + 1}. Grup`}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetDate = entryStartDate;
-                      const targetGroup = entryGroupIdx;
-                      setShowTableEntryModal(false);
-                      openReferenceModal({
-                        groupIdx: targetGroup,
-                        date: targetDate,
-                        shiftType:
-                          isSecurityMode && !isWeekendOrOfficialHoliday(targetDate)
-                            ? 'AKSAM'
-                            : isSecurityMode
-                            ? 'AKSAM'
-                            : 'GUNDUZ',
-                      });
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-extrabold flex items-center gap-1.5 transition cursor-pointer shrink-0"
-                  >
-                    <CalendarClock className="w-3.5 h-3.5" />
-                    <span>Referans Ver</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-          {/* Pending Approval Requests Banner: ONLY visible in Admin (İdari Büro) mode */}
-          {isAdminBureauMode && pendingLeaveRequests.length > 0 && (
-            <div className="p-3 rounded-2xl bg-amber-950/35 border border-amber-500/40 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>
-                    Yönetici Onayı Bekleyen Talepler ({pendingLeaveRequests.length})
-                  </span>
-                </div>
-                <span className="text-[10px] font-bold text-amber-200/80">
-                  Onaylandığında Ana Takvime Geçer
-                </span>
-              </div>
-              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                {pendingLeaveRequests.map((req) => {
-                  const stageMeta = getRequestStageMeta(req);
-                  const stagePerm = canUserSignCurrentStage({
-                    req,
-                    workerName:
-                      myAdminDoc?.name ||
-                      activeProfileName ||
-                      currentUser?.displayName ||
-                      '',
-                    myAdminDoc,
-                    isSuperAdmin,
-                    isAuthorizedAdmin,
-                    isAdminPortal: true,
-                    unit: activeUnit,
-                    authUser: currentUser,
-                    fallbackGroupMembers: settings.groupMembers,
-                    fallbackGroupNames: settings.groupNames,
-                  });
-
-                  return (
-                    <div
-                      key={req.id}
-                      className="p-2 rounded-xl bg-slate-950/90 border border-amber-500/30 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-extrabold text-white truncate flex items-center gap-1.5 flex-wrap">
-                          <span>{req.personName}</span>
-                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px] font-black">
-                            {req.type === 'İcap Nöbeti'
-                              ? `İcap (${req.swapShiftType === 'AKSAM' ? 'A' : 'S'})`
-                              : req.type === 'Nöbet Değişimi'
-                              ? `Değişim (${req.swapShiftType === 'AKSAM' ? 'Akşam - A' : 'Sabah - S'})`
-                              : req.type}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px] font-black">
-                            {countInclusiveDays(req.startDate, req.endDate || req.startDate)} Gün
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-bold ${stageMeta.colorClass}`}
-                          >
-                            {stageMeta.shortLabel}
-                          </span>
-                        </div>
-                        <div className="text-[10.5px] text-slate-400 truncate">
-                          {trDateFormatter(req.startDate)}
-                          {req.endDate && req.endDate !== req.startDate
-                            ? ` – ${trDateFormatter(req.endDate)} (${countInclusiveDays(
-                                req.startDate,
-                                req.endDate
-                              )} Gün)`
-                            : ''}{' '}
-                          {req.desc ? `· ${req.desc}` : ''}
-                        </div>
-                      </div>
-
-                      {isAuthorizedAdmin && activeUnit ? (
-                        <div className="flex items-center gap-1 shrink-0">
-                          {(req.attachmentDataUrl || req.attachmentStoragePath) && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const resolvedUrl =
-                                    req.attachmentDataUrl ||
-                                    (await resolvePrivateAttachmentDownloadUrl(
-                                      req.attachmentStoragePath
-                                    ));
-                                  if (!resolvedUrl) {
-                                    setEntryError(
-                                      'Rapor dosyasına erişilemedi veya bu belgeyi görüntüleme yetkiniz bulunmuyor.'
-                                    );
-                                    return;
-                                  }
-                                  setPreviewDoc({
-                                    title: `${req.personName} · Rapor Fotoğrafı`,
-                                    fileName: req.attachmentName || 'rapor_fotografi.jpg',
-                                    mimeType: req.attachmentType || 'image/jpeg',
-                                    dataUrl: resolvedUrl,
-                                  });
-                                } catch {
-                                  setEntryError('Rapor dosyası yüklenirken bir hata oluştu.');
-                                }
-                              }}
-                              className="px-2 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                              title="Rapor Fotoğrafını Görüntüle"
-                            >
-                              <Eye className="w-3 h-3" />
-                              <span>Rapor</span>
-                            </button>
-                          )}
-                          {readOnlyPreview || isPreviewReadOnlyLocked() ? (
-                            <span className="px-2 py-1 rounded-lg border border-amber-500/35 bg-amber-950/50 text-amber-300 text-[10px] font-bold">
-                              Yalnız bakıyorsun
-                            </span>
-                          ) : (<>
-                          {stagePerm.canSign ? (
-                            <>
-                              {stagePerm.canAdvanceCurrentStage !== false && (
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    try {
-                                      if (req.type === 'İzin / Rapor') {
-                                        const reqDates = expandDateRangeISO(
-                                          req.startDate,
-                                          req.endDate || req.startDate
-                                        );
-                                        const conflict = findSecurityConcurrentLeaveConflict(
-                                          reqDates,
-                                          req.personName,
-                                          activeUnitCloudNotes.length > 0
-                                            ? activeUnitCloudNotes
-                                            : notes,
-                                          settings
-                                        );
-                                        if (conflict) {
-                                          setEntryError(
-                                            `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
-                                              .slice(0, 3)
-                                              .map(trDateFormatter)
-                                              .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
-                                          );
-                                          return;
-                                        }
-                                      }
-                                      const signerLabel =
-                                        myAdminDoc?.name ||
-                                        currentUser?.displayName ||
-                                        'Yetkili Yönetici';
-                                      const res = await advanceUnitLeaveRequestStageInCloud({
-                                        reqDoc: req,
-                                        signerName: signerLabel,
-                                        isAdminPortal: true,
-                                        unit: activeUnit, myAdminDoc,
-                                        forceFinalApprove: false,
-                                        overrideNextStatus: stagePerm.personalNextStatus,
-                                        overrideApprovalKey: stagePerm.personalApprovalKey,
-                                      });
-                                      if (res.nextStatus === 'APPROVED') {
-                                        onTriggerToast?.(
-                                          'Onayladın',
-                                          `${req.personName} için ${res.addedDays} günlük kayıt çizelgeye işlendi.`
-                                        );
-                                      } else {
-                                        onTriggerToast?.(
-                                          'Onayladın',
-                                          `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus).toLocaleLowerCase('tr-TR')}.`
-                                        );
-                                      }
-                                    } catch (e) {
-                                      setEntryError(
-                                        e instanceof Error ? e.message : 'Onaylama başarısız.'
-                                      );
-                                    }
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-extrabold cursor-pointer"
-                                  title={stagePerm.reasonLabel || 'Aşamayı onayla'}
-                                >
-                                  {stagePerm.personalButtonLabel || stageMeta.actionButtonLabel}
-                                </button>
-                              )}
-                              {stagePerm.canDirectFinalApprove &&
-                                stageMeta.nextStatus !== 'APPROVED' && (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      try {
-                                        if (req.type === 'İzin / Rapor') {
-                                          const reqDates = expandDateRangeISO(
-                                            req.startDate,
-                                            req.endDate || req.startDate
-                                          );
-                                          const conflict = findSecurityConcurrentLeaveConflict(
-                                            reqDates,
-                                            req.personName,
-                                            activeUnitCloudNotes.length > 0
-                                              ? activeUnitCloudNotes
-                                              : notes,
-                                            settings
-                                          );
-                                          if (conflict) {
-                                            setEntryError(
-                                              `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} (${conflict.conflictDates
-                                                .slice(0, 3)
-                                                .map(trDateFormatter)
-                                                .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''}) zaten izinli.`
-                                            );
-                                            return;
-                                          }
-                                        }
-                                        const signerLabel =
-                                          myAdminDoc?.name ||
-                                          currentUser?.displayName ||
-                                          'Yetkili Yönetici';
-                                        const res = await advanceUnitLeaveRequestStageInCloud({
-                                          reqDoc: req,
-                                          signerName: signerLabel,
-                                          isAdminPortal: true,
-                                          unit: activeUnit,
-                                          myAdminDoc,
-                                          forceFinalApprove: true,
-                                        });
-                                        onTriggerToast?.(
-                                          'Müdür olarak onayladın',
-                                          `${req.personName} için ${res.addedDays} günlük kayıt çizelgeye işlendi.`
-                                        );
-                                      } catch (e) {
-                                        setEntryError(
-                                          e instanceof Error ? e.message : 'Onaylama başarısız.'
-                                        );
-                                      }
-                                    }}
-                                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[10.5px] font-extrabold cursor-pointer"
-                                    title="Ara aşamaları beklemeden doğrudan Kurum Müdürü son onayıyla çizelgeye işle"
-                                  >
-                                    Doğrudan Müdür Onayı
-                                  </button>
-                                )}
-                            </>
-                          ) : (
-                            <span
-                              className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
-                                stagePerm.isSelfBlocked
-                                  ? 'bg-rose-950/60 border-rose-500/40 text-rose-300'
-                                  : 'bg-amber-950/50 border-amber-500/35 text-amber-300'
-                              }`}
-                              title={stagePerm.reasonLabel}
-                            >
-                              {stagePerm.waitingForLabel || stageMeta.shortLabel}
-                            </span>
-                          )}
-                          {!stagePerm.isSelfBlocked && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await rejectOrDeleteUnitLeaveRequestInCloud(
-                                    req.unitId,
-                                    req.id,
-                                    undefined,
-                                    req.desc,
-                                    myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici',
-                                    {
-                                      unit: activeUnit,
-                                      myAdminDoc,
-                                    }
-                                  );
-                                  onTriggerToast?.(
-                                    'Reddettin',
-                                    `${req.personName} bunu bildirim kutusunda görecek.`
-                                  );
-                                } catch (e) {
-                                  setEntryError(
-                                    e instanceof Error ? e.message : 'Reddetme başarısız.'
-                                  );
-                                }
-                              }}
-                              className="px-2 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 text-rose-300 text-[10.5px] font-bold cursor-pointer"
-                            >
-                              Reddet
-                            </button>
-                          )}
-                          </>)}
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-1 shrink-0">
-                          {(req.attachmentDataUrl || req.attachmentStoragePath) && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const resolvedUrl =
-                                    req.attachmentDataUrl ||
-                                    (await resolvePrivateAttachmentDownloadUrl(
-                                      req.attachmentStoragePath
-                                    ));
-                                  if (!resolvedUrl) {
-                                    setEntryError(
-                                      'Rapor dosyasına erişilemedi veya bu belgeyi görüntüleme yetkiniz bulunmuyor.'
-                                    );
-                                    return;
-                                  }
-                                  setPreviewDoc({
-                                    title: `${req.personName} · Rapor Fotoğrafı`,
-                                    fileName: req.attachmentName || 'rapor_fotografi.jpg',
-                                    mimeType: req.attachmentType || 'image/jpeg',
-                                    dataUrl: resolvedUrl,
-                                  });
-                                } catch {
-                                  setEntryError('Rapor dosyası yüklenirken bir hata oluştu.');
-                                }
-                              }}
-                              className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Eye className="w-3 h-3" />
-                              <span>Rapor</span>
-                            </button>
-                          )}
-                          <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-extrabold shrink-0">
-                            ⏳ Onay Bekliyor
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {entryError && (
-            <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold">
-              {entryError}
-            </div>
-          )}
-
-          {/* If Admin mode is selected, check if user is authorized by Ana Yönetici */}
-          {entryRoleMode === 'admin' && !currentUser ? (
-            <VardiyaGoogleAuthCard
-              isLight={false}
-              compact
-              onError={(msg) => setEntryError(msg)}
-            />
-          ) : entryRoleMode === 'admin' && !isAuthorizedAdmin ? (
-            <div className="p-4 rounded-2xl bg-amber-950/30 border border-amber-500/40 text-center space-y-2.5">
-              <Lock className="w-7 h-7 text-amber-400 mx-auto" />
-              <div className="text-xs font-extrabold text-amber-200">
-                Hesabınızın ({currentUser?.email}) Kurum Admin Yetkisi Bulunmuyor
-              </div>
-              <p className="text-[11px] text-amber-200/80 leading-relaxed">
-                Kurum tablosuna resmi veri girebilmek için{' '}
-                <strong>Ana Yönetici</strong> tarafından admin olarak yetkilendirilmiş
-                olmanız gerekmektedir.
-              </p>
-            </div>
-          ) : (
-            /* Data Entry Form (Authorized Admin) */
-            <div className="space-y-3">
-              {/* Record Type Selector Buttons — Separated Leave Categories, No Subcategory Strip, Admin-Only Actions Hidden for Personnel */}
-              <div>
-                <label className="block text-[11px] font-extrabold text-slate-400 mb-1.5">
-                  Talep / İşlem Türü Seçin
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      {
-                        sub: 'Yıllık İzin' as const,
-                        label: 'Yıllık İzin',
-                        activeCls: 'bg-purple-600 border-purple-400 text-white',
-                      },
-                      {
-                        sub: 'Mazeret İzni' as const,
-                        label: 'Mazeret İzni',
-                        activeCls: 'bg-indigo-600 border-indigo-400 text-white',
-                      },
-                      {
-                        sub: 'İdari İzin' as const,
-                        label: 'İdari İzin',
-                        activeCls: 'bg-fuchsia-600 border-fuchsia-400 text-white',
-                      },
-                      {
-                        sub: 'Ücretsiz İzin' as const,
-                        label: 'Ücretsiz İzin',
-                        activeCls: 'bg-violet-600 border-violet-400 text-white',
-                      },
-                      {
-                        sub: 'Raporlu' as const,
-                        label: 'Raporlu',
-                        activeCls: 'bg-rose-600 border-rose-400 text-white',
-                      },
-                    ] as const
-                  ).map((item) => {
-                    const isSelected =
-                      entryType === 'İzin / Rapor' && entryLeaveSubType === item.sub;
-                    return (
-                      <button
-                        key={item.sub}
-                        type="button"
-                        onClick={() => {
-                          setEntryType('İzin / Rapor');
-                          setEntryLeaveSubType(item.sub);
-                        }}
-                        className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
-                          isSelected
-                            ? item.activeCls
-                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })}
-
-                  <button
-                    type="button"
-                    onClick={() => setEntryType('Nöbet Değişimi')}
-                    className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
-                      entryType === 'Nöbet Değişimi'
-                        ? 'bg-sky-600 border-sky-400 text-white'
-                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                    }`}
-                  >
-                    Nöbet Değişimi
-                  </button>
-
-                  {entryRoleMode === 'admin' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setEntryType('İcap Nöbeti')}
-                        className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'İcap Nöbeti'
-                            ? 'bg-[#fef08a] border-amber-500 text-slate-950'
-                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                        }`}
-                      >
-                        İcap (S / A)
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setEntryType('Nöbet Boşa Çıkarma')}
-                        className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'Nöbet Boşa Çıkarma'
-                            ? 'bg-slate-200 border-white text-slate-950'
-                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                        }`}
-                      >
-                        Nöbeti Boşa Çıkar
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setEntryType('Ek Nöbet')}
-                        className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
-                          entryType === 'Ek Nöbet'
-                            ? 'bg-emerald-600 border-emerald-400 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                        }`}
-                      >
-                        Ek Nöbet (S / A)
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setEntryType('24 Saat Nöbet')}
-                        className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
-                          entryType === '24 Saat Nöbet'
-                            ? 'bg-orange-500 border-orange-300 text-white'
-                            : 'bg-orange-950/30 border-orange-500/40 text-orange-300 hover:bg-orange-500/20'
-                        }`}
-                      >
-                        24 Saat Nöbet
-                      </button>
-                    </>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setEntryType('Not')}
-                    className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold border transition cursor-pointer ${
-                      entryType === 'Not'
-                        ? 'bg-amber-600 border-amber-400 text-white'
-                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                    }`}
-                  >
-                    Tablo Notu
-                  </button>
-                </div>
-              </div>
-
-              {/* Person & Group Selection */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
-                      İlgili Personel
-                    </label>
-                    {allTablePersonnel.length > 0 ? (
-                      <select
-                        value={entryPersonName}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setEntryPersonName(val);
-                          const found = allTablePersonnel.find((p) => p.name === val);
-                          if (found) setEntryGroupIdx(found.groupIdx);
-                        }}
-                        className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
-                      >
-                        <option value="">Personel Seçin...</option>
-                        {allTablePersonnel.map((p, idx) => (
-                          <option key={`${p.name}-${idx}`} value={p.name}>
-                            ({p.groupName}) {p.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        value={entryPersonName}
-                        onChange={(e) => setEntryPersonName(e.target.value)}
-                        placeholder="Personel Adı Soyadı"
-                        className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
-                      />
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
-                      Grup
-                    </label>
-                    <select
-                      value={entryGroupIdx}
-                      onChange={(e) => setEntryGroupIdx(parseInt(e.target.value, 10))}
-                      className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
-                    >
-                      {Array.from({ length: settings.numGroups }, (_, i) => (
-                        <option key={i} value={i}>
-                          {settings.groupNames[i] || `${i + 1}. Grup`}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-              {/* Date & Optional End Date for Leave / On-Call / Cancel Shift */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
-                    {entryType === 'İzin / Rapor' ||
-                    entryType === 'İcap Nöbeti' ||
-                    entryType === 'Nöbet Boşa Çıkarma' ||
-                    entryType === '24 Saat Nöbet'
-                      ? 'Başlangıç Tarihi'
-                      : 'Tarih'}
-                  </label>
-                  <input
-                    type="date"
-                    value={entryStartDate}
-                    onChange={(e) => setEntryStartDate(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
-                  />
-                </div>
-
-                {(entryType === 'İzin / Rapor' ||
-                  entryType === 'İcap Nöbeti' ||
-                  entryType === 'Nöbet Boşa Çıkarma' ||
-                  entryType === '24 Saat Nöbet') && (
-                  <div>
-                    <label className="text-[10.5px] font-bold text-slate-400 flex items-center justify-between gap-1 mb-1">
-                      <span>Bitiş Tarihi (Çok Günlü İse)</span>
-                      {entryEndDate && entryEndDate >= entryStartDate && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px] font-extrabold">
-                          {countInclusiveDays(entryStartDate, entryEndDate)} Gün
-                        </span>
-                      )}
-                    </label>
-                    <input
-                      type="date"
-                      value={entryEndDate}
-                      min={entryStartDate}
-                      onChange={(e) => setEntryEndDate(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* 24 Saat Nöbet Info (Admin Only) */}
-              {entryRoleMode === 'admin' && entryType === '24 Saat Nöbet' && (
-                <div className="p-2.5 rounded-2xl bg-orange-950/35 border border-orange-500/40 text-[11px] text-orange-200 leading-relaxed">
-                  Personel eksikliğinde <strong>24 saat nöbet</strong> dönüşümü için seçili
-                  gün(ler)e tam gün <strong>24</strong> kodu işlenir, aylık saate 24 saat olarak
-                  eklenir ve takvimde turuncu rozetle gösterilir.
-                </div>
-              )}
-
-              {/* Nöbet Boşa Çıkarma Info (Admin Only) */}
-              {entryRoleMode === 'admin' && entryType === 'Nöbet Boşa Çıkarma' && (
-                <div className="p-2.5 rounded-2xl bg-slate-800/80 border border-slate-600 text-[11px] text-slate-200 leading-relaxed">
-                  Seçili personelin bu tarihteki mevcut <strong>S / A</strong> nöbeti
-                  tablodan kaldırılarak <strong>BOŞ</strong> hale getirilir ve bireysel
-                  takviminde dinlenme olarak güncellenir.
-                </div>
-              )}
-
-              {/* İcap Nöbeti OR Ek Nöbet Shift Choice (Admin Only) */}
-              {entryRoleMode === 'admin' &&
-                (entryType === 'İcap Nöbeti' || entryType === 'Ek Nöbet') && (
-                  <div
-                    className={`p-3 rounded-2xl border space-y-1.5 ${
-                      entryType === 'Ek Nöbet'
-                        ? 'bg-emerald-950/35 border-emerald-500/40'
-                        : 'bg-amber-500/15 border-amber-400/40'
-                    }`}
-                  >
-                    <label
-                      className={`block text-[11px] font-extrabold ${
-                        entryType === 'Ek Nöbet' ? 'text-emerald-300' : 'text-amber-300'
-                      }`}
-                    >
-                      {entryType === 'Ek Nöbet'
-                        ? 'Eklenecek Manuel Nöbet (S veya A)'
-                        : 'İcaba Gelinecek Nöbet (S veya A)'}
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEntryShiftType('GUNDUZ')}
-                        className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                          entryShiftType === 'GUNDUZ'
-                            ? entryType === 'Ek Nöbet'
-                              ? 'bg-emerald-600 border-emerald-400 text-white shadow-sm'
-                              : 'bg-[#fef08a] border-amber-500 text-slate-950 shadow-sm'
-                            : 'bg-slate-950 border-slate-700 text-slate-300'
-                        }`}
-                      >
-                        Sabah / Gündüz (S)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEntryShiftType('AKSAM')}
-                        className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                          entryShiftType === 'AKSAM'
-                            ? entryType === 'Ek Nöbet'
-                              ? 'bg-emerald-600 border-emerald-400 text-white shadow-sm'
-                              : 'bg-[#fef08a] border-amber-500 text-slate-950 shadow-sm'
-                            : 'bg-slate-950 border-slate-700 text-slate-300'
-                        }`}
-                      >
-                        Akşam / Gece (A)
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-              {/* Nöbet Değişimi Fields */}
-              {entryType === 'Nöbet Değişimi' && (
-                <div className="p-3 rounded-2xl bg-sky-950/30 border border-sky-500/35 space-y-2.5">
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-sky-300 mb-1.5">
-                      Nöbet Vardiyası (Sabah / Akşam)
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEntryShiftType('GUNDUZ')}
-                        className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                          entryShiftType === 'GUNDUZ'
-                            ? 'bg-amber-500 border-amber-300 text-slate-950 shadow-sm'
-                            : 'bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-900'
-                        }`}
-                      >
-                        Sabah / Gündüz (S)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEntryShiftType('AKSAM')}
-                        className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                          entryShiftType === 'AKSAM'
-                            ? 'bg-indigo-600 border-indigo-400 text-white shadow-sm'
-                            : 'bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-900'
-                        }`}
-                      >
-                        Akşam / Gece (A)
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10.5px] font-bold text-sky-300 mb-1">
-                        Yerine Nöbet Tutacak Personel
-                      </label>
-                      {allTablePersonnel.length > 0 ? (
-                        <select
-                          value={entrySwapWithPerson}
-                          onChange={(e) => setEntrySwapWithPerson(e.target.value)}
-                          className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold"
-                        >
-                          <option value="">Karşı Personel Seçin...</option>
-                          {allTablePersonnel.map((p, idx) => (
-                            <option key={`sw-${p.name}-${idx}`} value={p.name}>
-                              ({p.groupName}) {p.name}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type="text"
-                          value={entrySwapWithPerson}
-                          onChange={(e) => setEntrySwapWithPerson(e.target.value)}
-                          placeholder="Karşı Personel Adı"
-                          className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold"
-                        />
-                      )}
-                    </div>
-
-                    <div>
-                      <label className="block text-[10.5px] font-bold text-sky-300 mb-1">
-                        Karşılık Nöbet Tarihi (Opsiyonel)
-                      </label>
-                      <input
-                        type="date"
-                        value={entrySwapTargetDate}
-                        onChange={(e) => setEntrySwapTargetDate(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-bold"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Applicant Title input for Official Leave Petition */}
-              {entryType === 'İzin / Rapor' && (
-                <div>
-                  <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
-                    Dilekçe Ünvanı
-                  </label>
-                  <input
-                    type="text"
-                    value={entryApplicantTitle}
-                    onChange={(e) => {
-                      setEntryApplicantTitle(e.target.value);
-                      try {
-                        localStorage.setItem('vardiya112_applicant_title_v1', e.target.value);
-                      } catch {
-                        // ignore storage quota errors
-                      }
-                    }}
-                    placeholder="Örn: Çağrı Karşılama Personeli, Teknik Personel, Güvenlik Görevlisi..."
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-semibold outline-none"
-                  />
-                </div>
-              )}
-
-              {/* Report Photo Upload when Raporlu is selected */}
-              {entryType === 'İzin / Rapor' && entryLeaveSubType === 'Raporlu' && (
-                <ReportPhotoUploadBox
-                  value={entryReportPhoto}
-                  onChange={setEntryReportPhoto}
-                  isLight={false}
-                />
-              )}
-
-              {/* Note / Description Input */}
-              <div>
-                <label className="block text-[10.5px] font-bold text-slate-400 mb-1">
-                  {entryType === 'İzin / Rapor'
-                    ? `${entryLeaveSubType} Açıklaması / Gerekçesi`
-                    : entryType === 'Nöbet Değişimi'
-                    ? 'Değişim Gerekçesi'
-                    : 'Açıklama / Tablo Notu'}
-                </label>
-                <input
-                  type="text"
-                  value={entryDesc}
-                  onChange={(e) => setEntryDesc(e.target.value)}
-                  placeholder={
-                    entryType === 'İzin / Rapor'
-                      ? `${entryLeaveSubType} için ek açıklama veya gerekçe...`
-                      : entryType === 'İcap Nöbeti'
-                      ? 'Örn: Çağrı Alıcı İcap, Takviye İcap...'
-                      : 'Açıklama yazın...'
-                  }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-semibold outline-none"
-                />
-              </div>
-
-              {/* LIVE REVISED OFFICIAL DOCUMENT PREVIEW FOR EACH SEPARATED LEAVE CATEGORY & SWAP */}
-              {(entryType === 'İzin / Rapor' || entryType === 'Nöbet Değişimi') && (
-                <div className="rounded-2xl border border-slate-700/80 bg-slate-950/75 p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-1.5">
-                      <FileText className="w-4 h-4 text-sky-400 shrink-0" />
-                      <span className="text-xs font-extrabold text-white">
-                        {entryType === 'Nöbet Değişimi'
-                          ? 'Resmi Nöbet Değişikliği Talep Formu'
-                          : entryLeaveSubType === 'Raporlu'
-                          ? 'Resmi Sağlık / İstirahat Raporu Bildirim Dilekçesi'
-                          : `Resmi ${entryLeaveSubType} Dilekçesi`}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          printOfficialPaperElement(
-                            entryLivePaperRef.current,
-                            entryType === 'Nöbet Değişimi'
-                              ? 'Nöbet Değişikliği Talep Formu'
-                              : entryLeaveSubType === 'Raporlu'
-                              ? 'Sağlık İstirahat Raporu Bildirim Dilekçesi'
-                              : `${entryLeaveSubType} Dilekçesi`,
-                            entryType === 'Nöbet Değişimi' ? 'landscape' : 'portrait'
-                          )
-                        }
-                        className="px-2 py-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
-                      >
-                        <Printer className="w-3 h-3" />
-                        <span>Yazdır</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowEntryLiveForm((v) => !v)}
-                        className="px-2 py-1 rounded-lg border border-slate-700 bg-slate-800 text-slate-300 text-[10.5px] font-bold transition cursor-pointer"
-                      >
-                        {showEntryLiveForm ? 'Belgeyi Gizle' : 'Belgeyi Göster'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {showEntryLiveForm && (
-                    <div className="overflow-x-auto pb-1">
-                      <div className="min-w-[440px]">
-                        {entryType === 'Nöbet Değişimi' ? (
-                          <OfficialShiftSwapPaper
-                            ref={entryLivePaperRef}
-                            unit={activeUnit}
-                            compactPreview
-                            showDigitalSignatures
-                            data={{
-                              personName:
-                                entryPersonName ||
-                                matchedActivePersonnel?.name ||
-                                cleanActiveProfile ||
-                                '',
-                              groupIdx: entryGroupIdx,
-                              startDate: entryStartDate,
-                              swapTargetDate: entrySwapTargetDate || '',
-                              swapWithPerson: entrySwapWithPerson || '',
-                              partnerGroupIdx:
-                                allTablePersonnel.find((p) =>
-                                  isSamePersonTR(p.name, entrySwapWithPerson)
-                                )?.groupIdx ?? -1,
-                              swapShiftType: entryShiftType,
-                              desc: entryDesc.trim(),
-                            }}
-                          />
-                        ) : (
-                          <OfficialLeavePetitionPaper
-                            ref={entryLivePaperRef}
-                            unit={activeUnit}
-                            compactPreview
-                            showDigitalSignatures
-                            data={{
-                              personName:
-                                entryPersonName ||
-                                matchedActivePersonnel?.name ||
-                                cleanActiveProfile ||
-                                '',
-                              applicantTitle: entryApplicantTitle,
-                              startDate: entryStartDate,
-                              endDate: entryEndDate || entryStartDate,
-                              leaveKindLabel: entryLeaveSubType,
-                              groupIdx: entryGroupIdx,
-                              desc: entryDesc.trim(),
-                            }}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Submit Button */}
-              <button
-                type="button"
-                disabled={entrySaving}
-                onClick={() => void handleSaveTableEntry()}
-                className="w-full py-2.5 px-4 rounded-2xl text-xs font-black flex items-center justify-center gap-2 shadow-lg transition cursor-pointer bg-rose-600 hover:bg-rose-500 text-white"
-              >
-                <Plus className="w-4 h-4" />
-                <span>
-                  {entrySaving
-                    ? 'Gönderiliyor...'
-                    : `Yönetici Olarak İşle (${entryType === 'İzin / Rapor' ? entryLeaveSubType : entryType})`}
-                </span>
-              </button>
-            </div>
-          )}
-
-          {/* Existing Records on This Date (Consecutive days merged into a single range entry) */}
-          {(matchingLocalNotesForDate.length > 0 || matchingCloudNotesForDate.length > 0) && (
-            <div className="pt-2 border-t border-slate-800 space-y-2">
-              <div className="text-[11px] font-extrabold text-slate-400">
-                {trDateFormatter(entryStartDate)} Tarihini Kapsayan Kayıtlar
-              </div>
-
-              {matchingCloudNotesForDate.map((grp) => {
-                const attachedNote = grp.items.find((cn) =>
-                  Boolean(cn.attachmentDataUrl || cn.attachmentStoragePath)
-                );
-                return (
-                  <div
-                    key={grp.key}
-                    className="p-2.5 rounded-xl bg-slate-950 border border-rose-500/30 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-extrabold text-white truncate flex items-center gap-1.5 flex-wrap">
-                        <span className="px-1.5 py-0.5 rounded-md bg-rose-500/20 text-rose-300 text-[10px] font-black">
-                          🛡️ Resmi
-                        </span>
-                        <span>{grp.personName}</span>
-                        <span>·</span>
-                        <span className="text-amber-300">{grp.type}</span>
-                        <span className="px-1.5 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px] font-black">
-                          {grp.dayCount} Gün
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                        {trDateFormatter(grp.startDate)}
-                        {grp.endDate !== grp.startDate
-                          ? ` – ${trDateFormatter(grp.endDate)} (${grp.dayCount} Gün)`
-                          : ''}{' '}
-                        · {grp.desc || grp.type}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {(attachedNote?.attachmentDataUrl || attachedNote?.attachmentStoragePath) &&
-                        isAuthorizedAdmin && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const resolvedUrl =
-                                  attachedNote.attachmentDataUrl ||
-                                  (await resolvePrivateAttachmentDownloadUrl(
-                                    attachedNote.attachmentStoragePath
-                                  ));
-                                if (!resolvedUrl) {
-                                  setEntryError(
-                                    'Rapor dosyasına erişilemedi veya bu belgeyi görüntüleme yetkiniz bulunmuyor.'
-                                  );
-                                  return;
-                                }
-                                setPreviewDoc({
-                                  title: `${grp.personName} · Rapor Fotoğrafı`,
-                                  fileName: attachedNote.attachmentName || 'rapor_fotografi.jpg',
-                                  mimeType: attachedNote.attachmentType || 'image/jpeg',
-                                  dataUrl: resolvedUrl,
-                                });
-                              } catch {
-                                setEntryError('Rapor dosyası yüklenirken bir hata oluştu.');
-                              }
-                            }}
-                            className="px-2 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/40 text-purple-200 text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
-                            title="Rapor Fotoğrafını Görüntüle"
-                          >
-                            <Eye className="w-3 h-3" />
-                            <span>Rapor</span>
-                          </button>
-                        )}
-                      {isAuthorizedAdmin && activeUnit && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await Promise.all(
-                              grp.items.map((cn) =>
-                                deleteUnitRosterNoteFromCloud(activeUnit.id, cn.id)
-                              )
-                            );
-                          }}
-                          className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 transition cursor-pointer shrink-0"
-                          title={
-                            grp.dayCount > 1
-                              ? `${grp.dayCount} günlük resmi kayıt aralığını sil`
-                              : 'Resmi Kaydı Sil'
-                          }
-                          aria-label={
-                            grp.dayCount > 1
-                              ? `${grp.dayCount} günlük resmi kayıt aralığını sil`
-                              : 'Resmi Kaydı Sil'
-                          }
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {matchingLocalNotesForDate.map((grp) => {
-                const idSet = new Set(grp.items.map((it) => it.id));
-                return (
-                  <div
-                    key={grp.key}
-                    className="p-2.5 rounded-xl bg-slate-950 border border-sky-500/30 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-extrabold text-white truncate flex items-center gap-1.5 flex-wrap">
-                        <span className="px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-300 text-[10px] font-black">
-                          👤 Bireysel
-                        </span>
-                        <span>{grp.personName || 'Kişisel'}</span>
-                        <span>·</span>
-                        <span className="text-sky-300">{grp.type}</span>
-                        <span className="px-1.5 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-[10px] font-black">
-                          {grp.dayCount} Gün
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                        {trDateFormatter(grp.startDate)}
-                        {grp.endDate !== grp.startDate
-                          ? ` – ${trDateFormatter(grp.endDate)} (${grp.dayCount} Gün)`
-                          : ''}{' '}
-                        · {grp.desc || grp.type}
-                      </div>
-                    </div>
-                    {onSaveLocalNotes && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSaveLocalNotes(localNotes.filter((item) => !idSet.has(item.id)))
-                        }
-                        className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 transition cursor-pointer shrink-0"
-                        title={
-                          grp.dayCount > 1
-                            ? `${grp.dayCount} günlük bireysel kayıt aralığını sil`
-                            : 'Bireysel Kaydı Sil'
-                        }
-                        aria-label={
-                          grp.dayCount > 1
-                            ? `${grp.dayCount} günlük bireysel kayıt aralığını sil`
-                            : 'Bireysel Kaydı Sil'
-                        }
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+            <optgroup label="İzin">
+              <option value="LEAVE:Yıllık İzin">Yıllık izin</option>
+              <option value="LEAVE:Mazeret İzni">Mazeret izni</option>
+              <option value="LEAVE:İdari İzin">İdari izin</option>
+              <option value="LEAVE:Ücretsiz İzin">Ücretsiz izin</option>
+              <option value="LEAVE:Raporlu">Rapor</option>
+            </optgroup>
+            <optgroup label="Nöbet">
+              <option value="Nöbet Değişimi">Nöbet takası</option>
+              <option value="İcap Nöbeti">İcap</option>
+              <option value="Ek Nöbet">Ek nöbet</option>
+              <option value="24 Saat Nöbet">24 saat nöbet</option>
+              <option value="Nöbet Boşa Çıkarma">Nöbeti boşa çıkar</option>
+            </optgroup>
+            <optgroup label="Öteki">
+              <option value="Not">Çizelge notu</option>
+            </optgroup>
+          </Select>
+        </Field>
+        {people.length === 0 && !p.personBased && (
+          <Field label="Grubu">
+            <Select value={p.entryGroupIdx} onChange={(e) => p.setEntryGroupIdx(Number(e.target.value))}>
+              {p.groupNames.map((name, i) => (
+                <option key={i} value={i}>
+                  {name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        <Field label={hasEnd ? 'Başlangıç' : 'Tarih'}>
+          <TextInput type="date" value={p.entryStartDate} onChange={(e) => p.setEntryStartDate(e.target.value)} />
+        </Field>
+        {hasEnd && (
+          <Field label="Bitiş" hint={p.entryEndDate && p.entryEndDate >= p.entryStartDate ? `${days} gün` : 'Tek günse boş bırak'}>
+            <TextInput type="date" value={p.entryEndDate} min={p.entryStartDate} onChange={(e) => p.setEntryEndDate(e.target.value)} />
+          </Field>
+        )}
+        {isSwap && (
+          <>
+            <Field label="Kiminle?">{personSelect(p.entrySwapWithPerson, p.setEntrySwapWithPerson, 'Karşı kişiyi seç')}</Field>
+            <Field label="Karşılığındaki gün" hint="İstersen boş bırak">
+              <TextInput type="date" value={p.entrySwapTargetDate} onChange={(e) => p.setEntrySwapTargetDate(e.target.value)} />
+            </Field>
+          </>
+        )}
       </div>
-    </div>
+
+      {hasShift && (
+        <div className="flex flex-col gap-1.5">
+          <H2>Hangi nöbet?</H2>
+          <Segmented
+            label="Hangi nöbet"
+            value={p.entryShiftType}
+            options={[
+              { id: 'GUNDUZ', label: 'Gündüz (S)' },
+              { id: 'AKSAM', label: 'Gece (A)' },
+            ]}
+            onChange={p.setEntryShiftType}
+          />
+        </div>
+      )}
+      {explain && <Notice>{explain}</Notice>}
+
+      {isLeave && (
+        <Field label="Dilekçedeki unvan" hint="Dilekçede adın altına yazılır">
+          <TextInput
+            value={p.entryApplicantTitle}
+            maxLength={80}
+            onChange={(e) => {
+              p.setEntryApplicantTitle(e.target.value);
+              try {
+                localStorage.setItem('vardiya112_applicant_title_v1', e.target.value);
+              } catch {
+                // Telefonun hafızası doluysa unvan yalnız bu kayıtta kullanılır
+              }
+            }}
+          />
+        </Field>
+      )}
+      <Field label="Açıklama" hint="İstersen boş bırak">
+        <TextArea rows={2} value={p.entryDesc} maxLength={400} onChange={(e) => p.setEntryDesc(e.target.value)} />
+      </Field>
+      {isLeave && p.entryLeaveSubType === 'Raporlu' && (
+        <ReportPhotoUploadBox value={p.entryReportPhoto} onChange={p.setEntryReportPhoto} isLight={p.isLight} />
+      )}
+    </>
   );
 
-  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
+  const papers = (isLeave || isSwap) && p.isAuthorizedAdmin && (
+    <PaperPanel
+      key={isSwap ? 'takas' : 'izin'}
+      isLight={p.isLight}
+      isSwap={isSwap}
+      stampChoice={false}
+      fileBase={`${isSwap ? 'nobet_degisim_formu' : 'izin_dilekcesi'}_${(person || 'personel').replace(/\s+/g, '_').toLocaleLowerCase('tr-TR')}_${p.entryStartDate}`}
+      onTriggerToast={(title, message) => p.onTriggerToast?.(title, message)}
+      render={(ref) =>
+        isSwap ? (
+          <OfficialShiftSwapPaper
+            ref={ref}
+            unit={activeUnit}
+            showDigitalSignatures={false}
+            data={{
+              personName: person || NO_NAME,
+              groupIdx: p.entryGroupIdx,
+              startDate: p.entryStartDate,
+              swapTargetDate: p.entrySwapTargetDate || '',
+              swapWithPerson: p.entrySwapWithPerson || NO_NAME,
+              partnerGroupIdx: people.find((x) => isSamePersonTR(x.name, p.entrySwapWithPerson))?.groupIdx ?? -1,
+              swapShiftType: p.entryShiftType,
+              desc: p.entryDesc.trim(),
+            }}
+          />
+        ) : (
+          <OfficialLeavePetitionPaper
+            ref={ref}
+            unit={activeUnit}
+            showDigitalSignatures={false}
+            data={{
+              personName: person || NO_NAME,
+              applicantTitle: p.entryApplicantTitle,
+              startDate: p.entryStartDate,
+              endDate: p.entryEndDate || p.entryStartDate,
+              leaveKindLabel: p.entryLeaveSubType,
+              groupIdx: p.entryGroupIdx,
+              desc: p.entryDesc.trim(),
+            }}
+          />
+        )
+      }
+    />
+  );
+
+  const hasRecords = p.matchingCloudNotesForDate.length > 0 || p.matchingLocalNotesForDate.length > 0;
+
+  return (
+    <Sheet
+      isLight={p.isLight}
+      wide
+      layer="z-[110]"
+      title="Çizelgeye kayıt gir"
+      note="Kaydettiğin çizelgede ve kişinin takviminde hemen görünür."
+      onClose={p.onClose}
+      footer={
+        p.isAuthorizedAdmin && p.currentUser ? (
+          <Btn kind="green" big className="w-full" busy={p.entrySaving} disabled={!person || !p.entryStartDate} onClick={() => void p.handleSaveTableEntry()}>
+            Çizelgeye işle
+          </Btn>
+        ) : undefined
+      }
+    >
+      {p.entryError && (
+        <Notice tone="error" onClose={() => p.setEntryError('')}>
+          {p.entryError}
+        </Notice>
+      )}
+      {p.waitingCount > 0 && p.onOpenApprovals && (
+        <Card>
+          <Row title={`${p.waitingCount} talep onay bekliyor`} note="Onaylar sayfasını aç" right={<ChevronRight className="w-5 h-5 text-ya-sub" aria-hidden="true" />} onClick={p.onOpenApprovals} />
+        </Card>
+      )}
+      {form}
+      {hasRecords && (
+        <div className="flex flex-col gap-2">
+          <H2>{dayMonth(p.entryStartDate)} gününün kayıtları</H2>
+          <Card>
+            {p.matchingCloudNotesForDate.map((grp) => {
+              const report = grp.items.find((n) => n.attachmentDataUrl || n.attachmentStoragePath);
+              return (
+                <Row
+                  key={grp.key}
+                  title={grp.personName || 'Adsız kayıt'}
+                  note={[`${recordWord(grp)}, ${dayRange(grp.startDate, grp.endDate)}`, plainDesc(grp.desc)].filter(Boolean).join('. ')}
+                  right={
+                    p.isAuthorizedAdmin && (
+                      <span className="flex items-center shrink-0 -mr-2">
+                        {report && (
+                          <IconBtn label="Raporu aç" onClick={() => void openReport(grp.personName || '', report)}>
+                            <FileText className="w-5 h-5" aria-hidden="true" />
+                          </IconBtn>
+                        )}
+                        {activeUnit && (
+                          <IconBtn label="Kaydı sil" disabled={deleting === grp.key} onClick={() => void deleteRecord(grp.key, grp.items)}>
+                            <Trash2 className="w-5 h-5 text-ya-red" aria-hidden="true" />
+                          </IconBtn>
+                        )}
+                      </span>
+                    )
+                  }
+                />
+              );
+            })}
+            {p.matchingLocalNotesForDate.map((grp) => {
+              const ids = new Set(grp.items.map((n) => n.id));
+              return (
+                <Row
+                  key={grp.key}
+                  title={grp.personName || 'Kendi notun'}
+                  note={[`${recordWord(grp)}, ${dayRange(grp.startDate, grp.endDate)}`, plainDesc(grp.desc), 'Yalnız bu cihazda'].filter(Boolean).join('. ')}
+                  right={
+                    p.onSaveLocalNotes && (
+                      <IconBtn label="Kaydı sil" onClick={() => p.onSaveLocalNotes?.(p.localNotes.filter((n) => !ids.has(n.id)))}>
+                        <Trash2 className="w-5 h-5 text-ya-red" aria-hidden="true" />
+                      </IconBtn>
+                    )
+                  }
+                />
+              );
+            })}
+          </Card>
+        </div>
+      )}
+      {papers}
+    </Sheet>
+  );
 };

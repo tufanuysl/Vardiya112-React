@@ -1,6 +1,9 @@
 import React, { useMemo, useState, useRef } from 'react';
 import { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../types';
 import {
+  dutyNameOf,
+  isPersonBasedInstitutionUnit,
+  groupLabelOf,
   querySingleDayForGroup,
   getEffectiveGroupIdxForDate,
   getEffectiveGroupMembersForShift,
@@ -237,13 +240,16 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     }
   };
 
+  // Teknik ve güvenlikte grup yok; kişi adı ya da sıra numarası yazılır
+  const personBased = isPersonBasedInstitutionUnit(activeUnit || settings);
+
   // -2 is the General All-Groups View; -1 is Individual Calendar (Bireysel Takvim / Grubum)
   const isGuestAllGroups = calendarGroupIdx === -2;
 
   const allUnitPersonnel = useMemo(() => {
     const list: Array<{ name: string; groupIdx: number; groupName: string }> = [];
     for (let g = 0; g < settings.numGroups; g++) {
-      const gName = settings.groupNames[g] || `${g + 1}. Grup`;
+      const gName = groupLabelOf(settings, g);
       const rawMembers = (settings.groupMembers[g] || '')
         .split(/[,;\n]+/)
         .map((s) => s.trim())
@@ -340,11 +346,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   ]);
 
   const formatCompactGroupLabel = (gIdx: number): string => {
-    const raw = (settings.groupNames[gIdx] || `${gIdx + 1}. Grup`).trim();
+    const raw = dutyNameOf(settings, gIdx);
     const matchNum = raw.match(/^(\d+)\.\s*Grup$/i) || raw.match(/^Grup\s*(\d+)$/i);
     if (matchNum) {
       return `${matchNum[1]}.G`;
     }
+    if (personBased) return /^\d+\. sıra$/.test(raw) ? raw.split('.')[0] : raw.split(/\s+/)[0].slice(0, 6);
     const cleaned = raw.replace(/\.?\s*Grup$/i, '').trim();
     return cleaned.length > 5 ? cleaned.slice(0, 5) : cleaned;
   };
@@ -712,7 +719,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
     if (isGuestAllGroups) {
       const lines: string[] = [
-        `Tüm Gruplar - ${MONTH_NAMES_TR[calendarMonth - 1]} ${calendarYear} Nöbet Çizelgesi`,
+        `${personBased ? 'Herkes' : 'Tüm gruplar'} - ${MONTH_NAMES_TR[calendarMonth - 1]} ${calendarYear} Nöbet Çizelgesi`,
       ];
       for (let d = 1; d <= lastDay; d++) {
         const iso = `${calendarYear}-${String(calendarMonth).padStart(2, '0')}-${String(d).padStart(
@@ -726,7 +733,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         const groupQueryNotes = isSecurityNwhMode(settings) ? allNotes || notes : [];
         for (let g = 0; g < settings.numGroups; g++) {
           const gInfo = querySingleDayForGroup(iso, g, settings, refHistory, groupQueryNotes);
-          const gName = settings.groupNames[g] || `${g + 1}. Grup`;
+          const gName = dutyNameOf(settings, g);
           if (gInfo.dayShift) dayG = gName;
           if (gInfo.nightShift) nightG = gName;
         }
@@ -743,7 +750,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       effectiveNotesForCalendar
     );
     const lines: string[] = [
-      `${activeCalendarWorker ? `${activeCalendarWorker} (${firstInfo.groupName})` : firstInfo.groupName} - ${MONTH_NAMES_TR[calendarMonth - 1]} ${calendarYear} Nöbet Listesi`,
+      `${personBased ? activeCalendarWorker || dutyNameOf(settings, calendarGroupIdx) : activeCalendarWorker ? `${activeCalendarWorker} (${firstInfo.groupName})` : firstInfo.groupName} - ${MONTH_NAMES_TR[calendarMonth - 1]} ${calendarYear} Nöbet Listesi`,
     ];
 
     for (let d = 1; d <= lastDay; d++) {
@@ -1224,14 +1231,14 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
                       : 'bg-indigo-500/20 border-indigo-500/40 text-indigo-200'
                   }`}
-                  title="Gruba Göre Filtrele"
+                  title={personBased ? 'Sıraya göre göster' : 'Gruba göre göster'}
                 >
                   <option value="-2" className="bg-slate-900 text-white">
-                    Tüm Gruplar ({settings.numGroups})
+                    {personBased ? 'Herkes' : 'Tüm gruplar'} ({settings.numGroups})
                   </option>
                   {Array.from({ length: settings.numGroups }, (_, i) => (
                     <option key={i} value={String(i)} className="bg-slate-900 text-white">
-                      {settings.groupNames[i] || `${i + 1}. Grup`}
+                      {dutyNameOf(settings, i)}
                     </option>
                   ))}
                 </select>
@@ -1278,7 +1285,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       value={`person:${p.name}`}
                       className="bg-slate-900 text-white"
                     >
-                      {p.name} ({formatCompactGroupLabel(p.groupIdx)})
+                      {personBased ? p.name : `${p.name} (${formatCompactGroupLabel(p.groupIdx)})`}
                     </option>
                   ))}
                 </select>
@@ -1599,12 +1606,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   }`}
                 >
                   <option value="-1" className="bg-slate-900 text-white">
-                    {settings.activeWorkerName || 'Grubum'}
+                    {settings.activeWorkerName || (personBased ? 'Ben' : 'Grubum')}
                   </option>
-                  <optgroup label="Diğer Gruplar" className="bg-slate-900 text-white">
+                  <optgroup label={personBased ? 'Öteki kişiler' : 'Diğer gruplar'} className="bg-slate-900 text-white">
                     {Array.from({ length: settings.numGroups }, (_, i) => (
                       <option key={i} value={String(i)} className="bg-slate-900 text-white">
-                        {settings.groupNames[i] || `${i + 1}. Grup`}
+                        {dutyNameOf(settings, i)}
                       </option>
                     ))}
                   </optgroup>
@@ -2163,7 +2170,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               ? 'border-2 !border-[var(--highlight-border,var(--accent))] ring-1 ring-[var(--highlight-ring,var(--accent-soft))] [box-shadow:var(--highlight-shadow,0_0_15px_var(--accent-soft))]'
               : 'border';
 
-            const rawName = settings.groupNames[i] || `${i + 1}. Grup`;
+            const rawName = dutyNameOf(settings, i);
             const shortHeader =
               rawName === `${i + 1}. Grup` ? `${i + 1}` : rawName.replace('. Grup', '');
 
@@ -2263,7 +2270,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span className="text-xs font-extrabold truncate text-[var(--highlight-text,var(--accent))]">
-                      {settings.groupNames[inspectedGroupPopupIdx] || `${inspectedGroupPopupIdx + 1}. Grup`} Personelleri
+                      {personBased ? dutyNameOf(settings, inspectedGroupPopupIdx) : `${groupLabelOf(settings, inspectedGroupPopupIdx)} personeli`}
                     </span>
                     <span className="px-1.5 py-0.5 rounded-md bg-slate-500/15 text-[9.5px] font-bold shrink-0">
                       {groupStatusBadge}
@@ -2326,7 +2333,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   </div>
                 ) : (
                   <div className="text-xs text-slate-400 py-1">
-                    Bu grup için aktif personel bulunmuyor.
+                    {personBased ? 'Bu sırada kimse yok.' : 'Bu grupta kimse yok.'}
                   </div>
                 )}
               </div>
@@ -2512,7 +2519,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <>
                   <div className="flex items-center gap-1">
                     <Building2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>{settings.numGroups} Grup</span>
+                    <span>{personBased ? `${settings.numGroups} sıra` : `${settings.numGroups} grup`}</span>
                   </div>
                   <div className={`flex items-center gap-1 ${isLight ? 'text-purple-800' : 'text-purple-300'}`}>
                     <CalendarOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

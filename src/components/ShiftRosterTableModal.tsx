@@ -42,7 +42,6 @@ import {
 } from '../shiftEngine';
 import {
   getTurkishOfficialHolidayName,
-  isWeekendOrOfficialHoliday,
 } from '../utils/turkishHolidays';
 import {
   ArrowLeft,
@@ -68,7 +67,6 @@ import {
   Send,
   Clock,
   Pencil,
-  SlidersHorizontal,
   CheckSquare,
   StickyNote,
   FileText,
@@ -100,8 +98,6 @@ import {
   getInstitutionMeta,
   isGenericGroupLabel,
   isUserSuperAdmin,
-  KUTAHYA_TECHNICAL_DEFAULT_REF,
-  KUTAHYA_TECHNICAL_DEFAULT_STAFF,
   resolveSlotPersonnelList,
   saveUnitTableMetaToCloud,
   subscribeToMyAdminDoc,
@@ -135,13 +131,13 @@ import {
   type RosterRow,
   type CellState,
 } from './roster/rosterMeta';
-import { RosterToolsAndCustomizationSheets } from './roster/RosterToolsAndCustomizationSheets';
+import { RosterToolsSheet, RosterViewSheet } from './roster/RosterToolSheets';
 import { AdminRosterBottomBar, AdminRosterModeBar, AdminRosterTopBar, AdminRosterWelcome } from './roster/AdminRosterBars';
 import { RosterBulkActionBar } from './roster/RosterBulkActionBar';
 import { RosterEntryModal } from './roster/RosterEntryModal';
-import { RosterStructureStudioModal } from './roster/RosterStructureStudioModal';
+import { RosterPeopleSheet } from './roster/RosterPeopleSheet';
 import { RosterExportPreviewModal } from './roster/RosterExportPreviewModal';
-import { RosterReferenceAndPickerModals } from './roster/RosterReferenceAndPickerModals';
+import { RosterMonthPicker } from './roster/RosterMonthPicker';
 import { RosterTableSkeleton } from './AppSkeletonScreen';
 import {
   useRosterViewportZoom,
@@ -159,7 +155,8 @@ interface ShiftRosterTableModalProps {
   activeUnitLeaveRequests?: UnitLeaveRequestDoc[];
   onSaveLocalNotes?: (newLocalNotes: NoteItem[]) => void;
   onUpdateSettings?: (newSettings: AppSettings) => void;
-  onSaveReference?: (nextRef: RefRecord, nextSettings?: AppSettings) => Promise<void> | void;
+  /** Birimi olmayan kişinin nöbet başlangıcını seçtiği sayfa */
+  onOpenStart?: () => void;
   onTriggerToast?: (title: string, message: string) => void;
   activeProfileName?: string;
   calendarYear: number;
@@ -197,7 +194,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   activeUnitLeaveRequests = [],
   onSaveLocalNotes,
   onUpdateSettings,
-  onSaveReference,
+  onOpenStart,
   onTriggerToast,
   activeProfileName,
   calendarYear,
@@ -260,7 +257,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     loadCellHighlights()
   );
 
-  // Direct Reference Setting Modal (Güvenlik, Teknik 5 Kişilik & Tüm Vardiya Sistemleri için Referans Ver)
   const isSecurityMode = activeUnit
     ? activeUnit.institutionType === 'GUVENLIK' || activeUnit.groupCycleMode === 'SECURITY_NWH'
     : isSecurityNwhMode(settings);
@@ -268,253 +264,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     ? activeUnit.groupCycleMode === 'TECHNICAL_5_2' ||
       (activeUnit.institutionType === 'TEKNIK' && (activeUnit.numGroups || 5) >= 5)
     : isTechnicalTeamMode(settings);
-  const canEditReference = Boolean(onSaveReference) && (isAdminBureauMode || !activeUnit);
-  const [showReferenceModal, setShowReferenceModal] = useState<boolean>(false);
-  const [refDraftGroupIdx, setRefDraftGroupIdx] = useState<number>(0);
-  const [refDraftDate, setRefDraftDate] = useState<string>(() => toISODate(new Date()));
-  const [refDraftType, setRefDraftType] = useState<'GUNDUZ' | 'AKSAM'>('AKSAM');
-  const [refDraftGroupNames, setRefDraftGroupNames] = useState<string[]>([]);
-  const [refDraftGroupMembers, setRefDraftGroupMembers] = useState<string[]>([]);
-  const [refDraftOrderDirty, setRefDraftOrderDirty] = useState<boolean>(false);
-  const [refSaving, setRefSaving] = useState<boolean>(false);
-  const [refError, setRefError] = useState<string>('');
-
-  const getDraftSecurityPersonLabel = useCallback(
-    (gIdx: number, namesArr: string[], membersArr: string[]) => {
-      const slotMembers = resolveSlotPersonnelList(namesArr[gIdx], membersArr[gIdx]);
-      const gName = namesArr[gIdx] || `${gIdx + 1}. Grup`;
-      if (slotMembers.length === 1) return slotMembers[0];
-      if ((isSecurityMode || isTechnicalMode) && slotMembers[0]) return slotMembers[0];
-      return gName;
-    },
-    [isSecurityMode, isTechnicalMode]
-  );
-
-  const openReferenceModal = useCallback(
-    (prefill?: { groupIdx?: number; date?: string; shiftType?: 'GUNDUZ' | 'AKSAM' }) => {
-      const safeNumG = Math.max(1, settings.numGroups || 4);
-      const baseRef = refHistory[0];
-      const initDate =
-        prefill?.date ||
-        activeUnit?.refDate ||
-        baseRef?.refDate ||
-        `${calendarYear}-${String(calendarMonth).padStart(2, '0')}-01`;
-      const rawGroupIdx =
-        typeof prefill?.groupIdx === 'number'
-          ? prefill.groupIdx
-          : typeof activeUnit?.refGroupIdx === 'number'
-          ? activeUnit.refGroupIdx
-          : typeof baseRef?.myGroupIdx === 'number'
-          ? baseRef.myGroupIdx
-          : 0;
-      const initGroupIdx = Math.max(0, Math.min(safeNumG - 1, rawGroupIdx));
-      let initType: 'GUNDUZ' | 'AKSAM' =
-        prefill?.shiftType ||
-        activeUnit?.refType ||
-        baseRef?.refType ||
-        (isSecurityMode ? 'AKSAM' : 'GUNDUZ');
-      if (isSecurityMode && initDate && !isWeekendOrOfficialHoliday(initDate)) {
-        initType = 'AKSAM';
-      }
-
-      setRefDraftDate(initDate);
-      setRefDraftGroupIdx(initGroupIdx);
-      setRefDraftType(initType);
-      setRefDraftGroupNames(
-        Array.from({ length: safeNumG }, (_, i) => settings.groupNames[i] || `${i + 1}. Grup`)
-      );
-      setRefDraftGroupMembers(
-        Array.from({ length: safeNumG }, (_, i) => settings.groupMembers[i] || '')
-      );
-      setRefDraftOrderDirty(false);
-      setRefError('');
-      setShowReferenceModal(true);
-    },
-    [settings, refHistory, activeUnit, calendarYear, calendarMonth, isSecurityMode]
-  );
-
-  const handleSwapRefDraftGroups = useCallback((idxA: number, idxB: number) => {
-    if (idxA === idxB || idxA < 0 || idxB < 0) return;
-    setRefDraftGroupMembers((prevMembers) => {
-      if (idxA >= prevMembers.length || idxB >= prevMembers.length) return prevMembers;
-      const nextMembers = [...prevMembers];
-      [nextMembers[idxA], nextMembers[idxB]] = [nextMembers[idxB], nextMembers[idxA]];
-      return nextMembers;
-    });
-    setRefDraftGroupNames((prevNames) => {
-      if (idxA >= prevNames.length || idxB >= prevNames.length) return prevNames;
-      const nextNames = [...prevNames];
-      [nextNames[idxA], nextNames[idxB]] = [nextNames[idxB], nextNames[idxA]];
-      return nextNames;
-    });
-    setRefDraftGroupIdx((prevIdx) => {
-      if (prevIdx === idxA) return idxB;
-      if (prevIdx === idxB) return idxA;
-      return prevIdx;
-    });
-    setRefDraftOrderDirty(true);
-  }, []);
-
-  const referenceModalPreview = useMemo(() => {
-    if (!showReferenceModal) return [];
-    const safeNumG = Math.max(1, settings.numGroups || 4);
-    const baseISO = refDraftDate || toISODate(new Date());
-    const [y, m, d] = baseISO.split('-').map(Number);
-    const startDt = new Date(y || calendarYear, (m || 1) - 1, d || 1);
-    const effType: 'GUNDUZ' | 'AKSAM' =
-      isSecurityMode && !isWeekendOrOfficialHoliday(baseISO) ? 'AKSAM' : refDraftType;
-    const draftRef: RefRecord = {
-      validFrom: '1970-01-01',
-      myGroupIdx: Math.max(0, Math.min(safeNumG - 1, refDraftGroupIdx)),
-      refDate: baseISO,
-      refType: effType,
-    };
-    const draftSettings: AppSettings = {
-      ...settings,
-      groupNames: refDraftGroupNames.length === safeNumG ? refDraftGroupNames : settings.groupNames,
-      groupMembers:
-        refDraftGroupMembers.length === safeNumG ? refDraftGroupMembers : settings.groupMembers,
-    };
-    const names = draftSettings.groupNames;
-    const members = draftSettings.groupMembers;
-    const dayCount = isSecurityMode || isTechnicalMode ? 10 : 7;
-    const shortDays = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
-
-    return Array.from({ length: dayCount }, (_, offset) => {
-      const dt = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate() + offset);
-      const iso = toISODate(dt);
-      const holidayName = getTurkishOfficialHolidayName(iso);
-      const isWeekend = dt.getDay() === 0 || dt.getDay() === 6;
-      const dayGroups: string[] = [];
-      const nightGroups: string[] = [];
-      let standbyLabel = '—';
-
-      if (isSecurityMode) {
-        const plan = resolveSecurityDaySchedule(iso, draftRef, draftSettings, notes);
-        if (plan.shift24GroupIdx !== null && plan.shift24GroupIdx !== undefined) {
-          const lbl = `${getDraftSecurityPersonLabel(plan.shift24GroupIdx, names, members)} (24s)`;
-          dayGroups.push(lbl);
-          nightGroups.push(lbl);
-        } else {
-          if (plan.dayGroupIdx !== null) {
-            dayGroups.push(getDraftSecurityPersonLabel(plan.dayGroupIdx, names, members));
-          }
-          if (plan.nightGroupIdx !== null) {
-            nightGroups.push(getDraftSecurityPersonLabel(plan.nightGroupIdx, names, members));
-          }
-        }
-        if (plan.standbyGroupIdx !== null) {
-          standbyLabel = getDraftSecurityPersonLabel(plan.standbyGroupIdx, names, members);
-        }
-      } else if (isTechnicalMode) {
-        const plan = resolveTechnicalDaySchedule(iso, draftRef, draftSettings, notes);
-        if (plan.dayGroupIdx !== null) {
-          const dayLbl = getDraftSecurityPersonLabel(plan.dayGroupIdx, names, members);
-          dayGroups.push(plan.dayCoveredByStandby ? `${dayLbl} (İcap)` : dayLbl);
-        } else if (plan.weekdaySupportCover) {
-          dayGroups.push('Sabit Gündüz Personeli (İcap Yok)');
-        }
-        if (plan.nightGroupIdx !== null) {
-          const nightLbl = getDraftSecurityPersonLabel(plan.nightGroupIdx, names, members);
-          nightGroups.push(plan.nightCoveredByStandby ? `${nightLbl} (İcap)` : nightLbl);
-        }
-        if (plan.standbyGroupIdx !== null) {
-          standbyLabel = getDraftSecurityPersonLabel(plan.standbyGroupIdx, names, members);
-        }
-      } else {
-        for (let g = 0; g < safeNumG; g++) {
-          const res = querySingleDayForGroup(iso, g, draftSettings, [draftRef], []);
-          const lbl = getDraftSecurityPersonLabel(g, names, members);
-          if (res.dayShift) dayGroups.push(lbl);
-          if (res.nightShift) nightGroups.push(lbl);
-        }
-      }
-
-      return {
-        iso,
-        weekdayShort: shortDays[dt.getDay()],
-        holidayName,
-        isWeekend,
-        isRefDay: offset === 0,
-        dayLabel:
-          dayGroups.join(', ') ||
-          (isSecurityMode && !isWeekend && !holidayName ? '— (Hafta İçi Yok)' : '—'),
-        nightLabel: nightGroups.join(', ') || '—',
-        standbyLabel,
-      };
-    });
-  }, [
-    showReferenceModal,
-    settings,
-    refDraftDate,
-    refDraftGroupIdx,
-    refDraftType,
-    refDraftGroupNames,
-    refDraftGroupMembers,
-    calendarYear,
-    isSecurityMode,
-    isTechnicalMode,
-    notes,
-    getDraftSecurityPersonLabel,
-  ]);
-
-  const handleSaveReferenceModal = useCallback(async () => {
-    if (!onSaveReference) return;
-    if (!refDraftDate || !/^\d{4}-\d{2}-\d{2}$/.test(refDraftDate)) {
-      setRefError('Lütfen geçerli bir referans tarihi seçin.');
-      return;
-    }
-    setRefSaving(true);
-    setRefError('');
-    try {
-      const safeNumG = Math.max(1, settings.numGroups || 4);
-      const effType: 'GUNDUZ' | 'AKSAM' =
-        isSecurityMode && !isWeekendOrOfficialHoliday(refDraftDate) ? 'AKSAM' : refDraftType;
-      const nextRef: RefRecord = {
-        validFrom: '1970-01-01',
-        myGroupIdx: Math.max(0, Math.min(safeNumG - 1, refDraftGroupIdx)),
-        refDate: refDraftDate,
-        refType: effType,
-      };
-      const nextSettings: AppSettings | undefined = refDraftOrderDirty
-        ? {
-            ...settings,
-            groupNames: refDraftGroupNames.slice(0, safeNumG),
-            groupMembers: refDraftGroupMembers.slice(0, safeNumG),
-          }
-        : undefined;
-      await onSaveReference(nextRef, nextSettings);
-      const selectedLabel = getDraftSecurityPersonLabel(
-        nextRef.myGroupIdx,
-        refDraftGroupNames,
-        refDraftGroupMembers
-      );
-      setShowReferenceModal(false);
-      onTriggerToast?.(
-        'Nöbet başlangıcı kaydedildi',
-        `${trDateFormatter(nextRef.refDate)}, ${selectedLabel}, ${
-          settings.is24HourSystem ? '24 saat' : nextRef.refType === 'GUNDUZ' ? 'gündüz' : 'gece'
-        }`
-      );
-    } catch (err) {
-      setRefError(err instanceof Error ? err.message : 'Referans kaydedilirken hata oluştu.');
-    } finally {
-      setRefSaving(false);
-    }
-  }, [
-    onSaveReference,
-    refDraftDate,
-    refDraftGroupIdx,
-    refDraftType,
-    refDraftOrderDirty,
-    refDraftGroupNames,
-    refDraftGroupMembers,
-    settings,
-    isSecurityMode,
-    getDraftSecurityPersonLabel,
-    onTriggerToast,
-  ]);
-
   // Press-and-Hold + Drag Multi-Cell Bulk Selection State
   const [multiSelectMode, setMultiSelectMode] = useState<boolean>(false);
   const [selectedCellKeys, setSelectedCellKeys] = useState<Set<string>>(() => new Set());
@@ -564,7 +313,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
   const [myAdminDoc, setMyAdminDoc] = useState<AuthorizedAdminDoc | null>(null);
 
-  // Pro Table Editing State (Inline Row Reorder / Swap / Rename + Group & Personnel Studio Modal)
+  // Pro Table Editing State (Inline Row Reorder / Swap / Rename + kişiler penceresi)
   const [isTableEditMode, setIsTableEditMode] = useState<boolean>(false);
   const [isRowOrderMode, setIsRowOrderMode] = useState<boolean>(false);
   const [draftRowOrder, setDraftRowOrder] = useState<string[] | null>(null);
@@ -579,11 +328,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     memberIdx: number;
     value: string;
   } | null>(null);
-  const [showStructureStudio, setShowStructureStudio] = useState<boolean>(false);
-  const [studioGroupNames, setStudioGroupNames] = useState<string[]>([]);
-  const [studioGroupMembers, setStudioGroupMembers] = useState<string[][]>([]);
-  const [studioNewPersonByGroup, setStudioNewPersonByGroup] = useState<Record<number, string>>({});
-  const [studioSwapPick, setStudioSwapPick] = useState<{ gIdx: number; mIdx: number } | null>(null);
+  const [showPeopleSheet, setShowPeopleSheet] = useState<boolean>(false);
   const [structureSaving, setStructureSaving] = useState<boolean>(false);
   const [quickCellSaving, setQuickCellSaving] = useState<boolean>(false);
 
@@ -609,7 +354,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [entryReportPhoto, setEntryReportPhoto] = useState<ReportPhotoAttachment | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
   const [showMonthPickerModal, setShowMonthPickerModal] = useState<boolean>(false);
-  const [monthPickerYear, setMonthPickerYear] = useState<number>(calendarYear);
   const [entryApplicantTitle, setEntryApplicantTitle] = useState<string>(() => {
     try {
       return localStorage.getItem('vardiya112_applicant_title_v1') || 'Çağrı Karşılama Personeli';
@@ -617,8 +361,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       return 'Çağrı Karşılama Personeli';
     }
   });
-  const [showEntryLiveForm, setShowEntryLiveForm] = useState<boolean>(true);
-  const entryLivePaperRef = useRef<HTMLDivElement | null>(null);
 
   const { shareCanvas, sharePdfBlob } = useShare();
 
@@ -868,7 +610,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       setIsTableEditMode(false);
       setIsRowOrderMode(false);
       setDraftRowOrder(null);
-      setShowStructureStudio(false);
+      setShowPeopleSheet(false);
       return;
     }
     setEntryRoleMode('admin');
@@ -1033,29 +775,29 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const activeProfileDisplayName =
     cleanActiveProfile || activeProfileName?.trim() || 'Aktif Profil';
 
+  const isPersonBasedUnit = useMemo<boolean>(
+    () => isPersonBasedInstitutionUnit(activeUnit || settings),
+    [activeUnit, settings]
+  );
+
   // All personnel flattened for quick selection inside the table entry modal
   // Supports both multi-member groups and 1-person-per-shift units where the person name is written directly in groupNames[g]
   const allTablePersonnel = useMemo(() => {
     const list: Array<{ name: string; groupIdx: number; groupName: string }> = [];
     for (let g = 0; g < settings.numGroups; g++) {
-      const gName = settings.groupNames[g] || `${g + 1}. Grup`;
+      const gName = isPersonBasedUnit ? `${g + 1}. sıra` : settings.groupNames[g] || `${g + 1}. Grup`;
       const rawMembers = resolveSlotPersonnelList(settings.groupNames[g], settings.groupMembers[g]);
       rawMembers.forEach((m) => {
         list.push({ name: m, groupIdx: g, groupName: gName });
       });
     }
     return list;
-  }, [settings.numGroups, settings.groupNames, settings.groupMembers]);
+  }, [settings.numGroups, settings.groupNames, settings.groupMembers, isPersonBasedUnit]);
 
   const matchedActivePersonnel = useMemo(() => {
     if (!cleanActiveProfile) return null;
     return allTablePersonnel.find((p) => isSamePersonTR(p.name, cleanActiveProfile)) || null;
   }, [allTablePersonnel, cleanActiveProfile]);
-
-  const isPersonBasedUnit = useMemo<boolean>(
-    () => isPersonBasedInstitutionUnit(activeUnit || settings),
-    [activeUnit, settings]
-  );
 
   // True only when the active institution actually operates with multi-person shift groups.
   // For 1-person-per-shift units (e.g. Güvenlik, Teknik or individual-slot rosters), group/personnel toggle is hidden.
@@ -1085,7 +827,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     const unitSupervisorName = (activeUnit?.unitSupervisorName || '').trim();
 
     for (let g = 0; g < settings.numGroups; g++) {
-      const groupTag = formatGroupTag(settings.groupNames[g], g);
+      // Teknik ve güvenlikte grup yok: satırı sıra numarası ve ad anlatır
+      const groupTag = isPersonBasedUnit ? '' : formatGroupTag(settings.groupNames[g], g);
+      const labelOf = (text: string) => `${groupTag ? `(${groupTag}) ` : ''}${text.toLocaleUpperCase('tr-TR')}`;
       const rawMembers = resolveSlotPersonnelList(settings.groupNames[g], settings.groupMembers[g]);
 
       // When a shift/slot has exactly 1 person, always populate personName & display the person's name directly
@@ -1108,7 +852,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           groupMemberCount: 1,
           groupTag,
           personName: person,
-          displayLabel: `(${groupTag}) ${person.toLocaleUpperCase('tr-TR')}`,
+          displayLabel: labelOf(person),
           tableNameLabel: person.toLocaleUpperCase('tr-TR'),
           roleColor: isPersonBasedUnit
             ? isUnitSup
@@ -1123,8 +867,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           isCurrentUser: isMe,
         });
       } else if (rosterMode === 'groups' || rawMembers.length === 0) {
-        const fallbackLabel =
-          rawMembers.length > 0
+        const fallbackLabel = isPersonBasedUnit
+          ? 'Boş sıra'
+          : rawMembers.length > 0
             ? `${settings.groupNames[g] || `${g + 1}. Grup`} (${rawMembers.length} Kişi)`
             : settings.groupNames[g] || `${g + 1}. Grup`;
         result.push({
@@ -1135,7 +880,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           groupMemberCount: rawMembers.length,
           groupTag,
           personName: '',
-          displayLabel: `(${groupTag}) ${fallbackLabel.toLocaleUpperCase('tr-TR')}`,
+          displayLabel: labelOf(fallbackLabel),
           tableNameLabel: fallbackLabel.toLocaleUpperCase('tr-TR'),
           roleColor: isPersonBasedUnit
             ? 'member'
@@ -1166,7 +911,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             groupMemberCount: rawMembers.length,
             groupTag,
             personName: person,
-            displayLabel: `(${groupTag}) ${person.toLocaleUpperCase('tr-TR')}`,
+            displayLabel: labelOf(person),
             tableNameLabel: person.toLocaleUpperCase('tr-TR'),
             roleColor: isPersonBasedUnit
               ? isUnitSup
@@ -1756,7 +1501,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     isTechnicalMode,
   ]);
 
-  const showGroupColumn = rosterMode === 'personnel';
+  const showGroupColumn = rosterMode === 'personnel' && !isPersonBasedUnit;
 
   // Zoom + Density + Font Scale sizing tokens (compact single GRUP column + clean name column)
   const sizeConfig = useMemo(() => {
@@ -2727,18 +2472,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       }
       if (!currentUser || !isAuthorizedAdmin) {
         setEntryError(
-          'Yönetici olarak tüm kuruma veri girebilmek için Ana Yönetici tarafından yetkilendirilmiş Kurum İdari Büro Sorumlusu hesabıyla giriş yapmalısınız.'
+          'Çizelgeye kayıt girme yetkin yok. Yetkiyi ana yönetici verir.'
         );
         return;
       }
       if (!activeUnit) {
         setEntryError(
-          'Resmi yönetici verisi girmek için önce üstteki Kurum menüsünden bir kurum seçin veya Büro panelinden kurumunuzu yayınlayın.'
+          'Önce üstten birimi seç.'
         );
         return;
       }
       if (!targetPerson) {
-        setEntryError('Lütfen işlem yapılacak personeli seçin.');
+        setEntryError('Önce kişiyi seç.');
         return;
       }
 
@@ -2762,10 +2507,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           );
           if (conflict) {
             setEntryError(
-              `Güvenlik sisteminde bir kişi izinliyken ikinci bir kişi izin alamaz. ${conflict.conflictPerson} zaten ${conflict.conflictDates
+              `Güvenlikte aynı gün iki kişi izinli olamaz. ${conflict.conflictPerson} şu günlerde izinli: ${conflict.conflictDates
                 .slice(0, 3)
                 .map(trDateFormatter)
-                .join(', ')}${conflict.conflictDates.length > 3 ? ' ...' : ''} tarihlerinde izinli.`
+                .join(', ')}${conflict.conflictDates.length > 3 ? ' ve sonrası' : ''}.`
             );
             setEntrySaving(false);
             return;
@@ -2871,7 +2616,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     nextMembersMatrix: string[][],
     toastTitle: string,
     toastMessage: string
-  ) => {
+  ): Promise<boolean> => {
     const serializedMembers = nextMembersMatrix.map((arr) =>
       arr
         .map((s) => s.trim())
@@ -2926,7 +2671,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             'Personel listesi değiştirilemedi',
             'Bunu yalnız idari büro sorumlusu yapabilir.'
           );
-          return;
+          return false;
         }
         await updateUnitRosterStructureInCloud({
           unit: activeUnit,
@@ -2944,30 +2689,28 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       onTriggerToast?.(
         toastTitle,
         explicitGroupChanges.length > 0
-          ? `${toastMessage} Haber verilen: ${explicitGroupChanges.map((c) => `${c.personName}, yeni grubu ${c.toGroupName}`).join('; ')}.`
+          ? `${toastMessage} Haber verilen: ${explicitGroupChanges
+              .map((c) => (isPersonBasedUnit ? `${c.personName}, ${c.toGroupIdx + 1}. sıra` : `${c.personName}, yeni grubu ${c.toGroupName}`))
+              .join('; ')}.`
           : toastMessage
       );
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || 'Güncellenemedi.');
       onTriggerToast?.('Kaydedilemedi', msg);
+      return false;
     } finally {
       setStructureSaving(false);
     }
   };
 
-  const handleOpenStructureStudio = () => {
+  const handleOpenPeopleSheet = () => {
     if (activeUnit && !isAuthorizedAdmin) {
       setEntryRoleMode('admin');
       setShowTableEntryModal(true);
       return;
     }
-    setStudioGroupNames(
-      Array.from({ length: settings.numGroups }, (_, g) => settings.groupNames[g] || `${g + 1}. Grup`)
-    );
-    setStudioGroupMembers(parseMembersMatrix());
-    setStudioNewPersonByGroup({});
-    setStudioSwapPick(null);
-    setShowStructureStudio(true);
+    setShowPeopleSheet(true);
   };
 
   const hasUnsavedRowOrder = useMemo(() => {
@@ -3078,84 +2821,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     setDraftRowOrder(null);
     setIsRowOrderMode(false);
   }, []);
-
-  const handleApplyDec2026TechnicalRoster = useCallback(
-    async () => {
-      if (!onSaveReference || refSaving) return;
-      setRefSaving(true);
-      setRefError('');
-      try {
-        const staff = [...KUTAHYA_TECHNICAL_DEFAULT_STAFF];
-        const staffCount = staff.length;
-        const groupNames = Array.from({ length: staffCount }, (_, i) => `${i + 1}. Grup`);
-        const nextSettings: AppSettings = {
-          ...settings,
-          is24HourSystem: false,
-          dayStart: '09:00',
-          dayEnd: '19:00',
-          nightStart: '19:00',
-          nightEnd: '09:00',
-          shift24Start: '08:30',
-          restHours: 48,
-          dayRestHours: 48,
-          nightRestHours: 48,
-          shiftTransition: 'ALTERNATE',
-          groupCycleMode: 'TECHNICAL_5_2',
-          numGroups: staffCount,
-          groupNames,
-          groupMembers: [...staff],
-        };
-        const nextRef: RefRecord = {
-          validFrom: '1970-01-01',
-          myGroupIdx: KUTAHYA_TECHNICAL_DEFAULT_REF.refGroupIdx,
-          refDate: KUTAHYA_TECHNICAL_DEFAULT_REF.refDate,
-          refType: KUTAHYA_TECHNICAL_DEFAULT_REF.refType,
-        };
-        await onSaveReference(nextRef, nextSettings);
-
-        setShowReferenceModal(false);
-        onMonthChange(2026, 12);
-        triggerHaptic('medium');
-        onTriggerToast?.(
-          'Teknik listesi yüklendi',
-          'Aralık 2026 çizelgesine 5 kişilik teknik listesi işlendi.'
-        );
-      } catch (err) {
-        setRefError(
-          err instanceof Error ? err.message : 'Aralık 2026 teknik listesi uygulanırken hata oluştu.'
-        );
-      } finally {
-        setRefSaving(false);
-      }
-    },
-    [
-      activeUnit?.id,
-      isAuthorizedAdmin,
-      notes,
-      onMonthChange,
-      onSaveLocalNotes,
-      onSaveReference,
-      onTriggerToast,
-      refSaving,
-      settings,
-    ]
-  );
-
-  const handleInlineMoveMember = async (groupIdx: number, memberIdx: number, dir: -1 | 1) => {
-    const matrix = parseMembersMatrix();
-    const list = [...(matrix[groupIdx] || [])];
-    const targetIdx = memberIdx + dir;
-    if (targetIdx < 0 || targetIdx >= list.length) return;
-    const movedName = list[memberIdx];
-    [list[memberIdx], list[targetIdx]] = [list[targetIdx], list[memberIdx]];
-    matrix[groupIdx] = list;
-    await persistRosterStructure(
-      settings.groupNames,
-      matrix,
-      'Personel sırası değişti',
-      `${movedName}: ${targetIdx === 0 ? 'grup sorumlusu' : targetIdx === 1 ? 'grup sorumlusu yardımcısı' : `${targetIdx + 1}. sıra`}.`
-    );
-  };
 
   const handleInlineSwapClick = async (groupIdx: number, memberIdx: number, personName: string) => {
     if (!swapSourceSlot) {
@@ -4211,9 +3876,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const chromeToolbarBgClass = isLight
     ? 'bg-slate-50/95 border-slate-200/90 text-slate-900'
     : 'bg-[var(--dock-bg,var(--surface-2))] border-[var(--dock-border,var(--border))] [box-shadow:var(--dock-shadow,0_10px_15px_-3px_rgba(0,0,0,0.4))] text-slate-100';
-  const chromeSheetBgClass = isLight
-    ? 'bg-white border-slate-200 text-slate-900'
-    : 'bg-[var(--surface)] border-[var(--border)] text-slate-100';
   const chromeBorderClass = isLight ? 'border-slate-200/90' : 'border-white/10';
   const chromeSubtleBtnClass = isLight
     ? 'bg-white hover:bg-slate-100 active:bg-slate-200/70 border-slate-200/95 text-slate-800'
@@ -4221,9 +3883,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const chromeSegmentedBgClass = isLight
     ? 'bg-slate-100 border-slate-200/90'
     : 'bg-black/30 border-white/12';
-  const chromeInputClass = isLight
-    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-sky-600'
-    : 'bg-slate-900/95 border-white/15 text-slate-100 placeholder:text-slate-400 focus:border-sky-400';
   const chromeMutedTextClass = isLight ? 'text-slate-500' : 'text-slate-400';
 
   const isOverviewFitted = zoom === 'overview' && pinchMultiplier <= 1.02;
@@ -4271,7 +3930,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   };
 
   const openMonthPicker = () => {
-    setMonthPickerYear(calendarYear);
     setShowMonthPickerModal(true);
   };
   const toggleMultiSelect = () => {
@@ -4287,13 +3945,20 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     setMultiSelectMode(true);
     setSelectedCellKeys(buildRectSelectionSet(0, 0, rows.length - 1, days.length - 1));
   };
+  // Çizelgenin başlangıcı yöneticide Yönetim > Vardiya düzeni'nden, birimsiz kişide Ayarlar'dan seçilir
+  const canAddRoster = Boolean(onOpenBureauModal || (!activeUnit && onOpenStart) || onOpenSettings);
+  const openRosterStart = () => {
+    if (onOpenBureauModal) onOpenBureauModal('shifts');
+    else if (!activeUnit && onOpenStart) onOpenStart();
+    else onOpenSettings?.();
+  };
   const adminMoreItems = [
     {
-      label: isTableEditMode ? 'Yerinde düzenlemeyi bitir' : 'Ad ve grupları yerinde düzenle',
+      label: isTableEditMode ? 'Yerinde düzenlemeyi bitir' : isPersonBasedUnit ? 'Ad ve sıraları yerinde düzenle' : 'Ad ve grupları yerinde düzenle',
       onClick: handleToggleInlineEditMode,
     },
-    { label: 'Gruplar ve kişiler', onClick: handleOpenStructureStudio },
-    canEditReference && { label: 'Sıralamanın başlangıcı', onClick: openReferenceModal },
+    { label: isPersonBasedUnit ? 'Kişiler ve sıraları' : 'Gruplar ve kişiler', onClick: handleOpenPeopleSheet },
+    Boolean(onOpenBureauModal) && { label: 'Vardiya düzeni', onClick: () => onOpenBureauModal?.('shifts') },
     { label: 'Tablonun görünümü', onClick: () => setShowCustomizePanel(true) },
   ];
 
@@ -4595,41 +4260,31 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       </div>
       )}
 
-      <RosterToolsAndCustomizationSheets
-        isLight={isLight}
-        themeAccentHex={themePreset.accentHex}
-        chromeSheetBgClass={chromeSheetBgClass}
-        chromeBorderClass={chromeBorderClass}
-        chromeMutedTextClass={chromeMutedTextClass}
-        chromeSubtleBtnClass={chromeSubtleBtnClass}
-        chromeSegmentedBgClass={chromeSegmentedBgClass}
-        chromeInputClass={chromeInputClass}
-        showToolsSheet={showToolsSheet}
-        setShowToolsSheet={setShowToolsSheet}
-        showCustomizePanel={showCustomizePanel}
-        setShowCustomizePanel={setShowCustomizePanel}
-        isMultiPersonGroupBasedUnit={isMultiPersonGroupBasedUnit}
-        rosterMode={rosterMode}
-        setRosterMode={setRosterMode}
-        canEditReference={canEditReference}
-        isSecurityMode={isSecurityMode}
-        openReferenceModal={openReferenceModal}
-        multiSelectMode={multiSelectMode}
-        setMultiSelectMode={setMultiSelectMode}
-        clearBulkSelection={clearBulkSelection}
-        isAdminBureauMode={isAdminBureauMode}
-        isRowOrderMode={isRowOrderMode}
-        officialDocMeta={officialDocMeta}
-        handleToggleRowOrderMode={handleToggleRowOrderMode}
-        isTableEditMode={isTableEditMode}
-        handleToggleInlineEditMode={handleToggleInlineEditMode}
-        handleOpenStructureStudio={handleOpenStructureStudio}
-        handleOpenPngPreview={handleOpenPngPreview}
-        handleExportTablePng={handleExportTablePng}
-        tablePrefs={tablePrefs}
-        updateTablePref={updateTablePref}
-        resetTablePrefs={resetTablePrefs}
-      />
+      {showToolsSheet && (
+        <RosterToolsSheet
+          isLight={isLight}
+          showModes={isMultiPersonGroupBasedUnit}
+          mode={rosterMode}
+          onMode={setRosterMode}
+          multiSelectOn={multiSelectMode}
+          onToggleMultiSelect={toggleMultiSelect}
+          onOpenView={() => setShowCustomizePanel(true)}
+          onOpenStart={!isAdminBureauMode && !activeUnit ? onOpenStart : undefined}
+          onPrint={() => void handleOpenPngPreview()}
+          onShare={() => void handleExportTablePng('share')}
+          onClose={() => setShowToolsSheet(false)}
+        />
+      )}
+      {showCustomizePanel && (
+        <RosterViewSheet
+          isLight={isLight}
+          personBased={isPersonBasedUnit}
+          prefs={tablePrefs}
+          onChange={updateTablePref}
+          onReset={resetTablePrefs}
+          onClose={() => setShowCustomizePanel(false)}
+        />
+      )}
 
       {/* UNCONFIGURED NOTICE (shown only if welcome card isn't active and user opened the table without reference) */}
       {!isConfigured && rows.length > 0 && !(isAdminBureauMode && showAdminWelcome) && (
@@ -4641,18 +4296,10 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           }`}
         >
           <span>Henüz nöbet çizelgesi yok. Başlangıç nöbet tarihini ekleyerek çizelgeyi oluşturun.</span>
-          {(canEditReference || onOpenBureauModal || onOpenSettings) && (
+          {canAddRoster && (
             <button
               type="button"
-              onClick={() => {
-                if (canEditReference) {
-                  openReferenceModal();
-                } else if (onOpenBureauModal) {
-                  onOpenBureauModal('shifts');
-                } else {
-                  onOpenSettings?.();
-                }
-              }}
+              onClick={openRosterStart}
               className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold text-white cursor-pointer transition ${
                 isSecurityMode ? 'bg-teal-600 hover:bg-teal-500' : 'bg-orange-600 hover:bg-orange-500'
               }`}
@@ -4671,7 +4318,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
               ? `${swapSourceSlot.personName} seçildi. Yer değiştireceği kişinin ok düğmesine dokun.`
               : isRowOrderMode
               ? 'Satırları oklarla taşı. Nöbet günleri değişmez.'
-              : 'Yukarı ve aşağı oklar satırın sırasını, yan oklar kişinin grubunu, kalem adını değiştirir.'
+              : `Yukarı ve aşağı oklar satırın yerini, yan oklar kişinin ${isPersonBasedUnit ? 'nöbet sırasını' : 'grubunu'}, kalem adını değiştirir.`
           }
           saving={savingRowOrder}
           canReset={effectiveCustomRowOrder.length > 0}
@@ -4904,13 +4551,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                   type="button"
                   onClick={() => {
                     triggerHaptic('light');
-                    if (canEditReference) {
-                      openReferenceModal();
-                    } else if (onOpenBureauModal) {
-                      onOpenBureauModal('shifts');
-                    } else if (onOpenSettings) {
-                      onOpenSettings();
-                    }
+                    openRosterStart();
                   }}
                   className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer"
                 >
@@ -5205,9 +4846,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                         } ${sizeConfig.dayNumText}`}
                       >
                         <div className="flex flex-col items-start justify-center leading-tight truncate">
-                          <span>{showGroupColumn ? 'PERSONEL' : 'GRUP'}</span>
+                          <span>{rosterMode === 'personnel' ? 'PERSONEL' : 'GRUP'}</span>
                           <span className="opacity-75 font-semibold">
-                            {showGroupColumn ? 'ADI SOYADI' : 'ADI'}
+                            {rosterMode === 'personnel' ? 'ADI SOYADI' : 'ADI'}
                           </span>
                         </div>
                       </th>
@@ -5625,8 +5266,8 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
                                               ? 'bg-sky-600 text-white'
                                               : 'bg-sky-100 hover:bg-sky-200 text-sky-900'
                                           }`}
-                                          title="Vardiya Grubu Yer Değiştir"
-                                          aria-label={`${row.personName} için vardiya grubu yer değiştir`}
+                                          title={isPersonBasedUnit ? 'Nöbet sırasını değiştir' : 'Grubunu değiştir'}
+                                          aria-label={`${row.personName}: ${isPersonBasedUnit ? 'nöbet sırasını' : 'grubunu'} değiştir`}
                                         >
                                           <ArrowLeftRight className="w-2.5 h-2.5" aria-hidden="true" />
                                         </button>
@@ -5949,82 +5590,76 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         />
       )}
 
-      <RosterEntryModal
-        showTableEntryModal={showTableEntryModal}
-        setShowTableEntryModal={setShowTableEntryModal}
-        isAdminBureauMode={isAdminBureauMode}
-        readOnlyPreview={readOnlyPreview}
-        entryRoleMode={entryRoleMode}
-        activeUnit={activeUnit}
-        canEditReference={canEditReference}
-        isSecurityMode={isSecurityMode}
-        entryStartDate={entryStartDate}
-        setEntryStartDate={setEntryStartDate}
-        entryEndDate={entryEndDate}
-        setEntryEndDate={setEntryEndDate}
-        entryGroupIdx={entryGroupIdx}
-        setEntryGroupIdx={setEntryGroupIdx}
-        entryPersonName={entryPersonName}
-        setEntryPersonName={setEntryPersonName}
-        entryType={entryType}
-        setEntryType={setEntryType}
-        entryLeaveSubType={entryLeaveSubType}
-        setEntryLeaveSubType={setEntryLeaveSubType}
-        entryShiftType={entryShiftType}
-        setEntryShiftType={setEntryShiftType}
-        entrySwapWithPerson={entrySwapWithPerson}
-        setEntrySwapWithPerson={setEntrySwapWithPerson}
-        entrySwapTargetDate={entrySwapTargetDate}
-        setEntrySwapTargetDate={setEntrySwapTargetDate}
-        entryApplicantTitle={entryApplicantTitle}
-        setEntryApplicantTitle={setEntryApplicantTitle}
-        entryReportPhoto={entryReportPhoto}
-        setEntryReportPhoto={setEntryReportPhoto}
-        entryDesc={entryDesc}
-        setEntryDesc={setEntryDesc}
-        entryError={entryError}
-        setEntryError={setEntryError}
-        entrySaving={entrySaving}
-        showEntryLiveForm={showEntryLiveForm}
-        setShowEntryLiveForm={setShowEntryLiveForm}
-        entryLivePaperRef={entryLivePaperRef}
-        settings={settings}
-        notes={notes}
-        localNotes={localNotes}
-        activeUnitCloudNotes={activeUnitCloudNotes}
-        pendingLeaveRequests={pendingLeaveRequests}
-        matchingLocalNotesForDate={matchingLocalNotesForDate}
-        matchingCloudNotesForDate={matchingCloudNotesForDate}
-        allTablePersonnel={allTablePersonnel}
-        matchedActivePersonnel={matchedActivePersonnel}
-        cleanActiveProfile={cleanActiveProfile}
-        activeProfileName={activeProfileName}
-        currentUser={currentUser}
-        myAdminDoc={myAdminDoc}
-        isSuperAdmin={isSuperAdmin}
-        isAuthorizedAdmin={isAuthorizedAdmin}
-        setPreviewDoc={setPreviewDoc}
-        openReferenceModal={openReferenceModal}
-        handleSaveTableEntry={handleSaveTableEntry}
-        onSaveLocalNotes={onSaveLocalNotes}
-        onTriggerToast={onTriggerToast}
-      />
+      {showTableEntryModal && (
+        <RosterEntryModal
+          isLight={isLight}
+          onClose={() => setShowTableEntryModal(false)}
+          activeUnit={activeUnit}
+          personBased={isPersonBasedUnit}
+          groupNames={Array.from({ length: settings.numGroups }, (_, g) => settings.groupNames[g] || `${g + 1}. Grup`)}
+          waitingCount={pendingLeaveRequests.length}
+          onOpenApprovals={
+            onOpenBureauModal
+              ? () => {
+                  setShowTableEntryModal(false);
+                  onOpenBureauModal('operations');
+                }
+              : undefined
+          }
+          entryStartDate={entryStartDate}
+          setEntryStartDate={setEntryStartDate}
+          entryEndDate={entryEndDate}
+          setEntryEndDate={setEntryEndDate}
+          entryGroupIdx={entryGroupIdx}
+          setEntryGroupIdx={setEntryGroupIdx}
+          entryPersonName={entryPersonName}
+          setEntryPersonName={setEntryPersonName}
+          entryType={entryType}
+          setEntryType={setEntryType}
+          entryLeaveSubType={entryLeaveSubType}
+          setEntryLeaveSubType={setEntryLeaveSubType}
+          entryShiftType={entryShiftType}
+          setEntryShiftType={setEntryShiftType}
+          entrySwapWithPerson={entrySwapWithPerson}
+          setEntrySwapWithPerson={setEntrySwapWithPerson}
+          entrySwapTargetDate={entrySwapTargetDate}
+          setEntrySwapTargetDate={setEntrySwapTargetDate}
+          entryApplicantTitle={entryApplicantTitle}
+          setEntryApplicantTitle={setEntryApplicantTitle}
+          entryReportPhoto={entryReportPhoto}
+          setEntryReportPhoto={setEntryReportPhoto}
+          entryDesc={entryDesc}
+          setEntryDesc={setEntryDesc}
+          entryError={entryError}
+          setEntryError={setEntryError}
+          entrySaving={entrySaving}
+          localNotes={localNotes}
+          matchingLocalNotesForDate={matchingLocalNotesForDate}
+          matchingCloudNotesForDate={matchingCloudNotesForDate}
+          allTablePersonnel={allTablePersonnel}
+          currentUser={currentUser}
+          isAuthorizedAdmin={isAuthorizedAdmin}
+          setPreviewDoc={setPreviewDoc}
+          handleSaveTableEntry={handleSaveTableEntry}
+          onSaveLocalNotes={onSaveLocalNotes}
+          onTriggerToast={onTriggerToast}
+        />
+      )}
 
-      <RosterStructureStudioModal
-        showStructureStudio={showStructureStudio}
-        setShowStructureStudio={setShowStructureStudio}
-        activeUnit={activeUnit}
-        studioSwapPick={studioSwapPick}
-        setStudioSwapPick={setStudioSwapPick}
-        studioGroupNames={studioGroupNames}
-        setStudioGroupNames={setStudioGroupNames}
-        studioGroupMembers={studioGroupMembers}
-        setStudioGroupMembers={setStudioGroupMembers}
-        studioNewPersonByGroup={studioNewPersonByGroup}
-        setStudioNewPersonByGroup={setStudioNewPersonByGroup}
-        structureSaving={structureSaving}
-        persistRosterStructure={persistRosterStructure}
-      />
+      {showPeopleSheet && (
+        <RosterPeopleSheet
+          isLight={isLight}
+          unitName={activeUnit?.name}
+          personBased={isPersonBasedUnit}
+          groupNames={Array.from({ length: settings.numGroups }, (_, g) => settings.groupNames[g] || `${g + 1}. Grup`)}
+          members={parseMembersMatrix()}
+          saving={structureSaving}
+          onSave={(names, members) =>
+            persistRosterStructure(names, members, 'Liste kaydedildi', activeUnit ? 'Çizelge herkeste güncellendi.' : 'Çizelge güncellendi.')
+          }
+          onClose={() => setShowPeopleSheet(false)}
+        />
+      )}
 
       <RosterExportPreviewModal
         isLight={isLight}
@@ -6055,40 +5690,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         handleExportTablePng={handleExportTablePng}
       />
 
-      <RosterReferenceAndPickerModals
-        isLight={isLight}
-        chromeMutedTextClass={chromeMutedTextClass}
-        settings={settings}
-        activeUnit={activeUnit}
-        calendarYear={calendarYear}
-        calendarMonth={calendarMonth}
-        onMonthChange={onMonthChange}
-        showReferenceModal={showReferenceModal}
-        setShowReferenceModal={setShowReferenceModal}
-        isSecurityMode={isSecurityMode}
-        isTechnicalMode={isTechnicalMode}
-        isTechnicalUnit={isTechnicalUnit}
-        refSaving={refSaving}
-        refError={refError}
-        refDraftGroupIdx={refDraftGroupIdx}
-        setRefDraftGroupIdx={setRefDraftGroupIdx}
-        refDraftDate={refDraftDate}
-        setRefDraftDate={setRefDraftDate}
-        refDraftType={refDraftType}
-        setRefDraftType={setRefDraftType}
-        refDraftGroupNames={refDraftGroupNames}
-        refDraftGroupMembers={refDraftGroupMembers}
-        referenceModalPreview={referenceModalPreview}
-        getDraftSecurityPersonLabel={getDraftSecurityPersonLabel}
-        handleSwapRefDraftGroups={handleSwapRefDraftGroups}
-        handleSaveReferenceModal={handleSaveReferenceModal}
-        handleApplyDec2026TechnicalRoster={handleApplyDec2026TechnicalRoster}
-        onTriggerToast={onTriggerToast}
-        showMonthPickerModal={showMonthPickerModal}
-        setShowMonthPickerModal={setShowMonthPickerModal}
-        monthPickerYear={monthPickerYear}
-        setMonthPickerYear={setMonthPickerYear}
-      />
+      {showMonthPickerModal && (
+        <RosterMonthPicker isLight={isLight} year={calendarYear} month={calendarMonth} onPick={onMonthChange} onClose={() => setShowMonthPickerModal(false)} />
+      )}
 
       {previewDoc && (
         <DocumentViewerModal

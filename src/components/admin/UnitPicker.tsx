@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Plus } from 'lucide-react';
+import { Check, ChevronDown, Plus } from 'lucide-react';
 import type { InstitutionUnitDoc } from '../../types';
 import { getInstitutionMeta } from '../../services/institutionUnitService';
 import { Btn, Card, Empty, Row, SearchInput, Sheet } from './ui';
@@ -72,5 +72,29 @@ export const UnitPicker: React.FC<UnitPickerProps> = ({ isLight, units, activeUn
         </Card>
       )}
     </Sheet>
+  );
+};
+
+/** Sayfanın üstünde açık olan birimi gösterir, dokununca birim seçtirir. */
+export const UnitButton: React.FC<Omit<UnitPickerProps, 'onClose'> & { className?: string }> = ({ className = '', ...picker }) => {
+  const [open, setOpen] = useState(false);
+  const { activeUnit } = picker;
+  const note = activeUnit ? unitNote(activeUnit) : '';
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label={`Birim değiştir. Açık olan: ${activeUnit?.name || 'yok'}`}
+        className={`w-full min-h-[54px] px-3.5 py-2 rounded-[14px] border border-ya-line bg-ya-card hover:bg-ya-hover transition flex items-center gap-3 text-left cursor-pointer ${className}`}
+      >
+        <span className="flex-1 min-w-0">
+          <span className="block text-base font-bold leading-tight break-words">{activeUnit?.name || 'Birim seç'}</span>
+          {note && <span className="block text-sm leading-snug text-ya-sub">{note}</span>}
+        </span>
+        <ChevronDown className="w-5 h-5 shrink-0 text-ya-sub" aria-hidden="true" />
+      </button>
+      {open && <UnitPicker {...picker} onClose={() => setOpen(false)} />}
+    </>
   );
 };

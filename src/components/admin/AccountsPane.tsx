@@ -3,6 +3,7 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import type { AdminConsole } from '../BureauAdminModal';
 import { accountLabel, type Accounts } from './accounts';
 import { Btn, Card, Empty, H2, LinkBtn, MoreMenu, Notice, Row, Select } from './ui';
+import { groupLabelOf } from '../../shiftEngine';
 
 const Fold: React.FC<{ title: string; count: number; children: React.ReactNode }> = ({ title, count, children }) =>
   count > 0 ? (
@@ -57,7 +58,7 @@ export const AccountsPane: React.FC<{ c: AdminConsole; accounts: Accounts }> = (
                 <p className="text-sm text-ya-sub break-all">{accountLabel(request.email)}</p>
                 {match && (
                   <p className="text-[15px] font-semibold text-ya-green leading-snug">
-                    {match.unit.name}, {match.groupIdx + 1}. Grup listesinde var
+                    {match.unit.name} listesinde var, {groupLabelOf(match.unit, match.groupIdx)}
                   </p>
                 )}
                 {!request.emailVerified && (
@@ -75,7 +76,7 @@ export const AccountsPane: React.FC<{ c: AdminConsole; accounts: Accounts }> = (
                           .filter((p) => p.unit.id === unit.id)
                           .map((p) => (
                             <option key={p.index} value={p.index}>
-                              {p.name}, {p.groupIdx + 1}. Grup
+                              {p.name}, {groupLabelOf(p.unit, p.groupIdx)}
                             </option>
                           ))}
                       </optgroup>

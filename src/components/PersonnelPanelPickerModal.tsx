@@ -35,7 +35,7 @@ import {
   normalizeUnitCodeKey,
 } from '../utils/adminPermissions';
 import { getAdminRoleMeta } from '../utils/approvalWorkflow';
-import { isPersonBasedInstitutionUnit, isSamePersonNameTR } from '../shiftEngine';
+import { groupLabelOf, isPersonBasedInstitutionUnit, isSamePersonNameTR } from '../shiftEngine';
 
 export interface PersonnelInspectionTarget {
   unit: InstitutionUnitDoc;
@@ -312,9 +312,9 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
           seenInUnit.add(dedupeKey);
 
           const groupLabel =
-            rawGroupName && !isSamePersonNameTR(rawGroupName, cleanName)
+            !personBased && rawGroupName && !isSamePersonNameTR(rawGroupName, cleanName)
               ? rawGroupName
-              : `${g + 1}. Sıra`;
+              : `${g + 1}. sıra`;
 
           const isUnitSup = Boolean(
             personBased &&
@@ -435,7 +435,7 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
           scopeSummary = `${cityName} İli (Tüm Kurumlar)`;
         } else if (normalized.resolvedTier === 'GROUP_ADMIN') {
           const gIdx = primaryAssignment?.groupIdx ?? normalized.resolvedGroupIdx ?? doc.assignedGroupIdx ?? 0;
-          const gLabel = matchedUnit?.groupNames?.[gIdx] || `${gIdx + 1}. Grup`;
+          const gLabel = groupLabelOf(matchedUnit, gIdx);
           scopeSummary = `${matchedUnit?.name || doc.unitCode || 'Kurum'} · ${gLabel}`;
         } else if (matchedUnit) {
           scopeSummary = `${matchedUnit.name}${matchedUnit.city ? ` · ${matchedUnit.city}` : ''}`;

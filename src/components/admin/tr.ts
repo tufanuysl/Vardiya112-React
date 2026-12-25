@@ -185,6 +185,8 @@ export const requestLine = (
 
 /** Grup değişikliği bildirimindeki hazır yazının kısa karşılığı */
 export const groupChangeText = (content: string): string => {
+  const slot = /sıradan (\d+)\. sıraya alınmıştır/.exec(content)?.[1];
+  if (slot) return `Nöbet sıran değişti, artık ${slot}. sıradasın. İzinlerin ve çizelgen yeni sırana taşındı.`;
   const movedTo = / grubundan (.+) grubuna değiştirilmiştir/.exec(content)?.[1];
   return movedTo ? `Artık ${movedTo} ile çalışıyorsun. İzinlerin ve çizelgen yeni grubuna taşındı.` : content;
 };

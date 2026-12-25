@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { toISODate } from '../../../shiftEngine';
+import { groupLabelOf, toISODate } from '../../../shiftEngine';
 import {
   createOpenShift,
   deleteOpenShift,
@@ -125,7 +125,7 @@ export const OpenShiftsPage: React.FC<PageProps> = ({ c }) => {
                     {volunteers.map((v) => (
                       <li key={v.raw} className="flex items-center justify-between gap-3">
                         <span className="text-[15px]">
-                          {v.name} <span className="text-ya-sub">· {c.groupNames?.[v.groupIdx] || `${v.groupIdx + 1}. Grup`}</span>
+                          {v.name} <span className="text-ya-sub">· {groupLabelOf(c.draftPreviewSettings, v.groupIdx)}</span>
                         </span>
                         <Btn busy={busy === s.id + v.uid} disabled={c.isReadOnlyPreviewMode} onClick={() => run(s.id + v.uid, () => fillOpenShift(unitId, s.id, v))}>
                           Seç

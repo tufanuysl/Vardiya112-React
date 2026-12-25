@@ -286,7 +286,7 @@ export const TodayView: React.FC<{ c: AdminConsole }> = ({ c }) => {
             />
           )}
           {c.emptyGroupsCount > 0 && uiContext.canManagePersonnelAndGroups && uiContext.lockedGroupIdx === null && (
-            <Row title={`${c.emptyGroupsCount} grupta kimse yok`} note="Kişileri Personel sayfasından ekle" onClick={() => c.navigateToSection('staff')} />
+            <Row title={c.isPersonBasedUnit ? `${c.emptyGroupsCount} sıra boş` : `${c.emptyGroupsCount} grupta kimse yok`} note="Kişileri Personel sayfasından ekle" onClick={() => c.navigateToSection('staff')} />
           )}
         </Card>
       )}
@@ -309,7 +309,7 @@ export const TodayView: React.FC<{ c: AdminConsole }> = ({ c }) => {
               <Row
                 key={g.key}
                 title={g.personName}
-                note={`${typeof group === 'number' && group >= 0 ? `${c.groupNames[group] || `${group + 1}. Grup`}, ` : ''}${
+                note={`${!c.isPersonBasedUnit && typeof group === 'number' && group >= 0 ? `${c.groupNames[group] || `${group + 1}. Grup`}, ` : ''}${
                   g.endDate === todayISO ? 'bugün' : `${untilDay(g.endDate)} kadar`
                 } ${kind === 'Rapor' || kind === 'İzin' ? 'izinli' : `${kind.toLocaleLowerCase('tr-TR').replace('izni', 'izin')}de`}`}
                 onClick={

@@ -1,5 +1,6 @@
 import type { AppSettings, NoteItem, RefRecord, ShiftInstance } from '../../types';
 import {
+  isPersonBasedInstitutionUnit,
   isSamePersonNameTR,
   getDayShifts,
   getEffectiveGroupMembersForShift,
@@ -48,11 +49,13 @@ const toSlot = (shift: ShiftInstance, { settings, refs, notes }: Source): DutySl
     eff.memberItems.length === 1 &&
     resolveSlotPersonnelList(settings.groupNames[shift.groupIdx], settings.groupMembers[shift.groupIdx]).length <= 1;
   const names = eff.memberItems.map((m) => m.name).join(', ') || eff.membersText;
+  // Teknik ve güvenlikte grup yok: nöbeti kişinin adı anlatır
+  const personBased = isPersonBasedInstitutionUnit(settings);
   return {
     key: `${shift.groupIdx}-${shift.startDT.getTime()}`,
     groupIdx: shift.groupIdx,
-    title: single ? eff.memberItems[0].name : shift.groupName,
-    members: single ? (shift.groupName === eff.memberItems[0].name ? '' : shift.groupName) : names,
+    title: personBased ? names || `${shift.groupIdx + 1}. sıra` : single ? eff.memberItems[0].name : shift.groupName,
+    members: personBased ? '' : single ? (shift.groupName === eff.memberItems[0].name ? '' : shift.groupName) : names,
     kind: full ? 'full' : shift.shiftType === 'GUNDUZ' ? 'day' : 'night',
     start: shift.startDT,
     end: shift.endDT,

@@ -3,6 +3,7 @@ import { subscribeToLeavePlans } from '../../../services/leavePlanService';
 import { buildPlanRows, periodDays, type LeavePlan } from '../../../utils/leavePlan';
 import { Card, Empty, Notice, Select } from '../ui';
 import type { PageProps } from './pages';
+import { groupLabelOf } from '../../../shiftEngine';
 
 const MONTHS = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
 const fmt = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
@@ -55,7 +56,7 @@ export const LeavePlansPage: React.FC<PageProps> = ({ c }) => {
                     {fmt(r.period.start)} - {fmt(r.period.end)} · {periodDays(r.period)} gün
                   </span>
                 </div>
-                <span className="text-[13px] text-ya-sub">{c.groupNames?.[r.plan.groupIdx] || `${r.plan.groupIdx + 1}. Grup`}</span>
+                <span className="text-[13px] text-ya-sub">{groupLabelOf(c.draftPreviewSettings, r.plan.groupIdx)}</span>
                 {r.clashesWith.length > 0 && (
                   <span className="text-[13px] font-semibold text-ya-red">Çakışıyor: {r.clashesWith.join(', ')}</span>
                 )}
