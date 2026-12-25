@@ -33,7 +33,7 @@ import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
 import { formatTitleCaseTR } from '../storage';
 import { isLightTheme } from '../themes';
 import { getRemainingAnnualLeave } from '../utils/annualLeave';
-import { findPersonGroupIndicesInRoster, isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
+import { defaultApplicantTitle, findPersonGroupIndicesInRoster, isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import { AdminConfirmDialog, type ConfirmDialogState } from './AdminConfirmDialog';
@@ -160,9 +160,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
   const [applicantTitle, setApplicantTitle] = useState<string>(() => {
     try {
-      return localStorage.getItem(APPLICANT_TITLE_STORAGE_KEY) || 'Çağrı Karşılama Personeli';
+      return localStorage.getItem(APPLICANT_TITLE_STORAGE_KEY) || defaultApplicantTitle(activeUnit);
     } catch {
-      return 'Çağrı Karşılama Personeli';
+      return defaultApplicantTitle(activeUnit);
     }
   });
   const [savedSignature, setApplicantSignature] = useState<string>(() =>

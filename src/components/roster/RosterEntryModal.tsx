@@ -3,6 +3,7 @@ import { FileText, Trash2 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { InstitutionUnitDoc, NoteItem, RosterRecordType, UnitRosterNoteDoc } from '../../types';
 import type { groupConsecutiveRecords } from '../../shiftEngine';
+import { ENTRY_TITLE_KEY } from '../../utils/approvalWorkflow';
 import { deleteUnitRosterNoteFromCloud } from '../../services/institutionUnitService';
 import { resolvePrivateAttachmentDownloadUrl } from '../../services/privateAttachmentService';
 import type { ReportPhotoAttachment } from '../../utils/reportPhotoUtils';
@@ -44,7 +45,7 @@ export interface RosterEntryModalProps {
   entrySwapTargetDate: string;
   setEntrySwapTargetDate: Setter<string>;
   entryApplicantTitle: string;
-  setEntryApplicantTitle: Setter<string>;
+  setEntryApplicantTitle: (title: string) => void;
   entryReportPhoto: ReportPhotoAttachment | null;
   setEntryReportPhoto: Setter<ReportPhotoAttachment | null>;
   entryDesc: string;
@@ -231,7 +232,7 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = (p) => {
             onChange={(e) => {
               p.setEntryApplicantTitle(e.target.value);
               try {
-                localStorage.setItem('vardiya112_applicant_title_v1', e.target.value);
+                localStorage.setItem(`${ENTRY_TITLE_KEY}${activeUnit?.id ?? ''}`, e.target.value);
               } catch {
                 // Telefonun hafızası doluysa unvan yalnız bu kayıtta kullanılır
               }

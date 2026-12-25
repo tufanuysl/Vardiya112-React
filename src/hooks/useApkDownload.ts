@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { auth } from '../firebase';
 import { downloadPublishedApk } from '../services/appUpdateService';
 
 export interface ApkDownload {
@@ -16,8 +17,12 @@ export const useApkDownload = (): ApkDownload => {
   const [failed, setFailed] = useState(false);
   const start = async () => {
     if (busy) return;
-    setBusy(true);
     setFailed(false);
+    if (!auth.currentUser) {
+      setMessage('Önce giriş yap. Sonra Ayarlar sayfasında aynı düğmeye bas.');
+      return;
+    }
+    setBusy(true);
     setMessage('İndiriliyor');
     try {
       const version = await downloadPublishedApk((percent) => setMessage(`İndiriliyor, %${percent}`));

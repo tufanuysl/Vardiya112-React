@@ -108,7 +108,7 @@ import {
   updateUnitRosterStructureInCloud,
 } from '../services/institutionUnitService';
 import { triggerHaptic } from '../utils/nativeBridge';
-import { isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
+import { defaultApplicantTitle, ENTRY_TITLE_KEY, isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
 import {
   MONTH_NAMES_TR,
   WEEKDAY_UPPER_TR,
@@ -357,13 +357,18 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   const [entryReportPhoto, setEntryReportPhoto] = useState<ReportPhotoAttachment | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
   const [showMonthPickerModal, setShowMonthPickerModal] = useState<boolean>(false);
-  const [entryApplicantTitle, setEntryApplicantTitle] = useState<string>(() => {
+  // Kayıt başkası için giriliyor: yöneticinin kendi unvanı değil, o birimde en son yazılan unvan gelir
+  const [entryApplicantTitle, setEntryApplicantTitle] = useState('');
+  useEffect(() => {
+    let last: string | null = null;
     try {
-      return localStorage.getItem('vardiya112_applicant_title_v1') || 'Çağrı Karşılama Personeli';
+      last = localStorage.getItem(`${ENTRY_TITLE_KEY}${activeUnit?.id ?? ''}`);
     } catch {
-      return 'Çağrı Karşılama Personeli';
+      // Hafıza kapalıysa birimin unvanı kullanılır
     }
-  });
+    setEntryApplicantTitle(last || defaultApplicantTitle(activeUnit));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeUnit?.id, activeUnit?.institutionType]);
 
   const { shareCanvas, sharePdfBlob } = useShare();
 

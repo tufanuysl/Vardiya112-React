@@ -1224,7 +1224,6 @@ export function openWebAppInBrowser(): Promise<boolean> {
 
 /** Yayındaki Android uygulamasını indirir; dosya sunucudaki pakettendir ve özeti denetlenir. Sürümünü döndürür. */
 export async function downloadPublishedApk(onProgress?: (percent: number) => void): Promise<string> {
-  if (!auth.currentUser) throw new Error('İndirmek için önce giriş yap. Sonra Ayarlar sayfasında aynı düğmeye bas.');
   const release = (await getDoc(doc(db, 'appMeta', 'release'))).data() as Partial<CloudAppReleaseDoc> | undefined;
   if (!release?.version || !release.apkPackageId || !release.apkSha256 || !release.apkSizeBytes) {
     throw new Error('Yayında indirilebilecek bir Android uygulaması yok. Yöneticinden yayınlamasını iste.');
