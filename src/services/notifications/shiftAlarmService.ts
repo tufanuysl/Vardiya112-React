@@ -1,5 +1,6 @@
 import { AppSettings, NoteItem, RefRecord } from '../../types';
-import { isSamePersonNameTR, querySingleDayForGroup, toISODate } from '../../shiftEngine';
+import { querySingleDayForGroup, toISODate } from '../../shiftEngine';
+import { getMyShiftOnDate, type MyShiftOnDate } from '../../utils/myShift';
 import {
   getNativePlugin,
   isCapacitorNative,
@@ -97,7 +98,7 @@ interface NativeNotificationResult {
  * Yeni Android kabuğu varsa onun alarm yöneticisi, yoksa Capacitor eklentisi kullanılır;
  * ikisi de yoksa hiçbir şey kurulmaz ve isNativeAvailable false döner.
  */
-async function installNativeNotifications(
+export async function installNativeNotifications(
   fromId: number,
   toId: number,
   items: NativeNotificationItem[],
@@ -212,7 +213,7 @@ export function playTestAlarm(title: string, body: string): boolean {
 /** Oturum kapanınca o kişinin alarmları telefonda kalmasın. */
 export async function clearAllNativeAlarms(): Promise<void> {
   if (!hasModernShell()) return;
-  replaceShellAlarms(SHIFT_ALARM_ID_START, EVENING_ID_END, []);
+  replaceShellAlarms(SHIFT_ALARM_ID_START, RECOVERY_ID_END, []);
   savePhoneAlarmSyncState({ nativeScheduledCount: 0 });
 }
 
@@ -707,43 +708,6 @@ export interface EveningReminderPlanItem {
   body: string;
 }
 
-interface MyShiftOnDate {
-  label: 'Sabah' | 'Gece' | '24 Saat';
-  startHHMM: string;
-}
-
-function isMyLeaveNoteOnDate(note: NoteItem, iso: string, activeWorker: string): boolean {
-  if (note.date !== iso) return false;
-  if (note.type !== 'İzin / Rapor' && note.type !== 'Nöbet Boşa Çıkarma') return false;
-  if (!note.swapMyPerson) return true;
-  return Boolean(activeWorker) && isSamePersonNameTR(note.swapMyPerson, activeWorker);
-}
-
-function getMyShiftOnDate(
-  iso: string,
-  settings: AppSettings,
-  refHistory: RefRecord[],
-  notes: NoteItem[]
-): MyShiftOnDate | null {
-  const activeWorker = (settings.activeWorkerName || '').trim();
-  if (notes.some((n) => isMyLeaveNoteOnDate(n, iso, activeWorker))) return null;
-
-  const info = querySingleDayForGroup(iso, null, settings, refHistory, notes);
-  if (!info.dayShift && !info.nightShift) return null;
-
-  const is24h = Boolean(settings.is24HourSystem);
-  if (is24h || (info.dayShift && info.nightShift)) {
-    return {
-      label: '24 Saat',
-      startHHMM: is24h ? settings.shift24Start || '08:00' : settings.dayStart || '09:00',
-    };
-  }
-  if (info.dayShift) {
-    return { label: 'Sabah', startHHMM: settings.dayStart || '09:00' };
-  }
-  return { label: 'Gece', startHHMM: settings.nightStart || '19:00' };
-}
-
 /**
  * Önümüzdeki günler için akşam önü hatırlatmalarını ve pazar özetlerini hesaplar.
  * Pazar akşamı haftalık özet açıksa, o akşamın hatırlatması özetin içine katılır.
@@ -838,6 +802,31 @@ export async function syncEveningReminderNotifications(
     id: 'vardiya112_evening_channel',
     name: 'Akşam Önü Hatırlatması',
     description: 'Ertesi gün nöbetin varsa akşam haber verir, pazar akşamı haftanın özetini gönderir',
+    importance: 3,
+  });
+  return { scheduledCount: res.count, isNativeAvailable: res.isNativeAvailable };
+}
+
+// ---------------------------------------------------------------------------
+// Gece nöbeti toparlanma hatırlatmaları (isteğe bağlı)
+// ---------------------------------------------------------------------------
+
+import { RECOVERY_ID_END, RECOVERY_ID_START, buildRecoveryReminderPlan } from '../../utils/recoveryPlan';
+export { buildRecoveryReminderPlan } from '../../utils/recoveryPlan';
+export type { RecoveryReminderPlanItem } from '../../utils/recoveryPlan';
+
+export async function syncRecoveryReminderNotifications(
+  settings: AppSettings,
+  refHistory: RefRecord[],
+  notes: NoteItem[],
+  prefs: { afterShift: boolean; beforeNight: boolean; beforeNightTime: string }
+): Promise<{ scheduledCount: number; isNativeAvailable: boolean }> {
+  const plan = buildRecoveryReminderPlan(settings, refHistory, notes, prefs);
+  const res = await installNativeNotifications(RECOVERY_ID_START, RECOVERY_ID_END, plan, {
+    alarm: false,
+    id: 'vardiya112_recovery_channel',
+    name: 'Gece Nöbeti Hatırlatmaları',
+    description: 'Gece nöbeti öncesi dinlenme ve nöbet bitince dönüş hatırlatması',
     importance: 3,
   });
   return { scheduledCount: res.count, isNativeAvailable: res.isNativeAvailable };

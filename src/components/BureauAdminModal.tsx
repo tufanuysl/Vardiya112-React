@@ -143,6 +143,7 @@ export type AdminSection =
   | 'manage'
   | 'units'
   | 'shifts'
+  | 'fairness'
   | 'announcements'
   | 'admins'
   | 'supers'

@@ -84,6 +84,7 @@ import { isDesktopAdminOnlyMode, syncSystemChrome } from './services/platform/pl
 import {
   clearAllNativeAlarms,
   syncEveningReminderNotifications,
+  syncRecoveryReminderNotifications,
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
@@ -91,11 +92,15 @@ import {
   EVENING_REMINDER_CHANGED_EVENT,
   getEveningReminderPrefs,
 } from './utils/eveningReminder';
+import { getRecoveryReminderPrefs, RECOVERY_REMINDER_CHANGED_EVENT } from './utils/recoveryReminder';
 import { closeTopBackLayer } from './components/admin/backLayers';
 import { requestLeave } from './components/admin/leaveGuard';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
 import { refreshCalendarFeedIfNeeded } from './services/calendar/calendarFeedService';
 import { SwapBoardSheet } from './components/SwapBoardSheet';
+import { clearTrainingDocReminders } from './services/trainingDocsService';
+import { clearWatchCardNotifications, syncWatchCardNotifications } from './services/watchCardService';
+import { WATCH_CARD_CHANGED_EVENT } from './utils/watchCard';
 import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
@@ -1911,6 +1916,8 @@ export const App: React.FC = () => {
 
       if (shouldSignOut) {
         void clearAllNativeAlarms();
+        clearTrainingDocReminders();
+        clearWatchCardNotifications();
         try {
           await signOutBureau();
         } catch {
@@ -3100,6 +3107,26 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, eveningPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
 
+  // Gece nöbeti toparlanma hatırlatmaları (isteğe bağlı, varsayılan kapalı)
+  const [recoveryPrefsVersion, setRecoveryPrefsVersion] = useState(0);
+  useEffect(() => {
+    const handleChange = () => setRecoveryPrefsVersion((v) => v + 1);
+    window.addEventListener(RECOVERY_REMINDER_CHANGED_EVENT, handleChange);
+    return () => window.removeEventListener(RECOVERY_REMINDER_CHANGED_EVENT, handleChange);
+  }, []);
+  useEffect(() => {
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
+    const timer = window.setTimeout(() => {
+      void syncRecoveryReminderNotifications(
+        effectiveSettings,
+        refHistory,
+        personalCombinedNotes,
+        getRecoveryReminderPrefs()
+      );
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, recoveryPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
+
   useEffect(() => {
     if (previewOnly) return;
     const timer = window.setTimeout(() => {
@@ -3107,6 +3134,21 @@ export const App: React.FC = () => {
     }, 4000);
     return () => window.clearTimeout(timer);
   }, [previewOnly, currentUser?.uid, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  // Akıllı saat kartı: nöbet başında kısa bildirim (isteğe bağlı, varsayılan kapalı)
+  const [watchCardVersion, setWatchCardVersion] = useState(0);
+  useEffect(() => {
+    const handleChange = () => setWatchCardVersion((v) => v + 1);
+    window.addEventListener(WATCH_CARD_CHANGED_EVENT, handleChange);
+    return () => window.removeEventListener(WATCH_CARD_CHANGED_EVENT, handleChange);
+  }, []);
+  useEffect(() => {
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
+    const timer = window.setTimeout(() => {
+      void syncWatchCardNotifications(effectiveSettings, refHistory, personalCombinedNotes);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, watchCardVersion, effectiveSettings, refHistory, personalCombinedNotes]);
 
   useEffect(() => {
     if (previewOnly) return;

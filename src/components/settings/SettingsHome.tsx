@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { TrainingDocsSheet } from '../TrainingDocsSheet';
 import { PulseSheet } from '../PulseSheet';
 import { hasAnsweredThisMonth } from '../../services/pulseService';
 import {
@@ -10,6 +11,7 @@ import {
   Database,
   FileText,
   Globe,
+  GraduationCap,
   Home,
   HeartPulse,
   Info,
@@ -93,6 +95,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
 }) => {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
   const [pulseOpen, setPulseOpen] = useState(false);
   const { states } = useDevicePermissions();
 
@@ -210,8 +213,10 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
             value={countOrNothing(counts.signatures)}
             onClick={() => onOpen('signatures')}
           />
+          <SettingsRow isLight={isLight} icon={icon(GraduationCap)} label="Eğitim ve belgelerim" onClick={() => setDocsOpen(true)} />
         </SettingsGroup>
       )}
+      {docsOpen && <TrainingDocsSheet isLight={isLight} onClose={() => setDocsOpen(false)} />}
 
       {!isPreview && (
         <SettingsGroup title={isAdminMode ? 'Telefon' : 'Hatırlatma ve telefon'} isLight={isLight}>
