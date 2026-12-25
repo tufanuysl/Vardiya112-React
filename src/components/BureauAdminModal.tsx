@@ -150,6 +150,7 @@ export type AdminSection =
   | 'updates'
   | 'security_data'
   | 'backup'
+  | 'pulse'
   | 'download'
   | 'app_settings'
   // Eski adlar: çizelge ve takvimdeki düğmeler hâlâ bunlarla açar

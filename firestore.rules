@@ -996,6 +996,15 @@ service cloud.firestore {
         );
       }
 
+      // 9e. Subcollection: /units/{unitId}/pulseResults/{yyyy-mm} (Anonim nabız anketi toplamı)
+      // Yalnız sunucu yazar. Yönetici, yanıt sayısı 5 ve üstündeyse toplamı okur.
+      match /pulseResults/{month} {
+        allow read: if request.auth != null && isValidId(unitId) &&
+          resource.data.count >= 5 &&
+          hasExistingUnitAnyPermission(unitId, ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau', 'shift.edit'], -2);
+        allow write: if false;
+      }
+
       // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}
       match /rosterNotes/{noteId} {
         function isValidUnitRosterNote(data, uId) {

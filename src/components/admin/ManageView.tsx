@@ -3,6 +3,7 @@ import {
   Building2,
   CalendarClock,
   DatabaseBackup,
+  HeartPulse,
   Download,
   Eye,
   History,
@@ -23,6 +24,7 @@ import type { PageProps } from './manage/pages';
 import { ShiftsPage } from './manage/ShiftsPage';
 import { AppearancePage, BackupPage, canDownloadApp, DownloadPage, HistoryPage, SupersPage, VisibilityPage } from './manage/SmallPages';
 import { UnitsPage } from './manage/UnitsPage';
+import { PulsePage } from './manage/PulsePage';
 import { isSaveBarShown, SaveBar } from './SaveBar';
 import { Btn, Card, PageTitle, Row, SubPage, useWide } from './ui';
 
@@ -65,6 +67,7 @@ const sectionsFor = (c: AdminConsole): Array<{ title: string; items: Item[] }> =
       items: list([
         c.isSuperAdmin && c.appUpdate && { id: 'updates', title: 'Güncelleme', Icon: RefreshCw, view: UpdatesPage },
         ui.canViewHistory && { id: 'security_data', title: 'İşlem geçmişi', Icon: History, view: HistoryPage },
+        (ui.canManageSettings || ui.canViewHistory) && { id: 'pulse', title: 'Nabız anketi', Icon: HeartPulse, view: PulsePage },
         ui.canViewHistory && { id: 'backup', title: 'Yedek', Icon: DatabaseBackup, view: BackupPage },
         canDownloadApp() && { id: 'download', title: 'Uygulamayı indir', Icon: Download, view: DownloadPage },
         { id: 'app_settings', title: 'Görünüm ve çıkış', Icon: SunMoon, view: AppearancePage },
