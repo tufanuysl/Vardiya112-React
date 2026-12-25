@@ -40,7 +40,7 @@ import {
   fieldClass,
   mutedClass,
 } from './updateUi';
-import { isStaticWebHost } from '../../config/appConfig';
+import { hasAppServer, isStaticWebHost } from '../../config/appConfig';
 import { GITHUB_REPO } from '../../config/deployment';
 
 interface UpdateCenterProps {
@@ -69,6 +69,11 @@ interface VerifiedApkSummary {
 
 /** Sunucu APK hazırlayamıyorsa nedenini ve ne yapılacağını söyler. */
 function describeApkBuildProblem(appUpdate: AppUpdateState): string[] {
+  if (!hasAppServer()) {
+    return [
+      'Ücretsiz sürümde APK uygulama içinden hazırlanmaz. Google Cloud Shell’de bash scripts/build-apk-cloud.sh komutuyla hazırlanır; betik dosyayı indirmeni sağlar ve isteğe bağlı olarak vardiya112.web.app/Vardiya112.apk adresine koyar.',
+    ];
+  }
   if (isStaticWebHost()) return ['APK yalnız AI Studio’da hazırlanır. Bu sayfayı oradaki önizlemeden açın.'];
   const manifest = appUpdate.serverManifest;
   if (!manifest) {

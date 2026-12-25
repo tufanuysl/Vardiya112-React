@@ -5,6 +5,7 @@
 import {
   API_ENDPOINTS,
   API_TIMEOUTS,
+  hasAppServer,
   resolveApiBaseUrl,
 } from '../../config/appConfig';
 import { getAuthHeaders } from '../../firebase';
@@ -222,10 +223,16 @@ async function performSingleRequest<T>(
   }
 }
 
+export const NO_SERVER_MESSAGE = 'Bu özellik uygulamanın ücretsiz sürümünde yok.';
+
 export async function apiRequest<T>(
   pathOrUrl: string,
   options: ApiRequestOptions = {}
 ): Promise<T> {
+  // Ücretsiz planda sunucu yok: istek ağa çıkmadan biter, çağıran Firestore yoluna ya da hata mesajına geçer.
+  if (!hasAppServer() && !/^https?:\/\//i.test(pathOrUrl)) {
+    throw new ApiError(NO_SERVER_MESSAGE, 'NOT_FOUND', { retryable: false });
+  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new ApiError(
       'İnternet bağlantısı yok. Çevrimiçi olduğunuzda tekrar deneyin.',

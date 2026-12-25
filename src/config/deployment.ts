@@ -19,15 +19,24 @@ export const WEB_ORIGIN = `https://${WEB_HOST}`;
 /** Aynı dosyalar iki adresten de açılır. */
 export const STATIC_WEB_HOSTS = [WEB_HOST, `${PRODUCTION_PROJECT_ID}.firebaseapp.com`];
 
-/** Telefon uygulamasının sunucusu. Sabit adres de sunucu işlevleri için buraya gider. */
-export const PHONE_API_HOST = 'vardiya112-695298772500.europe-west1.run.app';
+/**
+ * Telefon kabuğunun (android-shell MainActivity.java APP_HOST) açtığı adres. Arayüz APK içinden gelir;
+ * ağa yalnız Firebase'in giriş yardımcısı (/__/auth) için çıkılır, bunu da Firebase Hosting verir.
+ */
+export const PHONE_API_HOST = WEB_HOST;
 
 /**
- * Sunucunun vardiya112 projesindeki yeni adresi. Telefon kabuğu sayfayı hâlâ PHONE_API_HOST adresinde açar
- * (oturum ve telefondaki veriler o adrese bağlıdır); sunucu çağrıları bu adres sağlıklıysa buraya gider,
- * değilse eski sunucuya döner (appConfig.ts: refreshServerChoice).
+ * Uygulama ücretsiz Firebase (Spark) planında sunucusuz çalışır: veri, giriş ve kurallar Firebase'de,
+ * arayüz Hosting'de. Sunucu (server.ts) yayında değildir; /api çağrıları ağa hiç çıkmadan
+ * "bu sürümde yok" diye biter ve özellikler Firestore'daki karşılıklarını kullanır.
  */
-export const SERVER_API_HOST = 'vardiya112-210334845324.europe-west1.run.app';
+export const APP_SERVER_ENABLED = false;
+
+/** Android uygulamasının indirildiği adres (Hosting'deki dosya). */
+export const APK_DOWNLOAD_URL = `${WEB_ORIGIN}/Vardiya112.apk`;
+
+/** Aile için "nöbetteyim" sayfası (Hosting'deki sayfa, gizli kimlik # işaretinden sonra gelir). */
+export const FAMILY_PAGE_URL = `${WEB_ORIGIN}/aile.html`;
 
 /** Sunucu işlevlerinin varsayılan adresi (APK ve masaüstü için). `VITE_API_BASE_URL_PROD` verilirse o kullanılır. */
 export const DEFAULT_API_HOST = 'ais-pre-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app';
@@ -37,7 +46,5 @@ export const APP_HOSTS = [
   DEFAULT_API_HOST,
   'ais-dev-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
   'ais-mob-5pef5obhvgovpp2guu4e54-398735320015.europe-west1.run.app',
-  'vardiya112-210334845324.europe-west1.run.app',
-  PHONE_API_HOST,
   ...STATIC_WEB_HOSTS,
 ];

@@ -1,7 +1,7 @@
 // Centralized Environment & API Configuration for Web, PWA, Android & iOS (Capacitor)
 // Keeps server endpoints, environment routing, and HTTPS safety rules in one place.
 
-import { DEFAULT_API_HOST, PHONE_API_HOST, SERVER_API_HOST, STATIC_WEB_HOSTS } from './deployment';
+import { APK_DOWNLOAD_URL, APP_SERVER_ENABLED, DEFAULT_API_HOST, STATIC_WEB_HOSTS } from './deployment';
 
 export type AppEnvironment = 'development' | 'staging' | 'production';
 
@@ -23,7 +23,7 @@ export const API_ENDPOINTS = {
   HEALTH: '/api/health',
   APP_VERSION: '/api/app-version',
   APP_UPDATES_STREAM: '/api/app-updates/stream',
-  APK_DOWNLOAD: '/api/apk/download/Vardiya112.apk',
+  APK_DOWNLOAD: APK_DOWNLOAD_URL,
   APP_RELEASE_OTA_BUNDLE: '/api/app-releases/ota-bundle',
   APP_RELEASE_OTA_BUILD: '/api/app-releases/ota/build',
   APP_RELEASE_BUILD: '/api/app-releases/android/build',
@@ -160,6 +160,11 @@ export function isStaticWebHost(): boolean {
   return typeof window !== 'undefined' && STATIC_WEB_HOSTS.includes(window.location?.hostname || '');
 }
 
+/** Sunucu (server.ts) yayında mı? Ücretsiz planda değildir; bkz. deployment.ts. */
+export function hasAppServer(): boolean {
+  return APP_SERVER_ENABLED;
+}
+
 export function resolveApiBaseUrl(isNativePlatform: boolean): string {
   const custom = getCustomApiBaseUrl();
   if (custom) return custom;
@@ -176,69 +181,5 @@ export function resolveApiBaseUrl(isNativePlatform: boolean): string {
     return DEFAULT_CLOUD_API_BASE;
   }
 
-  if (isStaticWebHost() || isPhoneShellHost()) {
-    if (getServerChoice() === 'new') return `https://${SERVER_API_HOST}`;
-    return isStaticWebHost() ? `https://${PHONE_API_HOST}` : '';
-  }
   return '';
-}
-
-// ---------------------------------------------------------------------------
-// Sunucu taşıma: vardiya112 projesindeki yeni sunucu, eski sunucu yedekte
-// ---------------------------------------------------------------------------
-
-const SERVER_CHOICE_KEY = 'vardiya112.serverChoice.v1';
-const SERVER_PROBE_TIMEOUT_MS = 5_000;
-let serverChoice: 'new' | 'old' | null = null;
-let serverProbe: Promise<void> | null = null;
-
-/** Sayfa telefon kabuğunun (eski sunucunun) adresinde mi açıldı? */
-function isPhoneShellHost(): boolean {
-  return typeof window !== 'undefined' && window.location?.hostname === PHONE_API_HOST;
-}
-
-/**
- * Yeni sunucu ancak sağlık denetimi geçtiyse kullanılır. Denetim bitmeden ya da yeni sunucu yanıt vermezse
- * çağrılar eski sunucuya gider; yeni sunucu kapatılınca telefonlar bir sonraki açılışta kendiliğinden geri döner.
- */
-export function getServerChoice(): 'new' | 'old' {
-  if (serverChoice) return serverChoice;
-  try {
-    serverChoice = localStorage.getItem(SERVER_CHOICE_KEY) === 'new' ? 'new' : 'old';
-  } catch {
-    serverChoice = 'old';
-  }
-  void refreshServerChoice();
-  return serverChoice;
-}
-
-export function refreshServerChoice(): Promise<void> {
-  if (serverProbe) return serverProbe;
-  serverProbe = (async () => {
-    if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
-    if (!isStaticWebHost() && !isPhoneShellHost()) return;
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), SERVER_PROBE_TIMEOUT_MS) : null;
-    let next: 'new' | 'old' = 'old';
-    try {
-      const res = await fetch(`https://${SERVER_API_HOST}/api/health`, {
-        cache: 'no-store',
-        credentials: 'omit',
-        signal: controller?.signal,
-      });
-      const body = res.ok ? ((await res.json()) as { ok?: unknown; services?: { firestoreAdminReady?: unknown } }) : null;
-      if (body?.ok === true && body.services?.firestoreAdminReady === true) next = 'new';
-    } catch {
-      next = 'old';
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-    serverChoice = next;
-    try {
-      localStorage.setItem(SERVER_CHOICE_KEY, next);
-    } catch {
-      // Ignore storage restrictions
-    }
-  })();
-  return serverProbe;
 }

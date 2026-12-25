@@ -19,7 +19,7 @@ function atHost(hostname: string) {
   Object.assign(globalThis, { window: { location: { hostname, protocol: 'https:', search: '' } } });
 }
 
-test('sabit adreste sunucu istekleri telefonların sunucusuna gider', async (t) => {
+test('sabit adreste sunucu adresi yoktur (ücretsiz plan, sunucusuz)', async (t) => {
   // Ayarlar import.meta.env okuduğu için dosya Vite ile yüklenir.
   const vite = await createServer({ configFile: false, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
   t.after(async () => {
@@ -30,7 +30,8 @@ test('sabit adreste sunucu istekleri telefonların sunucusuna gider', async (t) 
   for (const host of ['vardiya112.web.app', 'vardiya112.firebaseapp.com']) {
     atHost(host);
     assert.equal(isStaticWebHost(), true);
-    assert.equal(resolveApiBaseUrl(false), `https://${PHONE_API_HOST}`);
+    assert.equal(resolveApiBaseUrl(false), '');
+    assert.equal(PHONE_API_HOST, 'vardiya112.web.app');
   }
   atHost('ais-dev-x.europe-west1.run.app');
   assert.equal(isStaticWebHost(), false);
