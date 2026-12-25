@@ -15,16 +15,22 @@ old_project=${OLD_PROJECT:-intrepid-league-2bcxw}
 old_number=695298772500               # eski telefon sunucusu (PHONE_API_HOST)
 region=europe-west1
 service=vardiya112
+# TARGET=old: yeni kodu eski sunucuya (intrepid-league-2bcxw) kurar; ayarlarına dokunmaz.
+target=${TARGET:-new}
+if [[ "$target" == old ]]; then
+  project=$old_project
+  expected_number=$old_number
+fi
 expected_url="https://$service-$expected_number.$region.run.app"
 
 number=$(gcloud projects describe "$project" --format='value(projectNumber)')
 if [[ "$number" != "$expected_number" ]]; then
-  echo "Yeni sunucu $expected_number numaralı projeye kurulacak, $project projesinin numarası $number. Yayın yapılmadı."
+  echo "Sunucu $expected_number numaralı projeye kurulacak, $project projesinin numarası $number. Yayın yapılmadı."
   exit 1
 fi
 runtime_sa="$number-compute@developer.gserviceaccount.com"
 billing=$(gcloud billing projects describe "$project" --format='value(billingEnabled)' 2>/dev/null || echo unknown)
-if [[ "$billing" != True && "$billing" != true ]]; then
+if [[ "$target" != old && "$billing" != True && "$billing" != true ]]; then
   echo "$project projesinde faturalandırma açık değil (Firebase Spark planı). Cloud Run için Blaze planı gerekir. Yayın yapılmadı."
   exit 1
 fi
@@ -43,6 +49,9 @@ if gcloud run services describe "$service" --project "$project" --region "$regio
   env_flags=()
   [[ "$has_salt" == true ]] || env_flags=(--update-env-vars "PULSE_SALT=$(openssl rand -hex 32)")
   echo "Proje $project • hizmet $service var, şu anki sürüm $old_revision. Ayarlar korunacak, yalnız kod yenilenecek."
+elif [[ "$target" == old ]]; then
+  echo "Eski sunucu $service, $project projesinde bulunamadı. Yayın yapılmadı."
+  exit 1
 else
   mode=create
   have_old=$(gcloud projects describe "$old_project" --format='value(projectNumber)')
@@ -112,6 +121,8 @@ if [[ "$mode" == create ]]; then
   rm -f env.json
 else
   gcloud run deploy "$service" --source src --project "$project" --region "$region" --quiet "${env_flags[@]}"
+  # Trafik eski bir sürüme sabitlenmişse yeni sürüm boşta kalmasın.
+  gcloud run services update-traffic "$service" --project "$project" --region "$region" --to-latest --quiet > /dev/null
 fi
 
 url=$(gcloud run services describe "$service" --project "$project" --region "$region" --format='value(status.url)')
@@ -122,10 +133,14 @@ if curl --fail -sS "$expected_url/api/health" > health.json \
   && jq -e '.ok == true and .services.firestoreAdminReady == true' health.json > /dev/null; then
   echo 'Sağlık denetimi geçti: sunucu çalışıyor ve Firestore erişimi var.'
 else
-  echo 'Sağlık denetimi geçmedi. Telefonlar bu sunucuya geçmez, eski sunucuda kalır.'
+  if [[ "$target" == old ]]; then
+    echo 'Sağlık denetimi geçmedi. Aşağıdaki komutla önceki sürüme dönebilirsiniz.'
+  else
+    echo 'Sağlık denetimi geçmedi. Telefonlar bu sunucuya geçmez, eski sunucuda kalır.'
+  fi
   jq -c '{ok, services: {firestoreAdminReady: .services.firestoreAdminReady}}' health.json 2>/dev/null || true
 fi
-echo 'Telefonları eski sunucuya döndürmek gerekirse (bir sonraki açılışta kendiliğinden dönerler):'
-echo "  gcloud run services remove-iam-policy-binding $service --project $project --region $region --member=allUsers --role=roles/run.invoker"
+[[ "$target" == old ]] || echo 'Telefonları eski sunucuya döndürmek gerekirse (bir sonraki açılışta kendiliğinden dönerler):'
+[[ "$target" == old ]] || echo "  gcloud run services remove-iam-policy-binding $service --project $project --region $region --member=allUsers --role=roles/run.invoker"
 [[ "$mode" == update ]] && echo "Önceki sürüme dönmek için: gcloud run services update-traffic $service --project $project --region $region --to-revisions=$old_revision=100"
 exit 0
