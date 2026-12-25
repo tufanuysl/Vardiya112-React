@@ -10,6 +10,8 @@ import {
   isSecurityNwhMode,
 } from '../shiftEngine';
 import { getTurkishOfficialHolidayName } from '../utils/turkishHolidays';
+import { computeMonthOvertime, countWorkdaysAmong } from '../utils/overtime';
+import { OvertimeSheet } from './OvertimeSheet';
 import {
   CalendarPlus2,
   ChevronLeft,
@@ -40,6 +42,7 @@ import {
   Settings,
   Building2,
   Loader2,
+  Timer,
 } from 'lucide-react';
 import { useShare } from '../hooks/useShare';
 import { copyTextToClipboard, shareTextOrCopy } from '../services/share/shareService';
@@ -187,6 +190,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   >('all');
   const [copiedSchedule, setCopiedSchedule] = useState(false);
   const [addingToCalendar, setAddingToCalendar] = useState(false);
+  const [overtimeOpen, setOvertimeOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [shareDone, setShareDone] = useState(false);
   const [showMonthPicker, setShowMonthPicker] = useState(false);
@@ -352,6 +356,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     restCount,
     totalHours,
     holidayHours,
+    leaveDates,
     monthHasHoliday,
     monthGeneralLeaveDays,
     monthGeneralIdariUcretsizDays,
@@ -368,6 +373,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     let generalLeaves = 0;
     let generalIdariUcretsiz = 0;
     let generalIcapSwaps = 0;
+    const leaveDayList: string[] = [];
 
     const generalSourceNotes = isAdminBureauMode ? allNotes || notes : [];
 
@@ -536,6 +542,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
       if (info.statusText.startsWith('🟪 İzinli')) {
         shiftKind = 'leave';
+        leaveDayList.push(iso);
         const lowerStatus = info.statusText.toLocaleLowerCase('tr-TR');
         shortLabel =
           lowerStatus.includes('idari') || lowerStatus.includes('i̇dari')
@@ -660,6 +667,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       restCount: restC,
       totalHours: Math.round(hours),
       holidayHours: Math.round(holidayHrs),
+      leaveDates: leaveDayList,
       monthHasHoliday: cellList.some((c) => Boolean(c.holidayName)),
       monthGeneralLeaveDays: generalLeaves,
       monthGeneralIdariUcretsizDays: generalIdariUcretsiz,
@@ -1048,6 +1056,18 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     activeCalendarWorker,
     allUnitPersonnel,
   ]);
+
+  // Fazla mesai: ayın normal süresiyle nöbet saatini karşılaştırır (yalnız kişisel takvimde)
+  const overtime = useMemo(
+    () =>
+      computeMonthOvertime({
+        year: calendarYear,
+        month: calendarMonth,
+        workedHours: totalHours,
+        leaveWorkdays: countWorkdaysAmong(leaveDates),
+      }),
+    [calendarYear, calendarMonth, totalHours, leaveDates]
+  );
 
   return (
     <div
@@ -2548,6 +2568,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Toplam: {totalHours} sa</span>
                 </div>
+                {!isAdminBureauMode && (
+                  <button
+                    type="button"
+                    onClick={() => setOvertimeOpen(true)}
+                    aria-label={`Fazla mesai: ${overtime.overtimeHours} saat. Ayrıntı için dokun.`}
+                    className="flex items-center gap-1 underline underline-offset-2 cursor-pointer"
+                  >
+                    <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Fazla: {overtime.overtimeHours} sa</span>
+                  </button>
+                )}
                 {monthHasHoliday && (
                   <div className={`flex items-center gap-1 ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
                     <Star className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -2558,6 +2589,15 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             )}
           </div>
         </div>
+      )}
+      {overtimeOpen && (
+        <OvertimeSheet
+          year={calendarYear}
+          month={calendarMonth}
+          result={overtime}
+          isLight={isLight}
+          onClose={() => setOvertimeOpen(false)}
+        />
       )}
     </div>
   );
