@@ -1347,7 +1347,7 @@ async function main() {
       'utf8'
     );
     assert.ok(!/drive/i.test(adminSectionSrc), 'UpdateCenter içinde Google Drive referansı olmamalı');
-    assert.ok(adminSectionSrc.includes('Güncelleme Merkezi'));
+    assert.ok(adminSectionSrc.includes('Herkese yayınlayın'));
     assert.ok(adminSectionSrc.includes('Yayın Durumunu Yenile'));
     assert.ok(adminSectionSrc.includes('uploadAndPublishAndroidApkRelease'));
 
@@ -1395,7 +1395,7 @@ async function main() {
     assert.ok(adminSectionSrc.includes('buildAndOptionallyPublishAndroidApk'));
     // Düğme gizlenmez: sunucu APK hazırlayamıyorsa sayfa nedenini yazar.
     assert.ok(adminSectionSrc.includes('buildLocked = !canBuildLocalApk'));
-    assert.ok(adminSectionSrc.includes('describeApkBuildProblem(appUpdate)'));
+    assert.ok(adminSectionSrc.includes('describeApkBuildProblem(serverManifest)'));
     assert.doesNotMatch(adminSectionSrc, /canBuildLocalApk && \(\s*<UpdateButton/);
     const { RELEASE_CERT_FINGERPRINT } = await import('./build-apk.mjs');
     assert.equal(RELEASE_CERT_FINGERPRINT.replace(/:/g, ''), EXPECTED_APK_SIGNING_CERT_SHA256);
