@@ -10,6 +10,7 @@ import { buildActivity } from './activity';
 import { dutyPicture, slotsOfDay, weekOf, type DutySlot } from './duty';
 import { atTime, clock, dateOf, dayMonth, fullDay, leaveWord, millis, requestLine, stampTime, untilDay, waitingText, WEEKDAYS_SHORT } from './tr';
 import { Btn, Card, CountTile, Empty, H2, LinkBtn, PageTitle, Row, Select, useWide } from './ui';
+import { unitNote } from './unitLabel';
 import { UnitPicker } from './UnitPicker';
 
 const slotColors: Record<DutySlot['kind'], string> = {
@@ -232,7 +233,7 @@ export const TodayView: React.FC<{ c: AdminConsole }> = ({ c }) => {
         ) : (
           <Card className="max-w-2xl">
             {c.allUnits.map((u) => (
-              <Row key={u.id} title={u.name} note={u.city} onClick={() => c.onSelectActiveUnit(u, u.refGroupIdx)} />
+              <Row key={u.id} title={u.name} note={unitNote(u)} onClick={() => c.onSelectActiveUnit(u, u.refGroupIdx)} />
             ))}
           </Card>
         )}

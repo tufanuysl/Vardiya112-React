@@ -3567,8 +3567,6 @@ export const App: React.FC = () => {
                   desktopWorkspaceMode={isAdminWideViewport}
                   isVisible={adminWorkspaceView === 'roster'}
                   showAdminWelcome={!activeUnit}
-                  dutyQueryDate={dutyQueryDate}
-                  dutyQueryTime={dutyQueryTime}
                   onSelectUnit={(unit) => handleSelectActiveUnit(unit, unit?.refGroupIdx)}
                   onOpenBureauModal={openAdminSection}
                   onOpenAnnouncementModal={handleOpenAnnouncementModal}

@@ -82,8 +82,8 @@ import {
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { useShare } from '../hooks/useShare';
+import { isCapacitorNative } from '../services/platform/platformService';
 import { getThemePreset } from '../themes';
-import { AdminLiveStatusPanel } from './AdminLiveStatusPanel';
 import {
   renderRosterToCanvasAsync,
   preloadOfficialExportLogos,
@@ -179,8 +179,6 @@ interface ShiftRosterTableModalProps {
   embeddedInViewport?: boolean;
   isVisible?: boolean;
   showAdminWelcome?: boolean;
-  dutyQueryDate?: string;
-  dutyQueryTime?: string;
   onInspectPersonCalendar?: (personName: string, groupIdx: number) => void;
   onSelectUnit?: (unit: InstitutionUnitDoc | null) => void;
   onOpenBureauModal?: (section?: AdminSection) => void;
@@ -218,8 +216,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   embeddedInViewport = false,
   isVisible = true,
   showAdminWelcome = false,
-  dutyQueryDate,
-  dutyQueryTime,
   onInspectPersonCalendar,
   onSelectUnit,
   onOpenBureauModal,
@@ -3803,15 +3799,12 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
   const unitExportFormatLabel = useMemo(() => {
     if (activeExportTemplate === 'security') {
-      return `${activeUnit?.name ? `${activeUnit.name} · ` : ''}Güvenlik Formatı`;
+      return 'güvenlik biçimi';
     }
     if (activeExportTemplate === 'technical') {
-      return `${activeUnit?.name ? `${activeUnit.name} · ` : ''}Teknik Birim Formatı`;
+      return 'teknik ekip biçimi';
     }
-    if (activeUnit && !isStandard112CallUnit) {
-      return `${activeUnit.name} Birim Formatı`;
-    }
-    return 'Standart 112 Formatı';
+    return activeUnit && !isStandard112CallUnit ? 'birim biçimi' : 'standart 112 biçimi';
   }, [activeExportTemplate, activeUnit, isStandard112CallUnit]);
 
   const [exportBusyAction, setExportBusyAction] = useState<null | 'pdf' | 'png' | 'share'>(null);
@@ -4044,6 +4037,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
   };
 
   const handlePrintPreviewCanvas = (dataUrl: string, docTitle: string) => {
+    // Android uygulamasında sayfa içinden yazdırma yok; PDF açılır, yazdırma oradan yapılır
+    if (isCapacitorNative()) {
+      void handleExportTablePdf('download', previewPng ? { canvas: previewPng.canvas } : undefined);
+      return;
+    }
     try {
       const existingFrame = document.getElementById('vardiya112-print-frame');
       if (existingFrame) existingFrame.remove();
@@ -4061,7 +4059,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       const doc = iframe.contentWindow?.document;
       if (!doc || !iframe.contentWindow) {
         iframe.remove();
-        onTriggerToast?.('Yazdırma açılamadı', 'PDF İndir (A4) ile dosyayı alıp yazdırabilirsin.');
+        onTriggerToast?.('Yazdırma açılamadı', 'PDF indirip yazdırabilirsin.');
         return;
       }
 
@@ -4088,7 +4086,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
           iframe.contentWindow?.focus();
           iframe.contentWindow?.print();
         } catch {
-          onTriggerToast?.('Yazdırma açılamadı', 'PDF İndir (A4) ile dosyayı alıp yazdırabilirsin.');
+          onTriggerToast?.('Yazdırma açılamadı', 'PDF indirip yazdırabilirsin.');
         }
         window.setTimeout(() => {
           iframe.remove();
@@ -4103,7 +4101,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         window.setTimeout(triggerPrint, 80);
       }
     } catch {
-      onTriggerToast?.('Yazdırma açılamadı', 'PDF İndir (A4) ile dosyayı alıp yazdırabilirsin.');
+      onTriggerToast?.('Yazdırma açılamadı', 'PDF indirip yazdırabilirsin.');
     }
   };
 
@@ -4227,10 +4225,6 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-sky-600'
     : 'bg-slate-900/95 border-white/15 text-slate-100 placeholder:text-slate-400 focus:border-sky-400';
   const chromeMutedTextClass = isLight ? 'text-slate-500' : 'text-slate-400';
-  const resolvedDutyDate = dutyQueryDate || todayISO;
-  const resolvedDutyTime =
-    dutyQueryTime ||
-    `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
 
   const isOverviewFitted = zoom === 'overview' && pinchMultiplier <= 1.02;
 
@@ -5904,20 +5898,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
             ]}
             detailsOpen={showAdminLivePanel}
             onToggleDetails={() => setShowAdminLivePanel((prev) => !prev)}
-            details={
-              <AdminLiveStatusPanel
-                settings={settings}
-                refHistory={refHistory}
-                allNotes={notes}
-                activeProfileName={activeProfileName}
-                dutyQueryDate={resolvedDutyDate}
-                dutyQueryTime={resolvedDutyTime}
-                allUnits={allUnits}
-                activeUnit={activeUnit}
-                widescreen={desktopWorkspaceMode}
-                onOpenShiftRefSettings={onOpenBureauModal ? () => onOpenBureauModal('reference') : undefined}
-              />
-            }
+            units={allUnits}
+            activeUnit={activeUnit}
+            onOpenHours={onOpenBureauModal ? () => onOpenBureauModal('reference') : undefined}
             canEdit={canEditTableStructure && !readOnlyPreview}
             busy={bulkSaving || quickCellSaving}
             selected={selectedCellsList}
@@ -6044,6 +6027,9 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       />
 
       <RosterExportPreviewModal
+        isLight={isLight}
+        year={calendarYear}
+        month={calendarMonth}
         previewPng={previewPng}
         setPreviewPng={setPreviewPng}
         activeExportTemplate={activeExportTemplate}

@@ -12,8 +12,8 @@ import {
 } from 'lucide-react';
 import { AuthorizedAdminDoc, InstitutionUnitDoc } from '../types';
 import type { AdminSection } from './BureauAdminModal';
-import { getInstitutionMeta } from '../services/institutionUnitService';
 import { resolveAdminUiContext } from './admin/adminScope';
+import { unitNote } from './admin/unitLabel';
 import { UnitPicker } from './admin/UnitPicker';
 import { requestLeave } from './admin/leaveGuard';
 import { yaScope } from './admin/ui';
@@ -177,7 +177,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   };
 
   const unitTitle = activeUnit?.name || 'Birim seç';
-  const unitNote = activeUnit ? `${getInstitutionMeta(activeUnit.institutionType).shortLabel}, ${activeUnit.city}` : `${allUnits.length} birim`;
+  const unitLineBelow = activeUnit ? unitNote(activeUnit) : `${allUnits.length} birim`;
 
   return (
     <div
@@ -201,7 +201,7 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
           {!collapsed && (
             <span className="flex-1 min-w-0">
               <span className="block text-[15px] font-bold leading-tight line-clamp-2">{unitTitle}</span>
-              <span className="block text-[13px] leading-snug text-ya-sub truncate">{unitNote}</span>
+              {unitLineBelow && <span className="block text-[13px] leading-snug text-ya-sub truncate">{unitLineBelow}</span>}
             </span>
           )}
           <ChevronDown className="w-[18px] h-[18px] shrink-0 text-ya-sub" aria-hidden="true" />

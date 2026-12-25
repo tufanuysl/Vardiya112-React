@@ -23,8 +23,10 @@ import { dutyPicture } from '../admin/duty';
 import { useBackLayer } from '../admin/backLayers';
 import { clock, dateOf, dayMonth, fullDay, untilTime } from '../admin/tr';
 import { Btn, Card, Empty, IconBtn, LinkBtn, MoreMenu, Row, SearchInput, TextInput, yaScope, type MenuItem } from '../admin/ui';
+import { unitLine, unitNote } from '../admin/unitLabel';
 import { UnitPicker } from '../admin/UnitPicker';
 import type { BulkCellActionType, QuickCellActionType, RosterDaySummary } from './RosterBulkActionBar';
+import { DutyDetails } from './DutyDetails';
 import type { CellState, RosterRow } from './rosterMeta';
 
 /**
@@ -80,9 +82,7 @@ export const AdminRosterTopBar: React.FC<TopBarProps> = (p) => {
   return (
     <header className={`${yaScope(p.isLight)} shrink-0 bg-ya-bg text-ya-ink px-4 pt-2.5 pb-1.5 md:px-7 md:py-3 flex flex-col md:flex-row md:items-center gap-x-3`}>
       <button type="button" onClick={() => setPicking(true)} className="md:hidden self-start max-w-full min-h-11 flex items-center gap-1.5 cursor-pointer">
-        <span className="text-[15px] font-semibold truncate">
-          {p.activeUnit ? `${p.activeUnit.name}, ${getInstitutionMeta(p.activeUnit.institutionType).shortLabel}` : 'Birim seç'}
-        </span>
+        <span className="text-[15px] font-semibold truncate">{p.activeUnit ? unitLine(p.activeUnit) : 'Birim seç'}</span>
         <ChevronDown className="w-[18px] h-[18px] shrink-0 text-ya-sub" aria-hidden="true" />
       </button>
       <div className="flex-1 min-w-0 flex items-center md:gap-1.5 -mr-2.5 md:mr-0">
@@ -233,7 +233,9 @@ interface BottomBarProps {
   moreItems: Array<MenuItem | false>;
   detailsOpen: boolean;
   onToggleDetails: () => void;
-  details: React.ReactNode;
+  units: InstitutionUnitDoc[];
+  activeUnit: InstitutionUnitDoc | null;
+  onOpenHours?: () => void;
   canEdit: boolean;
   busy: boolean;
   selected: Array<{ row: RosterRow; day: RosterDaySummary; dayIndex: number }>;
@@ -397,8 +399,7 @@ export const AdminRosterBottomBar: React.FC<BottomBarProps> = (p) => {
   );
   return (
     <section aria-label="Nöbet durumu ve yakınlaştırma" className={`${yaScope(p.isLight)} ${shell}`}>
-      {p.detailsOpen && <div className="max-h-[46dvh] overflow-y-auto">{p.details}</div>}
-      <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:gap-4">
+      <div className="flex flex-col gap-2.5 md:flex-row md:flex-wrap md:items-center md:gap-x-4">
         <button
           type="button"
           aria-expanded={p.detailsOpen}
@@ -406,7 +407,7 @@ export const AdminRosterBottomBar: React.FC<BottomBarProps> = (p) => {
           className="flex-1 min-w-0 min-h-11 px-0.5 flex items-start md:items-center gap-2.5 text-left cursor-pointer rounded-xl hover:bg-ya-hover"
         >
           <span aria-hidden="true" className={`w-[9px] h-[9px] mt-1.5 md:mt-0 shrink-0 rounded-full ${current ? 'bg-ya-redbtn' : 'bg-ya-fieldline'}`} />
-          <span className="flex-1 min-w-0 text-[15px] leading-snug md:truncate">
+          <span className={`flex-1 min-w-0 text-[15px] leading-snug ${p.detailsOpen ? '' : 'md:truncate'}`}>
             {current ? (
               <>
                 <b className="font-bold">{current.title} nöbette</b>, {untilTime(current.end)} kadar
@@ -418,7 +419,7 @@ export const AdminRosterBottomBar: React.FC<BottomBarProps> = (p) => {
             ) : (
               'Nöbet düzeni tanımlı değil'
             )}
-            {current?.members && <span className="block md:inline text-[13px] md:text-[15px] text-ya-sub truncate"> {current.members}</span>}
+            {current?.members && <span className={`block md:inline text-[13px] md:text-[15px] text-ya-sub ${p.detailsOpen ? '' : 'truncate'}`}> {current.members}</span>}
           </span>
           {p.detailsOpen ? (
             <ChevronDown className="w-[18px] h-[18px] shrink-0 text-ya-sub" aria-hidden="true" />
@@ -426,6 +427,20 @@ export const AdminRosterBottomBar: React.FC<BottomBarProps> = (p) => {
             <ChevronUp className="w-[18px] h-[18px] shrink-0 text-ya-sub" aria-hidden="true" />
           )}
         </button>
+        {p.detailsOpen && (
+          <div className="min-w-0 pl-[19px] pb-1 md:order-last md:basis-full">
+            <DutyDetails
+              now={now}
+              duty={duty}
+              settings={p.settings}
+              refs={p.refs}
+              notes={p.notes}
+              units={p.units}
+              activeUnit={p.activeUnit}
+              onOpenHours={p.onOpenHours}
+            />
+          </div>
+        )}
         <div className="flex items-center gap-0.5">
           <div role="group" aria-label="Yakınlaştırma" className="shrink-0 mr-1 md:mr-0 flex items-center rounded-[14px] border border-ya-line">
             <IconBtn label="Uzaklaştır" disabled={!p.canZoomOut} onClick={() => p.onZoom(-1)}>
@@ -486,7 +501,7 @@ export const AdminRosterWelcome: React.FC<{
             ) : (
               <Card>
                 {shown.map((u) => (
-                  <Row key={u.id} title={u.name} note={`${getInstitutionMeta(u.institutionType).label}, ${u.city}`} onClick={() => onSelect(u)} />
+                  <Row key={u.id} title={u.name} note={unitNote(u)} onClick={() => onSelect(u)} />
                 ))}
               </Card>
             )}

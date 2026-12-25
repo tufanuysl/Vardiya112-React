@@ -1,45 +1,35 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronDown, Download, FileText, Plus, Printer, Share2, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
+import type { AppSettings, InstitutionUnitDoc } from '../../types';
 import {
-  X,
-  Pencil,
-  Trash2,
-  Plus,
-  RotateCcw,
-  Printer,
-  Check,
-  FileText,
-  Download,
-  Share2,
-  Loader2,
-} from 'lucide-react';
-import { AppSettings, InstitutionUnitDoc } from '../../types';
-import {
+  computeDefaultSignatureDate,
   getDefaultOfficialFooterNotes,
   getDefaultSecurityFooterNotes,
   getDefaultTechnicalFooterNotes,
   type OfficialFooterNoteItem,
 } from '../../utils/rosterCanvasExport';
-import {
-  FOOTER_BG_PRESETS,
-  type OfficialDocSignaturePrefs,
-  type RosterRow,
-} from './rosterMeta';
+import { Btn, Card, Field, IconBtn, LinkBtn, Note, Segmented, Select, Sheet, TextArea, TextInput } from '../admin/ui';
+import { monthTitle } from '../admin/tr';
+import { FOOTER_BG_PRESETS, type OfficialDocSignaturePrefs, type RosterRow } from './rosterMeta';
+
+/**
+ * Resmi nöbet çizelgesinin çıktı penceresi: kâğıdın önizlemesi, kâğıttaki yazılar, yazdırma ve indirme.
+ * Kâğıdın kendisi rosterCanvasExport içinde çizilir; buradan yalnız yazıları değişir.
+ */
+
+type Preview = { dataUrl: string; fileName: string; canvas: HTMLCanvasElement };
+type Template = 'standard' | 'security' | 'technical';
+type EditorTab = 'header' | 'footer' | 'personnel';
 
 export interface RosterExportPreviewModalProps {
-  previewPng: {
-    dataUrl: string;
-    fileName: string;
-    canvas: HTMLCanvasElement;
-  } | null;
-  setPreviewPng: React.Dispatch<
-    React.SetStateAction<{
-      dataUrl: string;
-      fileName: string;
-      canvas: HTMLCanvasElement;
-    } | null>
-  >;
-  activeExportTemplate: 'standard' | 'security' | 'technical';
-  unitExportFormatLabel?: string;
+  isLight: boolean;
+  year: number;
+  month: number;
+  previewPng: Preview | null;
+  setPreviewPng: React.Dispatch<React.SetStateAction<Preview | null>>;
+  activeExportTemplate: Template;
+  unitExportFormatLabel: string;
   isTemplateLockedByUnit?: boolean;
   isAdminBureauMode: boolean;
   activeUnit: InstitutionUnitDoc | null;
@@ -47,8 +37,8 @@ export interface RosterExportPreviewModalProps {
   officialDocMeta: OfficialDocSignaturePrefs;
   showOfficialMetaEditor: boolean;
   setShowOfficialMetaEditor: React.Dispatch<React.SetStateAction<boolean>>;
-  officialEditorTab: 'header' | 'footer' | 'personnel';
-  setOfficialEditorTab: React.Dispatch<React.SetStateAction<'header' | 'footer' | 'personnel'>>;
+  officialEditorTab: EditorTab;
+  setOfficialEditorTab: React.Dispatch<React.SetStateAction<EditorTab>>;
   rows: RosterRow[];
   pdfDownloadDone: boolean;
   downloadDone: boolean;
@@ -60,17 +50,193 @@ export interface RosterExportPreviewModalProps {
   ) => { name: string; subLabel: string; lookupKey: string };
   handleRefreshPreviewWithMeta: (nextMeta: OfficialDocSignaturePrefs) => Promise<void>;
   handlePrintPreviewCanvas: (dataUrl: string, docTitle: string) => void;
-  handleExportTablePdf: (
-    mode: 'download' | 'share',
-    existing?: { canvas: HTMLCanvasElement }
-  ) => Promise<void>;
+  handleExportTablePdf: (mode: 'download' | 'share', existing?: { canvas: HTMLCanvasElement }) => Promise<void>;
   handleExportTablePng: (
     mode: 'download' | 'share',
     existing?: { canvas: HTMLCanvasElement; fileName: string; dataUrl?: string }
   ) => Promise<void>;
 }
 
-export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> = ({
+/** Kâğıttaki tek satırlık yazılar */
+type TextKey = {
+  [K in keyof OfficialDocSignaturePrefs]: OfficialDocSignaturePrefs[K] extends string ? K : never;
+}[Exclude<keyof OfficialDocSignaturePrefs, 'templateVariant'>];
+
+interface PaperField {
+  key: TextKey;
+  label: string;
+  placeholder?: string;
+  hint?: string;
+  lines?: number;
+}
+interface FieldGroup {
+  title: string;
+  fields: PaperField[];
+}
+
+const name = (key: TextKey): PaperField => ({ key, label: 'Ad soyad', placeholder: 'Ad Soyad' });
+
+/** Her biçimin kâğıtta bulunan yazıları; imzalar soldan sağa kâğıttaki sırayla */
+const PAPER_FIELDS: Record<Template, FieldGroup[]> = {
+  standard: [
+    { title: 'Başlık', fields: [{ key: 'provinceName', label: 'İl' }, { key: 'institutionTitle', label: 'Kurumun adı' }] },
+    {
+      title: 'Soldaki imza',
+      fields: [
+        { key: 'preparerHeading', label: 'İmza başlığı', placeholder: 'HAZIRLAYAN' },
+        { key: 'preparerDate', label: 'Tarih (isteğe bağlı)' },
+        name('preparerName'),
+        { key: 'preparerTitle', label: 'Unvan' },
+      ],
+    },
+    {
+      title: 'Sağdaki imza',
+      fields: [
+        { key: 'approverHeading', label: 'İmza başlığı', placeholder: 'ONAYLAYAN' },
+        { key: 'approverDate', label: 'Tarih (isteğe bağlı)' },
+        name('approverName'),
+        { key: 'approverTitle', label: 'Unvan', hint: 'Kâğıtta alt satıra geçmek için Enter’a bas.', lines: 2 },
+      ],
+    },
+  ],
+  technical: [
+    {
+      title: 'Başlık',
+      fields: [
+        { key: 'provinceName', label: 'İl' },
+        { key: 'institutionTitle', label: 'Kurumun adı' },
+        { key: 'technicalMesaiHours', label: 'Mesai saati kutusu (M)', placeholder: '08:30-17:30' },
+      ],
+    },
+    {
+      title: 'Hazırlayan',
+      fields: [name('technicalPreparerName'), { key: 'technicalPreparerTitle', label: 'Unvan', placeholder: 'Tekniker' }],
+    },
+    {
+      title: 'Kontrol eden',
+      fields: [name('technicalReviewerName'), { key: 'technicalReviewerTitle', label: 'Unvan', placeholder: 'Mühendis' }],
+    },
+    {
+      title: 'Onaylayan',
+      fields: [
+        name('approverName'),
+        { key: 'approverDate', label: 'Onay tarihi' },
+        { key: 'technicalApproverTitle', label: 'Unvan', placeholder: '112 AÇM Müdürü' },
+      ],
+    },
+  ],
+  security: [
+    {
+      title: 'Başlık',
+      fields: [
+        { key: 'provinceName', label: 'İl' },
+        { key: 'institutionTitle', label: 'Kurumun adı' },
+        { key: 'unitSubtitle', label: 'Birim alt başlığı', placeholder: 'KORUMA VE GÜVENLİK GÖREVLİSİ' },
+      ],
+    },
+    {
+      title: 'Soldaki imza',
+      fields: [
+        { key: 'approverHeading', label: 'İmza başlığı', placeholder: 'ONAYLAYAN' },
+        { key: 'approverDate', label: 'Tarih (isteğe bağlı)' },
+        name('approverName'),
+        { key: 'securityApproverTitle', label: 'Unvan', placeholder: '112 Acil Çağrı Merkezi Müdürü' },
+      ],
+    },
+    {
+      title: 'Ortadaki imza',
+      fields: [
+        { key: 'reviewerHeading', label: 'İmza başlığı', placeholder: 'KONTROL EDEN' },
+        { key: 'reviewerDate', label: 'Tarih (isteğe bağlı)' },
+        name('reviewerName'),
+        { key: 'reviewerTitle', label: 'Unvan', placeholder: 'Veri Hazırlama ve Kontrol İşletmeni' },
+      ],
+    },
+    {
+      title: 'Sağdaki imza',
+      fields: [
+        { key: 'preparerHeading', label: 'İmza başlığı', placeholder: 'HAZIRLAYAN' },
+        { key: 'preparerDate', label: 'Tarih (isteğe bağlı)' },
+        name('securityPreparerName'),
+        { key: 'securityPreparerTitle', label: 'Unvan', placeholder: 'Koruma ve Güvenlik Görevlisi' },
+      ],
+    },
+  ],
+};
+
+const MAX_NOTES = 14;
+
+/** Kâğıt; dokununca büyür, büyükken kaydırılarak okunur. */
+const PaperPreview: React.FC<{ preview: Preview; title: string }> = ({ preview, title }) => {
+  const [large, setLarge] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  // Büyütünce dokunulan yer ekranda kalsın
+  const point = useRef({ x: 0, y: 0 });
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !large) return;
+    el.scrollLeft = point.current.x * el.scrollWidth - el.clientWidth / 2;
+    el.scrollTop = point.current.y * el.scrollHeight - el.clientHeight / 2;
+  }, [large]);
+  return (
+    <div className="relative min-w-0">
+      <div ref={box} className={`rounded-xl border border-ya-line bg-white ${large ? 'overflow-auto max-h-[62dvh]' : 'overflow-hidden'}`}>
+        <img
+          src={preview.dataUrl}
+          alt={title}
+          draggable={false}
+          onClick={(e) => {
+            const at = e.currentTarget.getBoundingClientRect();
+            point.current = { x: (e.clientX - at.left) / at.width, y: (e.clientY - at.top) / at.height };
+            setLarge((v) => !v);
+          }}
+          className={`block h-auto max-w-none ${large ? 'w-[260%] lg:w-[190%] cursor-zoom-out' : 'w-full cursor-zoom-in'}`}
+        />
+      </div>
+      <IconBtn
+        label={large ? 'Kâğıdı sığdır' : 'Kâğıdı büyüt'}
+        aria-pressed={large}
+        onClick={() => {
+          point.current = { x: 0, y: 0 };
+          setLarge((v) => !v);
+        }}
+        className="absolute right-2 bottom-2 border border-ya-line bg-ya-card shadow-md"
+      >
+        {large ? <ZoomOut className="w-[21px] h-[21px]" aria-hidden="true" /> : <ZoomIn className="w-[21px] h-[21px]" aria-hidden="true" />}
+      </IconBtn>
+    </div>
+  );
+};
+
+/** Açılıp kapanan bölüm: kapalıyken yalnız adı ve kısa bilgisi görünür. */
+const Section: React.FC<{ title: string; note: string; open: boolean; onToggle: () => void; children: React.ReactNode }> = ({
+  title,
+  note,
+  open,
+  onToggle,
+  children,
+}) => (
+  <div className="border-t border-ya-line first:border-t-0">
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className="w-full min-h-[58px] px-3.5 lg:px-4 py-2.5 flex items-center gap-3 text-left hover:bg-ya-hover transition cursor-pointer"
+    >
+      <span className="flex-1 min-w-0 flex flex-col gap-0.5">
+        <span className="text-[15px] font-semibold leading-snug">{title}</span>
+        <span className="text-[13px] leading-snug text-ya-sub">{note}</span>
+      </span>
+      <ChevronDown className={`w-[18px] h-[18px] shrink-0 text-ya-sub transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+    </button>
+    {open && <div className="px-3.5 lg:px-4 pt-1 pb-4 flex flex-col gap-4">{children}</div>}
+  </div>
+);
+
+const ExportWindow: React.FC<RosterExportPreviewModalProps & { previewPng: Preview }> = ({
+  isLight,
+  year,
+  month,
   previewPng,
   setPreviewPng,
   activeExportTemplate,
@@ -79,7 +245,7 @@ export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> =
   isAdminBureauMode,
   activeUnit,
   settings,
-  officialDocMeta,
+  officialDocMeta: meta,
   showOfficialMetaEditor,
   setShowOfficialMetaEditor,
   officialEditorTab,
@@ -95,1081 +261,222 @@ export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> =
   handleExportTablePdf,
   handleExportTablePng,
 }) => {
-  if (!previewPng) return null;
+  const isSecurity = activeExportTemplate === 'security';
+  const isTechnical = activeExportTemplate === 'technical';
+  const canEdit = isAdminBureauMode || !activeUnit;
+  const change = (part: Partial<OfficialDocSignaturePrefs>) => void handleRefreshPreviewWithMeta({ ...meta, ...part });
 
-  const isSecExport = activeExportTemplate === 'security';
-  const isTechExport = activeExportTemplate === 'technical';
-  const canEditOfficialMeta = isAdminBureauMode || !activeUnit;
-  const currentShiftHoursNote = settings.is24HourSystem
+  const hoursNote = settings.is24HourSystem
     ? `24 Saat (${settings.shift24Start})`
     : settings.groupCycleMode === 'SECURITY_NWH'
     ? `Hafta İçi A(${settings.nightStart}-${settings.nightEnd}) · HS/Tatil S(${settings.dayStart}-${settings.dayEnd})-A(${settings.nightStart}-${settings.nightEnd})`
     : `S(${settings.dayStart}-${settings.dayEnd}) - A(${settings.nightStart}-${settings.nightEnd})`;
-  const securityShiftHoursLine = `SABAH giriş ${settings.dayStart} çıkış ${settings.dayEnd} AKŞAM giriş ${settings.nightStart} çıkış ${settings.nightEnd}`;
-  const editableFooterNotes: OfficialFooterNoteItem[] = isTechExport
-    ? officialDocMeta.technicalFooterNotes ?? getDefaultTechnicalFooterNotes()
-    : isSecExport
-    ? officialDocMeta.securityFooterNotes ??
-      getDefaultSecurityFooterNotes(
-        officialDocMeta.securityPreparerName,
-        securityShiftHoursLine
-      )
-    : officialDocMeta.footerNotes ?? getDefaultOfficialFooterNotes(currentShiftHoursNote);
-  const updateActiveFooterNotes = (nextNotes: OfficialFooterNoteItem[] | null) =>
-    void handleRefreshPreviewWithMeta(
-      isTechExport
-        ? { ...officialDocMeta, technicalFooterNotes: nextNotes }
-        : isSecExport
-        ? { ...officialDocMeta, securityFooterNotes: nextNotes }
-        : { ...officialDocMeta, footerNotes: nextNotes }
-    );
+  const notesKey = isTechnical ? 'technicalFooterNotes' : isSecurity ? 'securityFooterNotes' : 'footerNotes';
+  const footerNotes: OfficialFooterNoteItem[] =
+    meta[notesKey] ??
+    (isTechnical
+      ? getDefaultTechnicalFooterNotes()
+      : isSecurity
+      ? getDefaultSecurityFooterNotes(
+          meta.securityPreparerName,
+          `SABAH giriş ${settings.dayStart} çıkış ${settings.dayEnd} AKŞAM giriş ${settings.nightStart} çıkış ${settings.nightEnd}`
+        )
+      : getDefaultOfficialFooterNotes(hoursNote));
+  const setNotes = (next: OfficialFooterNoteItem[] | null) => change({ [notesKey]: next });
+  const setNote = (at: number, part: Partial<OfficialFooterNoteItem>) => setNotes(footerNotes.map((n, i) => (i === at ? { ...n, ...part } : n)));
+
+  const openTab = showOfficialMetaEditor ? officialEditorTab : null;
+  const toggle = (tab: EditorTab) => {
+    setShowOfficialMetaEditor(openTab !== tab);
+    setOfficialEditorTab(tab);
+  };
+
+  const people = isSecurity
+    ? rows.map((row) => ({ row, ...parseSecurityPersonLabel(row.personName || row.tableNameLabel, meta.personnelIds || {}) }))
+    : [];
+  const setPersonnelId = (key: string, value: string) => {
+    const next = { ...(meta.personnelIds || {}) };
+    if (value.trim()) next[key] = value.slice(0, 32);
+    else delete next[key];
+    change({ personnelIds: next });
+  };
+
+  // Boş bırakılan tarih kâğıda bu örnekteki gibi basılır
+  const placeholderOf = (field: PaperField) =>
+    field.key === 'provinceName'
+      ? activeUnit?.city || settings.weatherCity || 'KÜTAHYA'
+      : field.key.endsWith('Date')
+      ? computeDefaultSignatureDate(year, month, isSecurity ? '......' : '....')
+      : field.placeholder;
+
+  const monthLabel = monthTitle(year, month);
+  const busy = exportBusyAction !== null;
+  const file = { canvas: previewPng.canvas, fileName: previewPng.fileName, dataUrl: previewPng.dataUrl };
+  const icon = (Icon: typeof Printer, done = false) =>
+    done ? <Check className="w-[19px] h-[19px] shrink-0" aria-hidden="true" /> : <Icon className="w-[19px] h-[19px] shrink-0" aria-hidden="true" />;
 
   return (
-    <div
-      onClick={() => setPreviewPng(null)}
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-hidden"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl max-h-[94dvh] sm:max-h-[92vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-slate-800 flex-shrink-0">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="min-w-0">
-              <h2 className="text-xs sm:text-sm font-extrabold text-white truncate">
-                {isTechExport
-                  ? 'Teknik Ekip Nöbet Çizelgesi Çıktı Ekranı'
-                  : isSecExport
-                  ? 'Koruma ve Güvenlik Çıktı Alma Ekranı'
-                  : 'Resmi Nöbet Çizelgesi Çıktı Alma Ekranı'}
-              </h2>
-              <p className="hidden sm:block text-[11px] text-slate-400 truncate">
-                A4 yatay resmi formatta yazdırabilir, PDF/PNG indirebilir veya paylaşabilirsiniz.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setPreviewPng(null)}
-              className="sm:hidden w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition cursor-pointer shrink-0"
-              aria-label="Kapat"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between sm:justify-end gap-1.5 max-w-full overflow-x-auto no-scrollbar shrink-0">
-            {/* Unit-locked format label (Çağrı Alıcı -> Standart 112, Güvenlik -> Güvenlik, Teknik -> Teknik, diğerleri -> kendi birimi) */}
-            {isTemplateLockedByUnit ? (
-              <div
-                className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-[10.5px] sm:text-[11px] font-bold whitespace-nowrap shrink-0 ${
-                  isTechExport
-                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                    : isSecExport
-                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
-                    : 'bg-sky-500/15 border-sky-500/35 text-sky-300'
-                }`}
-              >
-                {unitExportFormatLabel ||
-                  (isTechExport
-                    ? 'Teknik Birim Formatı'
-                    : isSecExport
-                    ? 'Güvenlik Birimi Formatı'
-                    : 'Standart 112 Formatı')}
-              </div>
-            ) : (
-              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-700/80 shrink-0">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleRefreshPreviewWithMeta({
-                      ...officialDocMeta,
-                      templateVariant: 'standard',
-                    })
-                  }
-                  className={`px-2 sm:px-2.5 py-1 rounded-md text-[10.5px] sm:text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
-                    !isSecExport && !isTechExport
-                      ? 'bg-sky-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Standart 112
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleRefreshPreviewWithMeta({
-                      ...officialDocMeta,
-                      templateVariant: 'technical',
-                    })
-                  }
-                  className={`px-2 sm:px-2.5 py-1 rounded-md text-[10.5px] sm:text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
-                    isTechExport
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Teknik Ekip
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleRefreshPreviewWithMeta({
-                      ...officialDocMeta,
-                      templateVariant: 'security',
-                    })
-                  }
-                  className={`px-2 sm:px-2.5 py-1 rounded-md text-[10.5px] sm:text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
-                    isSecExport
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Güvenlik
-                </button>
-              </div>
-            )}
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {canEditOfficialMeta && (
-                <button
-                  type="button"
-                  onClick={() => setShowOfficialMetaEditor((v) => !v)}
-                  className={`h-8 px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
-                    showOfficialMetaEditor
-                      ? 'bg-indigo-600 border-indigo-500 text-white'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <Pencil className="w-3.5 h-3.5 shrink-0" />
-                  <span>İçerik & İmzalar</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setPreviewPng(null)}
-                className="hidden sm:flex w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 items-center justify-center transition cursor-pointer shrink-0"
-                aria-label="Kapat"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
+    <Sheet
+      isLight={isLight}
+      wide={canEdit ? 'page' : true}
+      title="Çizelge çıktısı"
+      note={`${monthLabel}, ${unitExportFormatLabel}, A4 yatay`}
+      onClose={() => setPreviewPng(null)}
+      footer={
+        <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5">
+          <Btn
+            kind="solid"
+            className="sm:order-last sm:min-w-[132px]"
+            disabled={busy}
+            icon={icon(Printer)}
+            onClick={() => handlePrintPreviewCanvas(previewPng.dataUrl, previewPng.fileName)}
+          >
+            Yazdır
+          </Btn>
+          <Btn
+            disabled={busy}
+            busy={exportBusyAction === 'share'}
+            icon={icon(Share2, shareDone)}
+            onClick={() => void handleExportTablePng('share', file)}
+          >
+            Paylaş
+          </Btn>
+          <Btn
+            disabled={busy}
+            busy={exportBusyAction === 'pdf'}
+            icon={icon(FileText, pdfDownloadDone)}
+            onClick={() => void handleExportTablePdf('download', { canvas: previewPng.canvas })}
+          >
+            {pdfDownloadDone ? 'PDF indirildi' : 'PDF indir'}
+          </Btn>
+          <Btn
+            disabled={busy}
+            busy={exportBusyAction === 'png'}
+            icon={icon(Download, downloadDone)}
+            onClick={() => void handleExportTablePng('download', file)}
+          >
+            {downloadDone ? 'Resim indirildi' : 'Resim indir'}
+          </Btn>
         </div>
-
-        {canEditOfficialMeta && showOfficialMetaEditor && (
-          <div className="px-3 sm:px-4 py-2.5 bg-slate-950/90 border-b border-slate-800 flex-shrink-0 text-xs max-h-[38vh] sm:max-h-[44vh] overflow-y-auto overflow-x-hidden space-y-2.5">
-            {/* Section Tabs */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex flex-wrap items-center p-0.5 rounded-xl bg-slate-900 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setOfficialEditorTab('footer')}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
-                    officialEditorTab === 'footer'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
+      }
+    >
+      <div className={canEdit ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-5' : ''}>
+        <div className={canEdit ? 'min-w-0 lg:sticky lg:top-0 lg:self-start' : ''}>
+          <PaperPreview preview={previewPng} title={`${monthLabel} nöbet çizelgesi`} />
+        </div>
+        {canEdit && (
+          <div className="min-w-0 flex flex-col gap-4">
+            {!isTemplateLockedByUnit && (
+              <Segmented
+                label="Kâğıdın biçimi"
+                value={activeExportTemplate}
+                options={[
+                  { id: 'standard', label: 'Standart 112' },
+                  { id: 'technical', label: 'Teknik ekip' },
+                  { id: 'security', label: 'Güvenlik' },
+                ]}
+                onChange={(templateVariant) => change({ templateVariant })}
+              />
+            )}
+            <section className="flex flex-col gap-2.5">
+              <h3 className="text-base font-bold leading-snug">Kâğıttaki yazılar</h3>
+              <Card>
+                <Section
+                  title="Tablo altı açıklamalar"
+                  note={footerNotes.length ? `${footerNotes.length} satır` : 'Açıklama yok'}
+                  open={openTab === 'footer'}
+                  onToggle={() => toggle('footer')}
                 >
-                  Tablo Altı Açıklamalar ({editableFooterNotes.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOfficialEditorTab('header')}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
-                    officialEditorTab === 'header'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Üst Başlık & İmzalar
-                </button>
-                {isSecExport && (
-                  <button
-                    type="button"
-                    onClick={() => setOfficialEditorTab('personnel')}
-                    className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
-                      officialEditorTab === 'personnel'
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Personel T.C. / Alt Bilgi ({rows.length})
-                  </button>
-                )}
-              </div>
-              <span className="text-[10.5px] font-semibold text-slate-400">
-                {activeUnit?.name
-                  ? `${activeUnit.name} için kaydedilir`
-                  : 'Bu kurum için otomatik kaydedilir'}
-              </span>
-            </div>
-
-            {officialEditorTab === 'footer' ? (
-              <div className="space-y-2">
-                <div className="space-y-1.5">
-                  {editableFooterNotes.map((item, idx) => (
-                    <div
-                      key={`footer-note-${idx}`}
-                      className="flex items-start gap-1.5 p-2 rounded-xl bg-slate-900/90 border border-slate-800"
-                    >
-                      <select
-                        value={item.bg || ''}
-                        onChange={(e) => {
-                          const nextNotes = editableFooterNotes.map((n, i) =>
-                            i === idx ? { ...n, bg: e.target.value || null } : n
-                          );
-                          updateActiveFooterNotes(nextNotes);
-                        }}
-                        className="h-8 px-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-[10.5px] font-bold outline-none shrink-0 w-[114px]"
-                        title="Satır Vurgu Rengi / İşareti"
-                      >
-                        {FOOTER_BG_PRESETS.map((preset) => (
-                          <option key={preset.label} value={preset.value}>
-                            {preset.label}
-                          </option>
-                        ))}
-                      </select>
-
-                      <textarea
-                        rows={2}
-                        value={item.text}
-                        placeholder="PDF alt açıklama satırını yazın..."
-                        onChange={(e) => {
-                          const nextNotes = editableFooterNotes.map((n, i) =>
-                            i === idx ? { ...n, text: e.target.value } : n
-                          );
-                          updateActiveFooterNotes(nextNotes);
-                        }}
-                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-[11px] font-medium leading-snug outline-none focus:border-indigo-500 resize-none"
-                      />
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextNotes = editableFooterNotes.filter((_, i) => i !== idx);
-                          updateActiveFooterNotes(nextNotes);
-                        }}
-                        className="w-8 h-8 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 text-rose-300 flex items-center justify-center shrink-0 cursor-pointer transition"
-                        title="Bu açıklama satırını sil"
-                        aria-label="Satırı sil"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (editableFooterNotes.length >= 14) return;
-                      const nextNotes: OfficialFooterNoteItem[] = [
-                        ...editableFooterNotes,
-                        { bg: null, text: '' },
-                      ];
-                      updateActiveFooterNotes(nextNotes);
-                    }}
-                    disabled={editableFooterNotes.length >= 14}
-                    className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer transition"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Yeni Açıklama Satırı Ekle</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => updateActiveFooterNotes(null)}
-                    className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Varsayılan Açıklamalara Dön</span>
-                  </button>
-                </div>
-              </div>
-            ) : officialEditorTab === 'personnel' && isSecExport ? (
-              <div className="space-y-2">
-                <p className="text-[11px] text-slate-400">
-                  Personel adının hemen alt satırında yer alacak T.C. Kimlik No veya sicil bilgisini girebilirsiniz.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {rows.map((r) => {
-                    const parsed = parseSecurityPersonLabel(
-                      r.personName || r.tableNameLabel,
-                      officialDocMeta.personnelIds || {}
-                    );
+                  {footerNotes.map((item, i) => {
+                    const color = FOOTER_BG_PRESETS.find((p) => p.value === (item.bg || ''));
                     return (
-                      <div
-                        key={`sec-tc-${r.rowKey}`}
-                        className="flex items-center gap-2 p-2 rounded-xl bg-slate-900/90 border border-slate-800"
-                      >
-                        <span className="w-6 h-6 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums">
-                          {r.siraNo}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[11px] font-bold text-white truncate">
-                            {parsed.name}
-                          </div>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={parsed.subLabel}
-                            placeholder="T.C. Kimlik No (Opsiyonel)"
-                            onChange={(e) => {
-                              const nextIds = { ...(officialDocMeta.personnelIds || {}) };
-                              const val = e.target.value.slice(0, 32);
-                              if (val.trim()) {
-                                nextIds[parsed.lookupKey] = val;
-                              } else {
-                                delete nextIds[parsed.lookupKey];
-                              }
-                              void handleRefreshPreviewWithMeta({
-                                ...officialDocMeta,
-                                personnelIds: nextIds,
-                              });
-                            }}
-                            className="mt-1 w-full h-7 px-2 rounded-md bg-slate-950 border border-slate-700 text-slate-100 text-[11px] tabular-nums outline-none focus:border-indigo-500"
+                      <div key={`footer-note-${i}`} role="group" aria-label={`${i + 1}. açıklama`} className="flex flex-col gap-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="w-6 h-6 shrink-0 rounded-md border border-ya-fieldline"
+                            style={{ background: color?.swatch || item.bg || 'transparent' }}
                           />
+                          <span className="flex-1 min-w-0">
+                            <Select aria-label={`${i + 1}. açıklamanın rengi`} value={item.bg || ''} onChange={(e) => setNote(i, { bg: e.target.value || null })}>
+                              {FOOTER_BG_PRESETS.map((p) => (
+                                <option key={p.label} value={p.value}>
+                                  {p.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </span>
+                          <IconBtn label={`${i + 1}. açıklamayı sil`} className="text-ya-red" onClick={() => setNotes(footerNotes.filter((_, x) => x !== i))}>
+                            <Trash2 className="w-5 h-5" aria-hidden="true" />
+                          </IconBtn>
                         </div>
+                        <TextArea
+                          rows={2}
+                          aria-label={`${i + 1}. açıklamanın yazısı`}
+                          placeholder="Tablonun altında görünecek açıklama"
+                          value={item.text}
+                          onChange={(e) => setNote(i, { text: e.target.value })}
+                        />
                       </div>
                     );
                   })}
-                </div>
-              </div>
-            ) : isTechExport ? (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                      İl / Valilik
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.provinceName}
-                      placeholder={activeUnit?.city || settings.weatherCity || 'KÜTAHYA'}
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          provinceName: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                    <Btn
+                      icon={<Plus className="w-[18px] h-[18px]" aria-hidden="true" />}
+                      disabled={footerNotes.length >= MAX_NOTES}
+                      onClick={() => setNotes([...footerNotes, { bg: null, text: '' }])}
+                    >
+                      Satır ekle
+                    </Btn>
+                    <LinkBtn disabled={meta[notesKey] === null} onClick={() => setNotes(null)}>
+                      Hazır açıklamalara dön
+                    </LinkBtn>
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                      Kurum / Müdürlük Adı
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.institutionTitle}
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          institutionTitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                      Mesai Saati Kutusu (M)
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.technicalMesaiHours}
-                      placeholder="08:30-17:30"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          technicalMesaiHours: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                </div>
+                </Section>
 
-                {/* 3-Column Technical Signatures: Hazırlayan (Left) · Kontrol Eden (Center) · Onaylayan (Right) */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-slate-800/90">
-                  <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Hazırlayan Ad Soyad
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.technicalPreparerName}
-                      placeholder="Ad Soyad"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          technicalPreparerName: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Hazırlayan Unvan
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.technicalPreparerTitle}
-                      placeholder="Tekniker"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          technicalPreparerTitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
+                <Section title="Başlık ve imzalar" note="Kurumun adı, imza atacak kişiler" open={openTab === 'header'} onToggle={() => toggle('header')}>
+                  {PAPER_FIELDS[activeExportTemplate].map((group) => (
+                    <fieldset key={group.title} className="min-w-0 flex flex-col gap-3">
+                      <legend className="mb-2.5 text-[15px] font-bold leading-snug">{group.title}</legend>
+                      {group.fields.map((field) => (
+                        <Field key={field.key} label={<span className="font-medium">{field.label}</span>} hint={field.hint}>
+                          {field.lines ? (
+                            <TextArea rows={field.lines} value={meta[field.key]} onChange={(e) => change({ [field.key]: e.target.value })} />
+                          ) : (
+                            <TextInput value={meta[field.key]} placeholder={placeholderOf(field)} onChange={(e) => change({ [field.key]: e.target.value })} />
+                          )}
+                        </Field>
+                      ))}
+                    </fieldset>
+                  ))}
+                </Section>
 
-                  <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Kontrol Eden Ad Soyad
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.technicalReviewerName}
-                      placeholder="Ad Soyad"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          technicalReviewerName: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Kontrol Eden Unvan
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.technicalReviewerTitle}
-                      placeholder="Mühendis"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          technicalReviewerTitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-
-                  <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Onaylayan Ad Soyad
-                        </label>
-                        <input
-                          type="text"
-                          value={officialDocMeta.approverName}
-                          placeholder="Ad Soyad"
-                          onChange={(e) =>
-                            void handleRefreshPreviewWithMeta({
-                              ...officialDocMeta,
-                              approverName: e.target.value,
-                            })
-                          }
-                          className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
+                {isSecurity && (
+                  <Section title="Personel kimlik bilgisi" note={`${people.length} kişi, isteğe bağlı`} open={openTab === 'personnel'} onToggle={() => toggle('personnel')}>
+                    <Note>Yazdığın T.C. kimlik ya da sicil numarası kâğıtta adın altında görünür. Gerekmiyorsa boş bırak.</Note>
+                    {people.map((p) => (
+                      <Field key={p.row.rowKey} label={<span className="font-medium">{p.name}</span>}>
+                        <TextInput
+                          inputMode="numeric"
+                          maxLength={32}
+                          placeholder="T.C. kimlik ya da sicil no"
+                          value={p.subLabel}
+                          onChange={(e) => setPersonnelId(p.lookupKey, e.target.value)}
                         />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Onay Tarihi
-                        </label>
-                        <input
-                          type="text"
-                          value={officialDocMeta.approverDate}
-                          placeholder="..../11/2026"
-                          onChange={(e) =>
-                            void handleRefreshPreviewWithMeta({
-                              ...officialDocMeta,
-                              approverDate: e.target.value,
-                            })
-                          }
-                          className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                    </div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Onaylayan Unvan
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.technicalApproverTitle}
-                      placeholder="112 AÇM Müdürü"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          technicalApproverTitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                </div>
-              </div>
-            ) : isSecExport ? (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                      İl / Valilik
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.provinceName}
-                      placeholder={activeUnit?.city || settings.weatherCity || 'KÜTAHYA'}
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          provinceName: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                      Kurum / Müdürlük Adı
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.institutionTitle}
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          institutionTitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                      Birim Alt Başlığı
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.unitSubtitle}
-                      placeholder="KORUMA VE GÜVENLİK GÖREVLİSİ"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          unitSubtitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                </div>
-
-                {/* 3-Column Official Security Signatures: ONAYLAYAN · KONTROL EDEN · HAZIRLAYAN */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-slate-800/90">
-                  {/* Column 1 (Left): ONAYLAYAN */}
-                  <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Sol İmza Başlığı
-                        </label>
-                        <input
-                          type="text"
-                          value={officialDocMeta.approverHeading}
-                          placeholder="ONAYLAYAN"
-                          onChange={(e) =>
-                            void handleRefreshPreviewWithMeta({
-                              ...officialDocMeta,
-                              approverHeading: e.target.value,
-                            })
-                          }
-                          className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Tarih (Ops.)
-                        </label>
-                        <input
-                          type="text"
-                          value={officialDocMeta.approverDate}
-                          placeholder="....../11/2026"
-                          onChange={(e) =>
-                            void handleRefreshPreviewWithMeta({
-                              ...officialDocMeta,
-                              approverDate: e.target.value,
-                            })
-                          }
-                          className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                    </div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Onaylayan Ad Soyad
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.approverName}
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          approverName: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Onaylayan Unvan
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.securityApproverTitle}
-                      placeholder="112 Acil Çağrı Merkezi Müdürü"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          securityApproverTitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-
-                  {/* Column 2 (Center): KONTROL EDEN */}
-                  <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Orta İmza Başlığı
-                        </label>
-                        <input
-                          type="text"
-                          value={officialDocMeta.reviewerHeading}
-                          placeholder="KONTROL EDEN"
-                          onChange={(e) =>
-                            void handleRefreshPreviewWithMeta({
-                              ...officialDocMeta,
-                              reviewerHeading: e.target.value,
-                            })
-                          }
-                          className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Tarih (Ops.)
-                        </label>
-                        <input
-                          type="text"
-                          value={officialDocMeta.reviewerDate}
-                          placeholder="....../11/2026"
-                          onChange={(e) =>
-                            void handleRefreshPreviewWithMeta({
-                              ...officialDocMeta,
-                              reviewerDate: e.target.value,
-                            })
-                          }
-                          className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                    </div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Kontrol Eden Ad Soyad
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.reviewerName}
-                      placeholder="Ad Soyad"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          reviewerName: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Kontrol Eden Unvan
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.reviewerTitle}
-                      placeholder="Veri Hazırlama ve Kontrol İşletmeni"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          reviewerTitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-
-                  {/* Column 3 (Right): HAZIRLAYAN */}
-                  <div className="space-y-1 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Sağ İmza Başlığı
-                        </label>
-                        <input
-                          type="text"
-                          value={officialDocMeta.preparerHeading}
-                          placeholder="HAZIRLAYAN"
-                          onChange={(e) =>
-                            void handleRefreshPreviewWithMeta({
-                              ...officialDocMeta,
-                              preparerHeading: e.target.value,
-                            })
-                          }
-                          className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Tarih (Ops.)
-                        </label>
-                        <input
-                          type="text"
-                          value={officialDocMeta.preparerDate}
-                          placeholder="....../11/2026"
-                          onChange={(e) =>
-                            void handleRefreshPreviewWithMeta({
-                              ...officialDocMeta,
-                              preparerDate: e.target.value,
-                            })
-                          }
-                          className="w-full h-8 px-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                        />
-                      </div>
-                    </div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Hazırlayan Ad Soyad
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.securityPreparerName}
-                      placeholder="Ad Soyad"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          securityPreparerName: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                      Hazırlayan Unvan
-                    </label>
-                    <input
-                      type="text"
-                      value={officialDocMeta.securityPreparerTitle}
-                      placeholder="Koruma ve Güvenlik Görevlisi"
-                      onChange={(e) =>
-                        void handleRefreshPreviewWithMeta({
-                          ...officialDocMeta,
-                          securityPreparerTitle: e.target.value,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div className="space-y-1">
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    İl / Valilik
-                  </label>
-                  <input
-                    type="text"
-                    value={officialDocMeta.provinceName}
-                    placeholder={activeUnit?.city || settings.weatherCity || 'KÜTAHYA'}
-                    onChange={(e) =>
-                      void handleRefreshPreviewWithMeta({
-                        ...officialDocMeta,
-                        provinceName: e.target.value,
-                      })
-                    }
-                    className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                  />
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                    Kurum / Müdürlük Adı
-                  </label>
-                  <input
-                    type="text"
-                    value={officialDocMeta.institutionTitle}
-                    onChange={(e) =>
-                      void handleRefreshPreviewWithMeta({
-                        ...officialDocMeta,
-                        institutionTitle: e.target.value,
-                      })
-                    }
-                    className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Sol İmza Başlığı
-                      </label>
-                      <input
-                        type="text"
-                        value={officialDocMeta.preparerHeading}
-                        placeholder="HAZIRLAYAN"
-                        onChange={(e) =>
-                          void handleRefreshPreviewWithMeta({
-                            ...officialDocMeta,
-                            preparerHeading: e.target.value,
-                          })
-                        }
-                        className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Tarih (Ops.)
-                      </label>
-                      <input
-                        type="text"
-                        value={officialDocMeta.preparerDate}
-                        placeholder="..../11/2026"
-                        onChange={(e) =>
-                          void handleRefreshPreviewWithMeta({
-                            ...officialDocMeta,
-                            preparerDate: e.target.value,
-                          })
-                        }
-                        className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                      />
-                    </div>
-                  </div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                    Hazırlayan Ad Soyad
-                  </label>
-                  <input
-                    type="text"
-                    value={officialDocMeta.preparerName}
-                    onChange={(e) =>
-                      void handleRefreshPreviewWithMeta({
-                        ...officialDocMeta,
-                        preparerName: e.target.value,
-                      })
-                    }
-                    className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                  />
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                    Hazırlayan Unvan
-                  </label>
-                  <input
-                    type="text"
-                    value={officialDocMeta.preparerTitle}
-                    onChange={(e) =>
-                      void handleRefreshPreviewWithMeta({
-                        ...officialDocMeta,
-                        preparerTitle: e.target.value,
-                      })
-                    }
-                    className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Sağ İmza Başlığı
-                      </label>
-                      <input
-                        type="text"
-                        value={officialDocMeta.approverHeading}
-                        placeholder="ONAYLAYAN"
-                        onChange={(e) =>
-                          void handleRefreshPreviewWithMeta({
-                            ...officialDocMeta,
-                            approverHeading: e.target.value,
-                          })
-                        }
-                        className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Tarih (Ops.)
-                      </label>
-                      <input
-                        type="text"
-                        value={officialDocMeta.approverDate}
-                        placeholder="..../11/2026"
-                        onChange={(e) =>
-                          void handleRefreshPreviewWithMeta({
-                            ...officialDocMeta,
-                            approverDate: e.target.value,
-                          })
-                        }
-                        className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                      />
-                    </div>
-                  </div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                    Onaylayan Ad Soyad
-                  </label>
-                  <input
-                    type="text"
-                    value={officialDocMeta.approverName}
-                    onChange={(e) =>
-                      void handleRefreshPreviewWithMeta({
-                        ...officialDocMeta,
-                        approverName: e.target.value,
-                      })
-                    }
-                    className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500"
-                  />
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 pt-1">
-                    Onaylayan Unvan (Satır için Enter)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={officialDocMeta.approverTitle}
-                    onChange={(e) =>
-                      void handleRefreshPreviewWithMeta({
-                        ...officialDocMeta,
-                        approverTitle: e.target.value,
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs outline-none focus:border-indigo-500 resize-none"
-                  />
-                </div>
-              </div>
-            )}
+                      </Field>
+                    ))}
+                  </Section>
+                )}
+              </Card>
+              <Note>{activeUnit ? `Değişikliklerin ${activeUnit.name} için kendiliğinden kaydedilir.` : 'Değişikliklerin kendiliğinden kaydedilir.'}</Note>
+            </section>
           </div>
         )}
-
-        <div className="flex-1 min-h-0 overflow-auto bg-slate-950/80 p-2 sm:p-3 flex items-center justify-center">
-          <img
-            src={previewPng.dataUrl}
-            alt={previewPng.fileName}
-            className="max-w-full max-h-full w-auto h-auto object-contain rounded-lg border border-slate-700 bg-white shadow-xl select-auto"
-          />
-        </div>
-
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-end gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 border-t border-slate-800 bg-slate-900 flex-shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              handlePrintPreviewCanvas(previewPng.dataUrl, previewPng.fileName)
-            }
-            className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-4 h-4 shrink-0" />
-            <span>Yazdır (A4)</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={exportBusyAction !== null}
-            onClick={() =>
-              void handleExportTablePdf('download', {
-                canvas: previewPng.canvas,
-              })
-            }
-            className={`h-9 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-              pdfDownloadDone
-                ? 'bg-emerald-600 text-white'
-                : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-            }`}
-          >
-            {exportBusyAction === 'pdf' ? (
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            ) : pdfDownloadDone ? (
-              <Check className="w-4 h-4 shrink-0" />
-            ) : (
-              <FileText className="w-4 h-4 shrink-0" />
-            )}
-            <span>
-              {exportBusyAction === 'pdf'
-                ? 'Hazırlanıyor...'
-                : pdfDownloadDone
-                ? 'PDF İndirildi'
-                : 'PDF İndir (A4)'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={exportBusyAction !== null}
-            onClick={() =>
-              void handleExportTablePng('download', {
-                canvas: previewPng.canvas,
-                fileName: previewPng.fileName,
-                dataUrl: previewPng.dataUrl,
-              })
-            }
-            className={`h-9 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-              downloadDone
-                ? 'bg-emerald-600 text-white'
-                : 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white'
-            }`}
-          >
-            {exportBusyAction === 'png' ? (
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            ) : downloadDone ? (
-              <Check className="w-4 h-4 shrink-0" />
-            ) : (
-              <Download className="w-4 h-4 shrink-0" />
-            )}
-            <span>
-              {exportBusyAction === 'png'
-                ? 'Hazırlanıyor...'
-                : downloadDone
-                ? 'İndirildi'
-                : 'PNG İndir'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={exportBusyAction !== null}
-            onClick={() =>
-              void handleExportTablePng('share', {
-                canvas: previewPng.canvas,
-                fileName: previewPng.fileName,
-                dataUrl: previewPng.dataUrl,
-              })
-            }
-            className={`h-9 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-              shareDone
-                ? 'bg-emerald-600 text-white'
-                : 'bg-rose-600 hover:bg-rose-500 text-white'
-            }`}
-          >
-            {exportBusyAction === 'share' ? (
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            ) : shareDone ? (
-              <Check className="w-4 h-4 shrink-0" />
-            ) : (
-              <Share2 className="w-4 h-4 shrink-0" />
-            )}
-            <span>
-              {exportBusyAction === 'share'
-                ? 'Hazırlanıyor...'
-                : shareDone
-                ? 'Hazır'
-                : 'Paylaş'}
-            </span>
-          </button>
-        </div>
       </div>
-    </div>
+    </Sheet>
   );
 };
+
+/** Personelde çizelge alt menünün gerisinde bir katmandadır; pencere düğmeleri örtülmesin diye sayfanın en üstünde açılır. */
+export const RosterExportPreviewModal: React.FC<RosterExportPreviewModalProps> = ({ previewPng, ...rest }) =>
+  previewPng ? createPortal(<ExportWindow previewPng={previewPng} {...rest} />, document.body) : null;

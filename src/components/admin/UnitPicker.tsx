@@ -4,6 +4,7 @@ import type { InstitutionUnitDoc } from '../../types';
 import { getInstitutionMeta } from '../../services/institutionUnitService';
 import { Btn, Card, Empty, Row, SearchInput, Sheet } from './ui';
 import { requestLeave } from './leaveGuard';
+import { unitNote } from './unitLabel';
 
 interface UnitPickerProps {
   isLight: boolean;
@@ -57,7 +58,7 @@ export const UnitPicker: React.FC<UnitPickerProps> = ({ isLight, units, activeUn
               <Row
                 key={u.id}
                 title={u.name}
-                note={`${getInstitutionMeta(u.institutionType).label}, ${u.city}`}
+                note={unitNote(u)}
                 selected={active}
                 arrow={false}
                 right={active && <Check className="w-5 h-5 text-ya-ink" aria-label="Açık olan birim" />}
