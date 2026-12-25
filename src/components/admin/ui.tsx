@@ -489,7 +489,8 @@ export const Sheet: React.FC<{
   onClose: () => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
-  wide?: boolean;
+  /** `page`: bilgisayarda belgeyle düzenleyici yan yana sığacak kadar geniş */
+  wide?: boolean | 'page';
   isLight: boolean;
   /** Başlığın altındaki kısa satır */
   note?: React.ReactNode;
@@ -529,7 +530,7 @@ export const Sheet: React.FC<{
         aria-modal="true"
         aria-labelledby={id}
         onClick={(e) => e.stopPropagation()}
-        className={`w-full min-w-0 ${wide ? 'sm:max-w-4xl' : 'sm:max-w-lg'} max-h-[92dvh] flex flex-col rounded-t-[22px] sm:rounded-[22px] border border-ya-line bg-ya-bg text-ya-ink shadow-2xl outline-none`}
+        className={`w-full min-w-0 ${wide === 'page' ? 'sm:max-w-[1240px]' : wide ? 'sm:max-w-4xl' : 'sm:max-w-lg'} max-h-[92dvh] flex flex-col rounded-t-[22px] sm:rounded-[22px] border border-ya-line bg-ya-bg text-ya-ink shadow-2xl outline-none`}
       >
         <div className={`px-4 pt-3 sm:px-5 flex justify-between gap-3 shrink-0 ${note ? 'items-start pb-2.5' : 'items-center pb-1'}`}>
           <div className={`min-w-0 ${note ? 'pt-2 flex flex-col gap-0.5' : ''}`}>

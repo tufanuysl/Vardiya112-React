@@ -253,7 +253,7 @@ function isKutahyaProvince(city: string): boolean {
   return !clean || clean === 'kütahya' || clean === 'kutahya';
 }
 
-function computeDefaultSignatureDate(year: number, month: number, dots = '....'): string {
+export function computeDefaultSignatureDate(year: number, month: number, dots = '....'): string {
   // Schedules for month M are prepared in month M-1 (e.g., Aralık 2026 -> ....../11/2026)
   let prevM = month - 1;
   let prevY = year;

@@ -49,7 +49,7 @@ import { copyTextToClipboard, shareTextOrCopy } from '../services/share/shareSer
 import { isOutdatedApkShell } from '../services/platform/nativeShell';
 import { AdminSection } from './BureauAdminModal';
 import { getThemePreset } from '../themes';
-import { getInstitutionMeta } from '../services/institutionUnitService';
+import { unitLine } from './admin/unitLabel';
 import { addMonthToPhoneCalendar } from '../services/calendar/phoneCalendarService';
 
 // Bir nöbetin, gösterilen aydaki resmi tatil/bayram günlerine denk gelen saatleri (00:00-24:00 dilimleri).
@@ -1185,14 +1185,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                           Kurum seçin ({allUnits.length} kayıtlı kurum)...
                         </option>
                       )}
-                      {allUnits.map((u) => {
-                        const catMeta = getInstitutionMeta(u.institutionType);
-                        return (
-                          <option key={u.id} value={u.id} className="bg-slate-900 text-white">
-                            {catMeta.emoji} {u.city} · {u.name} ({catMeta.label})
-                          </option>
-                        );
-                      })}
+                      {allUnits.map((u) => (
+                        <option key={u.id} value={u.id} className="bg-slate-900 text-white">
+                          {unitLine(u)}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <span

@@ -11,6 +11,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { unitLine, unitNote } from './admin/unitLabel';
 import { ListSkeleton } from './AppSkeletonScreen';
 import {
   AdminAuthorityRole,
@@ -765,14 +766,11 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
                             : 'bg-slate-950 border-slate-700 text-slate-100 focus:border-amber-400'
                         }`}
                       >
-                        {accessibleUnits.map((u) => {
-                          const meta = getInstitutionMeta(u.institutionType);
-                          return (
-                            <option key={u.id} value={u.id}>
-                              [{meta.shortLabel}] {u.name} · {u.city}
-                            </option>
-                          );
-                        })}
+                        {accessibleUnits.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {unitLine(u)}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -1061,14 +1059,11 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
                   {accessibleUnits.length > 1 && (
                     <option value="ALL">Tüm Kurumlar ({accessibleUnits.length})</option>
                   )}
-                  {accessibleUnits.map((u) => {
-                    const meta = getInstitutionMeta(u.institutionType);
-                    return (
-                      <option key={u.id} value={u.id}>
-                        [{meta.shortLabel}] {u.name} · {u.city}
-                      </option>
-                    );
-                  })}
+                  {accessibleUnits.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {unitLine(u)}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -1091,25 +1086,14 @@ export const PersonnelPanelPickerModal: React.FC<PersonnelPanelPickerModalProps>
                 </div>
               ) : (
                 filteredSections.map(({ unit, rows }) => {
-                  const meta = getInstitutionMeta(unit.institutionType);
+                  const note = unitNote(unit);
                   return (
                     <section key={unit.id} className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2 px-1">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide shrink-0 ${
-                              isLight
-                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
-                            }`}
-                          >
-                            {meta.shortLabel}
-                          </span>
                           <h3 className="text-xs font-extrabold truncate">
                             {unit.name}
-                            {unit.city ? (
-                              <span className={`font-medium ${mutedText}`}> · {unit.city}</span>
-                            ) : null}
+                            {note && <span className={`font-medium ${mutedText}`}>, {note}</span>}
                           </h3>
                         </div>
                         <span
