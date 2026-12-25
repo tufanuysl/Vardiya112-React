@@ -97,7 +97,7 @@ interface NativeNotificationResult {
  * Yeni Android kabuğu varsa onun alarm yöneticisi, yoksa Capacitor eklentisi kullanılır;
  * ikisi de yoksa hiçbir şey kurulmaz ve isNativeAvailable false döner.
  */
-async function installNativeNotifications(
+export async function installNativeNotifications(
   fromId: number,
   toId: number,
   items: NativeNotificationItem[],
