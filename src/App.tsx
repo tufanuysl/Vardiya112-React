@@ -101,6 +101,7 @@ import { SwapBoardSheet } from './components/SwapBoardSheet';
 import { clearTrainingDocReminders } from './services/trainingDocsService';
 import { clearWatchCardNotifications, syncWatchCardNotifications } from './services/watchCardService';
 import { WATCH_CARD_CHANGED_EVENT } from './utils/watchCard';
+import { HandoverSheet } from './components/HandoverSheet';
 import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
@@ -278,6 +279,8 @@ export const App: React.FC = () => {
   const [selectedCalendarDateForNote, setSelectedCalendarDateForNote] = useState<string | null>(null);
   // Nöbet takas panosu ve panodan açılan doldurulmuş değişim formu
   const [showSwapBoard, setShowSwapBoard] = useState(false);
+  // Devir-teslim notları
+  const [showHandover, setShowHandover] = useState(false);
   /** Takas panosundan ya da çizelgeden açılınca izin penceresi bunlarla dolu gelir. */
   const [noteFormPrefill, setNoteFormPrefill] = useState<{
     withPerson?: string;
@@ -4104,6 +4107,14 @@ export const App: React.FC = () => {
                       setShowSwapBoard(true);
                     }
               }
+              onOpenHandover={
+                isAdminBureauMode || previewOnly
+                  ? undefined
+                  : () => {
+                      setShowSettingsModal(false);
+                      setShowHandover(true);
+                    }
+              }
             />
           </div>
         </div>
@@ -4230,6 +4241,25 @@ export const App: React.FC = () => {
               shiftType: offer.shiftType === 'AKSAM' ? 'AKSAM' : 'GUNDUZ',
             });
           }}
+        />
+      )}
+
+      {showHandover && !isAdminBureauMode && !previewOnly && (
+        <HandoverSheet
+          unitId={activeUnit?.id || null}
+          currentUid={currentUser?.uid || null}
+          verified={
+            cloudUserProfile?.verificationStatus === 'VERIFIED' && cloudUserProfile.activeUnitId === activeUnit?.id
+              ? true
+              : cloudUserProfileConfirmed
+              ? false
+              : null
+          }
+          myGroupIdx={typeof cloudUserProfile?.myGroupIdx === 'number' ? cloudUserProfile.myGroupIdx : -1}
+          settings={effectiveSettings}
+          refHistory={refHistory}
+          isLight={isLight}
+          onClose={() => setShowHandover(false)}
         />
       )}
 

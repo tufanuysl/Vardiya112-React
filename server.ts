@@ -58,6 +58,7 @@ import { getStorage as getAdminStorage } from 'firebase-admin/storage';
 import type { Firestore as ClientFirestore } from 'firebase/firestore';
 import { APP_HOSTS, PRODUCTION_PROJECT_ID, WEB_ORIGIN } from './src/config/deployment';
 import { isWebAppPublished } from './src/utils/liteDesktopPackage';
+import { computeFamilyStatus, parseFeedEvents, renderFamilyStatusHtml } from './src/utils/familyStatus.ts';
 import { isValidPulseAnswers, PULSE_QUESTIONS } from './src/utils/pulse.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2488,6 +2489,47 @@ app.get('/api/calendar/feed/:file', exportRateLimiter, async (req: Request, res:
     res.end(buf);
   } catch {
     res.status(500).send('Takvim okunamadı.');
+  }
+});
+
+// Aile için sade "nöbetteyim" sayfası: takvim linkiyle aynı gizli kimlik, giriş istemez.
+// Sayfa yalnız şu anki durumu ve sıradaki nöbeti yazar; grup ya da izin türü yazmaz.
+app.get('/api/calendar/status/:token', exportRateLimiter, async (req: Request, res: Response) => {
+  const token = String(req.params.token || '');
+  const notFound = (status: number, text: string) => {
+    res.status(status).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send(text);
+  };
+  if (!CALENDAR_FEED_TOKEN_RE.test(token)) {
+    notFound(404, 'Sayfa bulunamadı.');
+    return;
+  }
+  const adminDb = resolveAuthoritativeAdminFirestore();
+  if (!adminDb) {
+    notFound(503, 'Sayfa şu anda açılamıyor.');
+    return;
+  }
+  try {
+    const snap = await adminDb.collection('calendarFeeds').doc(token).get();
+    const content = snap.exists ? snap.get('content') : null;
+    if (typeof content !== 'string' || !content) {
+      notFound(404, 'Sayfa bulunamadı veya kapatıldı.');
+      return;
+    }
+    const now = new Date();
+    const html = renderFamilyStatusHtml(computeFamilyStatus(parseFeedEvents(content), now), now);
+    const buf = Buffer.from(html, 'utf-8');
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': String(buf.length),
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Cache-Control': 'private, max-age=120',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
+    res.end(buf);
+  } catch {
+    notFound(500, 'Sayfa okunamadı.');
   }
 });
 

@@ -150,10 +150,12 @@ export type AdminSection =
   | 'visibility'
   | 'updates'
   | 'security_data'
+  | 'leave_plans'
   | 'backup'
   | 'pulse'
   | 'download'
   | 'app_settings'
+  | 'open_shifts'
   // Eski adlar: çizelge ve takvimdeki düğmeler hâlâ bunlarla açar
   | 'identity'
   | 'shift_ref'

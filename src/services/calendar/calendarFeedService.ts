@@ -64,6 +64,11 @@ export function getCalendarFeedUrl(token: string): string {
   return toAbsoluteApiUrl(`${API_ENDPOINTS.CALENDAR_FEED}/${token}.ics`);
 }
 
+/** Aile için sade "nöbetteyim" sayfası; takvim linkiyle aynı gizli kimliği kullanır. */
+export function getFamilyStatusUrl(token: string): string {
+  return toAbsoluteApiUrl(`${API_ENDPOINTS.CALENDAR_FEED.replace(/\/feed$/, '/status')}/${token}`);
+}
+
 /** Google Takvim'in "URL ile ekle" sayfasını bu linkle açar. */
 export function getGoogleCalendarSubscribeUrl(token: string): string {
   const webcal = getCalendarFeedUrl(token).replace(/^https?:\/\//i, 'webcal://');
