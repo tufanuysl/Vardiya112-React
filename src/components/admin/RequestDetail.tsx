@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, FileImage, FileText, Minus, X } from 'lucide-react';
 import type { UnitLeaveRequestDoc } from '../../types';
 import { db } from '../../firebase';
-import { querySingleDayForGroup } from '../../shiftEngine';
+import { findSwappedPartnerGroupIdx, querySingleDayForGroup } from '../../shiftEngine';
+import { checkSwapRest } from '../../utils/restCheck';
+import { RestWarning } from '../RestWarning';
 import { checkApprovals, fetchParafs, ownDesc, type CheckedStamp, type ParafRecord } from '../../services/paraf';
 import { getRequestStageMeta, getWorkflowStepsForRequest, isLeaveRequestPendingStatus } from '../../utils/approvalWorkflow';
 import type { AdminConsole } from '../BureauAdminModal';
@@ -163,6 +165,26 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
     return list;
   }, [req.type, req.startDate, req.endDate, req.groupIdx, c.saved]);
 
+  // Değişim iki taraftan birinin dinlenmesini kısaltıyorsa onaylayan görsün (yalnız uyarı)
+  const restCheck = useMemo(() => {
+    const none = { requester: [], partner: [] };
+    if (req.type !== 'Nöbet Değişimi' || !c.saved || !req.swapTargetDate || !req.startDate) return none;
+    const { settings, refs } = c.saved;
+    const partnerGroupIdx =
+      typeof req.partnerGroupIdx === 'number' && req.partnerGroupIdx >= 0
+        ? req.partnerGroupIdx
+        : findSwappedPartnerGroupIdx(
+            { id: 0, date: req.startDate, type: req.type, desc: '', isNewRef: false, swapTargetDate: req.swapTargetDate, swapShiftType: req.swapShiftType },
+            settings,
+            refs
+          );
+    return checkSwapRest(
+      { requesterGroupIdx: req.groupIdx, giveDate: req.startDate, partnerGroupIdx, takeDate: req.swapTargetDate, takeShiftType: req.swapShiftType },
+      settings,
+      refs
+    );
+  }, [req.type, req.startDate, req.swapTargetDate, req.swapShiftType, req.groupIdx, req.partnerGroupIdx, c.saved]);
+
   const approve = async (direct: boolean) => {
     setBusy(true);
     setError('');
@@ -276,6 +298,15 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
         )}
         {ownText && <Fact label="Açıklama">{ownText}</Fact>}
       </dl>
+      {isSwap && (
+        <RestWarning
+          className="mx-3.5 lg:mx-4 mb-3.5"
+          result={restCheck}
+          requesterLabel={req.personName || 'İsteyen'}
+          partnerLabel={req.swapWithPerson || 'Karşı kişi'}
+          note="Bu yalnız bir uyarı. Talebi yine de onaylayabilirsin."
+        />
+      )}
     </Card>
   );
 

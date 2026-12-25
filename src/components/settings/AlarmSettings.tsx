@@ -18,6 +18,7 @@ import {
 } from '../../services/platform/nativeShell';
 import { requestDevicePermission } from '../../services/permissions/permissionService';
 import { EveningReminderCard } from '../EveningReminderCard';
+import { RecoveryReminderCard } from '../RecoveryReminderCard';
 import { WatchCardSetting } from '../WatchCardSetting';
 import { SettingsGroup, SettingsNotice, SettingsRow, SettingsSegment, SettingsSwitch } from './SettingsUi';
 
@@ -207,6 +208,8 @@ export const AlarmSettings: React.FC<{
         notes={notes}
         isLight={isLight}
       />
+
+      <RecoveryReminderCard settings={settings} refHistory={refHistory} notes={notes} isLight={isLight} />
     </div>
   );
 };
