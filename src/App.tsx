@@ -98,6 +98,7 @@ import { requestLeave } from './components/admin/leaveGuard';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
 import { refreshCalendarFeedIfNeeded } from './services/calendar/calendarFeedService';
 import { SwapBoardSheet } from './components/SwapBoardSheet';
+import { clearTrainingDocReminders } from './services/trainingDocsService';
 import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
@@ -1913,6 +1914,7 @@ export const App: React.FC = () => {
 
       if (shouldSignOut) {
         void clearAllNativeAlarms();
+        clearTrainingDocReminders();
         try {
           await signOutBureau();
         } catch {
