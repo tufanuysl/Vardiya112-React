@@ -3517,6 +3517,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           isFirstLook={shouldAnimateApprovalStamp}
           onOpen={onOpenPetitionModal}
           onNew={onOpenLeaveForm}
+          unitId={activeUnit?.id || null}
+          uid={currentUser?.uid || null}
         />
       )}
 

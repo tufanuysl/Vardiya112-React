@@ -1073,6 +1073,83 @@ service cloud.firestore {
         );
       }
 
+      // 9b. Subcollection: /units/{unitId}/handoverNotes/{noteId} (Devir-teslim notu)
+      // Nöbetten çıkan grubun doğrulanmış personeli gelen gruba not bırakır; aynı kurumdan
+      // doğrulanmış personel okur ve "Okudum" der. Kimlik sabittir: tarih_vardiya_gGrup.
+      match /handoverNotes/{noteId} {
+        function handoverCallerProfile() {
+          return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
+        }
+        function handoverCallerGroup() {
+          return handoverCallerProfile().get('myGroupIdx', -1);
+        }
+        function isValidHandoverNote(d) {
+          return d.keys().hasOnly([
+            'unitId', 'groupIdx', 'shiftDate', 'shiftType', 'text', 'authorUid', 'authorName',
+            'ackUids', 'createdAt', 'updatedAt'
+          ]) &&
+          d.keys().hasAll([
+            'unitId', 'groupIdx', 'shiftDate', 'shiftType', 'text', 'authorUid', 'authorName',
+            'ackUids', 'createdAt', 'updatedAt'
+          ]) &&
+          d.unitId == unitId &&
+          d.groupIdx is int && d.groupIdx >= 0 && d.groupIdx <= 9 &&
+          d.shiftDate is string && d.shiftDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+          d.shiftType in ['GUNDUZ', 'AKSAM', '24'] &&
+          d.text is string && d.text.size() >= 1 && d.text.size() <= 600 &&
+          d.authorUid is string && d.authorUid.size() >= 1 && d.authorUid.size() <= 128 &&
+          d.authorName is string && d.authorName.size() >= 1 && d.authorName.size() <= 100 &&
+          d.ackUids is list && d.ackUids.size() <= 60 &&
+          d.createdAt is timestamp && d.updatedAt is timestamp;
+        }
+        function isOwnGroupAuthor(d) {
+          return isVerifiedUserInUnit(unitId) &&
+            d.groupIdx == handoverCallerGroup() &&
+            d.authorUid == request.auth.uid &&
+            personSlug(d.authorName) == profileKey(handoverCallerProfile());
+        }
+
+        allow read: if request.auth != null && isValidId(unitId) && (
+          isVerifiedUserInUnit(unitId) ||
+          hasExistingUnitAnyPermission(unitId, ['shift.view', 'shift.edit'], -2)
+        );
+
+        allow create: if isValidId(unitId) && isValidId(noteId) &&
+          noteId == request.resource.data.shiftDate + '_' + request.resource.data.shiftType + '_g' + string(request.resource.data.groupIdx) &&
+          isValidHandoverNote(request.resource.data) &&
+          isOwnGroupAuthor(request.resource.data) &&
+          request.resource.data.ackUids.size() == 0 &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+
+        allow update: if isValidId(unitId) &&
+          isValidHandoverNote(request.resource.data) &&
+          request.resource.data.unitId == resource.data.unitId &&
+          request.resource.data.groupIdx == resource.data.groupIdx &&
+          request.resource.data.shiftDate == resource.data.shiftDate &&
+          request.resource.data.shiftType == resource.data.shiftType &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.updatedAt == request.time && (
+            // Aynı gruptan biri notu düzeltir; okuyanlar listesi değişmez.
+            (
+              isOwnGroupAuthor(request.resource.data) &&
+              request.resource.data.ackUids == resource.data.ackUids
+            ) ||
+            // Kurumdan biri "Okudum" der: yalnız kendi kimliğini ekler.
+            (
+              isVerifiedUserInUnit(unitId) &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ackUids', 'updatedAt']) &&
+              !(request.auth.uid in resource.data.ackUids) &&
+              request.resource.data.ackUids == resource.data.ackUids.concat([request.auth.uid])
+            )
+          );
+
+        allow delete: if isValidId(unitId) && request.auth != null && (
+          resource.data.authorUid == request.auth.uid ||
+          hasExistingUnitAnyPermission(unitId, ['shift.edit'], resource.data.groupIdx)
+        );
+      }
+
       // 9c. Subcollection: /units/{unitId}/openShifts/{tarih_vardiya} (Açık nöbet ilanı)
       // Yönetici boş nöbeti ilan eder; doğrulanmış personel yalnız kendi kimliğiyle gönüllü olur
       // ya da vazgeçer; yönetici gönüllülerden birini seçer.
@@ -1157,6 +1234,47 @@ service cloud.firestore {
           );
 
         allow delete: if isValidId(unitId) && request.auth != null && canManageOpenShifts();
+      }
+
+      // 9d. Subcollection: /units/{unitId}/leavePlans/{uid_yıl} (Yıllık izin planı)
+      // Kişi yalnız kendi planını yazar ve okur; izin yetkili yönetici birimin planlarını okur.
+      match /leavePlans/{planId} {
+        function leavePlanCallerProfile() {
+          return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
+        }
+        function isValidLeavePlan(d) {
+          return d.keys().hasOnly(['unitId', 'ownerUid', 'personName', 'groupIdx', 'year', 'periods', 'note', 'updatedAt']) &&
+            d.keys().hasAll(['unitId', 'ownerUid', 'personName', 'groupIdx', 'year', 'periods', 'note', 'updatedAt']) &&
+            d.unitId == unitId &&
+            d.ownerUid is string && d.ownerUid.size() >= 1 && d.ownerUid.size() <= 128 &&
+            d.personName is string && d.personName.size() >= 1 && d.personName.size() <= 100 &&
+            d.groupIdx is int && d.groupIdx >= 0 && d.groupIdx <= 9 &&
+            d.year is int && d.year >= 2024 && d.year <= 2100 &&
+            d.periods is list && d.periods.size() >= 1 && d.periods.size() <= 3 &&
+            d.note is string && d.note.size() <= 200 &&
+            d.updatedAt is timestamp;
+        }
+        function canReadUnitLeavePlans() {
+          return hasExistingUnitAnyPermission(unitId, ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau'], -2);
+        }
+
+        allow read: if request.auth != null && isValidId(unitId) && (
+          (resource == null || resource.data.ownerUid == request.auth.uid) ||
+          canReadUnitLeavePlans()
+        );
+
+        allow create, update: if isValidId(unitId) && isValidId(planId) &&
+          planId == request.auth.uid + '_' + string(request.resource.data.year) &&
+          isVerifiedUserInUnit(unitId) &&
+          isValidLeavePlan(request.resource.data) &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          personSlug(request.resource.data.personName) == profileKey(leavePlanCallerProfile()) &&
+          request.resource.data.groupIdx == leavePlanCallerProfile().get('myGroupIdx', -1) &&
+          request.resource.data.updatedAt == request.time;
+
+        allow delete: if isValidId(unitId) && request.auth != null && (
+          resource.data.ownerUid == request.auth.uid || canReadUnitLeavePlans()
+        );
       }
 
       // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}

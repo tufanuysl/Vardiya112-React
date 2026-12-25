@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Building2,
   CalendarClock,
+  CalendarRange,
   DatabaseBackup,
   Download,
   Eye,
@@ -25,6 +26,7 @@ import { FairnessPage } from './manage/FairnessPage';
 import type { PageProps } from './manage/pages';
 import { ShiftsPage } from './manage/ShiftsPage';
 import { OpenShiftsPage } from './manage/OpenShiftsPage';
+import { LeavePlansPage } from './manage/LeavePlansPage';
 import { AppearancePage, BackupPage, canDownloadApp, DownloadPage, HistoryPage, SupersPage, VisibilityPage } from './manage/SmallPages';
 import { UnitsPage } from './manage/UnitsPage';
 import { isSaveBarShown, SaveBar } from './SaveBar';
@@ -61,6 +63,12 @@ const sectionsFor = (c: AdminConsole): Array<{ title: string; items: Item[] }> =
       title: 'Nöbet',
       items: list([
         ui.canManageSettings && { id: 'open_shifts', title: 'Açık nöbetler', Icon: HandHelping, view: OpenShiftsPage },
+      ]),
+    },
+    {
+      title: 'İzin',
+      items: list([
+        (ui.canManageSettings || ui.canViewHistory) && { id: 'leave_plans', title: 'İzin planları', Icon: CalendarRange, view: LeavePlansPage },
       ]),
     },
     {

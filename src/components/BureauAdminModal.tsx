@@ -150,6 +150,7 @@ export type AdminSection =
   | 'visibility'
   | 'updates'
   | 'security_data'
+  | 'leave_plans'
   | 'backup'
   | 'download'
   | 'app_settings'
