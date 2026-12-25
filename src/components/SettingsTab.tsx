@@ -181,6 +181,7 @@ interface SettingsTabProps {
   appUpdate?: AppUpdateState;
   onClose?: () => void;
   onOpenSwapBoard?: () => void;
+  onOpenHandover?: () => void;
   /** Başka bir kişinin paneli önizleniyor: cihaza ve hesaba bağlı kartlar gizlenir. */
   isPreview?: boolean;
   /** Telefonun geri tuşu: alt sayfadaysa ana ayar sayfasına döner ve true verir. */
@@ -281,6 +282,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   appUpdate,
   onClose,
   onOpenSwapBoard,
+  onOpenHandover,
   isPreview = false,
   backRef,
 }) => {
@@ -2048,6 +2050,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           onGetNewApk={handleGetNewApk}
           onDownloadApk={handleDownloadApk}
           onOpenSwapBoard={onOpenSwapBoard}
+          onOpenHandover={onOpenHandover}
           onOpenControlCenter={
             onOpenBureauModal
               ? () => {

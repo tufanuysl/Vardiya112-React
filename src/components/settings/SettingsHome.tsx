@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { TrainingDocsSheet } from '../TrainingDocsSheet';
 import {
   AlarmClock,
   ArrowLeftRight,
@@ -8,6 +9,7 @@ import {
   Database,
   FileText,
   Globe,
+  GraduationCap,
   Home,
   Info,
   KeyRound,
@@ -19,6 +21,7 @@ import {
   PenTool,
   RefreshCw,
   ShieldCheck,
+  ClipboardList,
 } from 'lucide-react';
 import type { AppSettings } from '../../types';
 import type { SettingsSubPage } from '../SettingsTab';
@@ -53,6 +56,7 @@ export interface SettingsHomeProps {
   onGetNewApk: () => void;
   onDownloadApk: () => void;
   onOpenSwapBoard?: () => void;
+  onOpenHandover?: () => void;
   onOpenControlCenter?: () => void;
   onResync?: () => void;
   onSwitchToAdminMode?: () => void;
@@ -80,6 +84,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
   onGetNewApk,
   onDownloadApk,
   onOpenSwapBoard,
+  onOpenHandover,
   onOpenControlCenter,
   onResync,
   onSwitchToAdminMode,
@@ -87,6 +92,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
 }) => {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
   const { states } = useDevicePermissions();
 
   const lastSync = formatSyncTimeHM(loadLastSyncTimestamp());
@@ -189,6 +195,9 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           {onOpenSwapBoard && (
             <SettingsRow isLight={isLight} icon={icon(ArrowLeftRight)} label="Nöbet takas panosu" onClick={onOpenSwapBoard} />
           )}
+          {onOpenHandover && (
+            <SettingsRow isLight={isLight} icon={icon(ClipboardList)} label="Devir-teslim notları" onClick={onOpenHandover} />
+          )}
           <SettingsRow
             isLight={isLight}
             icon={icon(FileText)}
@@ -203,8 +212,10 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
             value={countOrNothing(counts.signatures)}
             onClick={() => onOpen('signatures')}
           />
+          <SettingsRow isLight={isLight} icon={icon(GraduationCap)} label="Eğitim ve belgelerim" onClick={() => setDocsOpen(true)} />
         </SettingsGroup>
       )}
+      {docsOpen && <TrainingDocsSheet isLight={isLight} onClose={() => setDocsOpen(false)} />}
 
       {!isPreview && (
         <SettingsGroup title={isAdminMode ? 'Telefon' : 'Hatırlatma ve telefon'} isLight={isLight}>
