@@ -19,6 +19,7 @@ import {
   PenTool,
   RefreshCw,
   ShieldCheck,
+  ClipboardList,
 } from 'lucide-react';
 import type { AppSettings } from '../../types';
 import type { SettingsSubPage } from '../SettingsTab';
@@ -53,6 +54,7 @@ export interface SettingsHomeProps {
   onGetNewApk: () => void;
   onDownloadApk: () => void;
   onOpenSwapBoard?: () => void;
+  onOpenHandover?: () => void;
   onOpenControlCenter?: () => void;
   onResync?: () => void;
   onSwitchToAdminMode?: () => void;
@@ -80,6 +82,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
   onGetNewApk,
   onDownloadApk,
   onOpenSwapBoard,
+  onOpenHandover,
   onOpenControlCenter,
   onResync,
   onSwitchToAdminMode,
@@ -188,6 +191,9 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           />
           {onOpenSwapBoard && (
             <SettingsRow isLight={isLight} icon={icon(ArrowLeftRight)} label="Nöbet takas panosu" onClick={onOpenSwapBoard} />
+          )}
+          {onOpenHandover && (
+            <SettingsRow isLight={isLight} icon={icon(ClipboardList)} label="Devir-teslim notları" onClick={onOpenHandover} />
           )}
           <SettingsRow
             isLight={isLight}
