@@ -529,7 +529,7 @@ export const Sheet: React.FC<{
         aria-modal="true"
         aria-labelledby={id}
         onClick={(e) => e.stopPropagation()}
-        className={`w-full ${wide ? 'sm:max-w-4xl' : 'sm:max-w-lg'} max-h-[92dvh] flex flex-col rounded-t-[22px] sm:rounded-[22px] border border-ya-line bg-ya-bg text-ya-ink shadow-2xl outline-none`}
+        className={`w-full min-w-0 ${wide ? 'sm:max-w-4xl' : 'sm:max-w-lg'} max-h-[92dvh] flex flex-col rounded-t-[22px] sm:rounded-[22px] border border-ya-line bg-ya-bg text-ya-ink shadow-2xl outline-none`}
       >
         <div className={`px-4 pt-3 sm:px-5 flex justify-between gap-3 shrink-0 ${note ? 'items-start pb-2.5' : 'items-center pb-1'}`}>
           <div className={`min-w-0 ${note ? 'pt-2 flex flex-col gap-0.5' : ''}`}>
@@ -540,7 +540,7 @@ export const Sheet: React.FC<{
             <X className="w-[22px] h-[22px]" aria-hidden="true" />
           </IconBtn>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 pt-1 pb-5 flex flex-col gap-4 [&>*]:shrink-0">{children}</div>
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-4 sm:px-5 pt-1 pb-5 flex flex-col gap-4 [&>*]:shrink-0">{children}</div>
         {footer && (
           <div className="shrink-0 px-4 sm:px-5 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+14px)] sm:pb-4 border-t border-ya-line bg-ya-card sm:rounded-b-[22px]">
             {footer}
