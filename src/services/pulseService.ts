@@ -1,14 +1,13 @@
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, increment, writeBatch } from 'firebase/firestore';
 import { auth, db } from '../firebase';
-import { ApiError, apiRequest } from './api/apiClient';
-import { pulseMonthKey, type PulseResult } from '../utils/pulse';
+import { isValidPulseAnswers, pulseMonthKeyIstanbul, type PulseResult } from '../utils/pulse';
 
 const answeredKey = () => `vardiya112.pulse.v1:${auth.currentUser?.uid || 'local'}`;
 
-/** Bu ay bu cihazdan yanıt verildi mi (asıl denetim sunucuda). */
+/** Bu ay bu cihazdan yanıt verildi mi (asıl denetim Firestore kurallarında). */
 export const hasAnsweredThisMonth = (): boolean => {
   try {
-    return localStorage.getItem(answeredKey()) === pulseMonthKey(new Date());
+    return localStorage.getItem(answeredKey()) === pulseMonthKeyIstanbul(new Date());
   } catch {
     return false;
   }
@@ -16,26 +15,50 @@ export const hasAnsweredThisMonth = (): boolean => {
 
 const markAnswered = () => {
   try {
-    localStorage.setItem(answeredKey(), pulseMonthKey(new Date()));
+    localStorage.setItem(answeredKey(), pulseMonthKeyIstanbul(new Date()));
   } catch {
     // ignore
   }
 };
 
+/**
+ * Sunucusuz yanıt: tek yazımda ayın toplamı artırılır ve "bu ay yanıt verdi" kaydı açılır.
+ * Yanıtın kendisi kişiyle birlikte hiçbir yerde tutulmaz; kurallar ikinci yanıtı reddeder.
+ */
 export async function submitPulse(unitId: string, answers: number[]): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Yanıt vermek için giriş yapman gerekiyor.');
+  if (!isValidPulseAnswers(answers)) throw new Error('Her soruya 1 ile 5 arasında bir yanıt ver.');
+  const month = pulseMonthKeyIstanbul(new Date());
+  const voterRef = doc(db, 'units', unitId, 'pulseVoters', `${month}_${uid}`);
+  const resultRef = doc(db, 'units', unitId, 'pulseResults', month);
+  const batch = writeBatch(db);
+  batch.set(voterRef, { month });
+  batch.set(
+    resultRef,
+    {
+      unitId,
+      month,
+      count: increment(1),
+      sums: { q0: increment(answers[0]), q1: increment(answers[1]), q2: increment(answers[2]) },
+    },
+    { merge: true }
+  );
   try {
-    await apiRequest<{ ok?: boolean }>('/api/pulse/answer', {
-      method: 'POST',
-      body: { unitId, answers },
-      headers: { 'Content-Type': 'application/json' },
-    });
+    await batch.commit();
     markAnswered();
   } catch (err) {
-    if (err instanceof ApiError && /zaten/i.test(err.message)) {
+    const already = await getDoc(voterRef)
+      .then((s) => s.exists())
+      .catch(() => false);
+    if (already) {
       markAnswered();
       throw new Error('Bu ayın anketini zaten yanıtladın.');
     }
-    throw new Error(err instanceof Error && err.message ? err.message : 'Yanıt gönderilemedi.');
+    const code = (err as { code?: string })?.code;
+    throw new Error(
+      code === 'permission-denied' ? 'Anket yalnız kurumda doğrulanmış personele açık.' : 'Yanıt gönderilemedi. Biraz sonra yeniden dene.'
+    );
   }
 }
 
@@ -45,7 +68,13 @@ export async function getPulseResult(unitId: string, month: string): Promise<Pul
     const snap = await getDoc(doc(db, 'units', unitId, 'pulseResults', month));
     if (!snap.exists()) return null;
     const x = snap.data();
-    return { month, count: Number(x.count) || 0, sums: Array.isArray(x.sums) ? x.sums.map(Number) : [] };
+    const raw = x.sums;
+    const sums = Array.isArray(raw)
+      ? raw.map(Number)
+      : raw && typeof raw === 'object'
+      ? [Number(raw.q0) || 0, Number(raw.q1) || 0, Number(raw.q2) || 0]
+      : [];
+    return { month, count: Number(x.count) || 0, sums };
   } catch {
     return null;
   }

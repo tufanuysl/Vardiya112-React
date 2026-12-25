@@ -7,6 +7,7 @@ import type { GroupCycleMode } from '../../../types';
 import { isWeekendOrOfficialHoliday } from '../../../utils/turkishHolidays';
 import type { AdminConsole } from '../../BureauAdminModal';
 import { ShiftScheduleImporter } from '../../ShiftScheduleImporter';
+import { hasAppServer } from '../../../config/appConfig';
 import { dayMonth } from '../tr';
 import { Btn, Card, Field, H2, IconBtn, Note, Notice, RadioCards, Segmented, Select, Sheet, Switch, TextInput } from '../ui';
 import type { PageProps } from './pages';
@@ -289,7 +290,7 @@ export const ShiftsPage: React.FC<PageProps> = ({ c }) => {
         </Card>
       </section>
 
-      {!security && !disabled && (
+      {!security && !disabled && hasAppServer() && (
         <section className="flex flex-col gap-2 items-start">
           <Btn icon={<FileUp className="w-[18px] h-[18px]" aria-hidden="true" />} onClick={() => setImporting(true)}>
             PDF ya da fotoğraftan kur

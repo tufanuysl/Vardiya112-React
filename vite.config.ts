@@ -263,6 +263,8 @@ export default defineConfig(({ command }) => {
       outDir: 'dist',
       sourcemap: false,
       rollupOptions: {
+        // aile.html: sunucusuz aile sayfası (src/family/main.ts), uygulamadan bağımsız küçük bir sayfa.
+        input: { main: 'index.html', aile: 'aile.html' },
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return undefined

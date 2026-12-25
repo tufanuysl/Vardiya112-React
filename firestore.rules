@@ -1200,13 +1200,62 @@ service cloud.firestore {
         );
       }
 
-      // 9e. Subcollection: /units/{unitId}/pulseResults/{yyyy-mm} (Anonim nabız anketi toplamı)
-      // Yalnız sunucu yazar. Yönetici, yanıt sayısı 5 ve üstündeyse toplamı okur.
+      // 9e. Subcollection: /units/{unitId}/pulseResults/{yyyy-mm} (Anonim nabız anketi toplamı, sunucusuz)
+      // Doğrulanmış personel ayda bir kez, toplamı artırarak yanıt verir: { unitId, month, count, sums: {q0,q1,q2} }.
+      // Aynı yazımda pulseVoters/{ay}_{uid} kaydı oluşur; kayıt yanıt içermez ve yöneticiye kapalıdır.
+      // Yönetici toplamı yanıt sayısı 5 ve üstündeyse okur.
+      function pulseNowMonth() {
+        let t = request.time + duration.value(3, 'h');
+        return string(t.year()) + '-' + (t.month() < 10 ? '0' + string(t.month()) : string(t.month()));
+      }
+      function pulseVoterPath(month) {
+        return /databases/$(database)/documents/units/$(unitId)/pulseVoters/$(month + '_' + request.auth.uid);
+      }
+      function pulseDelta(after, before, key) {
+        return after[key] is int && after[key] - before[key] >= 1 && after[key] - before[key] <= 5;
+      }
+      function isValidPulseShape(d, month) {
+        return d.keys().hasOnly(['unitId', 'month', 'count', 'sums']) &&
+          d.keys().hasAll(['unitId', 'month', 'count', 'sums']) &&
+          d.unitId == unitId && d.month == month && d.count is int &&
+          d.sums is map && d.sums.keys().hasOnly(['q0', 'q1', 'q2']) && d.sums.keys().hasAll(['q0', 'q1', 'q2']);
+      }
       match /pulseResults/{month} {
         allow read: if request.auth != null && isValidId(unitId) &&
           resource.data.count >= 5 &&
           hasExistingUnitAnyPermission(unitId, ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau', 'shift.edit'], -2);
-        allow write: if false;
+        allow create: if request.auth != null && isVerifiedUserInUnit(unitId) &&
+          month == pulseNowMonth() &&
+          isValidPulseShape(request.resource.data, month) &&
+          request.resource.data.count == 1 &&
+          pulseDelta(request.resource.data.sums, {'q0': 0, 'q1': 0, 'q2': 0}, 'q0') &&
+          pulseDelta(request.resource.data.sums, {'q0': 0, 'q1': 0, 'q2': 0}, 'q1') &&
+          pulseDelta(request.resource.data.sums, {'q0': 0, 'q1': 0, 'q2': 0}, 'q2') &&
+          !exists(pulseVoterPath(month)) && existsAfter(pulseVoterPath(month));
+        allow update: if request.auth != null && isVerifiedUserInUnit(unitId) &&
+          month == pulseNowMonth() &&
+          isValidPulseShape(request.resource.data, month) &&
+          request.resource.data.count == resource.data.count + 1 &&
+          pulseDelta(request.resource.data.sums, resource.data.sums, 'q0') &&
+          pulseDelta(request.resource.data.sums, resource.data.sums, 'q1') &&
+          pulseDelta(request.resource.data.sums, resource.data.sums, 'q2') &&
+          !exists(pulseVoterPath(month)) && existsAfter(pulseVoterPath(month));
+        allow delete: if false;
+      }
+      match /pulseVoters/{voterId} {
+        allow get: if request.auth != null && voterId.matches('^[0-9]{4}-[0-9]{2}_' + request.auth.uid + '$');
+        allow list, update, delete: if false;
+        allow create: if request.auth != null && isVerifiedUserInUnit(unitId) &&
+          voterId == pulseNowMonth() + '_' + request.auth.uid &&
+          request.resource.data.keys().hasOnly(['month']) &&
+          request.resource.data.month == pulseNowMonth() &&
+          (
+            (!exists(/databases/$(database)/documents/units/$(unitId)/pulseResults/$(pulseNowMonth())) &&
+              getAfter(/databases/$(database)/documents/units/$(unitId)/pulseResults/$(pulseNowMonth())).data.count == 1) ||
+            (exists(/databases/$(database)/documents/units/$(unitId)/pulseResults/$(pulseNowMonth())) &&
+              getAfter(/databases/$(database)/documents/units/$(unitId)/pulseResults/$(pulseNowMonth())).data.count ==
+                get(/databases/$(database)/documents/units/$(unitId)/pulseResults/$(pulseNowMonth())).data.count + 1)
+          );
       }
 
       // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}
@@ -2229,6 +2278,26 @@ service cloud.firestore {
             hasExistingUnitAnyPermission(unitId, ['institution.edit', 'shift.edit', 'personnel.edit', 'group.edit', 'group.create', 'settings.edit'], -1);
         }
       }
+    }
+
+    // 13b. Collection: /familyPages/{token} (Aile sayfası, sunucusuz)
+    // Kişi kendi nöbet takvimini (.ics metni) 64 haneli gizli kimlikle yazar. aile.html#kimlik sayfası giriş
+    // istemeden tek kaydı okur; listeleme kapalıdır, kimliği bilmeyen kayda ulaşamaz.
+    match /familyPages/{token} {
+      function isValidFamilyPage(d) {
+        return d.keys().hasOnly(['ownerUid', 'content', 'updatedAt']) &&
+          d.keys().hasAll(['ownerUid', 'content', 'updatedAt']) &&
+          d.ownerUid == request.auth.uid &&
+          d.content is string && d.content.size() <= 300000 &&
+          d.updatedAt == request.time;
+      }
+      allow get: if token.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create: if request.auth != null && token.matches('^[a-f0-9]{64}$') &&
+        isValidFamilyPage(request.resource.data);
+      allow update: if request.auth != null && resource.data.ownerUid == request.auth.uid &&
+        isValidFamilyPage(request.resource.data);
+      allow delete: if request.auth != null && resource.data.ownerUid == request.auth.uid;
     }
 
     // 14. Collection: /developerFeedback/{feedbackId} (Hidden-Recipient Developer Feedback Inbox)
