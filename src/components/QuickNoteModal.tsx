@@ -25,7 +25,9 @@ import {
   expandDateRangeISO,
   findSecurityConcurrentLeaveConflict,
   isSecurityNwhMode,
+  findSwappedPartnerGroupIdx,
 } from '../shiftEngine';
+import { checkSwapRest, type SwapMove } from '../utils/restCheck';
 import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
 import { formatTitleCaseTR } from '../storage';
 import { isLightTheme } from '../themes';
@@ -38,6 +40,7 @@ import { AnnualLeaveForm, useAnnualLeaveSettings } from './AnnualLeaveCard';
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
 import { OfficialLeavePetitionPaper, OfficialShiftSwapPaper } from './OfficialLeaveSwapForms';
 import { ReportPhotoUploadBox } from './ReportPhotoUploadBox';
+import { RestWarning } from './RestWarning';
 import { RequestApprovalDrawerModal } from './RequestApprovalDrawerModal';
 import { SignaturePadBox, getSavedSignatureFromStorage } from './SignaturePadBox';
 import { useBackLayer } from './admin/backLayers';
@@ -377,6 +380,43 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   const hasFixedName = Boolean(activeWorkerIdentity);
   const myName = formatTitleCaseTR(swapMyPerson || defaultMyPerson || activeWorkerIdentity || '');
   const partnerName = formatTitleCaseTR(swapWithPerson);
+
+  // Değişimin iki tarafta da dinlenmeyi kısaltıp kısaltmadığı (yalnız uyarı)
+  const restCheck = useMemo(() => {
+    if (noteType !== 'Nöbet Değişimi' || !swapSourceDate || !swapTargetDate || !refHistory?.length) {
+      return { requester: [], partner: [] };
+    }
+    const mine: SwapMove[] = (notes || [])
+      .filter(
+        (n) =>
+          n.type === 'Nöbet Değişimi' &&
+          n.swapTargetDate &&
+          n.swapShiftType &&
+          (!n.swapMyPerson || !myName || isSamePersonNameTR(n.swapMyPerson, myName))
+      )
+      .map((n) => {
+        const partnerIdx = findSwappedPartnerGroupIdx(n, settings, refHistory);
+        return partnerIdx === null
+          ? null
+          : {
+              give: { date: n.date, groupIdx: myGroupIdx },
+              take: { date: (n.swapTargetDate || '').trim(), groupIdx: partnerIdx, shiftType: n.swapShiftType as 'GUNDUZ' | 'AKSAM' },
+            };
+      })
+      .filter((m): m is SwapMove => m !== null);
+    return checkSwapRest(
+      {
+        requesterGroupIdx: myGroupIdx,
+        giveDate: swapSourceDate,
+        partnerGroupIdx: targetDutyGroupInfo ? targetDutyGroupInfo.groupIdx : null,
+        takeDate: swapTargetDate,
+        takeShiftType: swapShiftType,
+      },
+      settings,
+      refHistory,
+      { requester: mine }
+    );
+  }, [noteType, swapSourceDate, swapTargetDate, swapShiftType, targetDutyGroupInfo, myGroupIdx, notes, myName, settings, refHistory]);
   const isLeave = noteType === 'İzin / Rapor';
   const isSwap = noteType === 'Nöbet Değişimi';
   const isForm = isLeave || isSwap;
@@ -709,6 +749,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
               setProblem('');
             }}
           />
+          <RestWarning result={restCheck} requesterLabel="Sen" partnerLabel={partnerName || 'Karşı kişi'} />
         </>
       ) : (
         dates
