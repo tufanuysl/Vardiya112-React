@@ -84,6 +84,7 @@ import { isDesktopAdminOnlyMode, syncSystemChrome } from './services/platform/pl
 import {
   clearAllNativeAlarms,
   syncEveningReminderNotifications,
+  syncRecoveryReminderNotifications,
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
@@ -91,6 +92,7 @@ import {
   EVENING_REMINDER_CHANGED_EVENT,
   getEveningReminderPrefs,
 } from './utils/eveningReminder';
+import { getRecoveryReminderPrefs, RECOVERY_REMINDER_CHANGED_EVENT } from './utils/recoveryReminder';
 import { closeTopBackLayer } from './components/admin/backLayers';
 import { requestLeave } from './components/admin/leaveGuard';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
@@ -3099,6 +3101,26 @@ export const App: React.FC = () => {
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, eveningPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  // Gece nöbeti toparlanma hatırlatmaları (isteğe bağlı, varsayılan kapalı)
+  const [recoveryPrefsVersion, setRecoveryPrefsVersion] = useState(0);
+  useEffect(() => {
+    const handleChange = () => setRecoveryPrefsVersion((v) => v + 1);
+    window.addEventListener(RECOVERY_REMINDER_CHANGED_EVENT, handleChange);
+    return () => window.removeEventListener(RECOVERY_REMINDER_CHANGED_EVENT, handleChange);
+  }, []);
+  useEffect(() => {
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
+    const timer = window.setTimeout(() => {
+      void syncRecoveryReminderNotifications(
+        effectiveSettings,
+        refHistory,
+        personalCombinedNotes,
+        getRecoveryReminderPrefs()
+      );
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, recoveryPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
 
   useEffect(() => {
     if (previewOnly) return;
