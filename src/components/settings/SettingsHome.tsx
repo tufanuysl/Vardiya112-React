@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { TrainingDocsSheet } from '../TrainingDocsSheet';
+import { PulseSheet } from '../PulseSheet';
+import { hasAnsweredThisMonth } from '../../services/pulseService';
 import {
   AlarmClock,
   ArrowLeftRight,
@@ -11,6 +13,7 @@ import {
   Globe,
   GraduationCap,
   Home,
+  HeartPulse,
   Info,
   KeyRound,
   LogOut,
@@ -58,6 +61,8 @@ export interface SettingsHomeProps {
   onOpenSwapBoard?: () => void;
   onOpenHandover?: () => void;
   onOpenControlCenter?: () => void;
+  /** Aylık nabız anketi için birim; yoksa satır çizilmez */
+  pulseUnitId?: string | null;
   onResync?: () => void;
   onSwitchToAdminMode?: () => void;
   onSignOut?: () => Promise<void> | void;
@@ -86,6 +91,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
   onOpenSwapBoard,
   onOpenHandover,
   onOpenControlCenter,
+  pulseUnitId,
   onResync,
   onSwitchToAdminMode,
   onSignOut,
@@ -93,6 +99,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
+  const [pulseOpen, setPulseOpen] = useState(false);
   const { states } = useDevicePermissions();
 
   const lastSync = formatSyncTimeHM(loadLastSyncTimestamp());
@@ -306,6 +313,16 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           />
         )}
         <SettingsRow isLight={isLight} icon={icon(Database)} label="Yedekleme ve sıfırlama" onClick={() => onOpen('backup')} />
+        {pulseUnitId && !isAdminMode && !isPreview && (
+          <SettingsRow
+            isLight={isLight}
+            icon={icon(HeartPulse)}
+            label="Aylık nabız anketi"
+            value={hasAnsweredThisMonth() ? 'Yanıtladın' : 'Üç soru'}
+            onClick={() => setPulseOpen(true)}
+          />
+        )}
+        {pulseOpen && pulseUnitId && <PulseSheet unitId={pulseUnitId} isLight={isLight} onClose={() => setPulseOpen(false)} />}
         <SettingsRow
           isLight={isLight}
           icon={icon(MessageSquarePlus)}

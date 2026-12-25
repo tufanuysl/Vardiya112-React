@@ -59,6 +59,7 @@ import type { Firestore as ClientFirestore } from 'firebase/firestore';
 import { APP_HOSTS, PRODUCTION_PROJECT_ID, WEB_ORIGIN } from './src/config/deployment';
 import { isWebAppPublished } from './src/utils/liteDesktopPackage';
 import { computeFamilyStatus, parseFeedEvents, renderFamilyStatusHtml } from './src/utils/familyStatus.ts';
+import { isValidPulseAnswers, PULSE_QUESTIONS } from './src/utils/pulse.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2531,6 +2532,70 @@ app.get('/api/calendar/status/:token', exportRateLimiter, async (req: Request, r
     notFound(500, 'Sayfa okunamadı.');
   }
 });
+
+// ============================================================================
+// ANONİM NABIZ ANKETİ
+// Doğrulanmış personel ayda bir kez yanıt verir. Yanıt kişiyle bağlanmadan birim ve ay toplamına
+// eklenir: units/{unitId}/pulseResults/{yyyy-mm} -> { unitId, month, count, sums }.
+// Aynı kişinin ikinci yanıtını engellemek için yalnızca kimliğin tek yönlü özeti tutulur:
+// pulseVoters/{özet} -> { at } (yanıt içermez; firestore.rules genel kapalı kuralı istemcileri engeller).
+// ============================================================================
+const PULSE_SALT = process.env.PULSE_SALT || process.env.FIREBASE_PROJECT_ID || 'vardiya112-pulse';
+
+app.post(
+  '/api/pulse/answer',
+  exportRateLimiter,
+  requireAppCheckIfEnforced,
+  requireFirebaseAuth,
+  async (req: Request, res: Response) => {
+    const firebaseUser = res.locals.firebaseUser as VerifiedFirebaseTokenUser | undefined;
+    const uid = firebaseUser?.uid;
+    if (!uid) {
+      res.status(401).json({ error: 'Bu işlem için oturum açmanız gerekiyor.' });
+      return;
+    }
+    const { unitId, answers } = req.body || {};
+    if (typeof unitId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(unitId) || !isValidPulseAnswers(answers)) {
+      res.status(400).json({ error: 'Geçersiz yanıt.' });
+      return;
+    }
+    const adminDb = resolveAuthoritativeAdminFirestore();
+    if (!adminDb) {
+      res.status(503).json({ error: 'Anket şu anda alınamıyor. Lütfen sonra tekrar deneyin.' });
+      return;
+    }
+    try {
+      const profile = await adminDb.collection('userProfiles').doc(uid).get();
+      if (!profile.exists || profile.get('verificationStatus') !== 'VERIFIED' || profile.get('activeUnitId') !== unitId) {
+        res.status(403).json({ error: 'Anket yalnız kurumda doğrulanmış personele açık.' });
+        return;
+      }
+      const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul', year: 'numeric', month: '2-digit' }).format(new Date());
+      const voterId = crypto.createHash('sha256').update(`${PULSE_SALT}:${unitId}:${month}:${uid}`).digest('hex');
+      const voterRef = adminDb.collection('pulseVoters').doc(voterId);
+      const resultRef = adminDb.collection('units').doc(unitId).collection('pulseResults').doc(month);
+      const done = await adminDb.runTransaction(async (tx) => {
+        const voted = await tx.get(voterRef);
+        if (voted.exists) return false;
+        const current = await tx.get(resultRef);
+        const prevSums = current.exists && Array.isArray(current.get('sums')) ? (current.get('sums') as number[]) : [];
+        const sums = PULSE_QUESTIONS.map((_, i) => (Number(prevSums[i]) || 0) + answers[i]);
+        const count = (current.exists ? Number(current.get('count')) || 0 : 0) + 1;
+        // Özette zaman tutulmaz, yanıtla saat üzerinden eşleşmesin.
+        tx.set(voterRef, { month });
+        tx.set(resultRef, { unitId, month, count, sums });
+        return true;
+      });
+      if (!done) {
+        res.status(409).json({ code: 'ALREADY_ANSWERED', error: 'Bu ayın anketini zaten yanıtladın.' });
+        return;
+      }
+      res.json({ ok: true, month });
+    } catch {
+      res.status(500).json({ error: 'Yanıt kaydedilemedi.' });
+    }
+  }
+);
 
 app.post(
   '/api/calendar/image',

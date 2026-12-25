@@ -2040,6 +2040,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             notes: groupedNotes.length,
           }}
           showReference={!activeUnit}
+          pulseUnitId={activeUnit?.id || null}
           versionLabel={appUpdate?.localVersion || APP_VERSION_LABEL}
           updateAvailable={Boolean(appUpdate?.updateAvailable)}
           resyncing={isResyncingServer}

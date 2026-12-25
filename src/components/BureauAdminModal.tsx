@@ -152,6 +152,7 @@ export type AdminSection =
   | 'security_data'
   | 'leave_plans'
   | 'backup'
+  | 'pulse'
   | 'download'
   | 'app_settings'
   | 'open_shifts'
