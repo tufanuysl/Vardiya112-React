@@ -7,6 +7,7 @@ import { auth, db } from '../firebase';
 import type { InstitutionUnitDoc, UnitProfileLockDoc, UserCloudProfileDoc } from '../types';
 import { isSamePersonNameTR } from '../shiftEngine';
 import { buildPersonLockKey, resolveSlotPersonnelList } from '../utils/rosterIdentity';
+import { forgetIdentityNumber } from './identityNumbers';
 import { approveManualPersonnelAccountLinkInCloud } from './institutionUnitService';
 import { isPermissionDenied } from '../utils/permissionDenied';
 
@@ -250,4 +251,5 @@ export async function revokeAccess(account: LinkedAccount, store: Firestore = db
     });
   }
   await batch.commit();
+  await forgetIdentityNumber(account.unitId, account.personKey, store);
 }

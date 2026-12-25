@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronRight, FileText, Trash2 } from 'lucide-react';
+import { FileText, Trash2 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { InstitutionUnitDoc, NoteItem, RosterRecordType, UnitRosterNoteDoc } from '../../types';
 import type { groupConsecutiveRecords } from '../../shiftEngine';
@@ -318,7 +318,7 @@ export const RosterEntryModal: React.FC<RosterEntryModalProps> = (p) => {
       )}
       {p.waitingCount > 0 && p.onOpenApprovals && (
         <Card>
-          <Row title={`${p.waitingCount} talep onay bekliyor`} note="Onaylar sayfasını aç" right={<ChevronRight className="w-5 h-5 text-ya-sub" aria-hidden="true" />} onClick={p.onOpenApprovals} />
+          <Row title={`${p.waitingCount} talep onay bekliyor`} note="Onaylar sayfasını aç" onClick={p.onOpenApprovals} />
         </Card>
       )}
       {form}

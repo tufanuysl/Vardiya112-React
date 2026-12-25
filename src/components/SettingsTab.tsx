@@ -29,6 +29,7 @@ import {
   groupConsecutiveRecords,
   isSamePersonNameTR,
   isSecurityNwhMode,
+  isSecurityInstitutionUnit,
 } from '../shiftEngine';
 import {
   isWeekendOrOfficialHoliday,
@@ -1866,6 +1867,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         <PrivacySettings
           isLight={isLight}
           accountEmail={currentUser?.email || ''}
+          securityUnitId={!isAdminMode && isSecurityInstitutionUnit(activeUnit) ? activeUnit?.id ?? null : null}
           onFeedback={notify}
           onOpenPermissions={() => setActivePage('permissions')}
           onOpenBackup={() => setActivePage('backup')}
@@ -1922,7 +1924,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-400">Nöbet Grubu</span>
+                <span className="text-slate-400">{isPersonBasedInstitutionUnit(activeUnit || settings) ? 'Nöbet sırası' : 'Nöbet grubu'}</span>
                 <span className="font-bold text-emerald-500">{activeGroupName}</span>
               </div>
               {currentUser?.email && (

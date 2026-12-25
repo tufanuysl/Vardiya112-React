@@ -37,6 +37,10 @@ export const isPersonBasedInstitutionUnit = (
   return false;
 };
 
+/** Güvenlik birimi mi? T.C. kimlik numarası yalnız bu birimin çizelge çıktısında istenir. */
+export const isSecurityInstitutionUnit = (unit?: { institutionType?: string | null; groupCycleMode?: string | null } | null): boolean =>
+  unit?.institutionType === 'GUVENLIK' || unit?.groupCycleMode === 'SECURITY_NWH';
+
 /**
  * Ekranda yazılan grup adı. Teknik ve güvenlikte grup yoktur; çizelge çıktısındaki gibi sıra numarası yazılır.
  */

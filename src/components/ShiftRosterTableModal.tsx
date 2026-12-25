@@ -81,6 +81,9 @@ import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal'
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { useShare } from '../hooks/useShare';
 import { isCapacitorNative } from '../services/platform/platformService';
+import { loadIdentityNumbersForOutput, removeSharedIdentityNumbers } from '../services/identityNumbers';
+import { nameWithoutNumber, stripIdentityNumbers } from '../utils/identityNumber';
+import { buildPersonLockKey } from '../utils/rosterIdentity';
 import { getThemePreset } from '../themes';
 import {
   renderRosterToCanvasAsync,
@@ -520,13 +523,17 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         } catch {
           // ignore malformed pdfDocMetaJson
         }
+        // Eski sürümün buraya yazdığı T.C. kimlik numaraları varsa sunucudan silinir
+        if (isAuthorizedAdmin && !readOnlyPreview && currentUser?.uid && stripIdentityNumbers(meta.pdfDocMetaJson) !== meta.pdfDocMetaJson) {
+          void removeSharedIdentityNumbers([activeUnit.id], currentUser.uid).catch(() => undefined);
+        }
       }
       window.setTimeout(() => {
         applyingCloudTableMetaRef.current = false;
       }, 0);
     });
     return () => unsub();
-  }, [activeUnit?.id]);
+  }, [activeUnit?.id, isAuthorizedAdmin, readOnlyPreview, currentUser?.uid]);
 
   const scheduleTableMetaCloudSync = useCallback(
     (
@@ -2869,7 +2876,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
 
   const handleCommitInlineRename = async () => {
     if (!inlineRenameSlot) return;
-    const clean = inlineRenameSlot.value.trim();
+    const clean = nameWithoutNumber(inlineRenameSlot.value);
     if (!clean) {
       setInlineRenameSlot(null);
       return;
@@ -3486,29 +3493,25 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '');
 
-  const parseSecurityPersonLabel = useCallback(
-    (rawLabel: string, personnelIds: Record<string, string>) => {
-      const cleaned = (rawLabel || '').trim();
-      const idMatch = cleaned.match(/^(.*?)[\s\-–—/]+(\d{10,11})$/);
-      const baseName = (idMatch ? idMatch[1] : cleaned).trim().toLocaleUpperCase('tr-TR');
-      const extractedId = idMatch ? idMatch[2] : '';
-      const lookupKey = normalizeTR(baseName);
-      const storedId =
-        personnelIds[lookupKey] || personnelIds[normalizeTR(cleaned)] || extractedId || '';
-      return {
-        name: baseName || cleaned.toLocaleUpperCase('tr-TR'),
-        subLabel: storedId.trim(),
-        lookupKey,
-      };
-    },
-    []
-  );
+  // Güvenlik çıktısındaki numaralar: yalnız çıktı hazırlanırken okunur, çizelge verisine karışmaz
+  const [identityNumbers, setIdentityNumbers] = useState<Record<string, string>>({});
+  const identityNumbersRef = useRef<{ unitId: string; numbers: Record<string, string> } | null>(null);
+  const readIdentityNumbers = async (fresh: boolean): Promise<Record<string, string>> => {
+    const unitId = activeUnit?.id;
+    if (!unitId || !isSecurityUnit) return {};
+    if (!fresh && identityNumbersRef.current?.unitId === unitId) return identityNumbersRef.current.numbers;
+    const numbers = await loadIdentityNumbersForOutput(unitId, isAuthorizedAdmin);
+    identityNumbersRef.current = { unitId, numbers };
+    setIdentityNumbers(numbers);
+    return numbers;
+  };
 
   const buildRosterCanvasAsync = async (metaOverride?: OfficialDocSignaturePrefs) => {
     const docMeta = metaOverride || officialDocMeta;
     const effectiveTemplate = resolveEffectiveExportTemplate(docMeta);
     const isSecExport = effectiveTemplate === 'security';
     const isTechExport = effectiveTemplate === 'technical';
+    const numbers = isSecExport ? await readIdentityNumbers(false) : {};
     const title = effectiveSheetTitle;
     const subtitle = settings.is24HourSystem
       ? `24 Saat Sistemi (${settings.shift24Start})`
@@ -3544,14 +3547,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         };
       }
       if (!isSecExport) return r;
-      const parsed = parseSecurityPersonLabel(
-        r.personName || r.tableNameLabel,
-        docMeta.personnelIds || {}
-      );
+      const name = nameWithoutNumber(r.personName || r.tableNameLabel);
       return {
         ...r,
-        displayLabel: parsed.name,
-        subLabel: parsed.subLabel || undefined,
+        displayLabel: name.toLocaleUpperCase('tr-TR'),
+        subLabel: numbers[buildPersonLockKey(name)] || undefined,
       };
     });
 
@@ -3673,6 +3673,7 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
     if (!canEditOfficialMeta) {
       setShowOfficialMetaEditor(false);
     }
+    identityNumbersRef.current = null;
     const canvas = await buildRosterCanvasAsync();
     const dataUrl = canvas.toDataURL('image/png');
     const prefix =
@@ -5683,7 +5684,11 @@ export const ShiftRosterTableModal: React.FC<ShiftRosterTableModalProps> = ({
         downloadDone={downloadDone}
         shareDone={shareDone}
         exportBusyAction={exportBusyAction}
-        parseSecurityPersonLabel={parseSecurityPersonLabel}
+        identityNumbers={identityNumbers}
+        onIdentityNumbersChanged={async () => {
+          await readIdentityNumbers(true);
+          await handleRefreshPreviewWithMeta(officialDocMetaRef.current);
+        }}
         handleRefreshPreviewWithMeta={handleRefreshPreviewWithMeta}
         handlePrintPreviewCanvas={handlePrintPreviewCanvas}
         handleExportTablePdf={handleExportTablePdf}

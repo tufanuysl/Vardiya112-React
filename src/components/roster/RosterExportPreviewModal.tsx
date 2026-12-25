@@ -9,8 +9,11 @@ import {
   getDefaultTechnicalFooterNotes,
   type OfficialFooterNoteItem,
 } from '../../utils/rosterCanvasExport';
-import { Btn, Card, Field, IconBtn, LinkBtn, Note, Segmented, Select, Sheet, TextArea, TextInput } from '../admin/ui';
+import { Btn, Card, Field, IconBtn, LinkBtn, Note, Row, Segmented, Select, Sheet, TextArea, TextInput } from '../admin/ui';
 import { monthTitle } from '../admin/tr';
+import { identityNumberHint, useOwnIdentityNumber } from '../privacy/OwnIdentityNumber';
+import { nameWithoutNumber } from '../../utils/identityNumber';
+import { buildPersonLockKey } from '../../utils/rosterIdentity';
 import { FOOTER_BG_PRESETS, type OfficialDocSignaturePrefs, type RosterRow } from './rosterMeta';
 
 /**
@@ -44,10 +47,9 @@ export interface RosterExportPreviewModalProps {
   downloadDone: boolean;
   shareDone: boolean;
   exportBusyAction?: null | 'pdf' | 'png' | 'share';
-  parseSecurityPersonLabel: (
-    rawLabel: string,
-    personnelIds: Record<string, string>
-  ) => { name: string; subLabel: string; lookupKey: string };
+  /** Güvenlik çıktısına basılan numaralar: { kişi anahtarı: numara } */
+  identityNumbers: Record<string, string>;
+  onIdentityNumbersChanged: () => Promise<void>;
   handleRefreshPreviewWithMeta: (nextMeta: OfficialDocSignaturePrefs) => Promise<void>;
   handlePrintPreviewCanvas: (dataUrl: string, docTitle: string) => void;
   handleExportTablePdf: (mode: 'download' | 'share', existing?: { canvas: HTMLCanvasElement }) => Promise<void>;
@@ -255,7 +257,8 @@ const ExportWindow: React.FC<RosterExportPreviewModalProps & { previewPng: Previ
   downloadDone,
   shareDone,
   exportBusyAction = null,
-  parseSecurityPersonLabel,
+  identityNumbers,
+  onIdentityNumbersChanged,
   handleRefreshPreviewWithMeta,
   handlePrintPreviewCanvas,
   handleExportTablePdf,
@@ -292,14 +295,17 @@ const ExportWindow: React.FC<RosterExportPreviewModalProps & { previewPng: Previ
   };
 
   const people = isSecurity
-    ? rows.map((row) => ({ row, ...parseSecurityPersonLabel(row.personName || row.tableNameLabel, meta.personnelIds || {}) }))
+    ? rows.map((row) => {
+        const personName = nameWithoutNumber(row.personName || row.tableNameLabel);
+        return { key: row.rowKey, name: personName, entered: Boolean(identityNumbers[buildPersonLockKey(personName)]) };
+      })
     : [];
-  const setPersonnelId = (key: string, value: string) => {
-    const next = { ...(meta.personnelIds || {}) };
-    if (value.trim()) next[key] = value.slice(0, 32);
-    else delete next[key];
-    change({ personnelIds: next });
-  };
+  const enteredCount = people.filter((p) => p.entered).length;
+  const identity = useOwnIdentityNumber({
+    unitId: isSecurity && previewPng ? activeUnit?.id ?? null : null,
+    isLight,
+    onChanged: () => void onIdentityNumbersChanged(),
+  });
 
   // Boş bırakılan tarih kâğıda bu örnekteki gibi basılır
   const placeholderOf = (field: PaperField) =>
@@ -364,6 +370,14 @@ const ExportWindow: React.FC<RosterExportPreviewModalProps & { previewPng: Previ
         <div className={canEdit ? 'min-w-0 lg:sticky lg:top-0 lg:self-start' : ''}>
           <PaperPreview preview={previewPng} title={`${monthLabel} nöbet çizelgesi`} />
         </div>
+        {!canEdit && isSecurity && identity.status !== 'other-unit' && (
+          <div className="mt-4 flex flex-col gap-2.5">
+            <Card>
+              <Row title="Kendi T.C. kimlik numaran" note={identityNumberHint(identity)} onClick={identity.open} />
+            </Card>
+            <Note>Kâğıda yalnız kendi numaran basılır. Bütün personelin numarası, çizelge yetkisi olan yöneticinin aldığı çıktıda görünür.</Note>
+          </div>
+        )}
         {canEdit && (
           <div className="min-w-0 flex flex-col gap-4">
             {!isTemplateLockedByUnit && (
@@ -451,20 +465,27 @@ const ExportWindow: React.FC<RosterExportPreviewModalProps & { previewPng: Previ
                   ))}
                 </Section>
 
-                {isSecurity && (
-                  <Section title="Personel kimlik bilgisi" note={`${people.length} kişi, isteğe bağlı`} open={openTab === 'personnel'} onToggle={() => toggle('personnel')}>
-                    <Note>Yazdığın T.C. kimlik ya da sicil numarası kâğıtta adın altında görünür. Gerekmiyorsa boş bırak.</Note>
-                    {people.map((p) => (
-                      <Field key={p.row.rowKey} label={<span className="font-medium">{p.name}</span>}>
-                        <TextInput
-                          inputMode="numeric"
-                          maxLength={32}
-                          placeholder="T.C. kimlik ya da sicil no"
-                          value={p.subLabel}
-                          onChange={(e) => setPersonnelId(p.lookupKey, e.target.value)}
-                        />
-                      </Field>
-                    ))}
+                {isSecurity && activeUnit && (
+                  <Section
+                    title="T.C. kimlik numaraları"
+                    note={`${people.length} kişiden ${enteredCount} kişi girdi`}
+                    open={openTab === 'personnel'}
+                    onToggle={() => toggle('personnel')}
+                  >
+                    <Note>
+                      Numarayı herkes kendisi girer: Ayarlar, Gizlilik ve KVKK sayfası. Girenlerin numarası kâğıtta adının altında çıkar, girmeyenlerin yeri boş kalır.
+                    </Note>
+                    <ul className="flex flex-col">
+                      {people.map((p) => (
+                        <li key={p.key} className="min-h-11 py-2 flex items-center justify-between gap-3 border-b border-ya-line last:border-0 text-[15px]">
+                          <span className="min-w-0 break-words">{p.name}</span>
+                          <span className={`shrink-0 text-sm ${p.entered ? 'font-semibold text-ya-green' : 'text-ya-sub'}`}>{p.entered ? 'Girdi' : 'Girmedi'}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {(identity.status === 'empty' || identity.status === 'saved') && (
+                      <LinkBtn onClick={identity.open}>{identity.status === 'saved' ? 'Kendi numaranı gör ya da sil' : 'Kendi numaranı gir'}</LinkBtn>
+                    )}
                   </Section>
                 )}
               </Card>
@@ -473,6 +494,7 @@ const ExportWindow: React.FC<RosterExportPreviewModalProps & { previewPng: Previ
           </div>
         )}
       </div>
+      {identity.sheet}
     </Sheet>
   );
 };

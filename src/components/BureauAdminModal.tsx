@@ -1,5 +1,5 @@
 import { activeAdminView } from '../utils/adminPermissions';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { publishedSchedule } from './admin/schedule';
 import { dayRange, recordWord, stagePlace } from './admin/tr';
 import { requestLeave, setLeaveGuard } from './admin/leaveGuard';
@@ -63,11 +63,15 @@ import {
   validateUnitGroupOperation,
 } from '../services/institutionUnitService';
 import { formatTitleCaseTR } from '../storage';
+import { removeSharedIdentityNumbers } from '../services/identityNumbers';
+import { nameWithoutNumber } from '../utils/identityNumber';
 import {
   expandDateRangeISO,
   findSecurityConcurrentLeaveConflict,
   getShiftDurations,
   groupConsecutiveRecords,
+  dutyNameOf,
+  groupLabelOf,
   isPersonBasedInstitutionUnit,
   isSamePersonNameTR,
   querySingleDayForGroup,
@@ -638,6 +642,19 @@ export const useAdminConsole = ({
     return undefined;
   }, [isPreviewingAdmin, isSuperAdmin, uiContext.effectivePermissions.includes('admin.view'), currentUser?.email, effectiveActiveAssignmentId]);
 
+  // Eski sürümlerin çıktı ayarlarına yazdığı T.C. kimlik numaraları: ana yönetici girince bütün birimlerden silinir
+  const identityCleanupRef = useRef('');
+  const allUnitIds = allUnits.map((u) => u.id).join(',');
+  useEffect(() => {
+    if (!isSuperAdmin || isReadOnlyPreviewMode || !currentUser?.uid || !allUnitIds || identityCleanupRef.current === allUnitIds) return;
+    identityCleanupRef.current = allUnitIds;
+    void removeSharedIdentityNumbers(allUnitIds.split(','), currentUser.uid)
+      .then((count) => {
+        if (count > 0) onTriggerToast('T.C. kimlik numaraları silindi', `${count} birimin çıktı ayarlarından kaldırıldı.`);
+      })
+      .catch(() => undefined);
+  }, [isSuperAdmin, isReadOnlyPreviewMode, currentUser?.uid, allUnitIds, onTriggerToast]);
+
   // Sync editor fields when editingUnitDoc changes
   useEffect(() => {
     if (!editingUnitDoc) return;
@@ -958,7 +975,7 @@ export const useAdminConsole = ({
     if (!text) return;
     const incoming = text
       .split(/[,;\n]+/)
-      .map((s) => formatTitleCaseTR(s))
+      .map((s) => formatTitleCaseTR(nameWithoutNumber(s)))
       .filter(Boolean);
     if (incoming.length === 0) return;
     const currentList = allPersonnelByGroup[gIdx] || [];
@@ -1400,7 +1417,7 @@ export const useAdminConsole = ({
 
   /** Teknik ve güvenlik: listeyi baştan yazar. Her yazı bir sıradır, boş yazı boş sıradır. */
   const handleSetSlotPeople = (names: string[]) => {
-    const list = names.map((n) => formatTitleCaseTR(n));
+    const list = names.map((n) => formatTitleCaseTR(nameWithoutNumber(n)));
     while (list.length > 0 && !list[list.length - 1]) list.pop();
     const count = uiContext.canManageGroupsStructure ? Math.min(10, Math.max(numGroups, list.length)) : numGroups;
     if (count > numGroups) handleChangeGroupCount(count);
@@ -1420,7 +1437,7 @@ export const useAdminConsole = ({
   };
 
   const handleRenameMemberInGroup = (gIdx: number, memberIdx: number, rawName: string) => {
-    const cleaned = formatTitleCaseTR(rawName);
+    const cleaned = formatTitleCaseTR(nameWithoutNumber(rawName));
     if (!cleaned) return;
     const currentList = [...(allPersonnelByGroup[gIdx] || [])];
     if (memberIdx < 0 || memberIdx >= currentList.length) return;
@@ -1752,7 +1769,7 @@ export const useAdminConsole = ({
       let standbyLabel = '—';
       const getSlotDisplayLabel = (gIdx: number) => {
         const slotMembers = resolveSlotPersonnelList(groupNames[gIdx], groupMembers[gIdx]);
-        const gLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
+        const gLabel = isPersonBasedUnit ? `${gIdx + 1}. sıra` : groupNames[gIdx] || `${gIdx + 1}. Grup`;
         if (slotMembers.length === 1) return slotMembers[0];
         if ((groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2') && slotMembers[0]) {
           return slotMembers[0];
@@ -1926,7 +1943,7 @@ export const useAdminConsole = ({
         onSelectActiveUnit(updatedUnit, gIdx);
         onTriggerToast(
           'Kaydedildi',
-          `${updatedUnit.groupNames[gIdx] || `${gIdx + 1}. Grup`} listesi güncellendi.`
+          isPersonBasedUnit ? 'Personel listesi güncellendi.' : `${groupLabelOf(updatedUnit, gIdx)} listesi güncellendi.`
         );
         return updatedUnit.id;
       } catch (err) {
@@ -2417,7 +2434,7 @@ export const useAdminConsole = ({
 
       const getSlotDisplayLabel = (gIdx: number) => {
         const slotMembers = resolveSlotPersonnelList(groupNames[gIdx], groupMembers[gIdx]);
-        const gLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
+        const gLabel = isPersonBasedUnit ? `${gIdx + 1}. sıra` : groupNames[gIdx] || `${gIdx + 1}. Grup`;
         if (slotMembers.length === 1) return slotMembers[0];
         if (groupCycleMode === 'SECURITY_NWH' && slotMembers[0]) return slotMembers[0];
         return gLabel;
@@ -2566,14 +2583,10 @@ export const useAdminConsole = ({
         `${trDateFormatter(iso)}, ${name}${is24Hour ? '' : type === 'GUNDUZ' ? ', gündüz' : ', gece'}`;
       setConfirmDialog({
         title: 'Sıralama değişsin mi?',
-        description: 'Bütün grupların geçmiş ve gelecek nöbet günleri yeniden hesaplanacak.',
+        description: `${isPersonBasedUnit ? 'Herkesin' : 'Bütün grupların'} geçmiş ve gelecek nöbet günleri yeniden hesaplanacak.`,
         details: [
-          `Şimdi: ${start(
-            editingUnitDoc.refDate,
-            editingUnitDoc.groupNames?.[editingUnitDoc.refGroupIdx] || `${editingUnitDoc.refGroupIdx + 1}. Grup`,
-            editingUnitDoc.refType
-          )}`,
-          `Yeni: ${start(refDate, groupNames[refGroupIdx] || `${refGroupIdx + 1}. Grup`, refType)}`,
+          `Şimdi: ${start(editingUnitDoc.refDate, dutyNameOf(editingUnitDoc, editingUnitDoc.refGroupIdx), editingUnitDoc.refType)}`,
+          `Yeni: ${start(refDate, dutyNameOf({ institutionType: unitType, groupCycleMode, groupNames, groupMembers }, refGroupIdx), refType)}`,
         ],
         confirmLabel: 'Değiştir ve kaydet',
         cancelLabel: 'Vazgeç',

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
 import { Btn, Card, Field, IconBtn, LinkBtn, MoreMenu, Notice, Select, Sheet, TextInput } from '../admin/ui';
+import { nameWithoutNumber } from '../../utils/identityNumber';
 
 interface Spot {
   g: number;
@@ -55,7 +56,7 @@ export const RosterPeopleSheet: React.FC<RosterPeopleSheetProps> = ({ isLight, u
   const add = () => {
     if (!adding?.text.trim()) return;
     const { g, text } = adding;
-    edit((next) => next[g].push(...text.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean)));
+    edit((next) => next[g].push(...text.split(/[,;\n]+/).map(nameWithoutNumber).filter(Boolean)));
   };
 
   // Kişi bazlı birimde bütün sıralar tek listedir; oklar iki sıranın kişilerini yer değiştirir
@@ -86,7 +87,7 @@ export const RosterPeopleSheet: React.FC<RosterPeopleSheetProps> = ({ isLight, u
     const key = `${at.g}-${at.m}`;
     if (renaming && sameSpot(renaming, at.g, at.m)) {
       const save = () => {
-        const text = renaming.text.trim();
+        const text = nameWithoutNumber(renaming.text);
         if (text) edit((next) => (next[at.g][at.m] = text));
       };
       return (

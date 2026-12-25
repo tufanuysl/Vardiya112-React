@@ -2,7 +2,11 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
+import { removeStoredIdentityNumbers } from './services/identityNumbers';
 import './index.css';
+
+// Eski sürümün bu cihazda bıraktığı T.C. kimlik numaraları açılışta silinir
+removeStoredIdentityNumbers();
 
 if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   void navigator.serviceWorker

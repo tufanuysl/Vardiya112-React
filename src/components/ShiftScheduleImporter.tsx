@@ -16,8 +16,9 @@ import {
 } from 'lucide-react';
 import { AppSettings, NoteItem, RefRecord, ShiftPresetId } from '../types';
 import { DocumentViewerModal, PreviewDocumentItem } from './DocumentViewerModal';
-import { trDateFormatter } from '../shiftEngine';
+import { dutyNameOf, trDateFormatter } from '../shiftEngine';
 import { findMatchingGroupByName, formatTitleCaseTR } from '../storage';
+import { nameWithoutNumber } from '../utils/identityNumber';
 import { API_ENDPOINTS, API_TIMEOUTS } from '../config/appConfig';
 import { apiPostJson } from '../services/api/apiClient';
 
@@ -347,7 +348,7 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
           }
           if (Array.isArray(dg.members) && dg.members.length > 0) {
             mems[dg.groupIndex] = dg.members
-              .map((m) => formatTitleCaseTR(m))
+              .map((m) => formatTitleCaseTR(nameWithoutNumber(m)))
               .filter(Boolean)
               .join(', ');
           }
@@ -382,10 +383,8 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
       onSyncLocalRefState(safeGroupIdx, approvedRefDate, approvedShiftType);
     }
 
-    const groupLabel =
-      nextSettings.groupNames[approvedGroupIdx] || `${approvedGroupIdx + 1}. Grup`;
     setIntegrationCompleteMsg(
-      `Çizelge ${groupLabel} grubunun ${trDateFormatter(approvedRefDate)} ${
+      `Çizelge ${dutyNameOf(nextSettings, approvedGroupIdx)} için ${trDateFormatter(approvedRefDate)} ${
         approvedShiftType === 'GUNDUZ' ? 'gündüz' : 'gece'
       } nöbetinden başlatıldı.`
     );
@@ -841,7 +840,7 @@ export const ShiftScheduleImporter: React.FC<ShiftScheduleImporterProps> = ({
               <div className="text-xs leading-snug">
                 <div className="font-bold">Çizelgeyi bu nöbetten başlat</div>
                 <div className="text-[10px] text-slate-400">
-                  {settings.groupNames[approvedGroupIdx] || `${approvedGroupIdx + 1}. Grup`} için{' '}
+                  {dutyNameOf(settings, approvedGroupIdx)} için{' '}
                   {trDateFormatter(approvedRefDate)} ({approvedShiftType === 'GUNDUZ' ? 'Gündüz' : 'Gece'})
                   nöbeti başlangıç olur.
                 </div>

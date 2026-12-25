@@ -1,23 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { Database, FileText, KeyRound, Mail, MapPin, Trash2 } from 'lucide-react';
+import { Database, FileText, IdCard, KeyRound, Mail, MapPin, Trash2 } from 'lucide-react';
 import { KVKK_NOTICE, KVKK_TEXT_DATE, TERMS_OF_USE } from '../../legal/kvkk';
 import { CONTACT_EMAIL } from '../../legal/privacyContact';
 import { forgetLocation, getWorkplace } from '../../services/location/locationService';
 import { openMailApp } from '../../services/platform/platformService';
 import { CONSENT_CHANGED_EVENT, getConsentDate } from '../../services/privacy/privacyPrompts';
 import { LegalText } from '../privacy/LegalText';
+import { identityNumberHint, useOwnIdentityNumber } from '../privacy/OwnIdentityNumber';
 import { SettingsGroup, SettingsRow } from './SettingsUi';
 
 /** Verilen rızalar, veri hakları ve aydınlatma metni. */
 export const PrivacySettings: React.FC<{
   isLight: boolean;
   accountEmail: string;
+  /** Yalnız güvenlik biriminin personelinde: çıktıya basılacak T.C. kimlik numarası burada girilir ve silinir */
+  securityUnitId: string | null;
   onFeedback: (title: string, message: string) => void;
   onOpenPermissions: () => void;
   onOpenBackup: () => void;
-}> = ({ isLight, accountEmail, onFeedback, onOpenPermissions, onOpenBackup }) => {
+}> = ({ isLight, accountEmail, securityUnitId, onFeedback, onOpenPermissions, onOpenBackup }) => {
   const [consentDate, setConsentDate] = useState(() => getConsentDate('location'));
   const [textOpen, setTextOpen] = useState(false);
+  const identity = useOwnIdentityNumber({ unitId: securityUnitId, isLight, onFeedback });
 
   useEffect(() => {
     const sync = () => setConsentDate(getConsentDate('location'));
@@ -65,6 +69,15 @@ export const PrivacySettings: React.FC<{
             </button>
           )}
         </SettingsRow>
+        {securityUnitId && (
+          <SettingsRow
+            isLight={isLight}
+            icon={<IdCard className="w-5 h-5" />}
+            label="T.C. kimlik numaran"
+            hint={identityNumberHint(identity)}
+            onClick={identity.open}
+          />
+        )}
         <SettingsRow
           isLight={isLight}
           icon={<KeyRound className="w-5 h-5" />}
@@ -118,6 +131,7 @@ export const PrivacySettings: React.FC<{
           </div>
         )}
       </SettingsGroup>
+      {identity.sheet}
     </div>
   );
 };

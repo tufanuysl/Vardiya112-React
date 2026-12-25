@@ -1200,6 +1200,43 @@ service cloud.firestore {
         );
       }
 
+      // 9d-2. Subcollection: /units/{unitId}/identityNumbers/{personKey} (Güvenlik çizelgesi çıktısındaki T.C. kimlik no)
+      // Numarayı yalnız kişinin kendisi, onayladığı açıklama metninin tarihiyle yazar ve siler. Çizelgeyi
+      // düzenleyen ya da çıktısını alan yetkili yönetici okur; başkası adına yazamaz. Kayıt yedeğe ve ortak çizelgeye girmez.
+      match /identityNumbers/{personKey} {
+        function isSecurityUnit() {
+          let u = get(/databases/$(database)/documents/units/$(unitId)).data;
+          return u.get('institutionType', '') == 'GUVENLIK' || u.get('groupCycleMode', '') == 'SECURITY_NWH';
+        }
+        function isMyPersonKey() {
+          return isVerifiedUserInUnit(unitId) &&
+            profileKey(get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data) == personKey;
+        }
+        function isValidIdentityRecord(d) {
+          return d.keys().hasOnly(['unitId', 'personKey', 'ownerUid', 'number', 'noticeDate', 'updatedAt']) &&
+            d.keys().hasAll(['unitId', 'personKey', 'ownerUid', 'number', 'noticeDate', 'updatedAt']) &&
+            d.unitId == unitId && d.personKey == personKey && d.ownerUid == request.auth.uid &&
+            d.number is string && d.number.matches('^[1-9][0-9]{10}$') &&
+            d.noticeDate is string && d.noticeDate.size() >= 8 && d.noticeDate.size() <= 40 &&
+            d.updatedAt == request.time;
+        }
+
+        allow get: if isValidId(unitId) && isValidPersonKey(personKey) && (
+          (resource == null && isVerifiedUserInUnit(unitId)) ||
+          (resource != null && request.auth != null && resource.data.ownerUid == request.auth.uid) ||
+          hasExistingUnitAnyPermission(unitId, ['shift.edit', 'shift.export'], -2)
+        );
+        allow list: if isValidId(unitId) && hasExistingUnitAnyPermission(unitId, ['shift.edit', 'shift.export'], -2);
+
+        allow create, update: if isValidId(unitId) && isValidPersonKey(personKey) &&
+          isMyPersonKey() && isSecurityUnit() && isValidIdentityRecord(request.resource.data);
+
+        allow delete: if isValidId(unitId) && request.auth != null && (
+          (resource != null && resource.data.ownerUid == request.auth.uid) ||
+          hasExistingUnitAnyPermission(unitId, ['personnel.edit', 'personnel.delete'], -2)
+        );
+      }
+
       // 9e. Subcollection: /units/{unitId}/pulseResults/{yyyy-mm} (Anonim nabız anketi toplamı, sunucusuz)
       // Doğrulanmış personel ayda bir kez, toplamı artırarak yanıt verir: { unitId, month, count, sums: {q0,q1,q2} }.
       // Aynı yazımda pulseVoters/{ay}_{uid} kaydı oluşur; kayıt yanıt içermez ve yöneticiye kapalıdır.
@@ -2200,7 +2237,9 @@ service cloud.firestore {
           data.rowDensity in ['compact', 'normal', 'comfortable'] &&
           data.customTitle is string && data.customTitle.size() <= 120 &&
           data.cellHighlights is map && data.cellHighlights.size() <= 500 &&
-          (!('pdfDocMetaJson' in data) || (data.pdfDocMetaJson is string && data.pdfDocMetaJson.size() <= 4000)) &&
+          // T.C. kimlik numarası ortak çıktı ayarlarına yazılamaz
+          (!('pdfDocMetaJson' in data) || (data.pdfDocMetaJson is string && data.pdfDocMetaJson.size() <= 4000 &&
+            !data.pdfDocMetaJson.matches('(?s)(.*[^0-9])?[1-9][0-9]{10}([^0-9].*)?'))) &&
           data.createdAt is timestamp && data.updatedAt is timestamp;
         }
 
