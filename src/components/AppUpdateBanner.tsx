@@ -72,8 +72,8 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
   const progressBarBlock =
     isDownloading || isVerifying || isInstalling ? (
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-          <span className="font-semibold text-emerald-500">{phaseLabel}</span>
+        <div className="flex items-center justify-between text-[12px] font-semibold tabular-nums">
+          <span className="text-[var(--accent)]">{phaseLabel}</span>
           <span>
             {update.totalBytes > 0 && (isDownloading || isVerifying)
               ? `${formatApkSizeMB(update.bytesDownloaded)} / ${formatApkSizeMB(update.totalBytes)}`
@@ -86,7 +86,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
           }`}
         >
           <div
-            className="h-full bg-emerald-500 transition-all duration-150"
+            className="h-full bg-[var(--accent)] transition-all duration-150"
             style={{ width: `${Math.max(4, Math.min(100, update.progressPercent))}%` }}
           />
         </div>
@@ -133,7 +133,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
 
   const statusPillRow = (
     <div
-      className={`px-3 py-2 rounded-xl border text-[11px] font-mono tabular-nums flex items-center justify-between gap-2 flex-wrap ${
+      className={`px-3 py-2 rounded-2xl border text-[12px] font-semibold tabular-nums flex items-center justify-between gap-2 flex-wrap ${
         isLight
           ? 'bg-slate-50 border-slate-200 text-slate-600'
           : 'bg-slate-900/70 border-slate-800 text-slate-300'
@@ -141,7 +141,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
     >
       <span>Yüklü: {update.localVersion}</span>
       <span>→</span>
-      <span className="font-bold text-emerald-500">Yeni: {update.latestVersion}</span>
+      <span className="font-bold text-[var(--accent)]">Yeni: {update.latestVersion}</span>
       {primarySizeLabel && <span className="text-slate-400">· {primarySizeLabel}</span>}
     </div>
   );
@@ -301,59 +301,76 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
     );
   }
 
-  // OPTIONAL FLOATING UPDATE BANNER OR COMPLETED CONFIRMATION
+  // OPTIONAL FLOATING UPDATE CARD OR COMPLETED CONFIRMATION
+  // Ana sayfadaki kartlarla aynı dil: yuvarlak köşe, yüzey rengi, sade yazı. Sürüm satırı tek
+  // satırlık açıklamaya indi; birincil düğme uygulamanın vurgu rengini kullanır.
+  const muted = isLight ? 'text-slate-600' : 'text-slate-300';
+  const subtle = isLight ? 'text-slate-500' : 'text-slate-400';
+  const versionLine = isCompleted
+    ? `Uygulaman ${update.localVersion} sürümüne güncellendi.`
+    : [
+        update.localVersion ? `Şu an ${update.localVersion}` : '',
+        primarySizeLabel,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+  const notes = isCompleted ? '' : update.releaseNotes || update.releaseTitle;
+  const secondaryBtn = `h-11 px-4 rounded-2xl border text-[13px] font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-60 border-[var(--border)] ${
+    isLight ? 'bg-white hover:bg-slate-50 text-slate-700' : 'bg-[var(--surface)] hover:bg-slate-800 text-slate-200'
+  }`;
+
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-20 sm:bottom-5 left-1/2 -translate-x-1/2 z-[85] w-[calc(100%-1.5rem)] max-w-md animate-fade-in"
+      className="fixed bottom-24 sm:bottom-5 left-1/2 -translate-x-1/2 z-[85] w-[calc(100%-1.5rem)] max-w-sm animate-fade-in"
     >
       <div
-        className={`rounded-2xl border shadow-2xl p-3.5 space-y-2.5 backdrop-blur-md ${
-          isError
-            ? isLight
-              ? 'bg-white/95 border-rose-300 text-slate-900'
-              : 'bg-[#0e1628]/95 border-rose-500/45 text-white'
-            : isLight
-            ? 'bg-white/95 border-emerald-300 text-slate-900'
-            : 'bg-[#0e1628]/95 border-emerald-500/40 text-white'
-        }`}
+        className={`rounded-3xl border p-4 space-y-3 overflow-hidden backdrop-blur-md [background-image:var(--summary-bg,linear-gradient(to_right,var(--surface),var(--surface-2)))] shadow-[0_18px_40px_-12px_rgba(0,0,0,0.55)] ${
+          isError ? 'border-rose-500/50' : 'border-[var(--summary-border,var(--border))]'
+        } ${isLight ? 'text-slate-900' : 'text-white'}`}
       >
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-500 flex items-center justify-center shrink-0 mt-0.5">
-              {isCompleted ? (
-                <CheckCircle2 className="w-4 h-4" />
-              ) : update.hasOtaPackage || update.hasApkPackage ? (
-                <Download className="w-4 h-4" />
-              ) : (
-                <RefreshCw className={`w-4 h-4 ${isBusy ? 'animate-spin' : ''}`} />
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+              isCompleted
+                ? 'bg-emerald-500/15 text-emerald-500'
+                : isError
+                ? 'bg-rose-500/15 text-rose-500'
+                : 'bg-[var(--accent-soft)] text-[var(--accent)]'
+            }`}
+          >
+            {isCompleted ? (
+              <CheckCircle2 className="w-5 h-5" />
+            ) : isBusy ? (
+              <Loader2 className="w-5 h-5 animate-spin" />
+            ) : update.hasOtaPackage || update.hasApkPackage ? (
+              <Download className="w-5 h-5" />
+            ) : (
+              <RefreshCw className="w-5 h-5" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <span className="font-display font-extrabold text-[16px] leading-tight tracking-[-0.01em]">
+                {phaseLabel}
+              </span>
+              {!isCompleted && update.latestVersion && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums bg-[var(--accent-soft)] text-[var(--accent)]">
+                  {update.latestVersion}
+                </span>
               )}
             </div>
-            <div className="min-w-0">
-              <div className="text-xs font-extrabold leading-tight flex items-center gap-1.5 flex-wrap">
-                <span>{phaseLabel}</span>
-                {!isCompleted && (
-                  <span className="font-mono text-emerald-500">{update.latestVersion}</span>
-                )}
-              </div>
-              <p
-                className={`text-[11px] leading-snug mt-0.5 line-clamp-2 ${
-                  isLight ? 'text-slate-600' : 'text-slate-300'
-                }`}
-              >
-                {isCompleted
-                  ? `Uygulamanız ${update.localVersion} sürümüne başarıyla güncellendi.`
-                  : update.releaseNotes || update.releaseTitle}
-              </p>
-            </div>
+            {versionLine && (
+              <div className={`mt-0.5 text-[12px] font-semibold tabular-nums ${subtle}`}>{versionLine}</div>
+            )}
           </div>
           {!isDownloading && !isVerifying && !isInstalling && (
             <button
               type="button"
               onClick={update.dismissBanner}
-              className={`p-1 rounded-lg transition cursor-pointer shrink-0 ${
-                isLight ? 'hover:bg-slate-100 text-slate-500' : 'hover:bg-slate-800 text-slate-400'
+              className={`-mr-1 -mt-1 p-2 rounded-xl transition cursor-pointer shrink-0 ${
+                isLight ? 'hover:bg-slate-100 text-slate-500' : 'hover:bg-white/5 text-slate-400'
               }`}
               aria-label="Güncelleme bildirimini kapat"
             >
@@ -362,20 +379,15 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
           )}
         </div>
 
-        {!isCompleted && statusPillRow}
+        {notes && <p className={`text-[13px] leading-snug line-clamp-2 ${muted}`}>{notes}</p>}
+
         {progressBarBlock}
         {errorOrPermissionBlock}
 
         {isReady && !update.permissionRequired && !isCompleted && (
-          <div
-            className={`px-3 py-2 rounded-xl border text-[11px] flex items-center gap-2 ${
-              isLight
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-emerald-950/35 border-emerald-500/35 text-emerald-200'
-            }`}
-          >
+          <div className={`flex items-center gap-2 text-[12px] font-semibold ${muted}`}>
             <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500" />
-            <span>APK dosyası doğrulandı ve cihazınıza indirildi.</span>
+            <span>APK dosyası doğrulandı ve cihazına indirildi.</span>
           </div>
         )}
 
@@ -385,17 +397,19 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
               <button
                 type="button"
                 onClick={() => void update.cancelDownload()}
-                className="flex-1 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                className="flex-1 min-w-0 h-11 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white text-[13px] font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
-                <X className="w-3.5 h-3.5 shrink-0" />
-                <span>İptal Et</span>
+                <X className="w-4 h-4 shrink-0" />
+                <span>İptal et</span>
               </button>
             ) : (
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={() => void (isError ? update.retryUpdate() : update.applyUpdate())}
-                className="flex-1 h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                className={`flex-1 min-w-0 h-11 px-4 rounded-2xl text-[13px] font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 truncate ${
+                  isLight ? 'bg-slate-900 hover:bg-slate-800 text-white' : 'bg-white hover:bg-slate-100 text-slate-900'
+                }`}
               >
                 {renderPrimaryActionContent(true)}
               </button>
@@ -406,28 +420,16 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({ update, isLigh
                 type="button"
                 disabled={isBusy}
                 onClick={() => void update.downloadApkFile()}
-                className={`h-9 px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer shrink-0 disabled:opacity-60 ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                }`}
+                className={secondaryBtn}
                 title="İmzalı APK dosyasını indir"
               >
-                <Download className="w-3.5 h-3.5 text-emerald-500" />
+                <Download className="w-4 h-4" />
                 <span>APK</span>
               </button>
             )}
 
             {!isDownloading && !isVerifying && !isInstalling && (
-              <button
-                type="button"
-                onClick={update.dismissBanner}
-                className={`h-9 px-3 rounded-xl border text-xs font-semibold transition cursor-pointer shrink-0 ${
-                  isLight
-                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-                }`}
-              >
+              <button type="button" onClick={update.dismissBanner} className={secondaryBtn}>
                 Sonra
               </button>
             )}

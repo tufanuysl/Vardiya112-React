@@ -49,7 +49,7 @@ export const OvertimeSheet: React.FC<{
 
   return (
     <Sheet title={`Fazla mesai, ${MONTHS[month - 1]} ${year}`} isLight={isLight} onClose={onClose}>
-      <div className="flex flex-col gap-4 text-ya-ink">
+      <div className="flex flex-col gap-4 min-w-0 text-ya-ink break-words">
         <p className="text-[34px] font-extrabold leading-none">
           {result.overtimeHours} <span className="text-lg font-bold">saat fazla</span>
         </p>
@@ -65,12 +65,12 @@ export const OvertimeSheet: React.FC<{
 
         {editing ? (
           <div className="flex flex-col gap-3">
-            <div className="grid grid-cols-2 gap-3 items-start">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
               <Field label="Saat ücreti (TL)" hint="Kurumunun uyguladığı">
-                <TextInput type="number" inputMode="decimal" min={0} step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} />
+                <TextInput type="number" inputMode="decimal" min={0} step="0.01" size={1} className="min-w-0" value={rate} onChange={(e) => setRate(e.target.value)} />
               </Field>
               <Field label="Aylık üst sınır" hint="Saat; yoksa boş bırak">
-                <TextInput type="number" inputMode="numeric" min={0} value={cap} onChange={(e) => setCap(e.target.value)} />
+                <TextInput type="number" inputMode="numeric" min={0} size={1} className="min-w-0" value={cap} onChange={(e) => setCap(e.target.value)} />
               </Field>
             </div>
             <p className="text-[13px] leading-snug text-ya-sub">Bu bilgiler yalnız bu telefonda durur.</p>
@@ -84,7 +84,7 @@ export const OvertimeSheet: React.FC<{
             </div>
           </div>
         ) : pay.amount === null ? (
-          <Btn className="self-start" onClick={() => setEditing(true)}>
+          <Btn className="self-stretch sm:self-start" onClick={() => setEditing(true)}>
             Tahmini tutarı görmek için saat ücretini yaz
           </Btn>
         ) : (
