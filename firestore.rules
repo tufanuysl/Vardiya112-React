@@ -996,6 +996,47 @@ service cloud.firestore {
         );
       }
 
+      // 9d. Subcollection: /units/{unitId}/leavePlans/{uid_yıl} (Yıllık izin planı)
+      // Kişi yalnız kendi planını yazar ve okur; izin yetkili yönetici birimin planlarını okur.
+      match /leavePlans/{planId} {
+        function leavePlanCallerProfile() {
+          return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
+        }
+        function isValidLeavePlan(d) {
+          return d.keys().hasOnly(['unitId', 'ownerUid', 'personName', 'groupIdx', 'year', 'periods', 'note', 'updatedAt']) &&
+            d.keys().hasAll(['unitId', 'ownerUid', 'personName', 'groupIdx', 'year', 'periods', 'note', 'updatedAt']) &&
+            d.unitId == unitId &&
+            d.ownerUid is string && d.ownerUid.size() >= 1 && d.ownerUid.size() <= 128 &&
+            d.personName is string && d.personName.size() >= 1 && d.personName.size() <= 100 &&
+            d.groupIdx is int && d.groupIdx >= 0 && d.groupIdx <= 9 &&
+            d.year is int && d.year >= 2024 && d.year <= 2100 &&
+            d.periods is list && d.periods.size() >= 1 && d.periods.size() <= 3 &&
+            d.note is string && d.note.size() <= 200 &&
+            d.updatedAt is timestamp;
+        }
+        function canReadUnitLeavePlans() {
+          return hasExistingUnitAnyPermission(unitId, ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau'], -2);
+        }
+
+        allow read: if request.auth != null && isValidId(unitId) && (
+          (resource == null || resource.data.ownerUid == request.auth.uid) ||
+          canReadUnitLeavePlans()
+        );
+
+        allow create, update: if isValidId(unitId) && isValidId(planId) &&
+          planId == request.auth.uid + '_' + string(request.resource.data.year) &&
+          isVerifiedUserInUnit(unitId) &&
+          isValidLeavePlan(request.resource.data) &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          personSlug(request.resource.data.personName) == profileKey(leavePlanCallerProfile()) &&
+          request.resource.data.groupIdx == leavePlanCallerProfile().get('myGroupIdx', -1) &&
+          request.resource.data.updatedAt == request.time;
+
+        allow delete: if isValidId(unitId) && request.auth != null && (
+          resource.data.ownerUid == request.auth.uid || canReadUnitLeavePlans()
+        );
+      }
+
       // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}
       match /rosterNotes/{noteId} {
         function isValidUnitRosterNote(data, uId) {

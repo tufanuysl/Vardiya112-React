@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type { NoteItem, UnitLeaveRequestDoc } from '../../types';
 import { isLeaveRequestPendingStatus } from '../../utils/approvalWorkflow';
 import { AnnualLeaveCard } from '../AnnualLeaveCard';
+import { LeavePlanCard } from '../LeavePlanCard';
 import { Btn, Card, Empty, H2, Row, Segmented, yaScope } from '../admin/ui';
 import { ownRequestLine, RequestIcon, requestState } from './RecordRow';
 
@@ -17,10 +18,13 @@ interface MyPetitionsProps {
   isFirstLook: (requestId: string) => boolean;
   onOpen?: (req: UnitLeaveRequestDoc) => void;
   onNew?: () => void;
+  /** Yıllık izin planı için kurum ve hesap; yoksa kart çizilmez */
+  unitId?: string | null;
+  uid?: string | null;
 }
 
 /** Ayarlar > Dilekçelerim: gönderilen izin ve takas talepleri. */
-export const MyPetitions: React.FC<MyPetitionsProps> = ({ requests, notes, me, isLight, showAllowance, isFirstLook, onOpen, onNew }) => {
+export const MyPetitions: React.FC<MyPetitionsProps> = ({ requests, notes, me, isLight, showAllowance, isFirstLook, onOpen, onNew, unitId, uid }) => {
   const [filter, setFilter] = useState<Filter>('ALL');
   const shown = requests.filter((r) => filter === 'ALL' || r.type === (filter === 'LEAVE' ? 'İzin / Rapor' : 'Nöbet Değişimi'));
   const waiting = shown.filter((r) => isLeaveRequestPendingStatus(r.status));
@@ -61,6 +65,7 @@ export const MyPetitions: React.FC<MyPetitionsProps> = ({ requests, notes, me, i
         </Btn>
       )}
       {showAllowance && <AnnualLeaveCard notes={notes} leaveRequests={requests} isLight={isLight} />}
+      {showAllowance && unitId && uid && <LeavePlanCard unitId={unitId} uid={uid} isLight={isLight} />}
       {requests.length > 0 && (
         <Segmented<Filter>
           label="Hangi dilekçeler?"
