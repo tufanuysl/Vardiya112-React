@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Copy, ExternalLink, HeartHandshake, RefreshCw } from 'lucide-react';
+import { Copy, HeartHandshake, RefreshCw } from 'lucide-react';
 import type { AppSettings, NoteItem, RefRecord } from '../types';
 import {
   CALENDAR_FEED_CHANGED_EVENT,
@@ -7,13 +7,10 @@ import {
   disableCalendarFeed,
   enableCalendarFeed,
   getCalendarFeedState,
-  getCalendarFeedUrl,
   getFamilyStatusUrl,
-  getGoogleCalendarSubscribeUrl,
   rotateCalendarFeed,
 } from '../services/calendar/calendarFeedService';
 import { copyTextToClipboard } from '../services/share/shareService';
-import { openExternalSystemUrl } from '../services/platform/platformService';
 
 interface CalendarFeedCardProps {
   settings: AppSettings;
@@ -72,14 +69,14 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
     try {
       if (kind === 'enable') {
         await enableCalendarFeed(settings, refHistory, notes);
-        onFeedback('Takvim linki hazır', 'Google Takvim\'e eklemek için düğmeye bas.');
+        onFeedback('Aile sayfası hazır', 'Linki kopyalayıp güvendiğin kişilerle paylaşabilirsin.');
       } else if (kind === 'rotate') {
         await rotateCalendarFeed(settings, refHistory, notes);
         setConfirmRotate(false);
         onFeedback('Yeni link oluşturuldu', 'Eski link artık çalışmıyor.');
       } else {
         await disableCalendarFeed();
-        onFeedback('Takvim linki kapatıldı', 'Sunucudaki nöbet dosyan silindi.');
+        onFeedback('Aile sayfası kapatıldı', 'Nöbet bilgilerin silindi, eski link çalışmaz.');
       }
       setState(getCalendarFeedState());
     } catch (err: unknown) {
@@ -89,13 +86,13 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
     }
   };
 
-  const feedUrl = state.token ? getCalendarFeedUrl(state.token) : '';
+  const pageUrl = state.token ? getFamilyStatusUrl(state.token) : '';
 
   return (
     <section>
       <div className="flex items-center justify-between mb-1.5 px-1">
         <h3 className={`text-[13px] font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-          Kendini güncelleyen takvim linki
+          Aile sayfası
         </h3>
         <span className={`text-[11px] font-semibold ${isOn ? 'text-emerald-600' : muted}`}>
           {isOn ? 'Açık' : 'Kapalı'}
@@ -109,25 +106,25 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
               isLight ? 'bg-sky-500/12 text-sky-600' : 'bg-sky-500/15 text-sky-400'
             }`}
           >
-            <Calendar className="w-4 h-4" />
+            <HeartHandshake className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-bold">Nöbetlerin telefon takviminde</div>
+            <div className="text-sm font-bold">Ailen nöbette olup olmadığını görsün</div>
             <div className={`text-[13px] leading-snug ${muted}`}>
-              Google Takvim bir kez abone olur, değişiklikleri kendisi çeker
+              Giriş istemeyen sade bir sayfa: şu an nöbette mi, sıradaki nöbet ne zaman
             </div>
           </div>
         </div>
 
         {isSignedIn && !isOn && (
           <p className={`text-[13px] leading-snug ${muted}`}>
-            Nöbet ve izin günlerin sunucuda özel bir linkte durur. Linki bilen herkes görebilir; istediğin an kapatırsın.
+            Nöbet ve izin günlerin özel bir linkte durur. Linki bilen herkes görebilir; istediğin an kapatırsın.
           </p>
         )}
 
         {!isSignedIn ? (
           <div className={`text-[13px] ${muted}`}>
-            Link için Google hesabınla giriş yapman gerekiyor.
+            Aile sayfası için giriş yapman gerekiyor.
           </div>
         ) : !isOn ? (
           <button
@@ -136,8 +133,8 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
             onClick={() => void run('enable')}
             className="h-11 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
           >
-            <Calendar className="w-3.5 h-3.5 shrink-0" />
-            <span>{busy === 'enable' ? 'Hazırlanıyor…' : 'Takvim linkimi oluştur'}</span>
+            <HeartHandshake className="w-3.5 h-3.5 shrink-0" />
+            <span>{busy === 'enable' ? 'Hazırlanıyor…' : 'Aile sayfamı oluştur'}</span>
           </button>
         ) : (
           <>
@@ -146,58 +143,30 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
                 isLight ? 'bg-slate-100 text-slate-700' : 'bg-slate-950/60 text-slate-300'
               }`}
             >
-              {feedUrl}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await openExternalSystemUrl(getGoogleCalendarSubscribeUrl(state.token as string));
-                  if (!ok) onFeedback('Google Takvim açılamadı', 'Linki kopyalayıp takvimine ekleyebilirsin.');
-                }}
-                className="h-11 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                <span>Google Takvim'e Ekle</span>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await copyTextToClipboard(feedUrl);
-                  onFeedback(
-                    ok ? 'Link kopyalandı' : 'Link kopyalanamadı',
-                    ok ? 'Takvim uygulamasında "URL\'den ekle" ile kullan.' : 'Linke basılı tutup elle kopyala.'
-                  );
-                }}
-                className={`h-11 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${secondaryBtn}`}
-              >
-                <Copy className="w-3.5 h-3.5 shrink-0" />
-                <span>Linki Kopyala</span>
-              </button>
+              {pageUrl}
             </div>
 
             <button
               type="button"
               onClick={async () => {
-                const ok = await copyTextToClipboard(getFamilyStatusUrl(state.token as string));
+                const ok = await copyTextToClipboard(pageUrl);
                 onFeedback(
                   ok ? 'Aile sayfası kopyalandı' : 'Link kopyalanamadı',
                   ok
                     ? 'Bu sayfa şu an nöbette olup olmadığını ve sıradaki nöbetini gösterir. Yalnız güvendiğin kişilerle paylaş.'
-                    : 'Bir süre sonra tekrar dene.'
+                    : 'Linke basılı tutup elle kopyala.'
                 );
               }}
-              className={`h-11 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${secondaryBtn}`}
+              className="h-11 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
             >
-              <HeartHandshake className="w-3.5 h-3.5 shrink-0" />
-              <span>Aile Sayfasını Kopyala</span>
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              <span>Linki Kopyala</span>
             </button>
 
             <div className={`text-[13px] leading-snug ${muted}`}>
-              Bir ay geriye, altı ay ileriye nöbetlerin ve izin günlerin bu linkte.
+              Sayfa uygulamayı her açtığında güncellenir.
               {state.lastPublishedAt ? ` Son güncelleme ${formatUpdatedAt(state.lastPublishedAt)}.` : ''}
-              {' '}Linki bilen herkes nöbet saatlerini görebilir; başkasıyla paylaşma.
+              {' '}Linki bilen herkes nöbet saatlerini görebilir.
             </div>
 
             {confirmRotate ? (
@@ -207,7 +176,7 @@ export const CalendarFeedCard: React.FC<CalendarFeedCardProps> = ({
                 }`}
               >
                 <div className="text-[11px] font-semibold leading-snug">
-                  Eski link çalışmayı bırakır; takvimine yeni linki yeniden eklemen gerekir.
+                  Eski link çalışmayı bırakır; yeni linki yeniden paylaşman gerekir.
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button

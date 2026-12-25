@@ -67,7 +67,7 @@ import {
   pickBestAudioRecordingMimeType,
   transcribeVoiceAudioBlob,
 } from '../services/audio/voiceInputService';
-import { API_ENDPOINTS } from '../config/appConfig';
+import { API_ENDPOINTS, hasAppServer } from '../config/appConfig';
 import { formatFriendlyApiError, toAbsoluteApiUrl } from '../services/api/apiClient';
 import {
   DEFAULT_WEATHER_CITY,
@@ -703,7 +703,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   };
 
   const startAudioRecorderFallback = async (groupIdx: number): Promise<boolean> => {
-    if (typeof MediaRecorder === 'undefined') {
+    // Kaydı yazıya çeviren sunucu ücretsiz sürümde yok; telefonun kendi ses tanıması kullanılır.
+    if (!hasAppServer() || typeof MediaRecorder === 'undefined') {
       return false;
     }
 

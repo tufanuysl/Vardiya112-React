@@ -16,7 +16,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, getAuthHeaders, handleFirestoreError, OperationType } from '../firebase';
-import { API_ENDPOINTS, DEFAULT_CLOUD_API_BASE } from '../config/appConfig';
+import { API_ENDPOINTS, DEFAULT_CLOUD_API_BASE, hasAppServer } from '../config/appConfig';
 import { apiGetJson, toAbsoluteApiUrl } from './api/apiClient';
 import {
   getNativePlugin,
@@ -297,7 +297,7 @@ export function subscribeToServerAppUpdates(
   onManifest: (manifest: ServerAppVersionManifest) => void,
   deviceId?: string
 ): () => void {
-  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+  if (!hasAppServer() || typeof window === 'undefined' || typeof EventSource === 'undefined') {
     return () => {};
   }
 
@@ -371,6 +371,7 @@ export function subscribeToServerAppUpdates(
 }
 
 export async function notifyServerAppReleaseBroadcast(): Promise<void> {
+  if (!hasAppServer()) return;
   try {
     if (!auth.currentUser) return;
     const authHeaders = await getAuthHeaders();
@@ -1141,6 +1142,13 @@ export async function buildAndPublishLiveOtaUpdate(params: {
   };
 }
 
+/** Sunucu yolu (/api/...) ücretsiz sürümde yoktur; paket Firestore'dan iner. Tam adresler aynen kalır. */
+function serverlessDirectUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  if (!url.startsWith('/')) return url;
+  return hasAppServer() ? toAbsoluteApiUrl(url) : undefined;
+}
+
 export async function prepareLiveOtaUpdate(options: {
   releaseId: string;
   version: string;
@@ -1153,16 +1161,12 @@ export async function prepareLiveOtaUpdate(options: {
   signal?: AbortSignal;
   onProgress?: (progress: PackageTransferProgress) => void;
 }) {
-  const directUrl = options.otaDownloadUrl
-    ? options.otaDownloadUrl.startsWith('/')
-      ? toAbsoluteApiUrl(options.otaDownloadUrl)
-      : options.otaDownloadUrl
-    : undefined;
+  const directUrl = serverlessDirectUrl(options.otaDownloadUrl);
 
   const bytes = await downloadVerifiedBinaryWithFallback({
     directUrl,
     packageId: options.otaPackageId,
-    preferFirestore: isElectronDesktop(),
+    preferFirestore: isElectronDesktop() || !hasAppServer(),
     expectedSha256: options.otaSha256,
     expectedSizeBytes: options.otaSizeBytes,
     signal: options.signal,
@@ -1213,15 +1217,12 @@ export async function downloadVerifiedApkToDevice(options: {
     await openWebAppInBrowser();
     throw new Error(`Bu APK dosya kaydedemiyor, tarayıcı açıldı. ${APK_VIA_BROWSER_HINT}`);
   }
-  const directUrl = options.apkDownloadUrl
-    ? options.apkDownloadUrl.startsWith('/')
-      ? toAbsoluteApiUrl(options.apkDownloadUrl)
-      : options.apkDownloadUrl
-    : undefined;
+  const directUrl = serverlessDirectUrl(options.apkDownloadUrl);
 
   const bytes = await downloadVerifiedBinaryWithFallback({
     directUrl,
     packageId: options.apkPackageId,
+    preferFirestore: !hasAppServer(),
     expectedSha256: options.apkSha256,
     expectedSizeBytes: options.apkSizeBytes,
     signal: options.signal,

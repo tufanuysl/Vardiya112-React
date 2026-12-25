@@ -18,7 +18,7 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { auth, db, getAuthHeaders, handleFirestoreError, OperationType } from '../firebase';
-import { API_ENDPOINTS } from '../config/appConfig';
+import { API_ENDPOINTS, hasAppServer } from '../config/appConfig';
 import { toAbsoluteApiUrl } from './api/apiClient';
 import { getPlatformInfo } from './platform/platformService';
 import type {
@@ -211,6 +211,7 @@ export async function registerOrHeartbeatCurrentDevice(params: {
 
   // 1) Server live heartbeat (tracks online presence + SSE pairing)
   const serverHeartbeatPromise = (async () => {
+    if (!hasAppServer()) return;
     try {
       const headers = await getAuthHeaders();
       const url = toAbsoluteApiUrl(API_ENDPOINTS.DEVICES_HEARTBEAT);
@@ -426,6 +427,7 @@ export function subscribeAllRegisteredDevicesForSuperAdmin(
 }
 
 export async function fetchServerConnectedDevices(): Promise<ServerConnectedDeviceInfo[]> {
+  if (!hasAppServer()) return [];
   if (!auth.currentUser) return [];
   try {
     const headers = await getAuthHeaders();
@@ -526,7 +528,7 @@ export async function pushUpdateToRegisteredDevices(params: {
 
   // 1) Push real-time SSE signal through server (instant delivery to online devices)
   let serverNotified = 0;
-  try {
+  if (hasAppServer()) try {
     const headers = await getAuthHeaders();
     const url = toAbsoluteApiUrl(API_ENDPOINTS.DEVICES_PUSH_UPDATE);
     const resp = await fetch(url, {

@@ -24,7 +24,7 @@ import { isPermissionDenied } from '../../../utils/permissionDenied';
 import { DEFAULT_WEATHER_CITY, TURKISH_PROVINCES } from '../../../utils/weather';
 import { DelegationHistoryCard } from '../../DelegationHistory';
 import { DesktopBuildPanel } from '../../DesktopBuildPanel';
-import { API_ENDPOINTS } from '../../../config/appConfig';
+import { API_ENDPOINTS, hasAppServer } from '../../../config/appConfig';
 import { toAbsoluteApiUrl } from '../../../services/api/apiClient';
 import { DeveloperFeedbackCard } from '../../DeveloperFeedbackCard';
 import { accessErrorText, askConfirm, useAccounts } from '../accounts';
@@ -635,7 +635,7 @@ export const DownloadPage: React.FC<PageProps> = ({ c }) => {
   );
   return (
     <div className="max-w-[860px]">
-      {c.isSuperAdmin ? (
+      {c.isSuperAdmin && hasAppServer() ? (
         <DesktopBuildPanel mode="list" isLight={c.isLight} onTriggerToast={c.onTriggerToast}>
           {android}
         </DesktopBuildPanel>

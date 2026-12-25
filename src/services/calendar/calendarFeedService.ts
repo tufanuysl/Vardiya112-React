@@ -1,16 +1,17 @@
 /**
- * Kendini güncelleyen takvim linki (abonelik akışı).
+ * Aile sayfası (sunucusuz).
  *
- * Uygulama, kişinin nöbetlerinden bir .ics dosyası üretir ve sunucuya yükler.
- * Sunucu bunu gizli bir adreste yayınlar; Google Takvim gibi uygulamalar bu adrese
- * abone olur ve belirli aralıklarla kendisi yeniler. Uygulama her açıldığında
- * veya nöbet bilgisi değiştiğinde dosya yeniden yüklenir.
+ * Uygulama, kişinin nöbetlerinden bir .ics metni üretir ve Firestore'da gizli kimlikli bir kayda yazar:
+ * familyPages/{kimlik}. vardiya112.web.app/aile.html#kimlik sayfası bu kaydı okuyup şu anki durumu ve
+ * sıradaki nöbeti gösterir. Uygulama her açıldığında veya nöbet bilgisi değiştiğinde kayıt yenilenir.
+ * Kendini güncelleyen takvim aboneliği sunucu gerektirdiği için ücretsiz sürümde yoktur.
  */
 import type { AppSettings, NoteItem, RefRecord } from '../../types';
 import { isSamePersonNameTR, querySingleDayForGroup, toISODate } from '../../shiftEngine';
-import { ApiError, apiRequest, toAbsoluteApiUrl } from '../api/apiClient';
-import { API_ENDPOINTS } from '../../config/appConfig';
-import { auth } from '../../firebase';
+import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { FAMILY_PAGE_URL } from '../../config/deployment';
+import { auth, db } from '../../firebase';
+import { FAMILY_PAGE_COLLECTION, isFamilyPageToken, newFamilyPageToken } from '../../utils/familyPage';
 
 export const CALENDAR_FEED_CHANGED_EVENT = 'vardiya112-calendar-feed-changed';
 // Hesaba bağlıdır: aynı telefonda giren başka biri için kendiliğinden link açılmaz.
@@ -38,7 +39,7 @@ export function getCalendarFeedState(): CalendarFeedState {
     const parsed = JSON.parse(raw) as Partial<CalendarFeedState>;
     return {
       enabled: parsed.enabled === true,
-      token: typeof parsed.token === 'string' && /^[a-f0-9]{64}$/.test(parsed.token) ? parsed.token : null,
+      token: typeof parsed.token === 'string' && isFamilyPageToken(parsed.token) ? parsed.token : null,
       lastHash: typeof parsed.lastHash === 'string' ? parsed.lastHash : null,
       lastPublishedAt: typeof parsed.lastPublishedAt === 'string' ? parsed.lastPublishedAt : null,
     };
@@ -60,19 +61,9 @@ function saveCalendarFeedState(state: CalendarFeedState): void {
   }
 }
 
-export function getCalendarFeedUrl(token: string): string {
-  return toAbsoluteApiUrl(`${API_ENDPOINTS.CALENDAR_FEED}/${token}.ics`);
-}
-
-/** Aile için sade "nöbetteyim" sayfası; takvim linkiyle aynı gizli kimliği kullanır. */
+/** Aile için sade "nöbetteyim" sayfası. Kimlik # işaretinden sonra gelir, Hosting'e gönderilmez. */
 export function getFamilyStatusUrl(token: string): string {
-  return toAbsoluteApiUrl(`${API_ENDPOINTS.CALENDAR_FEED.replace(/\/feed$/, '/status')}/${token}`);
-}
-
-/** Google Takvim'in "URL ile ekle" sayfasını bu linkle açar. */
-export function getGoogleCalendarSubscribeUrl(token: string): string {
-  const webcal = getCalendarFeedUrl(token).replace(/^https?:\/\//i, 'webcal://');
-  return `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcal)}`;
+  return `${FAMILY_PAGE_URL}#${token}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -236,41 +227,63 @@ function hashText(text: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Sunucu ile eşitleme
+// Firestore ile eşitleme
 // ---------------------------------------------------------------------------
 
-/** Sunucudaki link, bu cihazın bildiği linkten farklı (başka cihazdan yenilendi ya da kapatıldı). */
+/** Kayıt bu cihazın bildiği kimlikte artık yok (başka cihazdan yenilendi ya da kapatıldı). */
 class CalendarFeedChangedError extends Error {}
 
-async function uploadFeed(ics: string, rotate: boolean, expectedToken?: string): Promise<string> {
-  const res = await apiRequest<{ token?: string }>(API_ENDPOINTS.CALENDAR_FEED, {
-    method: 'POST',
-    body: expectedToken ? { icsContent: ics, rotate, expectedToken } : { icsContent: ics, rotate },
-    headers: { 'Content-Type': 'application/json' },
-  }).catch((err: unknown) => {
-    // Eski sunucu bu adresi tanımaz: 404 ya da takvim yerine uygulama sayfası (200) döner.
-    if (err instanceof ApiError && (err.code === 'NOT_FOUND' || err.status === 200)) {
-      throw new Error('Takvim linki sunucuda henüz açılmamış. Yönetici sunucuyu güncelleyince çalışır; o zamana kadar üstteki düğmeyle ekleyebilirsin.');
-    }
-    if (err instanceof ApiError && err.status === 409) {
-      throw new CalendarFeedChangedError('Takvim linki başka bir cihazdan yenilendi ya da kapatıldı.');
-    }
-    throw err;
-  });
-  if (!res.token || !/^[a-f0-9]{64}$/.test(res.token)) {
-    throw new Error('Takvim linki oluşturulamadı.');
-  }
-  return res.token;
+const pageRef = (token: string) => doc(db, FAMILY_PAGE_COLLECTION, token);
+
+function requireUid(): string {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Aile sayfası için giriş yapman gerekiyor.');
+  return uid;
 }
 
-/** Linki açar (yoksa oluşturur) ve güncel takvimi yükler. */
+/** Yeni kimlikle kayıt açar; eski kimlik verilirse onu siler. */
+async function createPage(ics: string, oldToken?: string | null): Promise<string> {
+  const uid = requireUid();
+  const token = newFamilyPageToken();
+  await setDoc(pageRef(token), { ownerUid: uid, content: ics, updatedAt: serverTimestamp() });
+  if (oldToken) await deleteDoc(pageRef(oldToken)).catch(() => undefined);
+  return token;
+}
+
+/** Var olan kaydı yeniler; kayıt yoksa (başka cihazdan kapatıldı) hata verir. */
+async function updatePage(token: string, ics: string): Promise<void> {
+  requireUid();
+  try {
+    await updateDoc(pageRef(token), { content: ics, updatedAt: serverTimestamp() });
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'not-found' || code === 'permission-denied') {
+      throw new CalendarFeedChangedError('Aile sayfası başka bir cihazdan yenilendi ya da kapatıldı.');
+    }
+    throw err;
+  }
+}
+
+/** Aile sayfasını açar (yoksa oluşturur) ve güncel nöbetleri yazar. */
 export async function enableCalendarFeed(
   settings: AppSettings,
   refHistory: RefRecord[],
   notes: NoteItem[]
 ): Promise<CalendarFeedState> {
   const { ics } = buildShiftFeedICS(settings, refHistory, notes);
-  const token = await uploadFeed(ics, false);
+  const current = getCalendarFeedState();
+  let token: string;
+  if (current.token) {
+    try {
+      await updatePage(current.token, ics);
+      token = current.token;
+    } catch (err) {
+      if (!(err instanceof CalendarFeedChangedError)) throw err;
+      token = await createPage(ics);
+    }
+  } else {
+    token = await createPage(ics);
+  }
   const next: CalendarFeedState = {
     enabled: true,
     token,
@@ -288,7 +301,7 @@ export async function rotateCalendarFeed(
   notes: NoteItem[]
 ): Promise<CalendarFeedState> {
   const { ics } = buildShiftFeedICS(settings, refHistory, notes);
-  const token = await uploadFeed(ics, true);
+  const token = await createPage(ics, getCalendarFeedState().token);
   const next: CalendarFeedState = {
     enabled: true,
     token,
@@ -299,13 +312,10 @@ export async function rotateCalendarFeed(
   return next;
 }
 
-/** Linki kapatır; sunucudaki dosya silinir ve eski adres çalışmaz. */
+/** Sayfayı kapatır; kayıt silinir ve eski adres çalışmaz. */
 export async function disableCalendarFeed(): Promise<void> {
-  await apiRequest<{ ok?: boolean }>(`${API_ENDPOINTS.CALENDAR_FEED}/disable`, {
-    method: 'POST',
-    body: {},
-    headers: { 'Content-Type': 'application/json' },
-  });
+  const token = getCalendarFeedState().token;
+  if (token) await deleteDoc(pageRef(token));
   saveCalendarFeedState({ ...EMPTY_STATE });
 }
 
@@ -330,11 +340,11 @@ export async function refreshCalendarFeedIfNeeded(
   if (hash === state.lastHash && !stale) return false;
 
   try {
-    const token = await uploadFeed(ics, false, state.token);
+    await updatePage(state.token, ics);
     if (getCalendarFeedState().token !== state.token) return false;
     saveCalendarFeedState({
       enabled: true,
-      token,
+      token: state.token,
       lastHash: hash,
       lastPublishedAt: new Date().toISOString(),
     });

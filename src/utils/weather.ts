@@ -1,3 +1,4 @@
+import { hasAppServer } from '../config/appConfig';
 import { apiUrl, getCapacitorPlugins } from './nativeBridge';
 import { TURKISH_PROVINCES, type TurkishProvince } from './provinces';
 
@@ -231,9 +232,9 @@ export async function fetchLiveWeatherForCity(
     }
 
     // 3. Tertiary Backend Proxy API (/api/weather with server-side caching & multi-provider failover)
-    const proxyData = await fetchJsonWithTimeout(
-      apiUrl(`/api/weather?lat=${province.lat}&lng=${province.lng}`)
-    );
+    const proxyData = hasAppServer()
+      ? await fetchJsonWithTimeout(apiUrl(`/api/weather?lat=${province.lat}&lng=${province.lng}`))
+      : null;
     const parsedProxy =
       parseOpenMeteoResponse(province.name, proxyData) ||
       parseWttrResponse(province.name, proxyData);

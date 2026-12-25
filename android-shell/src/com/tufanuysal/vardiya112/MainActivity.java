@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
     /** Arayüz bu sayıya bakarak telefonun hangi özellikleri desteklediğini anlar. */
     static final int SHELL_VERSION = 4;
 
-    private static final String APP_HOST = "vardiya112-695298772500.europe-west1.run.app";
+    private static final String APP_HOST = "vardiya112.web.app";
     private static final String APP_ORIGIN = "https://" + APP_HOST;
     private static final int REQUEST_FILE = 1001;
     private static final int REQUEST_CAMERA_PHOTO = 1002;
