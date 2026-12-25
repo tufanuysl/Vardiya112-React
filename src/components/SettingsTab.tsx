@@ -60,8 +60,8 @@ import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachme
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
 import { saveOrShareFile } from '../services/files/fileService';
 import { copyTextToClipboard } from '../services/share/shareService';
-import { isCapacitorNative, openExternalSystemUrl } from '../services/platform/platformService';
-import { APK_VIA_BROWSER_HINT, openWebAppInBrowser } from '../services/appUpdateService';
+import { isCapacitorNative } from '../services/platform/platformService';
+import { APK_VIA_BROWSER_HINT, downloadPublishedApk, openWebAppInBrowser } from '../services/appUpdateService';
 import {
   acquireMicrophoneStream,
   ensureMicrophoneAccess,
@@ -70,8 +70,8 @@ import {
   pickBestAudioRecordingMimeType,
   transcribeVoiceAudioBlob,
 } from '../services/audio/voiceInputService';
-import { API_ENDPOINTS, hasAppServer } from '../config/appConfig';
-import { formatFriendlyApiError, toAbsoluteApiUrl } from '../services/api/apiClient';
+import { hasAppServer } from '../config/appConfig';
+import { formatFriendlyApiError } from '../services/api/apiClient';
 import {
   DEFAULT_WEATHER_CITY,
 } from '../utils/weather';
@@ -1589,15 +1589,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const notify = (title: string, message: string) =>
     onTriggerToast ? onTriggerToast(title, message) : showTemporaryFeedback(title);
 
-  // Yayınlanmış, doğrulanmış APK varsa onu indirir; yoksa sunucudaki dosyaya gider.
-  const handleDownloadApk = () => {
+  // Hakkında sayfası ilerlemeyi gösterir; güncelleme bilgisi henüz gelmediyse paket doğrudan okunur.
+  const handleDownloadApk = async () => {
+    notify('APK indiriliyor', 'Bitince indirilen dosyaya dokunup kur.');
     if (appUpdate?.hasApkPackage) {
-      notify('APK indiriliyor', 'Bitince indirilen dosyaya dokunup kur.');
       void appUpdate.downloadApkFile();
       setActivePage('about');
       return;
     }
-    void openExternalSystemUrl(toAbsoluteApiUrl(API_ENDPOINTS.APK_DOWNLOAD));
+    try {
+      await downloadPublishedApk();
+    } catch (err) {
+      notify('APK indirilemedi', formatFriendlyApiError(err));
+    }
   };
 
   const handleGetNewApk = async () => {

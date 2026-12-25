@@ -24,13 +24,13 @@ import { isPermissionDenied } from '../../../utils/permissionDenied';
 import { DEFAULT_WEATHER_CITY, TURKISH_PROVINCES } from '../../../utils/weather';
 import { DelegationHistoryCard } from '../../DelegationHistory';
 import { DesktopBuildPanel } from '../../DesktopBuildPanel';
-import { API_ENDPOINTS, hasAppServer } from '../../../config/appConfig';
-import { toAbsoluteApiUrl } from '../../../services/api/apiClient';
+import { hasAppServer } from '../../../config/appConfig';
+import { useApkDownload } from '../../../hooks/useApkDownload';
 import { DeveloperFeedbackCard } from '../../DeveloperFeedbackCard';
 import { accessErrorText, askConfirm, useAccounts } from '../accounts';
 import { ACTIVITY_WORDS, buildActivity, type ActivityKind } from '../activity';
 import { clock, stampTime } from '../tr';
-import { Btn, btnClass, Card, Empty, Field, H2, LinkBtn, Note, Notice, RadioCards, Row, SearchInput, Select, Sheet, Switch, TextArea, TextInput } from '../ui';
+import { Btn, Card, Empty, Field, H2, LinkBtn, Note, Notice, RadioCards, Row, SearchInput, Select, Sheet, Switch, TextArea, TextInput } from '../ui';
 import { roleName } from './AdminsPage';
 import type { PageProps } from './pages';
 
@@ -622,14 +622,15 @@ export const BackupPage: React.FC<PageProps> = ({ c }) => {
 export const canDownloadApp = () => !isCapacitorNative();
 
 export const DownloadPage: React.FC<PageProps> = ({ c }) => {
+  const apk = useApkDownload();
   const android = !isDesktopAdminOnlyMode() && (
     <Row
       title="Android telefon"
-      note="Kurulum dosyası (APK)"
+      note={apk.message ? <span role="status" className={apk.failed ? 'font-semibold text-ya-red' : ''}>{apk.message}</span> : 'Kurulum dosyası (APK)'}
       right={
-        <a href={toAbsoluteApiUrl(API_ENDPOINTS.APK_DOWNLOAD)} download="Vardiya112.apk" aria-label="Android uygulamasını indir" className={btnClass('outline')}>
-          <Download className="w-[18px] h-[18px]" aria-hidden="true" /> İndir
-        </a>
+        <Btn aria-label="Android uygulamasını indir" busy={apk.busy} icon={<Download className="w-[18px] h-[18px]" aria-hidden="true" />} onClick={() => void apk.start()}>
+          İndir
+        </Btn>
       }
     />
   );

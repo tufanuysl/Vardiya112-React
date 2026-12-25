@@ -44,8 +44,7 @@ import {
   isDesktopAdminOnlyMode,
   isElectronDesktop,
 } from '../services/platform/platformService';
-import { API_ENDPOINTS } from '../config/appConfig';
-import { toAbsoluteApiUrl } from '../services/api/apiClient';
+import { useApkDownload } from '../hooks/useApkDownload';
 
 const GoogleGLogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -198,6 +197,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [canRetryGoogle, setCanRetryGoogle] = useState<boolean>(false);
   const [infoMsg, setInfoMsg] = useState<string>('');
+  const apk = useApkDownload();
   // Kayıt olurken yazılan ad; onay talebi bu adla açılır.
   const [registeredName, setRegisteredName] = useState<string>('');
 
@@ -717,13 +717,21 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const gsBlocked = isAdminLogin && Boolean(currentUser) && adminDocResolved && isGsOnly;
   const registering = credentialsSubMode === 'register' && !isAdminLogin;
   const apkLink = !isCapacitorNative() && !isDesktopApp && (
-    <a
-      href={toAbsoluteApiUrl(API_ENDPOINTS.APK_DOWNLOAD)}
-      download="Vardiya112.apk"
-      className="min-h-11 inline-flex items-center text-sm font-semibold underline underline-offset-4 decoration-1 text-ya-ink hover:opacity-75"
-    >
-      Android uygulamasını indir
-    </a>
+    <span className="inline-flex flex-col items-center">
+      <button
+        type="button"
+        disabled={apk.busy}
+        onClick={() => void apk.start()}
+        className="min-h-11 inline-flex items-center text-sm font-semibold underline underline-offset-4 decoration-1 text-ya-ink hover:opacity-75 cursor-pointer disabled:cursor-default"
+      >
+        Android uygulamasını indir
+      </button>
+      {apk.message && (
+        <span role="status" className={`max-w-[300px] text-center text-sm leading-snug ${apk.failed ? 'font-semibold text-ya-red' : 'text-ya-sub'}`}>
+          {apk.message}
+        </span>
+      )}
+    </span>
   );
 
   // Yönetici girişi de onayı kaydettiği için metin iki girişte de gösterilir.

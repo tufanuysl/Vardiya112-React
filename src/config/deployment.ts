@@ -32,9 +32,6 @@ export const PHONE_API_HOST = WEB_HOST;
  */
 export const APP_SERVER_ENABLED = false;
 
-/** Android uygulamasının indirildiği adres (Hosting'deki dosya). */
-export const APK_DOWNLOAD_URL = `${WEB_ORIGIN}/Vardiya112.apk`;
-
 /** Aile için "nöbetteyim" sayfası (Hosting'deki sayfa, gizli kimlik # işaretinden sonra gelir). */
 export const FAMILY_PAGE_URL = `${WEB_ORIGIN}/aile.html`;
 

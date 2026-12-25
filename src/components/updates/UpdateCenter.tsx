@@ -7,6 +7,7 @@ import {
   LOCAL_APP_VERSION_CODE,
   buildAndOptionallyPublishAndroidApk,
   downloadVerifiedApkToDevice,
+  fetchBuildServer,
   formatApkSizeMB,
   uploadAndPublishAndroidApkRelease,
 } from '../../services/appUpdateService';
@@ -40,7 +41,7 @@ import {
   fieldClass,
   mutedClass,
 } from './updateUi';
-import { hasAppServer, isStaticWebHost } from '../../config/appConfig';
+import { isBuildServerHost } from '../../config/appConfig';
 import { GITHUB_REPO } from '../../config/deployment';
 
 interface UpdateCenterProps {
@@ -68,14 +69,10 @@ interface VerifiedApkSummary {
 }
 
 /** Sunucu APK hazırlayamıyorsa nedenini ve ne yapılacağını söyler. */
-function describeApkBuildProblem(appUpdate: AppUpdateState): string[] {
-  if (!hasAppServer()) {
-    return [
-      'Ücretsiz sürümde APK uygulama içinden hazırlanmaz. Google Cloud Shell’de bash scripts/publish-web.sh --apk komutu son yayınlanan sürümden APK’yı hazırlar ve vardiya112.web.app/Vardiya112.apk adresine koyar.',
-    ];
+function describeApkBuildProblem(manifest: AppUpdateState['serverManifest']): string[] {
+  if (!isBuildServerHost()) {
+    return ['APK yalnız AI Studio’da hazırlanır. AI Studio’daki önizlemede Yönetim, sonra Güncelleme sayfasını açın.'];
   }
-  if (isStaticWebHost()) return ['APK yalnız AI Studio’da hazırlanır. Bu sayfayı oradaki önizlemeden açın.'];
-  const manifest = appUpdate.serverManifest;
   if (!manifest) {
     return ['Sunucuya ulaşılamadı. İnternet bağlantısını kontrol edip yukarıdaki “Yenile” düğmesine basın.'];
   }
@@ -102,7 +99,11 @@ function describeApkBuildProblem(appUpdate: AppUpdateState): string[] {
 /** Ana Yönetici: uygulama paketi, Android APK ve cihazların güncelleme durumu. */
 export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, onTriggerToast }) => {
   const cloudRelease = appUpdate.cloudRelease;
-  const serverManifest = appUpdate.serverManifest;
+  // AI Studio önizlemesinde APK hazırlayan sunucu; öteki adreslerde null kalır
+  const [buildServer, setBuildServer] = useState<AppUpdateState['serverManifest']>(null);
+  const refreshBuildServer = useCallback(async () => setBuildServer(await fetchBuildServer()), []);
+  useEffect(() => void refreshBuildServer(), [refreshBuildServer]);
+  const serverManifest = appUpdate.serverManifest ?? buildServer;
   const highestKnownCode = Math.max(
     Number(cloudRelease?.versionCode || 0),
     Number(serverManifest?.versionCode || 0),
@@ -217,8 +218,8 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
     if (lastUploadedApk) return lastUploadedApk;
 
     const cloud = appUpdate.cloudRelease;
-    const srvApk = appUpdate.serverManifest?.apk;
-    const srvOta = appUpdate.serverManifest?.ota;
+    const srvApk = serverManifest?.apk;
+    const srvOta = serverManifest?.ota;
     const cloudSha = normalizeSha256Hex(cloud?.apkSha256);
     const srvSha = normalizeSha256Hex(srvApk?.sha256);
 
@@ -248,9 +249,9 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
 
     if (srvApk?.available && srvSha && srvApk.sizeBytes > 0) {
       return {
-        appId: appUpdate.serverManifest?.appId || ANDROID_APPLICATION_ID,
-        version: appUpdate.serverManifest?.version || LOCAL_APP_VERSION,
-        versionCode: Number(appUpdate.serverManifest?.versionCode || LOCAL_APP_VERSION_CODE),
+        appId: serverManifest?.appId || ANDROID_APPLICATION_ID,
+        version: serverManifest?.version || LOCAL_APP_VERSION,
+        versionCode: Number(serverManifest?.versionCode || LOCAL_APP_VERSION_CODE),
         sizeBytes: srvApk.sizeBytes,
         sha256: srvSha,
         signingCertSha256:
@@ -399,7 +400,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
         setVersionTouchedByUser(true);
       }
 
-      await appUpdate.checkForUpdates({ manual: false });
+      await Promise.all([appUpdate.checkForUpdates({ manual: false }), refreshBuildServer()]);
       void refreshServerDeviceList();
       onTriggerToast(
         res.publishedToDevices
@@ -426,7 +427,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
     setConfirmPublish(false);
     setGithubRefreshKey((n) => n + 1);
     void refreshServerDeviceList();
-    const res = await appUpdate.checkForUpdates({ manual: true });
+    const [res] = await Promise.all([appUpdate.checkForUpdates({ manual: true }), refreshBuildServer()]);
     if (res.error) {
       onTriggerToast('Yayındaki sürüme bakılamadı', res.error);
       return;
@@ -486,7 +487,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
         firestoreDevices: mergedDevices,
       }).catch(() => {});
 
-      await appUpdate.checkForUpdates({ manual: false });
+      await Promise.all([appUpdate.checkForUpdates({ manual: false }), refreshBuildServer()]);
       void refreshServerDeviceList();
       onTriggerToast(
         'APK yayınlandı',
@@ -504,7 +505,7 @@ export const UpdateCenter: React.FC<UpdateCenterProps> = ({ isLight, appUpdate, 
 
 
   const muted = mutedClass(isLight);
-  const buildProblems = canBuildLocalApk ? [] : describeApkBuildProblem(appUpdate);
+  const buildProblems = canBuildLocalApk ? [] : describeApkBuildProblem(serverManifest);
   const isDesktopAdmin = isDesktopAdminOnlyMode();
   const buildLocked = !canBuildLocalApk || isBusyReleaseAction || appUpdate.isChecking;
 
