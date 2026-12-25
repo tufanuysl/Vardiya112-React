@@ -6,6 +6,7 @@ import {
   Download,
   Eye,
   History,
+  HandHelping,
   Megaphone,
   RefreshCw,
   ShieldCheck,
@@ -21,6 +22,7 @@ import { AdminsPage } from './manage/AdminsPage';
 import { AnnouncementsPage } from './manage/AnnouncementsPage';
 import type { PageProps } from './manage/pages';
 import { ShiftsPage } from './manage/ShiftsPage';
+import { OpenShiftsPage } from './manage/OpenShiftsPage';
 import { AppearancePage, BackupPage, canDownloadApp, DownloadPage, HistoryPage, SupersPage, VisibilityPage } from './manage/SmallPages';
 import { UnitsPage } from './manage/UnitsPage';
 import { isSaveBarShown, SaveBar } from './SaveBar';
@@ -50,6 +52,12 @@ const sectionsFor = (c: AdminConsole): Array<{ title: string; items: Item[] }> =
         ui.canManageInstitutions && { id: 'units', title: 'Birimler', Icon: Building2, value: `${c.allUnits.length} birim`, view: UnitsPage },
         ui.canManageSettings && { id: 'shifts', title: 'Vardiya düzeni', Icon: CalendarClock, value: c.activeUnit ? `${c.numGroups} ${c.isPersonBasedUnit ? 'sıra' : 'grup'}` : undefined, view: ShiftsPage },
         ui.canManageSettings && { id: 'announcements', title: 'Duyurular', Icon: Megaphone, value: live ? `${live} yayında` : undefined, view: AnnouncementsPage },
+      ]),
+    },
+    {
+      title: 'Nöbet',
+      items: list([
+        ui.canManageSettings && { id: 'open_shifts', title: 'Açık nöbetler', Icon: HandHelping, view: OpenShiftsPage },
       ]),
     },
     {

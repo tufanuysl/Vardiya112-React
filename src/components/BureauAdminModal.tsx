@@ -152,6 +152,7 @@ export type AdminSection =
   | 'backup'
   | 'download'
   | 'app_settings'
+  | 'open_shifts'
   // Eski adlar: çizelge ve takvimdeki düğmeler hâlâ bunlarla açar
   | 'identity'
   | 'shift_ref'
