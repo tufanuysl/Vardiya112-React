@@ -24,3 +24,9 @@ export const unitNote = (unit: UnitLike): string => {
 
 /** Adı ve varsa kısa satırı tek satırda: "Merkez, Çağrı Alıcı, Kütahya" */
 export const unitLine = (unit: UnitLike): string => [unit.name, unitNote(unit)].filter(Boolean).join(', ');
+
+/** Kurumdaki birimi tek sözle anar: "Güvenlik". Aynı türden iki birim varsa tam adını yazar. */
+export const unitWord = (unit: InstitutionUnitDoc, all: ReadonlyArray<InstitutionUnitDoc>): string => {
+  const word = getInstitutionMeta(unit.institutionType).shortLabel;
+  return word.endsWith('…') || all.some((u) => u.id !== unit.id && u.institutionType === unit.institutionType) ? unit.name : word;
+};

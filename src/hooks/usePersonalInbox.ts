@@ -18,6 +18,7 @@ import { isPersonBasedInstitutionUnit, isSamePersonNameTR } from '../shiftEngine
 import type { ToastMessage } from '../utils/toast';
 import { dayRange, groupChangeText, plainError, recordWord, requestLine, stagePlace, swapDays } from '../components/admin/tr';
 import { saveOrShareFile } from '../services/files/fileService';
+import { surveyOf } from '../utils/survey';
 import {
   advanceUnitLeaveRequestStageInCloud,
   clearUnitAnnouncementSummaryInCloud,
@@ -1043,7 +1044,7 @@ export function usePersonalInbox({
             perm.personalApprovalKey === 'partner' ? 'Takası kabul ettin' : 'Onayladın',
             res.nextStatus === 'APPROVED'
               ? `${req.personName} için kayıt çizelgeye işlendi.`
-              : `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus).toLocaleLowerCase('tr-TR')}.`,
+              : `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus, isPersonBasedInstitutionUnit(activeUnit)).toLocaleLowerCase('tr-TR')}.`,
             'custom'
           );
         }
@@ -1248,7 +1249,13 @@ export function usePersonalInbox({
     tokens.forEach((t) => toastedAnnouncementIdsRef.current.add(t));
     markToastedInboxKeys(tokens);
     triggerShiftToast(
-      fresh.length > 1 ? `${fresh.length} yeni duyuru var` : 'Yeni duyuru var',
+      fresh.every((ann) => surveyOf(ann))
+        ? fresh.length > 1
+          ? `${fresh.length} yeni anket var`
+          : 'Yeni anket var'
+        : fresh.length > 1
+          ? `${fresh.length} yeni duyuru var`
+          : 'Yeni duyuru var',
       fresh.map((ann) => ann.title).join(', '),
       'inbox'
     );

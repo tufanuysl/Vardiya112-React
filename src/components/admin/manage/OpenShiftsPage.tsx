@@ -9,6 +9,7 @@ import {
   type OpenShift,
   type OpenShiftType,
 } from '../../../services/openShiftService';
+import { availabilityByDay, subscribeToAvailability, type AvailabilityMark } from '../../../services/availabilityService';
 import { Btn, Card, Empty, Field, H2, LinkBtn, Notice, Select, TextInput } from '../ui';
 import type { PageProps } from './pages';
 
@@ -30,11 +31,26 @@ export const OpenShiftsPage: React.FC<PageProps> = ({ c }) => {
   const [date, setDate] = useState(toISODate(new Date()));
   const [type, setType] = useState<OpenShiftType>(is24 ? '24' : 'GUNDUZ');
   const [note, setNote] = useState('');
+  // Birim değişince vardiya seçenekleri de değişebilir
+  const shiftTypes: OpenShiftType[] = is24 ? ['24'] : ['GUNDUZ', 'AKSAM'];
+  const shiftType = shiftTypes.includes(type) ? type : shiftTypes[0];
 
+  // Birim değişince önceki birimin ilanı ve kişileri ekranda kalmasın
   useEffect(() => {
+    setList([]);
+    setError(null);
     if (!unitId) return undefined;
     return subscribeToOpenShifts(unitId, toISODate(new Date()), setList, (e) => setError(e.message));
   }, [unitId]);
+
+  // Müsaitlik işaretleri: okunamazsa (kural henüz yayında değilse) yalnız bu satır görünmez.
+  const [marks, setMarks] = useState<AvailabilityMark[]>([]);
+  useEffect(() => {
+    setMarks([]);
+    if (!unitId) return undefined;
+    return subscribeToAvailability(unitId, toISODate(new Date()), setMarks, () => setMarks([]));
+  }, [unitId]);
+  const availableOn = availabilityByDay(marks);
 
   const run = async (id: string, job: () => Promise<void>) => {
     setBusy(id);
@@ -64,8 +80,8 @@ export const OpenShiftsPage: React.FC<PageProps> = ({ c }) => {
             <TextInput type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
           <Field label="Vardiya">
-            <Select value={type} onChange={(e) => setType(e.target.value as OpenShiftType)}>
-              {(is24 ? (['24'] as OpenShiftType[]) : (['GUNDUZ', 'AKSAM'] as OpenShiftType[])).map((t) => (
+            <Select value={shiftType} onChange={(e) => setType(e.target.value as OpenShiftType)}>
+              {shiftTypes.map((t) => (
                 <option key={t} value={t}>
                   {OPEN_SHIFT_LABEL[t]}
                 </option>
@@ -83,7 +99,7 @@ export const OpenShiftsPage: React.FC<PageProps> = ({ c }) => {
           disabled={!date || c.isReadOnlyPreviewMode}
           onClick={() =>
             run('create', async () => {
-              await createOpenShift(unitId, { date, shiftType: type, note });
+              await createOpenShift(unitId, { date, shiftType, note });
               setNote('');
             })
           }
@@ -111,6 +127,15 @@ export const OpenShiftsPage: React.FC<PageProps> = ({ c }) => {
                   <LinkBtn onClick={() => run(s.id, () => deleteOpenShift(unitId, s.id))}>Kaldır</LinkBtn>
                 </div>
                 {s.note && <p className="text-[14px] text-ya-sub break-words">{s.note}</p>}
+                {s.status !== 'FILLED' && (availableOn.get(s.date)?.length ?? 0) > 0 && (
+                  <p className="text-[14px] leading-snug">
+                    O gün müsait olduğunu işaretleyenler:{' '}
+                    {availableOn
+                      .get(s.date)!
+                      .map((m) => `${m.name} (${groupLabelOf(c.draftPreviewSettings, m.groupIdx)})`)
+                      .join(', ')}
+                  </p>
+                )}
                 {s.status === 'FILLED' ? (
                   <div className="flex flex-col gap-2">
                     <Notice tone="ok">{s.filledName} seçildi.</Notice>

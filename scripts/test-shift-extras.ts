@@ -42,6 +42,16 @@ test('Pazar özeti gelecek haftayı anlatır, yönetici modunda bildirim kurulma
   assert.deepEqual(buildEveningReminderPlan({ ...settings, appRoleMode: 'admin' } as AppSettings, refs, [], prefs, now), []);
 });
 
+test('Pazar özeti gelecek haftanın izinli günlerini de yazar', () => {
+  const sunday = buildEveningReminderPlan(settings, refs, [], prefs, now).find((p) => p.kind === 'weekly')!;
+  const nextWeek = Array.from({ length: 7 }, (_, i) => toISODate(new Date(sunday.at.getFullYear(), sunday.at.getMonth(), sunday.at.getDate() + 1 + i, 12)));
+  const target = nextWeek.find((d) => onDuty.includes(d))!;
+  assert.ok(target);
+  const withLeave = buildEveningReminderPlan(settings, refs, [leave(target)], prefs, now).find((p) => p.kind === 'weekly')!;
+  assert.doesNotMatch(sunday.body, /İzinli günlerin/);
+  assert.match(withLeave.body, /İzinli günlerin: (Pzt|Sal|Çar|Per|Cum|Cmt|Paz)\./);
+});
+
 test('Yıllık izin sayacı yalnızca yıllık izinleri sayar', () => {
   const notes = [leave('2027-02-01'), leave('2027-02-01'), leave('2027-02-02', 'Ali Can', 'Rapor'), leave('2026-02-01')];
   assert.equal(countUsedAnnualLeaveDays(notes, 2027), 1);

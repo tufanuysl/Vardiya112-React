@@ -1,6 +1,6 @@
 import { AppSettings, NoteItem, RefRecord } from '../../types';
 import { querySingleDayForGroup, toISODate } from '../../shiftEngine';
-import { getMyShiftOnDate, type MyShiftOnDate } from '../../utils/myShift';
+import { getMyShiftOnDate, isMyLeaveOnDate, type MyShiftOnDate } from '../../utils/myShift';
 import {
   getNativePlugin,
   isCapacitorNative,
@@ -214,6 +214,7 @@ export function playTestAlarm(title: string, body: string): boolean {
 export async function clearAllNativeAlarms(): Promise<void> {
   if (!hasModernShell()) return;
   replaceShellAlarms(SHIFT_ALARM_ID_START, RECOVERY_ID_END, []);
+  replaceShellAlarms(LEAVE_EXPIRY_ID_START, LEAVE_EXPIRY_ID_END, []);
   savePhoneAlarmSyncState({ nativeScheduledCount: 0 });
 }
 
@@ -748,10 +749,12 @@ export function buildEveningReminderPlan(
 
     if (isSunday && prefs.weeklySummary) {
       const weekParts: string[] = [];
+      const leaveParts: string[] = [];
       for (let i = 1; i <= 7; i++) {
         const wd = new Date(day.getFullYear(), day.getMonth(), day.getDate() + i, 12, 0, 0, 0);
         const sh = shiftFor(wd);
         if (sh) weekParts.push(`${SHORT_TURKISH_DAYS[wd.getDay()]} ${sh.label}`);
+        else if (isMyLeaveOnDate(toISODate(wd), settings, notes)) leaveParts.push(SHORT_TURKISH_DAYS[wd.getDay()]);
       }
       const lines: string[] = [];
       if (prefs.enabled && tomorrowShift) {
@@ -762,6 +765,7 @@ export function buildEveningReminderPlan(
           ? `Gelecek hafta ${weekParts.length} nöbet: ${weekParts.join(', ')}.`
           : 'Gelecek hafta nöbetin görünmüyor.'
       );
+      if (leaveParts.length > 0) lines.push(`İzinli günlerin: ${leaveParts.join(', ')}.`);
       plan.push({
         id: nextId++,
         at,
@@ -827,6 +831,37 @@ export async function syncRecoveryReminderNotifications(
     id: 'vardiya112_recovery_channel',
     name: 'Gece Nöbeti Hatırlatmaları',
     description: 'Gece nöbeti öncesi dinlenme ve nöbet bitince dönüş hatırlatması',
+    importance: 3,
+  });
+  return { scheduledCount: res.count, isNativeAvailable: res.isNativeAvailable };
+}
+
+// ---------------------------------------------------------------------------
+// Geçen yıldan devreden iznin yanma hatırlatması (70600 - 70609)
+// ---------------------------------------------------------------------------
+
+import {
+  LEAVE_EXPIRY_ID_END,
+  LEAVE_EXPIRY_ID_START,
+  buildLeaveExpiryReminders,
+  computeCarryoverExpiry,
+  countUsedAnnualLeaveDays,
+  getAnnualLeaveSettings,
+} from '../../utils/annualLeave';
+
+export async function syncLeaveExpiryReminders(
+  notes: NoteItem[],
+  now: Date = new Date()
+): Promise<{ scheduledCount: number; isNativeAvailable: boolean }> {
+  const year = now.getFullYear();
+  const stored = getAnnualLeaveSettings(year);
+  const expiry = computeCarryoverExpiry(stored, countUsedAnnualLeaveDays(notes, year), 0, year, now);
+  const plan = buildLeaveExpiryReminders(expiry.carryLeft, year, now);
+  const res = await installNativeNotifications(LEAVE_EXPIRY_ID_START, LEAVE_EXPIRY_ID_END, plan, {
+    alarm: false,
+    id: 'vardiya112_leave_channel',
+    name: 'İzin Hatırlatmaları',
+    description: 'Geçen yıldan kalan yıllık iznin yıl sonunda düşmeden önce haber verir',
     importance: 3,
   });
   return { scheduledCount: res.count, isNativeAvailable: res.isNativeAvailable };

@@ -56,6 +56,7 @@ const APPLICANT_TITLE_STORAGE_KEY = 'vardiya112_applicant_title_v1';
 const LEAVE_TYPES = [
   { id: 'Yıllık İzin', label: 'Yıllık izin' },
   { id: 'Mazeret İzni', label: 'Mazeret izni' },
+  { id: 'Fazla Çalışma İzni', label: 'Fazla çalışma izni' },
   { id: 'İdari İzin', label: 'İdari izin' },
   { id: 'Ücretsiz İzin', label: 'Ücretsiz izin' },
   { id: 'Raporlu', label: 'Rapor' },
@@ -106,6 +107,8 @@ interface QuickNoteModalProps {
   initialEndDateISO?: string;
   initialSwapWithPerson?: string;
   initialSwapShiftType?: 'GUNDUZ' | 'AKSAM';
+  /** Takas bulucudan gelince karşılığında tutulacak gün. */
+  initialSwapTargetDate?: string;
 }
 
 export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
@@ -135,6 +138,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   initialEndDateISO,
   initialSwapWithPerson,
   initialSwapShiftType,
+  initialSwapTargetDate,
 }) => {
   const isLight = isLightTheme(settings.theme);
 
@@ -207,7 +211,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     hasOwnShiftOnClickedDate ? dateISO : nearestOwnShiftDate
   );
   const [swapTargetDate, setSwapTargetDate] = useState<string>(() =>
-    hasOwnShiftOnClickedDate && !initialSwapWithPerson
+    initialSwapTargetDate
+      ? initialSwapTargetDate
+      : hasOwnShiftOnClickedDate && !initialSwapWithPerson
       ? toISODate(addDays(createLocalDate(dateISO), 1))
       : dateISO
   );
@@ -889,7 +895,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                 key={r.id}
                 lead={<RequestIcon status={r.status} />}
                 title={ownRequestLine(r, activeWorkerIdentity)}
-                note={requestState(r)}
+                note={requestState(r, isPersonBasedInstitutionUnit(activeUnit || settings))}
                 onClick={() => setSelectedRequestForModal(r)}
               />
             ))}
