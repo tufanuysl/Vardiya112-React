@@ -9,7 +9,7 @@ import {
   rejectOrDeleteUnitLeaveRequestInCloud,
 } from '../services/institutionUnitService';
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
-import { isSamePersonNameTR } from '../shiftEngine';
+import { isPersonBasedInstitutionUnit, isSamePersonNameTR } from '../shiftEngine';
 import { useBackLayer } from './admin/backLayers';
 import { RequestDetail, type RequestDetailContext } from './admin/RequestDetail';
 import { publishedSchedule } from './admin/schedule';
@@ -104,7 +104,7 @@ export const RequestApprovalDrawerModal: React.FC<RequestApprovalDrawerModalProp
           'Onayladın',
           res.nextStatus === 'APPROVED'
             ? `${req.personName} için kayıt çizelgeye işlendi.`
-            : `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus).toLocaleLowerCase('tr-TR')}.`
+            : `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus, isPersonBasedInstitutionUnit(unit)).toLocaleLowerCase('tr-TR')}.`
         );
         onClose();
         return '';

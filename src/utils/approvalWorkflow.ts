@@ -1183,7 +1183,14 @@ export function canUserSignCurrentStage(params: {
       ? 'İdari Büroya İlet'
       : 'Kalite / Büroya İlet';
 
-    const mySlot = isAdminPortal ? undefined : openSlots.find(isGsForSlot);
+    // Birim sorumlusu kendi biriminin taleplerini yönetici panelinden de onaylar. Büro ve müdür yetkisi olan yönetici
+    // sorumlu aşamasını imzalamaz; aynı kişi iki aşamayı onaylayamadığı için kendi aşaması boşta kalırdı.
+    const isSupervisorInAdminPortal =
+      isAdminPortal &&
+      !canSignBureauStageInAdminPortal &&
+      !canSignDirectorStageInAdminPortal &&
+      checkStagePermission('leave.approve_gs', effectiveApplicantGroupIdx);
+    const mySlot = !isAdminPortal || isSupervisorInAdminPortal ? openSlots.find(isGsForSlot) : undefined;
     if (mySlot) {
       return {
         canSign: true,

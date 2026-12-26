@@ -1,4 +1,4 @@
-import type { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord, ShiftInstance } from '../../types';
+import type { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord, ShiftInstance, UnitRosterNoteDoc } from '../../types';
 import {
   addDays,
   addMinutes,
@@ -18,6 +18,7 @@ import {
 } from '../../shiftEngine';
 import {
   applyUnitDocToLocalState,
+  convertCloudNotesToLocalNotes,
   isKutahyaSecurityGuardName,
   isLeakedSecurityRosterOnNonSecurityUnit,
   resolveSlotPersonnelList,
@@ -119,3 +120,16 @@ export const unitSource = (unit: InstitutionUnitDoc, settings: AppSettings): Pic
   const { nextSettings, nextRefs } = applyUnitDocToLocalState(clean, settings, [], clean.refGroupIdx, '');
   return { settings: nextSettings, refs: nextRefs };
 };
+
+/** Birimin çizelge kayıtları; yanlışlıkla başka birime yazılmış güvenlik kayıtları ayıklanır. */
+export const unitNotes = (unit: InstitutionUnitDoc, raw: UnitRosterNoteDoc[]): UnitRosterNoteDoc[] => {
+  if (unit.institutionType === 'GUVENLIK') return raw;
+  const own = peopleOfUnit(unit);
+  return raw.filter((n) => !isKutahyaSecurityGuardName(n.personName) || own.some((name) => isSamePersonNameTR(name, n.personName)));
+};
+
+/** Açık olmayan bir birimin nöbetlerini hesaplamaya yeten her şey */
+export const unitDaySource = (unit: InstitutionUnitDoc, settings: AppSettings, raw: UnitRosterNoteDoc[]): Source => ({
+  ...unitSource(unit, settings),
+  notes: convertCloudNotesToLocalNotes(unitNotes(unit, raw)),
+});

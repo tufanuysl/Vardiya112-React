@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, FileText, Paperclip, X } from 'lucide-react';
 import { parseAnnouncementMeta } from '../../../services/institutionUnitService';
+import { surveyOf } from '../../../utils/survey';
 import { askConfirm } from '../accounts';
 import { millis, stampTime } from '../tr';
 import { Btn, btnClass, Card, Empty, Field, H2, IconBtn, LinkBtn, MoreMenu, Segmented, Select, TextArea, TextInput } from '../ui';
@@ -15,6 +16,9 @@ export const AnnouncementsPage: React.FC<PageProps> = ({ c, wide }) => {
     );
   }
   const personal = c.announcementScope === 'individual';
+  const several = c.broadcastUnits.length > 1;
+  // Anketlerin kendi sayfası var
+  const published = c.activeUnitAnnouncements.filter((a) => !surveyOf(a));
   const clearFile = () => {
     c.setAnnouncementAttachmentName('');
     c.setAnnouncementAttachmentType('');
@@ -28,12 +32,13 @@ export const AnnouncementsPage: React.FC<PageProps> = ({ c, wide }) => {
         label="Kime?"
         value={c.announcementScope}
         options={[
-          { id: 'all', label: 'Herkese' },
-          { id: 'individual', label: 'Bir kişiye' },
+          { id: 'all' as const, label: several ? 'Bu birime' : 'Herkese' },
+          ...(several ? [{ id: 'units' as const, label: 'Bütün birimlere' }] : []),
+          { id: 'individual' as const, label: 'Bir kişiye' },
         ]}
         onChange={(scope) => {
           c.setAnnouncementScope(scope);
-          if (scope === 'all') c.setAnnouncementTargetPerson('');
+          if (scope !== 'individual') c.setAnnouncementTargetPerson('');
         }}
       />
       {personal && (
@@ -113,10 +118,10 @@ export const AnnouncementsPage: React.FC<PageProps> = ({ c, wide }) => {
   const list = (
     <section className="flex flex-col gap-2.5">
       <H2>Yayındakiler</H2>
-      {c.activeUnitAnnouncements.length === 0 ? (
+      {published.length === 0 ? (
         <Empty>Yayında duyuru yok.</Empty>
       ) : (
-        c.activeUnitAnnouncements.map((a) => {
+        published.map((a) => {
           const meta = parseAnnouncementMeta(a);
           const at = millis(a.createdAt);
           const to = meta.isPersonal ? `yalnız ${meta.targetPersonName}` : meta.isGroupChange ? `${meta.targetPersonName}, grup değişikliği` : 'herkese';

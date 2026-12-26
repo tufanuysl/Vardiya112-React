@@ -44,14 +44,16 @@ export const UnitsPage: React.FC<PageProps> = ({ c, wide }) => {
             </Select>
           </div>
         )}
-        <Btn
-          kind="solid"
-          className="flex-1 sm:flex-none"
-          icon={<Plus className="w-[18px] h-[18px]" aria-hidden="true" />}
-          onClick={() => c.handlePrepareNewUnit(c.filterType !== 'ALL' ? c.filterType : undefined)}
-        >
-          Birim ekle
-        </Btn>
+        {c.canAddUnit && (
+          <Btn
+            kind="solid"
+            className="flex-1 sm:flex-none"
+            icon={<Plus className="w-[18px] h-[18px]" aria-hidden="true" />}
+            onClick={() => c.handlePrepareNewUnit(c.filterType !== 'ALL' ? c.filterType : undefined)}
+          >
+            Birim ekle
+          </Btn>
+        )}
         {c.handleResync && (
           <IconBtn label="Birim listesini yenile" disabled={c.resyncingServer} onClick={() => void c.handleResync!()}>
             <RefreshCw className={`w-5 h-5 ${c.resyncingServer ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
@@ -123,7 +125,7 @@ const UnitEditor: React.FC<{ c: AdminConsole }> = ({ c }) => {
         <Field label="İl">
           <Select
             value={c.unitCity}
-            disabled={!c.canEditSelectedUnit}
+            disabled={!c.canEditShifts}
             onChange={(e) => {
               const city = e.target.value;
               c.setUnitCity(city);
@@ -142,7 +144,7 @@ const UnitEditor: React.FC<{ c: AdminConsole }> = ({ c }) => {
           </Select>
         </Field>
         <Field label="Birimin adı">
-          <TextInput value={c.unitName} disabled={!c.canEditSelectedUnit} maxLength={100} onChange={(e) => c.setUnitName(e.target.value)} />
+          <TextInput value={c.unitName} disabled={!c.canEditShifts} maxLength={100} onChange={(e) => c.setUnitName(e.target.value)} />
         </Field>
       </div>
 
@@ -155,7 +157,7 @@ const UnitEditor: React.FC<{ c: AdminConsole }> = ({ c }) => {
           <RadioCards
             label="Birimin türü"
             value={c.unitType}
-            disabled={!c.canEditSelectedUnit}
+            disabled={!c.canEditShifts}
             options={lists[c.identityCategoryTab].map((m) => ({ id: m.id, title: m.shortLabel }))}
             onChange={c.applySelectedCategory}
           />
@@ -165,7 +167,7 @@ const UnitEditor: React.FC<{ c: AdminConsole }> = ({ c }) => {
               <RadioCards
                 label="Kullanılan türler"
                 value={c.unitType}
-                disabled={!c.canEditSelectedUnit}
+                disabled={!c.canEditShifts}
                 options={c.customCategoriesInUse.map((name) => ({ id: name, title: name }))}
                 onChange={c.applySelectedCategory}
               />
@@ -194,13 +196,13 @@ const UnitEditor: React.FC<{ c: AdminConsole }> = ({ c }) => {
 
       <Field label="Kurum kodu" hint="Personel birimini bu kodla bulur. Boş bırakma.">
         <span className="flex gap-2.5">
-          <TextInput value={c.unitCode} disabled={!c.canEditSelectedUnit} maxLength={40} onChange={(e) => c.setUnitCode(sanitizeUnitCode(e.target.value))} />
-          <Btn className="shrink-0" disabled={!c.canEditSelectedUnit} onClick={c.handleAutoSuggestIdentity}>
+          <TextInput value={c.unitCode} disabled={!c.canEditShifts} maxLength={40} onChange={(e) => c.setUnitCode(sanitizeUnitCode(e.target.value))} />
+          <Btn className="shrink-0" disabled={!c.canEditShifts} onClick={c.handleAutoSuggestIdentity}>
             Ad ve kod öner
           </Btn>
         </span>
       </Field>
-      {!c.canEditSelectedUnit && <Note>Bu birimde yalnız bakabilirsin.</Note>}
+      {!c.canEditShifts && <Note>Bu birimde yalnız bakabilirsin.</Note>}
     </div>
   );
 };

@@ -889,7 +889,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
                 key={r.id}
                 lead={<RequestIcon status={r.status} />}
                 title={ownRequestLine(r, activeWorkerIdentity)}
-                note={requestState(r)}
+                note={requestState(r, isPersonBasedInstitutionUnit(activeUnit || settings))}
                 onClick={() => setSelectedRequestForModal(r)}
               />
             ))}
