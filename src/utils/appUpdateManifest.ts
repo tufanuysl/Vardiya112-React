@@ -1,8 +1,8 @@
 // Shared Application Update Manifest Contract, Validators & Version Comparison Helpers
 // Pure TypeScript — safe for BOTH Browser/Capacitor WebView and Node.js Cloud Run / Build scripts.
 
-import { APP_HOSTS } from '../config/deployment';
-import type { CloudAppReleaseDoc, ServerAppVersionManifest } from '../types';
+import { APP_HOSTS } from '../config/deployment.ts';
+import type { CloudAppReleaseDoc, ServerAppVersionManifest } from '../types.ts';
 
 export const APP_UPDATE_SCHEMA_VERSION = 2;
 export const ANDROID_APPLICATION_ID = 'com.tufanuysal.vardiya112';

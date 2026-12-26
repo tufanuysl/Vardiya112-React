@@ -56,8 +56,8 @@ import {
 } from 'firebase-admin/firestore';
 import { getStorage as getAdminStorage } from 'firebase-admin/storage';
 import type { Firestore as ClientFirestore } from 'firebase/firestore';
-import { APP_HOSTS, PRODUCTION_PROJECT_ID, WEB_ORIGIN } from './src/config/deployment';
-import { isWebAppPublished } from './src/utils/liteDesktopPackage';
+import { APP_HOSTS, PRODUCTION_PROJECT_ID, WEB_ORIGIN } from './src/config/deployment.ts';
+import { isWebAppPublished } from './src/utils/liteDesktopPackage.ts';
 import { computeFamilyStatus, parseFeedEvents, renderFamilyStatusHtml } from './src/utils/familyStatus.ts';
 import { isValidPulseAnswers, PULSE_QUESTIONS } from './src/utils/pulse.ts';
 

@@ -2,8 +2,8 @@
  * Hafif masaüstü: Edge ya da Chrome'u adres çubuğu olmadan açan küçük dosyalar.
  * ZIP tarayıcıda hazırlanır, sunucu gerekmez.
  */
-import { WEB_ORIGIN } from '../config/deployment';
-import { ANDROID_APPLICATION_ID } from './appUpdateManifest';
+import { WEB_ORIGIN } from '../config/deployment.ts';
+import { ANDROID_APPLICATION_ID } from './appUpdateManifest.ts';
 
 export type LiteDesktopTarget = 'win-lite' | 'linux-lite';
 

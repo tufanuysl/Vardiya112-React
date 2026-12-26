@@ -1,9 +1,9 @@
-import { AppSettings, NoteItem, RefRecord, ShiftInstance, SingleDayQueryResult } from './types';
+import type { AppSettings, NoteItem, RefRecord, ShiftInstance, SingleDayQueryResult } from './types.ts';
 import {
   getTurkishOfficialHolidayName,
   isWeekendISO,
   isWeekendOrOfficialHoliday,
-} from './utils/turkishHolidays';
+} from './utils/turkishHolidays.ts';
 
 export const isSecurityNwhMode = (settings: AppSettings): boolean =>
   settings.groupCycleMode === 'SECURITY_NWH';

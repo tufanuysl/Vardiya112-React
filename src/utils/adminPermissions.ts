@@ -1,4 +1,4 @@
-import { TURKISH_PROVINCES } from './provinces';
+import { TURKISH_PROVINCES } from './provinces.ts';
 import type {
   AdminAuthorityRole,
   AdminHierarchyTier,
@@ -10,7 +10,7 @@ import type {
   PermissionAction,
   PermissionModule,
   SpecialPermissionKey,
-} from '../types';
+} from '../types.ts';
 
 const ROOT_SUPER_ADMIN_SALT = 'vardiya112-root-v1:';
 const ROOT_SUPER_ADMIN_EMAIL_SHA256 =

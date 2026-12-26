@@ -1,5 +1,5 @@
-import type { InstitutionUnitDoc, UnitLeaveRequestDoc } from '../types';
-import { isPersonBasedInstitutionUnit } from '../shiftEngine';
+import type { InstitutionUnitDoc, UnitLeaveRequestDoc } from '../types.ts';
+import { isPersonBasedInstitutionUnit } from '../shiftEngine.ts';
 
 export type GsSlot = 'gs' | 'partnerGs';
 type SwapFields = Pick<UnitLeaveRequestDoc, 'type' | 'groupIdx' | 'partnerGroupIdx'>;
