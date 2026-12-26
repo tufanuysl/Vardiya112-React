@@ -1329,6 +1329,67 @@ service cloud.firestore {
           );
       }
 
+      // 9f. Subcollection: /units/{unitId}/surveyResults/{surveyId} (Birim anketi toplamı, sunucusuz)
+      // surveyId, anketin duyuru kimliğidir. Yönetici sayımı sıfırdan açar; doğrulanmış personel bir kez, tek seçeneği
+      // bir artırarak yanıt verir. Aynı yazımda surveyVoters/{surveyId}_{uid} kaydı oluşur; kayıt yanıtı içermez ve
+      // yöneticiye kapalıdır. Yönetici toplamı en az 3 yanıt varsa okur.
+      function surveyDoc(surveyId) {
+        return /databases/$(database)/documents/units/$(unitId)/announcements/$(surveyId);
+      }
+      function surveyResultDoc(surveyId) {
+        return /databases/$(database)/documents/units/$(unitId)/surveyResults/$(surveyId);
+      }
+      function surveyVoterDoc(surveyId) {
+        return /databases/$(database)/documents/units/$(unitId)/surveyVoters/$(surveyId + '_' + request.auth.uid);
+      }
+      function surveyVotesTotal(v) {
+        return v.o0 + v.o1 + v.o2 + v.o3 + v.o4 + v.o5;
+      }
+      function surveyVoteStep(after, before, key, isOption) {
+        return after[key] is int && (after[key] == before[key] || (isOption && after[key] == before[key] + 1));
+      }
+      function isSurveyOneMoreVote(after, before, optionCount) {
+        return after.keys().hasOnly(['o0', 'o1', 'o2', 'o3', 'o4', 'o5']) &&
+          surveyVoteStep(after, before, 'o0', true) &&
+          surveyVoteStep(after, before, 'o1', true) &&
+          surveyVoteStep(after, before, 'o2', optionCount > 2) &&
+          surveyVoteStep(after, before, 'o3', optionCount > 3) &&
+          surveyVoteStep(after, before, 'o4', optionCount > 4) &&
+          surveyVoteStep(after, before, 'o5', optionCount > 5) &&
+          surveyVotesTotal(after) == surveyVotesTotal(before) + 1;
+      }
+      match /surveyResults/{surveyId} {
+        allow read: if request.auth != null && isValidId(unitId) &&
+          resource.data.count >= 3 &&
+          hasExistingUnitAnyPermission(unitId, ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau', 'shift.edit'], -2);
+        allow create: if request.auth != null && isValidId(unitId) && isValidId(surveyId) &&
+          request.resource.data.keys().hasOnly(['unitId', 'surveyId', 'count', 'votes']) &&
+          request.resource.data.unitId == unitId && request.resource.data.surveyId == surveyId &&
+          request.resource.data.count == 0 &&
+          request.resource.data.votes == {'o0': 0, 'o1': 0, 'o2': 0, 'o3': 0, 'o4': 0, 'o5': 0} &&
+          !exists(surveyDoc(surveyId)) && 'surveyOptions' in getAfter(surveyDoc(surveyId)).data &&
+          hasExistingUnitAnyPermission(unitId, ['institution.edit', 'shift.edit', 'personnel.edit', 'group.edit', 'group.create', 'settings.edit'], -1);
+        allow update: if request.auth != null && isVerifiedUserInUnit(unitId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['count', 'votes']) &&
+          request.resource.data.count == resource.data.count + 1 &&
+          get(surveyDoc(surveyId)).data.surveyEndsAt > request.time &&
+          isSurveyOneMoreVote(request.resource.data.votes, resource.data.votes, get(surveyDoc(surveyId)).data.surveyOptions.size()) &&
+          !exists(surveyVoterDoc(surveyId)) && existsAfter(surveyVoterDoc(surveyId));
+        allow delete: if request.auth != null && isValidId(unitId) &&
+          hasExistingUnitAnyPermission(unitId, ['institution.edit', 'shift.edit', 'personnel.edit', 'group.edit', 'group.create', 'settings.edit'], -1);
+      }
+      match /surveyVoters/{voterId} {
+        allow get: if request.auth != null && voterId.matches('^[A-Za-z0-9_-]+_' + request.auth.uid + '$');
+        allow list, update, delete: if false;
+        allow create: if request.auth != null && isVerifiedUserInUnit(unitId) &&
+          request.resource.data.keys().hasOnly(['surveyId']) &&
+          request.resource.data.surveyId is string && isValidId(request.resource.data.surveyId) &&
+          voterId == request.resource.data.surveyId + '_' + request.auth.uid &&
+          exists(surveyResultDoc(request.resource.data.surveyId)) &&
+          getAfter(surveyResultDoc(request.resource.data.surveyId)).data.count ==
+            get(surveyResultDoc(request.resource.data.surveyId)).data.count + 1;
+      }
+
       // 9. Subcollection: /units/{unitId}/rosterNotes/{noteId}
       match /rosterNotes/{noteId} {
         function isValidUnitRosterNote(data, uId) {
@@ -2304,8 +2365,14 @@ service cloud.firestore {
         function isValidUnitAnnouncement(data, uId) {
           return data.keys().hasOnly([
             'unitId', 'title', 'content', 'authorName', 'authorUid',
-            'attachmentName', 'attachmentType', 'attachmentDataUrl', 'createdAt', 'updatedAt'
+            'attachmentName', 'attachmentType', 'attachmentDataUrl', 'createdAt', 'updatedAt',
+            'surveyOptions', 'surveyEndsAt'
           ]) &&
+          // Anket: 2-6 seçenek ve bitiş zamanı birlikte gelir
+          (!data.keys().hasAny(['surveyOptions', 'surveyEndsAt']) || (
+            data.surveyOptions is list && data.surveyOptions.size() >= 2 && data.surveyOptions.size() <= 6 &&
+            data.surveyOptions.join('').size() <= 480 && data.surveyEndsAt is timestamp
+          )) &&
           data.unitId == uId &&
           data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
           data.content is string && data.content.size() >= 1 && data.content.size() <= 2000 &&
@@ -2324,7 +2391,10 @@ service cloud.firestore {
               request.resource.data.unitId == resource.data.unitId &&
               request.resource.data.authorUid == resource.data.authorUid &&
               request.resource.data.createdAt == resource.data.createdAt &&
-              request.resource.data.updatedAt == request.time
+              request.resource.data.updatedAt == request.time &&
+              // Yayındaki anketin sorusu ve seçenekleri değişmez, yalnız bitişi değişir
+              (!('surveyOptions' in resource.data) && !('surveyOptions' in request.resource.data) ||
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['surveyEndsAt', 'updatedAt']))
             )
           ) &&
           hasExistingUnitAnyPermission(unitId, ['institution.edit', 'shift.edit', 'personnel.edit', 'group.edit', 'group.create', 'settings.edit'], -1);

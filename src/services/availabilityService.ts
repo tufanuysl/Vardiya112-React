@@ -2,7 +2,7 @@
  * Müsaitlik işareti: kişi ek nöbete ya da takasa müsait olduğu günleri işaretler.
  * Kayıt: units/{unitId}/availability/{uid}. Aynı kurumun doğrulanmış personeli ve nöbet yetkili yönetici okur.
  */
-import { collection, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { readMyIdentity, SwapBoardError } from './swapBoardService';
 
@@ -70,12 +70,19 @@ export function subscribeToAvailability(
 export async function saveMyAvailability(unitId: string, days: string[], todayISO: string): Promise<void> {
   try {
     const me = await readMyIdentity();
-    await setDoc(doc(db, 'units', unitId, 'availability', me.uid), {
+    const ref = doc(db, 'units', unitId, 'availability', me.uid);
+    const kept = cleanAvailabilityDays(days, todayISO);
+    // Son gün de kaldırılınca kişinin adı sunucuda boş kayıtla kalmaz
+    if (kept.length === 0) {
+      await deleteDoc(ref);
+      return;
+    }
+    await setDoc(ref, {
       unitId,
       ownerUid: me.uid,
       personName: me.name,
       groupIdx: me.groupIdx,
-      days: cleanAvailabilityDays(days, todayISO),
+      days: kept,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

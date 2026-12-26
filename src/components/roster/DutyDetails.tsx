@@ -1,16 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../../types';
-import { isPersonBasedInstitutionUnit, isSamePersonNameTR, toISODate } from '../../shiftEngine';
-import {
-  convertCloudNotesToLocalNotes,
-  getInstitutionMeta,
-  isKutahyaSecurityGuardName,
-  subscribeToUnitRosterNotes,
-} from '../../services/institutionUnitService';
+import type { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord, UnitRosterNoteDoc } from '../../types';
+import { isPersonBasedInstitutionUnit, toISODate } from '../../shiftEngine';
+import { watchUnitNotes } from '../../services/unitDay';
 import type { DutyPicture } from '../admin/duty';
-import { onDutyNow, peopleOfUnit, unitSource, type OnDuty } from '../admin/onDuty';
+import { onDutyNow, peopleOfUnit, unitDaySource, type OnDuty } from '../admin/onDuty';
 import { clock, dayMonth } from '../admin/tr';
 import { LinkBtn } from '../admin/ui';
+import { unitWord } from '../admin/unitLabel';
 
 /**
  * Çizelgenin altındaki "2. Grup nöbette" satırının açılan ayrıntısı.
@@ -32,27 +28,22 @@ const names = (duty: OnDuty): string =>
   ].join(', ');
 
 // Birim değiştirince satırlar boşalıp dolmasın diye son gelen kayıtlar elde tutulur
-const noteCache = new Map<string, NoteItem[]>();
+const noteCache = new Map<string, UnitRosterNoteDoc[]>();
 
 /** Açık olmayan bir birimde şu an kimin nöbette olduğu */
 const OtherUnit: React.FC<{ unit: InstitutionUnitDoc; label: string; settings: AppSettings; now: Date }> = ({ unit, label, settings, now }) => {
-  const [notes, setNotes] = useState<NoteItem[]>(() => noteCache.get(unit.id) || []);
+  const [notes, setNotes] = useState<UnitRosterNoteDoc[]>(() => noteCache.get(unit.id) || []);
+  const today = toISODate(now);
   useEffect(
     () =>
-      subscribeToUnitRosterNotes(unit.id, (raw) => {
-        const own = peopleOfUnit(unit);
-        const kept =
-          unit.institutionType === 'GUVENLIK'
-            ? raw
-            : raw.filter((n) => !isKutahyaSecurityGuardName(n.personName) || own.some((name) => isSamePersonNameTR(name, n.personName)));
-        const list = convertCloudNotesToLocalNotes(kept);
+      watchUnitNotes(unit.id, today, (list) => {
         noteCache.set(unit.id, list);
         setNotes(list);
       }),
-    [unit]
+    [unit.id, today]
   );
-  const source = useMemo(() => unitSource(unit, settings), [unit, settings]);
-  const duty = useMemo(() => onDutyNow(now, { ...source, notes }), [now, source, notes]);
+  const source = useMemo(() => unitDaySource(unit, settings, notes), [unit, settings, notes]);
+  const duty = useMemo(() => onDutyNow(now, source), [now, source]);
   const people = names(duty);
   const group = duty.people.length > 1 && duty.shift && !isPersonBasedInstitutionUnit(unit) ? duty.shift.groupName : '';
   return (
@@ -91,8 +82,6 @@ export const DutyDetails: React.FC<DutyDetailsProps> = ({ now, duty, settings, r
   const others = units.filter(
     (u) => u.id !== activeUnit?.id && Boolean(u.refDate) && (!city || (u.city || '').trim().toLocaleLowerCase('tr-TR') === city) && peopleOfUnit(u).length > 0
   );
-  const labelOf = (unit: InstitutionUnitDoc) =>
-    others.some((u) => u.id !== unit.id && u.institutionType === unit.institutionType) ? unit.name : getInstitutionMeta(unit.institutionType).shortLabel;
 
   const total = current ? current.end.getTime() - current.start.getTime() : 0;
   const share = current && total > 0 ? Math.min(100, Math.max(0, ((now.getTime() - current.start.getTime()) / total) * 100)) : 0;
@@ -135,7 +124,7 @@ export const DutyDetails: React.FC<DutyDetailsProps> = ({ now, duty, settings, r
           <h3 className="text-sm font-bold">Öteki birimlerde nöbette</h3>
           <dl className="flex flex-col gap-1.5">
             {others.map((u) => (
-              <OtherUnit key={u.id} unit={u} label={labelOf(u)} settings={settings} now={now} />
+              <OtherUnit key={u.id} unit={u} label={unitWord(u, others)} settings={settings} now={now} />
             ))}
           </dl>
         </section>

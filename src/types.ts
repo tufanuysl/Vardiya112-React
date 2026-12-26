@@ -347,6 +347,9 @@ export interface UnitAnnouncementDoc {
   attachmentName: string;
   attachmentType: string;
   attachmentDataUrl: string;
+  /** Yalnız ankette: seçenekler ve bitiş zamanı */
+  surveyOptions?: string[];
+  surveyEndsAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

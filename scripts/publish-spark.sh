@@ -8,8 +8,9 @@ echo "Çalışma ve yedek dizini $dir"
 cd "$dir"
 git clone --quiet --depth 200 --branch main https://github.com/tufanuysl/Vardiya112-React.git src
 cd src
-echo 'fb74dd2b9e61de1c53431fcd04a97c9b2960b2417a8fcd51ea4e71515abf2171  firestore.rules' | sha256sum -c -
+echo 'f9d59990f6dec268f73a8d522619c9ed114bfd3bbdc664799e0ec33aa6b8aa76  firestore.rules' | sha256sum -c -
 cp firestore.rules ../spark.rules
+git show 1c07f3b16fc691e5eb88a7b4dd232aac09b38b2e:firestore.rules > ../anket.rules
 git show df0e6c00e73349a93b71ec04f9c005e74289ea7c:firestore.rules > ../kimlik.rules
 git show d1c0b1124d999450a4d9c9b96c0231c09ef22910:firestore.rules > ../sunucusuz.rules
 git show ab88dd7a57fa6a1ba6dbbf28ca75e4f612df9e70:firestore.rules > ../hafif.rules
@@ -45,7 +46,7 @@ import difflib, sys
 def lines(name):
     return [x.strip() for x in Path(name+'.rules').read_text().splitlines() if x.strip() and not x.strip().startswith('//')]
 live=lines('live')
-if live not in [lines('baseline'),lines('previous'),lines('gs'),lines('direct'),lines('signed'),lines('super'),lines('pair'),lines('board'),lines('narrow'),lines('approved'),lines('trail'),lines('scope'),lines('hafif'),lines('ozellik'),lines('sunucusuz'),lines('kimlik'),lines('spark')]:
+if live not in [lines('baseline'),lines('previous'),lines('gs'),lines('direct'),lines('signed'),lines('super'),lines('pair'),lines('board'),lines('narrow'),lines('approved'),lines('trail'),lines('scope'),lines('hafif'),lines('ozellik'),lines('sunucusuz'),lines('kimlik'),lines('anket'),lines('spark')]:
     print('\n'.join(difflib.unified_diff(lines('baseline'),live,'beklenen','canli',lineterm='')))
     sys.exit('Beklenmeyen fark var. Yayın yapılmadı.')
 PY

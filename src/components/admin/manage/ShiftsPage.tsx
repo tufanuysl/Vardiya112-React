@@ -57,7 +57,7 @@ const RestField: React.FC<{ label: string; value: number; disabled: boolean; onC
 
 export const ShiftsPage: React.FC<PageProps> = ({ c }) => {
   const [importing, setImporting] = useState(false);
-  const disabled = !c.canEditSelectedUnit;
+  const disabled = !c.canEditShifts;
   const security = c.groupCycleMode === 'SECURITY_NWH';
   const technical = c.groupCycleMode === 'TECHNICAL_5_2';
   const nightOnly = (iso: string) => security && Boolean(iso) && !isWeekendOrOfficialHoliday(iso);

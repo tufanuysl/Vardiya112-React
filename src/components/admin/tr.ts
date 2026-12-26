@@ -220,7 +220,9 @@ const STAGE_PLACE: Record<string, string> = {
   APPROVED: 'Onaylandı',
   REJECTED: 'Reddedildi',
 };
-export const stagePlace = (status: string): string => STAGE_PLACE[status] || 'Onay bekliyor';
+/** Teknik ve güvenlikte grup olmadığı için ilk onayı birim sorumlusu verir. */
+export const stagePlace = (status: string, personBased = false): string =>
+  personBased && status === 'PENDING_GS' ? 'Birim sorumlusunda' : STAGE_PLACE[status] || 'Onay bekliyor';
 
 const STEP_NAMES: Record<string, string> = {
   partner: 'Karşı personel',
@@ -230,7 +232,8 @@ const STEP_NAMES: Record<string, string> = {
   bureau: 'Kalite ve idari büro',
   director: 'Kurum müdürü',
 };
-export const stepName = (key: string): string => STEP_NAMES[key] || 'Yetkili';
+export const stepName = (key: string, personBased = false): string =>
+  personBased && key === 'gs' ? 'Birim sorumlusu' : STEP_NAMES[key] || 'Yetkili';
 
 /** "Kurum İdari Büro Sorumlusu" → "İdari büro sorumlusu" */
 export const roleText = (label: string): string => {

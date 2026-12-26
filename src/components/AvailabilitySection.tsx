@@ -80,32 +80,32 @@ export const AvailabilitySection: React.FC<Props> = ({ unitId, currentUid, setti
   return (
     <section className={`rounded-2xl border p-3 flex flex-col gap-2.5 ${rowClass}`} aria-label="Müsaitlik">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-bold flex items-center gap-1.5">
+        <h3 className="text-sm font-extrabold flex items-center gap-1.5">
           <CalendarCheck className="w-4 h-4 text-emerald-500" aria-hidden="true" />
           Ek nöbete ya da takasa müsait olanlar
         </h3>
         <button
           type="button"
           onClick={() => setEditing((v) => !v)}
-          className="min-h-9 px-2 text-[11px] font-extrabold underline cursor-pointer"
+          className="min-h-11 px-2 text-[13px] font-extrabold underline cursor-pointer"
         >
           {editing ? 'Bitti' : mine.size > 0 ? `Günlerim (${mine.size})` : 'Günlerimi işaretle'}
         </button>
       </div>
 
       {error && (
-        <p role="alert" className={`text-[12px] font-semibold ${isLight ? 'text-rose-700' : 'text-rose-300'}`}>
+        <p role="alert" className={`text-[13px] font-semibold ${isLight ? 'text-rose-700' : 'text-rose-300'}`}>
           {error}
         </p>
       )}
 
       {editing && (
         <div className="flex flex-col gap-1.5">
-          <p className={`text-[12px] leading-snug ${muted}`}>
+          <p className={`text-[13px] leading-snug ${muted}`}>
             Nöbetin olmayan günlerden müsait olduklarına dokun. Kurumundaki personel ve yöneticin görür.
           </p>
           {freeDays.length === 0 ? (
-            <p className={`text-[12px] ${muted}`}>Önümüzdeki 30 günde boş günün görünmüyor.</p>
+            <p className={`text-[13px] ${muted}`}>Önümüzdeki 30 günde boş günün görünmüyor.</p>
           ) : (
             <div className="flex flex-wrap gap-1.5">
               {freeDays.map((iso) => (
@@ -115,7 +115,7 @@ export const AvailabilitySection: React.FC<Props> = ({ unitId, currentUid, setti
                   aria-pressed={mine.has(iso)}
                   disabled={busy}
                   onClick={() => void toggle(iso)}
-                  className={`min-h-[36px] px-2 rounded-lg border text-[11px] font-bold tabular-nums cursor-pointer disabled:opacity-60 ${
+                  className={`min-h-11 px-3 rounded-lg border text-[13px] font-bold tabular-nums cursor-pointer disabled:opacity-60 ${
                     mine.has(iso) ? chipOn : chipBase
                   }`}
                 >
@@ -128,9 +128,9 @@ export const AvailabilitySection: React.FC<Props> = ({ unitId, currentUid, setti
       )}
 
       {others.length === 0 ? (
-        <p className={`text-[12px] ${muted}`}>Henüz müsait olduğunu işaretleyen yok.</p>
+        <p className={`text-[13px] ${muted}`}>Henüz müsait olduğunu işaretleyen yok.</p>
       ) : (
-        <ul className="flex flex-col gap-1 text-[12px] leading-snug">
+        <ul className="flex flex-col gap-1 text-[13px] leading-snug">
           {others.map(([iso, people]) => (
             <li key={iso}>
               <b>{shortDate(iso)}:</b>{' '}
