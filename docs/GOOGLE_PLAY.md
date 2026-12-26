@@ -21,7 +21,7 @@ Her yeni pakette sürüm kodu (`versionCode`) bir öncekinden büyük olmalı. K
 ## Play Console'da doldurulacaklar
 
 - **Uygulama erişimi:** Giriş gerektiği için inceleme ekibine bir deneme hesabı.
-- **Veri güvenliği:** Ad, e-posta, nöbet ve izin kayıtları, konum (isteğe bağlı), kamera ve mikrofon (isteğe bağlı). Hesap silme bağlantısı da burada istenir.
+- **Veri güvenliği:** Ad, e-posta, nöbet ve izin kayıtları, konum (isteğe bağlı), kamera ve mikrofon (isteğe bağlı). Hesap silme bağlantısı da burada istenir: `https://vardiya112.web.app/hesap-sil.html` (PR #64 ile gelir).
 - **Gizlilik politikası:** Uygulamadaki KVKK metninin herkese açık bir adresi.
 - **İzin beyanları:** `USE_EXACT_ALARM` yalnız çalar saat ve takvim uygulamalarına verilir; nöbet alarmı için gerekçesi yazılmalı. Takvim, konum, kamera ve mikrofon izinleri de veri güvenliği formunda belirtilmeli.
 - **Kapalı test:** Kişisel hesaplarda en az 12 kişi 14 gün kesintisiz katılmalı, sonra **Üretime başvur**.
