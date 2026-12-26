@@ -7,6 +7,7 @@ import {
   ArrowLeftRight,
   Building2,
   CalendarDays,
+  CalendarHeart,
   Clock,
   Database,
   FileText,
@@ -60,6 +61,7 @@ export interface SettingsHomeProps {
   onDownloadApk: () => void;
   onOpenSwapBoard?: () => void;
   onOpenHandover?: () => void;
+  onOpenCommonFreeDays?: () => void;
   onOpenControlCenter?: () => void;
   /** Aylık nabız anketi için birim; yoksa satır çizilmez */
   pulseUnitId?: string | null;
@@ -90,6 +92,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
   onDownloadApk,
   onOpenSwapBoard,
   onOpenHandover,
+  onOpenCommonFreeDays,
   onOpenControlCenter,
   pulseUnitId,
   onResync,
@@ -203,6 +206,9 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           )}
           {onOpenHandover && (
             <SettingsRow isLight={isLight} icon={icon(ClipboardList)} label="Devir-teslim notları" onClick={onOpenHandover} />
+          )}
+          {onOpenCommonFreeDays && (
+            <SettingsRow isLight={isLight} icon={icon(CalendarHeart)} label="Ortak boş günler" onClick={onOpenCommonFreeDays} />
           )}
           <SettingsRow
             isLight={isLight}
