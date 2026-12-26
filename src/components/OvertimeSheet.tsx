@@ -1,12 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { estimateOvertimePay, type MonthOvertime } from '../utils/overtime';
+import type { NoteItem } from '../types';
 import {
+  OVERTIME_LEAVE_COMBINABLE_DAYS,
+  computeOvertimeLeaveBalance,
+  countUsedOvertimeLeaveDays,
+  estimateOvertimePay,
+  overtimeToLeave,
+  type MonthOvertime,
+} from '../utils/overtime';
+import {
+  getOvertimeLedger,
   getOvertimeSettings,
   OVERTIME_SETTINGS_CHANGED_EVENT,
+  recordMonthOvertime,
   saveOvertimeSettings,
   type OvertimeSettings,
 } from '../utils/overtimeSettings';
-import { Btn, Field, LinkBtn, Sheet, TextInput } from './admin/ui';
+import { Btn, Field, LinkBtn, Segmented, Sheet, TextInput } from './admin/ui';
 
 const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
 
@@ -28,22 +38,34 @@ export const useOvertimeSettings = (): OvertimeSettings => {
   return stored;
 };
 
-/** Takvimdeki "Fazla" satırından açılır: ayın normu, çalışılan saat, fazla saat ve tahmini tutar. */
+/** Takvimdeki "Fazla" satırından açılır: ayın normu, çalışılan saat, fazla saat ve izin ya da ücret karşılığı. */
 export const OvertimeSheet: React.FC<{
   year: number;
   month: number;
   result: MonthOvertime;
+  notes?: NoteItem[];
   isLight: boolean;
   onClose: () => void;
-}> = ({ year, month, result, isLight, onClose }) => {
+}> = ({ year, month, result, notes = [], isLight, onClose }) => {
   const stored = useOvertimeSettings();
-  const [editing, setEditing] = useState(stored.hourlyRate === null);
+  // Açılan ayın fazla saati deftere yazılır; yıllık izin karşılığı bu defterden toplanır.
+  useEffect(() => {
+    recordMonthOvertime(year, month, result.overtimeHours);
+  }, [year, month, result.overtimeHours]);
+  const monthLeave = overtimeToLeave(result.overtimeHours);
+  const balance = computeOvertimeLeaveBalance(
+    { ...getOvertimeLedger(year), [String(month)]: result.overtimeHours },
+    countUsedOvertimeLeaveDays(notes, year)
+  );
+  const setCompensation = (compensation: OvertimeSettings['compensation']) =>
+    saveOvertimeSettings({ ...stored, compensation });
+  const [editing, setEditing] = useState(false);
   const [rate, setRate] = useState(stored.hourlyRate === null ? '' : String(stored.hourlyRate));
   const [cap, setCap] = useState(stored.monthlyCap === null ? '' : String(stored.monthlyCap));
   const pay = estimateOvertimePay(result.overtimeHours, stored.hourlyRate, stored.monthlyCap);
 
   const save = () => {
-    saveOvertimeSettings({ hourlyRate: toNum(rate), monthlyCap: toNum(cap) });
+    saveOvertimeSettings({ ...stored, hourlyRate: toNum(rate), monthlyCap: toNum(cap) });
     setEditing(false);
   };
 
@@ -63,7 +85,34 @@ export const OvertimeSheet: React.FC<{
           </li>
         </ul>
 
-        {editing ? (
+        <Segmented<OvertimeSettings['compensation']>
+          label="Kurumun fazla çalışmayı nasıl karşılıyor"
+          value={stored.compensation}
+          options={[
+            { id: 'leave', label: 'İzin veriyor' },
+            { id: 'pay', label: 'Ücret ödüyor' },
+          ]}
+          onChange={setCompensation}
+        />
+
+        {stored.compensation === 'leave' ? (
+          <div className="flex flex-col gap-2 text-[15px] leading-snug">
+            <p>
+              Bu ay: <b>{monthLeave.days} gün izin</b>
+              {monthLeave.remainderHours > 0 ? `, ${monthLeave.remainderHours} saat artıyor` : ''}. Her 8 saat fazla çalışma 1
+              gün izindir.
+            </p>
+            <p>
+              {year} toplamı: {balance.hours} saat, <b>{balance.earnedDays} gün</b>. Fazla çalışma izni olarak kullandığın{' '}
+              {balance.usedDays} gün düşünce <b>{Math.max(0, balance.leftDays)} gün</b> kalıyor.
+            </p>
+            <p className="text-[13px] text-ya-sub">
+              Toplama, takvimde Fazla satırına dokunduğun aylar girer ({balance.months.map((m) => MONTHS[m - 1]).join(', ')}).
+              İzni alırken türü Fazla çalışma izni seç ki buradan düşsün. Bu iznin en çok {OVERTIME_LEAVE_COMBINABLE_DAYS} günü
+              yıllık izinle birleştirilebilir.
+            </p>
+          </div>
+        ) : editing ? (
           <div className="flex flex-col gap-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
               <Field label="Saat ücreti (TL)" hint="Kurumunun uyguladığı">
@@ -104,7 +153,7 @@ export const OvertimeSheet: React.FC<{
         )}
 
         <p className="text-[13px] leading-snug text-ya-sub">
-          Bu bir tahmindir. Kesin tutar ve hangi saatlerin ödeneceği kurumunun bordrosuna göre belirlenir.
+          Bu bir tahmindir. Kesin hak ve tutar kurumunun kayıtlarına ve bordrosuna göre belirlenir.
         </p>
       </div>
     </Sheet>

@@ -52,7 +52,7 @@ export interface OfficialSwapFormData {
   status?: string;
 }
 
-type LeaveCategoryKey = 'yillik' | 'mazeret' | 'idari' | 'ucretsiz' | 'rapor';
+type LeaveCategoryKey = 'yillik' | 'mazeret' | 'idari' | 'ucretsiz' | 'rapor' | 'fazla';
 
 interface LeaveDocumentTemplate {
   key: LeaveCategoryKey;
@@ -73,6 +73,14 @@ function resolveLeaveDocumentTemplate(leaveKindLabel?: string, desc?: string): L
       docTitle: 'Sağlık / İstirahat Raporu Bildirim Dilekçesi',
       extraLabel: 'Rapor / Açıklama',
       attachmentNote: 'Ek: Sağlık / İstirahat Raporu Belgesi',
+    };
+  }
+  if (combined.includes('fazla çalışma') || combined.includes('fazla mesai')) {
+    return {
+      key: 'fazla',
+      subjectTitle: 'FAZLA ÇALIŞMA KARŞILIĞI İZİN TALEP DİLEKÇESİ',
+      phrase: 'fazla çalışma karşılığı izin',
+      docTitle: 'Fazla Çalışma Karşılığı İzin Talep Dilekçesi',
     };
   }
   if (combined.includes('mazeret')) {
