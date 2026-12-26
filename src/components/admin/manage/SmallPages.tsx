@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Download, FolderOpen, Loader2, MapPin, Plus } from 'lucide-react';
-import { FIREBASE_PROJECT_ID, signOutBureau } from '../../../firebase';
+import { FIREBASE_PROJECT_ID } from '../../../firebase';
 import { watchAdminEvents, type AdminEvent } from '../../../services/institutionUnitService';
 import { getEffectiveLocalAppVersion } from '../../../services/appUpdateService';
 import { listRosterPeople, setAccessPolicy, watchAccessPolicy, type AccessPolicy } from '../../../services/accessApproval';
@@ -13,7 +13,6 @@ import {
   type VardiyaCloudBackupPayload,
 } from '../../../services/firestoreMigrationService';
 import { findMyProvince, provinceSettings } from '../../../services/location/locationService';
-import { isCapacitorNative, isDesktopAdminOnlyMode } from '../../../services/platform/platformService';
 import { cleanReportLabels } from '../../../services/reportLabelCleanup';
 import { copyTextToClipboard } from '../../../services/share/shareService';
 import { addSuperAdmin, removeSuperAdmin, watchSuperAdmins, type SuperAdmin } from '../../../services/superAdmins';
@@ -23,9 +22,6 @@ import type { AppSettings, NoteItem, RefRecord } from '../../../types';
 import { isPermissionDenied } from '../../../utils/permissionDenied';
 import { DEFAULT_WEATHER_CITY, TURKISH_PROVINCES } from '../../../utils/weather';
 import { DelegationHistoryCard } from '../../DelegationHistory';
-import { DesktopBuildPanel } from '../../DesktopBuildPanel';
-import { hasAppServer } from '../../../config/appConfig';
-import { useApkDownload } from '../../../hooks/useApkDownload';
 import { DeveloperFeedbackCard } from '../../DeveloperFeedbackCard';
 import { accessErrorText, askConfirm, useAccounts } from '../accounts';
 import { ACTIVITY_WORDS, buildActivity, type ActivityKind } from '../activity';
@@ -619,34 +615,6 @@ export const BackupPage: React.FC<PageProps> = ({ c }) => {
   );
 };
 
-export const canDownloadApp = () => !isCapacitorNative();
-
-export const DownloadPage: React.FC<PageProps> = ({ c }) => {
-  const apk = useApkDownload();
-  const android = !isDesktopAdminOnlyMode() && (
-    <Row
-      title="Android telefon"
-      note={apk.message ? <span role="status" className={apk.failed ? 'font-semibold text-ya-red' : ''}>{apk.message}</span> : 'Kurulum dosyası (APK)'}
-      right={
-        <Btn aria-label="Android uygulamasını indir" busy={apk.busy} icon={<Download className="w-[18px] h-[18px]" aria-hidden="true" />} onClick={() => void apk.start()}>
-          İndir
-        </Btn>
-      }
-    />
-  );
-  return (
-    <div className="max-w-[860px]">
-      {c.isSuperAdmin && hasAppServer() ? (
-        <DesktopBuildPanel mode="list" isLight={c.isLight} onTriggerToast={c.onTriggerToast}>
-          {android}
-        </DesktopBuildPanel>
-      ) : (
-        <Card>{android}</Card>
-      )}
-    </div>
-  );
-};
-
 export const AppearancePage: React.FC<PageProps> = ({ c }) => {
   const { settings } = c;
   const [locating, setLocating] = useState(false);
@@ -719,31 +687,6 @@ export const AppearancePage: React.FC<PageProps> = ({ c }) => {
           {c.onOpenFirstLaunchScreen && !c.isReadOnlyPreviewMode && (
             <Row title="Giriş ekranı" note="Yönetici ve personel girişi arasında seçim yap" right={<Btn onClick={c.onOpenFirstLaunchScreen}>Aç</Btn>} />
           )}
-          <Row
-            title={c.adminName}
-            note={c.currentUser?.email}
-            right={
-              !c.isReadOnlyPreviewMode && (
-                <Btn
-                  kind="danger"
-                  onClick={() =>
-                    askConfirm(
-                      c,
-                      {
-                        title: 'Oturum kapatılsın mı?',
-                        description: 'Yönetici paneline dönmek için yeniden giriş yapman gerekir.',
-                        confirmLabel: 'Oturumu kapat',
-                        variant: 'warning',
-                      },
-                      () => signOutBureau()
-                    )
-                  }
-                >
-                  Oturumu kapat
-                </Btn>
-              )
-            }
-          />
         </Card>
         <p className="text-sm text-ya-sub">Vardiya 112, sürüm {c.appUpdate?.localVersion || getEffectiveLocalAppVersion()}</p>
       </section>

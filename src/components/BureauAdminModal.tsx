@@ -7,6 +7,7 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, signOutBureau } from '../firebase';
 import {
   AppSettings,
+  AdminPermissionKey,
   AuthorizedAdminDoc,
   GroupCycleMode,
   InstitutionType,
@@ -30,6 +31,7 @@ import {
   addUnitRosterNoteRangeToCloud,
   advanceUnitLeaveRequestStageInCloud,
   canAccessAdminPortal,
+  canAdminManageUnit,
   canAdminCreateInstitutionCategory,
   canDeletePendingLeaveRequest,
   canManageSubordinateAdmins,
@@ -98,14 +100,18 @@ interface BureauAdminModalProps {
   refHistory: RefRecord[];
   notes?: NoteItem[];
   allUnits: InstitutionUnitDoc[];
+  /** Kurumdaki bütün birimler; yönetici yalnız allUnits içindekilere dokunur, ötekilerin nöbetini görür */
+  institutionUnits?: InstitutionUnitDoc[];
+  /** Kurumdaki birimlerin bugün çevresindeki çizelge kayıtları */
+  unitNotes?: ReadonlyMap<string, UnitRosterNoteDoc[]>;
+  /** Açık olmayan ama yetkili olunan birimlerde onay bekleyen talepler */
+  otherUnitRequests?: UnitLeaveRequestDoc[];
   activeUnit: InstitutionUnitDoc | null;
   activeUnitCloudNotes: UnitRosterNoteDoc[];
   activeUnitLeaveRequests?: UnitLeaveRequestDoc[];
   activeUnitAnnouncements?: UnitAnnouncementDoc[];
   isLight: boolean;
   initialSection?: AdminSection;
-  requestNewUnitNonce?: number;
-  onConsumeNewUnitRequest?: () => void;
   onSectionChange?: (section: AdminSection) => void;
   onSelectActiveUnit: (
     unit: InstitutionUnitDoc | null,
@@ -156,8 +162,7 @@ export type AdminSection =
   | 'security_data'
   | 'leave_plans'
   | 'backup'
-  | 'pulse'
-  | 'download'
+  | 'surveys'
   | 'app_settings'
   | 'open_shifts'
   // Eski adlar: çizelge ve takvimdeki düğmeler hâlâ bunlarla açar
@@ -185,6 +190,8 @@ interface ResolvedAdminRoute {
   approvalsTab?: ApprovalsTab;
   recordForm?: boolean;
 }
+
+const NO_UNIT_NOTES: ReadonlyMap<string, UnitRosterNoteDoc[]> = new Map();
 
 const resolveAdminRoute = (sec?: AdminSection, subTab?: string): ResolvedAdminRoute => {
   switch (sec) {
@@ -221,14 +228,15 @@ export const useAdminConsole = ({
   refHistory,
   notes = [],
   allUnits,
+  institutionUnits = allUnits,
+  unitNotes = NO_UNIT_NOTES,
+  otherUnitRequests = [],
   activeUnit,
   activeUnitCloudNotes,
   activeUnitLeaveRequests = [],
   activeUnitAnnouncements = [],
   isLight,
   initialSection,
-  requestNewUnitNonce = 0,
-  onConsumeNewUnitRequest,
   onSectionChange,
   onSelectActiveUnit,
   onUpdateSettings,
@@ -367,14 +375,6 @@ export const useAdminConsole = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeUnit?.id]);
 
-  useEffect(() => {
-    if (requestNewUnitNonce > 0) {
-      handlePrepareNewUnit();
-      onConsumeNewUnitRequest?.();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestNewUnitNonce]);
-
   const [unitName, setUnitName] = useState<string>(
     activeUnit?.name || 'Manisa 112 Çağrı Alıcı Birimi'
   );
@@ -388,7 +388,7 @@ export const useAdminConsole = ({
   const [unitCode, setUnitCode] = useState<string>(activeUnit?.unitCode || 'MANISA-112-CKM');
   const [announcement, setAnnouncement] = useState<string>('');
   const [announcementTitle, setAnnouncementTitle] = useState<string>('');
-  const [announcementScope, setAnnouncementScope] = useState<'all' | 'individual'>('all');
+  const [announcementScope, setAnnouncementScope] = useState<'all' | 'units' | 'individual'>('all');
   const [announcementTargetPerson, setAnnouncementTargetPerson] = useState<string>('');
   const [announcementAttachmentName, setAnnouncementAttachmentName] = useState<string>('');
   const [announcementAttachmentType, setAnnouncementAttachmentType] = useState<string>('');
@@ -588,6 +588,14 @@ export const useAdminConsole = ({
 
   const signerName = myAdminDoc?.name || currentUser?.displayName || 'Yetkili Yönetici';
 
+  /** Talebin ait olduğu birim; Bugün sayfasında açık olmayan birimlerin talepleri de görünür */
+  const unitOf = (req: { unitId: string }) => allUnits.find((u) => u.id === req.unitId) || activeUnit;
+
+  /** Yöneticinin bu birimde sayılan yetkilerden en az biri var mı? Sunucu kurallarıyla aynı ölçüdür. */
+  const mayInUnit = (unit: InstitutionUnitDoc, permissions: AdminPermissionKey[]): boolean =>
+    isSuperAdmin ||
+    canAdminManageUnit(unit, myAdminDoc, false, { activeAssignmentId: effectiveActiveAssignmentId, knownUnits: allUnits, requiredPermission: permissions });
+
   const permissionFor = (req: UnitLeaveRequestDoc) =>
     canUserSignCurrentStage({
       req,
@@ -596,12 +604,12 @@ export const useAdminConsole = ({
       isSuperAdmin,
       isAuthorizedAdmin,
       isAdminPortal: true,
-      unit: activeUnit,
+      unit: unitOf(req),
       authUser: currentUser,
       activeAssignmentId: activeAssignmentIdState,
       knownUnits: allUnits,
-      fallbackGroupMembers: settings.groupMembers,
-      fallbackGroupNames: settings.groupNames,
+      fallbackGroupMembers: unitOf(req)?.groupMembers || settings.groupMembers,
+      fallbackGroupNames: unitOf(req)?.groupNames || settings.groupNames,
       authorizedAdmins: allAuthorizedAdmins,
     });
 
@@ -1839,6 +1847,15 @@ export const useAdminConsole = ({
   }, [refDate, refGroupIdx, refType, numGroups, draftPreviewSettings, groupNames, groupMembers, groupCycleMode, notes]);
 
   const canEditSelectedUnit = Boolean(currentUser && isAuthorizedAdmin);
+  // Düğmeler, sunucunun aynı işi kabul edeceği yöneticide açılır (firestore.rules, canAdminUpdateUnitDoc)
+  const hasAny = (keys: AdminPermissionKey[]) => isSuperAdmin || keys.some((key) => uiContext.permissionSet.has(key));
+  const canAddUnit = canEditSelectedUnit && hasAny(['institution.create', 'institution.edit']);
+  const canEditPeople =
+    canEditSelectedUnit &&
+    (isCreatingNewDraft || hasAny(['personnel.edit', 'personnel.create', 'personnel.delete', 'group.edit', 'group.create', 'institution.edit']));
+  const canEditShifts =
+    canEditSelectedUnit &&
+    (isCreatingNewDraft || hasAny(['institution.edit', 'shift.edit', 'shift.create', 'settings.edit', 'personnel.edit', 'group.edit']));
 
   const formatFriendlyError = (err: unknown, fallback: string): string => {
     const raw = err instanceof Error ? err.message : String(err || fallback);
@@ -2098,6 +2115,11 @@ export const useAdminConsole = ({
     e.target.value = '';
   };
 
+  /** Duyuru ve anketin tek seferde gönderilebileceği birimler */
+  const broadcastUnits = institutionUnits.filter(
+    (u) => allUnits.some((x) => x.id === u.id) && mayInUnit(u, ['institution.edit', 'shift.edit', 'personnel.edit', 'group.edit', 'group.create', 'settings.edit'])
+  );
+
   const handlePublishAnnouncementToCloud = async () => {
     const cleanText = announcement.trim();
     if (!cleanText) {
@@ -2122,17 +2144,35 @@ export const useAdminConsole = ({
         return;
       }
 
-      await addUnitAnnouncementToCloud({
-        unitId: targetUnitId,
-        title:
-          announcementTitle.trim() ||
-          (isIndividual ? 'Bireysel Yönetici Duyurusu' : 'Resmi Kurum Duyurusu'),
-        content: cleanText,
-        attachmentName: announcementAttachmentName,
-        attachmentType: announcementAttachmentType,
-        attachmentDataUrl: announcementAttachmentDataUrl,
-        targetPersonName: isIndividual ? targetPerson : undefined,
-      });
+      const everyUnit = announcementScope === 'units' && broadcastUnits.length > 1;
+      const targets = everyUnit ? broadcastUnits : [{ id: targetUnitId, name: '' }];
+      const failed: string[] = [];
+      for (const target of targets) {
+        try {
+          await addUnitAnnouncementToCloud({
+            unitId: target.id,
+            title:
+              announcementTitle.trim() ||
+              (isIndividual ? 'Bireysel Yönetici Duyurusu' : 'Resmi Kurum Duyurusu'),
+            content: cleanText,
+            attachmentName: announcementAttachmentName,
+            attachmentType: announcementAttachmentType,
+            attachmentDataUrl: announcementAttachmentDataUrl,
+            targetPersonName: isIndividual ? targetPerson : undefined,
+          });
+        } catch (err) {
+          if (targets.length === 1) throw err;
+          failed.push(target.name);
+        }
+      }
+      if (failed.length > 0) {
+        setAuthError(
+          failed.length === targets.length
+            ? 'Duyuru yayınlanamadı. Bağlantını denetleyip yeniden dene.'
+            : `Duyuru ${failed.join(' ve ')} için yayınlanamadı, öteki birimlere gitti. O birimi seçip yeniden yayınla.`
+        );
+        if (failed.length === targets.length) return;
+      }
 
       setAnnouncement('');
       setAnnouncementTitle('');
@@ -2140,6 +2180,7 @@ export const useAdminConsole = ({
       setAnnouncementAttachmentName('');
       setAnnouncementAttachmentType('');
       setAnnouncementAttachmentDataUrl('');
+      if (failed.length > 0) return;
       onTriggerToast(
         isIndividual ? 'Duyuru gönderildi' : 'Duyuru yayınlandı',
         isIndividual ? `Yalnız ${targetPerson} görecek.` : 'Bütün personelin bildirim kutusuna düştü.'
@@ -2649,7 +2690,8 @@ export const useAdminConsole = ({
 
   /** Güvenlikte aynı günlerde iki kişi izinli olamaz; çakışma varsa uyarı metni döner. */
   const securityLeaveConflict = (req: UnitLeaveRequestDoc): string | null => {
-    if (req.type !== 'İzin / Rapor') return null;
+    // Başka birimin güvenlik izni Bugün sayfasında onaylanmaz, önce birimi açılır; bu denetim açık birim içindir
+    if (req.type !== 'İzin / Rapor' || req.unitId !== activeUnit?.id) return null;
     const conflict = findSecurityConcurrentLeaveConflict(
       expandDateRangeISO(req.startDate, req.endDate || req.startDate),
       req.personName,
@@ -2680,7 +2722,7 @@ export const useAdminConsole = ({
         overrideNextStatus: direct ? undefined : permission.personalNextStatus,
         overrideApprovalKey: direct ? undefined : permission.personalApprovalKey,
         isAdminPortal: true,
-        unit: activeUnit,
+        unit: unitOf(req),
         myAdminDoc,
         activeAssignmentId: activeAssignmentIdState,
       });
@@ -2688,7 +2730,7 @@ export const useAdminConsole = ({
         'Onayladın',
         res.nextStatus === 'APPROVED'
           ? `${req.personName} için kayıt çizelgeye işlendi.`
-          : `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus).toLocaleLowerCase('tr-TR')}.`
+          : `${req.personName} için sıradaki onay: ${stagePlace(res.nextStatus, isPersonBasedInstitutionUnit(unitOf(req))).toLocaleLowerCase('tr-TR')}.`
       );
       return '';
     } catch (err) {
@@ -2907,6 +2949,10 @@ export const useAdminConsole = ({
     access,
     canManageAdmins,
     canEditSelectedUnit,
+    canAddUnit,
+    canEditPeople,
+    canEditShifts,
+    mayInUnit,
     allAuthorizedAdmins,
     handleAssignmentSwitch,
     // pencere ve mesajlar
@@ -2936,6 +2982,7 @@ export const useAdminConsole = ({
     openRoster,
     // talepler ve kayıtlar
     pendingLeaveRequests,
+    otherUnitRequests,
     finishedRequests,
     permissionFor,
     canDeleteRequest,
@@ -3058,6 +3105,8 @@ export const useAdminConsole = ({
     draftPreviewSettings,
     currentRefs,
     saved,
+    institutionUnits,
+    unitNotes,
     // kişiler ve gruplar
     groupNames,
     setGroupNames,
@@ -3097,6 +3146,7 @@ export const useAdminConsole = ({
     announcementTitle,
     setAnnouncementTitle,
     announcementScope,
+    broadcastUnits,
     setAnnouncementScope,
     announcementTargetPerson,
     setAnnouncementTargetPerson,

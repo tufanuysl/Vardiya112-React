@@ -6,10 +6,12 @@ import { isPersonBasedInstitutionUnit } from '../../shiftEngine';
 import { parseAnnouncementMeta } from '../../services/institutionUnitService';
 import { ownDesc } from '../../services/paraf';
 import { canUserSignCurrentStage } from '../../utils/approvalWorkflow';
+import { surveyDetails, surveyOf } from '../../utils/survey';
 import { AdminConfirmDialog, type ConfirmDialogState } from '../AdminConfirmDialog';
 import type { PreviewDocumentItem } from '../DocumentViewerModal';
 import { dayCount, dayMonth, groupChangeText, millis, plainDesc, requestLine, shiftWord, stampTime, waitingText } from '../admin/tr';
 import { Btn, Card, Empty, Field, H2, IconBtn, LinkBtn, Note, Notice, Row, Sheet, TextInput } from '../admin/ui';
+import { SurveyAnswer } from './SurveyAnswer';
 
 export interface PersonalInboxAnnouncementsModalProps {
   /** Yönetici başkasının ekranına bakıyor: hiçbir şey değiştirilemez */
@@ -213,8 +215,12 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
     );
   };
 
+  const surveys = personnelVisibleAnnouncements.filter((a) => surveyOf(a));
+  const announcements = personnelVisibleAnnouncements.filter((a) => !surveyOf(a));
   const announcementCard = (ann: UnitAnnouncementDoc) => {
     const meta = parseAnnouncementMeta(ann);
+    const survey = surveyOf(ann);
+    const text = survey ? surveyDetails(ann, survey) : ann.content;
     const at = millis(ann.createdAt);
     return (
       <Card key={ann.id} className="pl-4 pr-1.5 pt-1.5 pb-4">
@@ -228,7 +234,8 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
           <p className="text-[13px] leading-snug text-ya-sub">
             {[ann.authorName || 'Yönetici', at ? stampTime(at) : '', meta.isPersonal ? 'yalnız sana' : ''].filter(Boolean).join(', ')}
           </p>
-          <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words">{ann.content}</p>
+          {text && <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words">{text}</p>}
+          {survey && <SurveyAnswer unitId={ann.unitId} surveyId={ann.id} survey={survey} preview={Boolean(preview)} />}
           {meta.hasFileAttachment && ann.attachmentDataUrl && (
             <div className="flex items-center gap-1 min-w-0">
               <Btn
@@ -351,10 +358,17 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
           </section>
         )}
 
-        {personnelVisibleAnnouncements.length > 0 && (
+        {surveys.length > 0 && (
+          <section className="flex flex-col gap-2.5">
+            <H2>Anketler</H2>
+            {surveys.map(announcementCard)}
+          </section>
+        )}
+
+        {announcements.length > 0 && (
           <section className="flex flex-col gap-2.5">
             <H2>Duyurular</H2>
-            {personnelVisibleAnnouncements.map(announcementCard)}
+            {announcements.map(announcementCard)}
           </section>
         )}
 

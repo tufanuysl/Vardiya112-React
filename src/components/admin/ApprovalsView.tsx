@@ -3,6 +3,7 @@ import { Check, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import type { UnitLeaveRequestDoc } from '../../types';
 import { isSamePersonNameTR } from '../../shiftEngine';
 import type { AdminConsole } from '../BureauAdminModal';
+import { PageUnit } from './PageUnit';
 import { RecordForm } from './RecordForm';
 import { RequestDetail } from './RequestDetail';
 import { dayRange, recordWord, requestLine, stagePlace, waitingText } from './tr';
@@ -132,8 +133,8 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
         tab === 'done'
           ? e.isRecord
             ? 'Çizelgeye işlendi'
-            : stagePlace(e.req.status)
-          : [mine.includes(e.req) ? '' : stagePlace(e.req.status), waitingText(e.req.createdAt)].filter(Boolean).join(', ')
+            : stagePlace(e.req.status, c.isPersonBasedUnit)
+          : [mine.includes(e.req) ? '' : stagePlace(e.req.status, c.isPersonBasedUnit), waitingText(e.req.createdAt)].filter(Boolean).join(', ')
       }
       onClick={() => {
         if (picks && tab === 'done') toggle(e.id);
@@ -234,6 +235,40 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
     </>
   );
 
+  // Öteki birimlerde de iş varsa birim seçerken görünsün
+  const signable = (r: UnitLeaveRequestDoc) => {
+    const p = c.permissionFor(r);
+    return p.canSign && !p.isSelfBlocked;
+  };
+  const waitingIn = (unitId: string) =>
+    unitId === c.activeUnit?.id ? mine.length : c.otherUnitRequests.filter((r) => r.unitId === unitId && signable(r)).length;
+  const unitButton = (
+    <PageUnit
+      c={c}
+      badgeOf={(u) => (waitingIn(u.id) ? `${waitingIn(u.id)} talep` : '')}
+      onChange={() => {
+        setPicks(null);
+        c.setSelectedRequestId(null);
+      }}
+    />
+  );
+  const elsewhere = c.allUnits.filter((u) => u.id !== c.activeUnit?.id && waitingIn(u.id) > 0);
+  const elsewhereCard = elsewhere.length > 0 && (
+    <Card>
+      {elsewhere.map((u) => (
+        <Row
+          key={u.id}
+          title={u.name}
+          note={`${waitingIn(u.id)} talep onayını bekliyor`}
+          onClick={() => {
+            c.setSelectedRequestId(null);
+            c.onSelectActiveUnit(u, u.refGroupIdx);
+          }}
+        />
+      ))}
+    </Card>
+  );
+
   if (c.recordFormOpen) {
     const close = () => c.setRecordFormOpen(false);
     return wide ? (
@@ -265,6 +300,7 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
     return (
       <>
         <PageTitle actions={titleActions}>Onaylar</PageTitle>
+        {unitButton}
         <Segmented
           label="Hangi talepler"
           value={tab}
@@ -282,6 +318,7 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
         ) : (
           current.map((req) => card({ id: req.id, req, isRecord: false }))
         )}
+        {tab === 'mine' && elsewhereCard}
         <Btn big className="mt-auto shrink-0" onClick={() => c.setRecordFormOpen(true)}>
           Personel adına kayıt gir
         </Btn>
@@ -293,6 +330,7 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   return (
     <>
       <PageTitle actions={titleActions}>Onaylar</PageTitle>
+      {unitButton}
       <div className="flex items-start gap-6">
         <div className="w-[272px] shrink-0 flex flex-col gap-2.5">
           {tab === 'done' ? (
@@ -313,6 +351,7 @@ export const ApprovalsView: React.FC<{ c: AdminConsole }> = ({ c }) => {
             <>
               <H2>{mine.length ? `Sende, ${mine.length} talep` : 'Sende'}</H2>
               {mine.length ? mine.map((req) => card({ id: req.id, req, isRecord: false })) : <Empty>{c.isReadOnlyPreviewMode ? 'Önizlemede onay verilemez.' : 'Bekleyen işin kalmadı.'}</Empty>}
+              {elsewhereCard}
               {others.length > 0 && (
                 <>
                   <div className="h-2" />

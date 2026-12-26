@@ -24,7 +24,7 @@ import { useBackLayer } from '../admin/backLayers';
 import { clock, dateOf, dayMonth, fullDay, untilTime } from '../admin/tr';
 import { Btn, Card, Empty, IconBtn, LinkBtn, MoreMenu, Row, SearchInput, TextInput, yaScope, type MenuItem } from '../admin/ui';
 import { unitLine, unitNote } from '../admin/unitLabel';
-import { UnitPicker } from '../admin/UnitPicker';
+import { UnitButton } from '../admin/UnitPicker';
 import type { BulkCellActionType, QuickCellActionType, RosterDaySummary } from './RosterBulkActionBar';
 import { DutyDetails } from './DutyDetails';
 import type { CellState, RosterRow } from './rosterMeta';
@@ -78,13 +78,16 @@ interface TopBarProps {
 }
 
 export const AdminRosterTopBar: React.FC<TopBarProps> = (p) => {
-  const [picking, setPicking] = useState(false);
+  const single = p.units.length < 2;
   return (
-    <header className={`${yaScope(p.isLight)} shrink-0 bg-ya-bg text-ya-ink px-4 pt-2.5 pb-1.5 md:px-7 md:py-3 flex flex-col md:flex-row md:items-center gap-x-3`}>
-      <button type="button" onClick={() => setPicking(true)} className="md:hidden self-start max-w-full min-h-11 flex items-center gap-1.5 cursor-pointer">
-        <span className="text-[15px] font-semibold truncate">{p.activeUnit ? unitLine(p.activeUnit) : 'Birim seç'}</span>
-        <ChevronDown className="w-[18px] h-[18px] shrink-0 text-ya-sub" aria-hidden="true" />
-      </button>
+    <header className={`${yaScope(p.isLight)} shrink-0 bg-ya-bg text-ya-ink px-4 pt-2.5 pb-1.5 md:px-7 md:py-3 flex flex-wrap items-center gap-x-3 gap-y-1`}>
+      {single ? (
+        p.activeUnit && <p className="basis-full text-[15px] font-semibold leading-snug break-words">{unitLine(p.activeUnit)}</p>
+      ) : (
+        <div className="basis-full min-[1500px]:basis-auto min-[1500px]:max-w-[320px]">
+          <UnitButton compact isLight={p.isLight} units={p.units} activeUnit={p.activeUnit} onSelect={(u) => p.onSelectUnit?.(u)} />
+        </div>
+      )}
       <div className="flex-1 min-w-0 flex items-center md:gap-1.5 -mr-2.5 md:mr-0">
         <h1 className="flex-1 md:flex-none min-w-0">
           <button
@@ -120,9 +123,6 @@ export const AdminRosterTopBar: React.FC<TopBarProps> = (p) => {
           }
         />
       </div>
-      {picking && (
-        <UnitPicker isLight={p.isLight} units={p.units} activeUnit={p.activeUnit} onSelect={(u) => p.onSelectUnit?.(u)} onClose={() => setPicking(false)} />
-      )}
     </header>
   );
 };

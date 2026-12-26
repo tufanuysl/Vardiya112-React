@@ -6,7 +6,7 @@ import type { AdminConsole } from '../BureauAdminModal';
 import { useAccounts, type Accounts } from './accounts';
 import { AccountsPane } from './AccountsPane';
 import { nextShiftsOf, slotsOfDay } from './duty';
-import { UnitButton } from './UnitPicker';
+import { PageUnit } from './PageUnit';
 import { dateOf, dayMonth, requestLine, stagePlace, WEEKDAYS_SHORT } from './tr';
 import {
   Btn, Card, CountTile, Empty, Field, H2, LinkBtn, MoreMenu, Note, PageTitle, Row, SearchInput, Segmented, Select, Sheet, SubPage, TextArea, TextInput, useWide,
@@ -40,7 +40,7 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
   const [renaming, setRenaming] = useState<string | null>(null);
 
   const locked = c.uiContext.lockedGroupIdx;
-  const canEdit = c.canEditSelectedUnit;
+  const canEdit = c.canEditPeople;
   const canShape = canEdit && c.uiContext.canManageGroupsStructure;
   const unit = c.editingUnitDoc || c.activeUnit;
   // Teknik ve güvenlikte grup yok: tek liste, her kişinin bir sırası var
@@ -535,19 +535,14 @@ export const PeopleView: React.FC<{ c: AdminConsole }> = ({ c }) => {
     </>
   );
 
-  const canPickUnit = c.allUnits.length > 1 || c.uiContext.canManageInstitutions;
-  const unitButton = canPickUnit && (
-    <UnitButton
-      className="lg:max-w-[440px]"
-      isLight={c.isLight}
-      units={c.allUnits}
-      activeUnit={unit}
-      onSelect={(u) => {
+  const unitButton = (
+    <PageUnit
+      c={c}
+      canAdd
+      onChange={() => {
         setSelected(null);
         setQuery('');
-        c.onSelectActiveUnit(u, u.refGroupIdx);
       }}
-      onAdd={c.uiContext.canManageInstitutions ? () => c.handlePrepareNewUnit() : undefined}
     />
   );
 
@@ -641,7 +636,7 @@ const PersonDetails: React.FC<{
   onRenamed: (name: string) => void;
   onMoved: (m: number) => void;
 }> = ({ c, p, accounts, role, wide, groupTitle, renaming, setRenaming, onRenamed, onMoved }) => {
-  const canEdit = c.canEditSelectedUnit;
+  const canEdit = c.canEditPeople;
   const bySlot = c.isPersonBasedUnit;
   const unit = c.editingUnitDoc || c.activeUnit;
   const hours = c.monthlyPersonnelHoursMap[`${p.g}-${p.m}`];
@@ -883,7 +878,7 @@ const PersonDetails: React.FC<{
               r.id,
               <>
                 {requestLine(r)}
-                <span className="block text-[13.5px] font-normal text-ya-sub">{stagePlace(r.status)}</span>
+                <span className="block text-[13.5px] font-normal text-ya-sub">{stagePlace(r.status, c.isPersonBasedUnit)}</span>
               </>,
               canOpen ? () => openRecord(r.id, 'pending') : undefined
             )

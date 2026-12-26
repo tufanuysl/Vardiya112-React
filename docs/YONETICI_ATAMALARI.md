@@ -7,7 +7,7 @@ Veri ve Güvenlik ekranından kişi, kapsam, görev, izinler ve özet adımları
 | Görev | Başlangıç izinleri |
 | --- | --- |
 | Grup Sorumlusu | Grup onayı, izin ve vardiya görüntüleme |
-| Birim Sorumlusu | Grup sorumlusunun işlemleri, birim kapsamında vardiya oluşturma, düzenleme ve dışa aktarma |
+| Birim Sorumlusu | Grup sorumlusunun işlemleri, birim kapsamında vardiya oluşturma, düzenleme ve dışa aktarma. Kendi biriminin ilk onayını yönetici panelinden de verir, birimine duyuru ve anket yayınlar. Öteki birimlerde yalnız kimin nöbette olduğunu görür |
 | Kurum İdari Büro Sorumlusu | Büro işlemleri ve ikinci aşama onayı |
 | Kalite Koordinatörü | Büro ile aynı izin şablonu |
 | Test Yöneticisi | Atandığı kurumda geniş test ve alt yönetici işlemleri. Müdür onayı ve süper yönetici ayrıcalıkları hariç |

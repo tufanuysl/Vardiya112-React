@@ -6,7 +6,7 @@ import { PersonnelLeaveContext, type LeaveConfirmation } from './hooks/useLeaveS
 import { DelegationBar } from './components/DelegationBar';
 import { DelegationNotices } from './components/DelegationHistory';
 import { setPreviewReadOnly } from './services/institutionUnitService';
-import { activeAdminView, isRootSuperAdminEmail, normalizeAuthorizedAdminDoc } from './utils/adminPermissions';
+import { activeAdminView, isRootSuperAdminEmail, normalizeAuthorizedAdminDoc, normalizeCityKeyTR } from './utils/adminPermissions';
 import { getAdminRoleMeta } from './utils/approvalWorkflow';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -105,6 +105,7 @@ import { HandoverSheet } from './components/HandoverSheet';
 import { syncHomeWidget } from './services/widget/homeWidgetService';
 import { useSwipeTabs } from './hooks/useSwipeTabs';
 import { usePersonalInbox } from './hooks/usePersonalInbox';
+import { useInstitutionDay } from './hooks/useInstitutionDay';
 import { AndroidChromeAuthBridgeOverlay } from './components/roster/AndroidChromeAuthBridgeOverlay';
 import { ApprovalStrip } from './components/personnel/ApprovalStrip';
 import { PersonalInboxAnnouncementsModal } from './components/roster/PersonalInboxAnnouncementsModal';
@@ -267,7 +268,6 @@ export const App: React.FC = () => {
     setBureauInitialSection(section);
     setAdminWorkspaceView(mapAdminSectionToWorkspaceView(section));
   }, []);
-  const [newUnitRequestNonce, setNewUnitRequestNonce] = useState<number>(0);
   const [isAdminWideViewport, setIsAdminWideViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -306,6 +306,8 @@ export const App: React.FC = () => {
   const [unitsLoaded, setUnitsLoaded] = useState<boolean>(false);
   // Sunucuya ulaşılamadan gelen boş liste "kurum yok" demek değildir.
   const [unitsUnreachable, setUnitsUnreachable] = useState(false);
+  /** Birim listesi cihazdaki kopyadan geldi, eksik olabilir */
+  const [unitsFromCache, setUnitsFromCache] = useState(false);
   // Çizelge yalnız onaylı hesaplara açık ve bu hesap henüz onaylı değil
   const [accessDenied, setAccessDenied] = useState(false);
   const [unitsRetry, setUnitsRetry] = useState(0);
@@ -569,10 +571,38 @@ export const App: React.FC = () => {
       ),
     [allUnits, myAdminDoc, isSuperAdmin, activeAssignmentId, previewAdminOverride]
   );
-  // Menüdeki sayı: bu yöneticinin onayını bekleyen talepler (Onaylar sayfasındaki "Beni bekleyen" ile aynı)
+  // Bugün sayfası kurumun geneli içindir: açık birimin ilindeki bütün birimler. Talepler yalnız yetkili olunanlardan okunur.
+  const institutionCity = normalizeCityKeyTR(activeUnit?.city);
+  const institutionUnits = useMemo(
+    () => (institutionCity ? allUnits.filter((u) => normalizeCityKeyTR(u.city) === institutionCity) : []),
+    [allUnits, institutionCity]
+  );
+  const requestUnits = useMemo(() => {
+    const managed = new Set(accessibleAdminUnits.map((u) => u.id));
+    return institutionUnits.filter(
+      (u) =>
+        managed.has(u.id) &&
+        canAdminManageUnit(u, previewAdminOverride ? previewAdminOverride.adminDoc : myAdminDoc, previewAdminOverride ? false : isSuperAdmin, {
+          knownUnits: allUnits,
+          activeAssignmentId: previewAdminOverride ? previewAdminOverride.adminDoc.assignments?.[0]?.id || null : activeAssignmentId,
+          requiredPermission: ['leave.view', 'leave.approve', 'leave.approve_gs', 'leave.approve_bureau', 'leave.approve_director'],
+        })
+    );
+  }, [institutionUnits, accessibleAdminUnits, allUnits, previewAdminOverride, myAdminDoc, isSuperAdmin, activeAssignmentId]);
+  const institutionDay = useInstitutionDay({
+    units: institutionUnits,
+    requestUnits,
+    enabled: settings.appRoleMode === 'admin' && Boolean(currentUser),
+  });
+  const otherUnitRequests = useMemo(
+    () => institutionDay.requests.filter((r) => r.unitId !== activeUnit?.id),
+    [institutionDay.requests, activeUnit?.id]
+  );
+
+  // Menüdeki sayı: yönetilen bütün birimlerde bu yöneticinin onayını bekleyen talepler
   const pendingLeaveRequestsCount = useMemo(() => {
     const adminDoc = previewAdminOverride ? previewAdminOverride.adminDoc : myAdminDoc;
-    return activeUnitLeaveRequests.filter((r) => {
+    return [...activeUnitLeaveRequests, ...otherUnitRequests].filter((r) => {
       if (!isLeaveRequestPendingStatus(r.status)) return false;
       const p = canUserSignCurrentStage({
         req: r,
@@ -581,13 +611,13 @@ export const App: React.FC = () => {
         isSuperAdmin: previewAdminOverride ? false : isSuperAdmin,
         isAuthorizedAdmin: previewAdminOverride ? true : isAuthorizedAdmin,
         isAdminPortal: true,
-        unit: activeUnit,
+        unit: allUnits.find((u) => u.id === r.unitId) || activeUnit,
         activeAssignmentId: previewAdminOverride ? adminDoc?.assignments?.[0]?.id || null : activeAssignmentId,
         knownUnits: allUnits,
       });
       return p.canSign && !p.isSelfBlocked;
     }).length;
-  }, [activeUnitLeaveRequests, activeUnit, allUnits, myAdminDoc, previewAdminOverride, isSuperAdmin, isAuthorizedAdmin, activeAssignmentId, currentUser]);
+  }, [activeUnitLeaveRequests, otherUnitRequests, activeUnit, allUnits, myAdminDoc, previewAdminOverride, isSuperAdmin, isAuthorizedAdmin, activeAssignmentId, currentUser]);
   const [selectedFormRequestModal, setSelectedFormRequestModal] =
     useState<UnitLeaveRequestDoc | null>(null);
 
@@ -1330,6 +1360,7 @@ export const App: React.FC = () => {
       (units, fromCache) => {
         if (!fromCache) setAccessDenied(false);
         setAllUnits(units);
+        setUnitsFromCache(fromCache);
         setUnitsLoaded(true);
         setUnitsUnreachable(fromCache && units.length === 0);
         if (units.length > 0) {
@@ -1338,6 +1369,7 @@ export const App: React.FC = () => {
       },
       (err) => {
         setUnitsUnreachable(true);
+        setUnitsFromCache(false);
         if (!isPermissionDenied(err)) return;
         setAllUnits([]);
         setAccessDenied(true);
@@ -1963,11 +1995,20 @@ export const App: React.FC = () => {
     }
   }, [showFirstLaunchAuth, currentRoleMode]);
 
+  // Cihazdaki kopyada yöneticinin birimi eksik olabilir; yetkisi yok demeden önce sunucudaki liste beklenir.
+  const adminUnitsPending =
+    currentRoleMode === 'admin' && isOnline && unitsFromCache && Boolean(currentAdminSnapshot?.doc) && !isAuthorizedAdmin;
+  useEffect(() => {
+    if (!adminUnitsPending) return;
+    const timer = window.setTimeout(() => setUnitsFromCache(false), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [adminUnitsPending]);
+
   const isAuthSessionChecking =
     !showFirstLaunchAuth &&
     hasCompletedLocalLogin &&
     !hasOptimisticPersonnelSession &&
-    (!authResolved || (Boolean(currentUser) && !adminDocResolved));
+    (!authResolved || (Boolean(currentUser) && !adminDocResolved) || adminUnitsPending);
 
   const isWorkerIdentityValidForUser = useCallback(
     (workerName: string, user: User | null): boolean => {
@@ -2067,6 +2108,7 @@ export const App: React.FC = () => {
       return;
     }
     if (currentRoleMode === 'admin' && adminDocResolved && !isAuthorizedAdmin) {
+      if (adminUnitsPending) return;
       setShowSettingsModal(false);
       invalidateLocalLoginSession();
       setShowFirstLaunchAuth(true);
@@ -2105,6 +2147,7 @@ export const App: React.FC = () => {
     canUseOfflineCachedShiftData,
     currentUser,
     isAuthorizedAdmin,
+    adminUnitsPending,
     accessDenied,
     canBypassPersonnelRosterCheck,
     currentRoleMode,
@@ -3431,11 +3474,6 @@ export const App: React.FC = () => {
                 }}
                 allUnits={accessibleAdminUnits}
                 activeUnit={activeUnit}
-                onSelectUnit={(unit) => handleSelectActiveUnit(unit, unit?.refGroupIdx)}
-                onRequestNewUnit={() => {
-                  openAdminSection('identity');
-                  setNewUnitRequestNonce((n) => n + 1);
-                }}
                 pendingLeaveRequestsCount={pendingLeaveRequestsCount}
                 pendingAccessCount={pendingAccessCount}
                 adminDisplayName={
@@ -3462,6 +3500,7 @@ export const App: React.FC = () => {
                 onSwitchToPersonnelMode={
                   canSwitchToPersonnelPortal ? () => handleSwitchPortalRole('personnel') : undefined
                 }
+                canSignOut={!previewAdminOverride && !isReadOnlyPreview}
               >
               {/* Roster Table (kept mounted for instant tab switching & preserved scroll/zoom) */}
               <div
@@ -3516,14 +3555,15 @@ export const App: React.FC = () => {
                   refHistory={refHistory}
                   notes={combinedNotes}
                   allUnits={accessibleAdminUnits}
+                  institutionUnits={institutionUnits}
+                  unitNotes={institutionDay.notes}
+                  otherUnitRequests={otherUnitRequests}
                   activeUnit={activeUnit}
                   activeUnitCloudNotes={activeUnitCloudNotes}
                   activeUnitLeaveRequests={activeUnitLeaveRequests}
                   activeUnitAnnouncements={activeUnitAnnouncements}
                   isLight={isLight}
                   initialSection={bureauInitialSection}
-                  requestNewUnitNonce={newUnitRequestNonce}
-                  onConsumeNewUnitRequest={() => setNewUnitRequestNonce(0)}
                   onSectionChange={openAdminSection}
                   onSelectActiveUnit={handleSelectActiveUnit}
                   onUpdateSettings={handleUpdateSettings}
