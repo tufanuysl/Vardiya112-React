@@ -288,6 +288,8 @@ export const App: React.FC = () => {
     withPerson?: string;
     shiftType?: 'GUNDUZ' | 'AKSAM';
     endDate?: string;
+    /** Nöbet değişiminde karşılığında tutulacak gün (takas bulucudan). */
+    targetDate?: string;
   } | null>(null);
   const openNoteForm = (iso: string, prefill?: typeof noteFormPrefill) => {
     setNoteFormPrefill(prefill ?? null);
@@ -4198,6 +4200,7 @@ export const App: React.FC = () => {
           initialEndDateISO={noteFormPrefill?.endDate}
           initialSwapWithPerson={noteFormPrefill?.withPerson}
           initialSwapShiftType={noteFormPrefill?.shiftType}
+          initialSwapTargetDate={noteFormPrefill?.targetDate}
         />
       )}
 
@@ -4231,6 +4234,10 @@ export const App: React.FC = () => {
               withPerson: offer.ownerName,
               shiftType: offer.shiftType === 'AKSAM' ? 'AKSAM' : 'GUNDUZ',
             });
+          }}
+          onStartSwapWith={(giveDate, person, takeDate, takeShiftType) => {
+            setShowSwapBoard(false);
+            openNoteForm(giveDate, { withPerson: person, shiftType: takeShiftType, targetDate: takeDate });
           }}
         />
       )}

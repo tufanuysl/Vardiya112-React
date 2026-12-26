@@ -106,6 +106,8 @@ interface QuickNoteModalProps {
   initialEndDateISO?: string;
   initialSwapWithPerson?: string;
   initialSwapShiftType?: 'GUNDUZ' | 'AKSAM';
+  /** Takas bulucudan gelince karşılığında tutulacak gün. */
+  initialSwapTargetDate?: string;
 }
 
 export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
@@ -135,6 +137,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   initialEndDateISO,
   initialSwapWithPerson,
   initialSwapShiftType,
+  initialSwapTargetDate,
 }) => {
   const isLight = isLightTheme(settings.theme);
 
@@ -207,7 +210,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     hasOwnShiftOnClickedDate ? dateISO : nearestOwnShiftDate
   );
   const [swapTargetDate, setSwapTargetDate] = useState<string>(() =>
-    hasOwnShiftOnClickedDate && !initialSwapWithPerson
+    initialSwapTargetDate
+      ? initialSwapTargetDate
+      : hasOwnShiftOnClickedDate && !initialSwapWithPerson
       ? toISODate(addDays(createLocalDate(dateISO), 1))
       : dateISO
   );
