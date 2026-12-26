@@ -98,6 +98,7 @@ import { requestLeave } from './components/admin/leaveGuard';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
 import { refreshCalendarFeedIfNeeded } from './services/calendar/calendarFeedService';
 import { SwapBoardSheet } from './components/SwapBoardSheet';
+import { RosterChangeBanner } from './components/RosterChangeBanner';
 import { clearTrainingDocReminders } from './services/trainingDocsService';
 import { clearWatchCardNotifications, syncWatchCardNotifications } from './services/watchCardService';
 import { WATCH_CARD_CHANGED_EVENT } from './utils/watchCard';
@@ -3367,6 +3368,19 @@ export const App: React.FC = () => {
             Tekrar dene
           </button>
         </div>
+      )}
+      {!isAdminBureauMode && !previewOnly && !impersonatedPersonnel && !showFirstLaunchAuth && (
+        <RosterChangeBanner
+          owner={
+            (effectiveSettings.activeWorkerName || '').trim()
+              ? `${currentUser?.uid || 'local'}:${activeUnit?.id || ''}:${(effectiveSettings.activeWorkerName || '').trim()}`
+              : ''
+          }
+          settings={effectiveSettings}
+          refHistory={refHistory}
+          notes={personalCombinedNotes}
+          isLight={isLight}
+        />
       )}
       {/* Offline Connection Indicator (Web/PWA & Mobile) */}
       <OfflineIndicator lastUpdatedAt={lastSyncAt} />
