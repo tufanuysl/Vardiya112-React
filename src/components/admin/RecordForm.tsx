@@ -26,7 +26,7 @@ export const RecordForm: React.FC<{ c: AdminConsole; onDone: () => void }> = ({ 
         <option value="">{empty}</option>
         {flatPersonnelList.map((p, i) => (
           <option key={`${p.name}-${i}`} value={p.name}>
-            {p.name}, {p.groupName}
+            {c.isPersonBasedUnit ? p.name : `${p.name}, ${p.groupName}`}
           </option>
         ))}
       </Select>

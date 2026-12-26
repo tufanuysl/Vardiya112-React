@@ -404,10 +404,10 @@ export const AdminRosterBottomBar: React.FC<BottomBarProps> = (p) => {
           type="button"
           aria-expanded={p.detailsOpen}
           onClick={p.onToggleDetails}
-          className="flex-1 min-w-0 min-h-11 px-0.5 flex items-start md:items-center gap-2.5 text-left cursor-pointer rounded-xl hover:bg-ya-hover"
+          className="flex-1 min-w-0 min-h-11 px-0.5 py-1 flex items-start gap-2.5 text-left cursor-pointer rounded-xl hover:bg-ya-hover"
         >
-          <span aria-hidden="true" className={`w-[9px] h-[9px] mt-1.5 md:mt-0 shrink-0 rounded-full ${current ? 'bg-ya-redbtn' : 'bg-ya-fieldline'}`} />
-          <span className={`flex-1 min-w-0 text-[15px] leading-snug ${p.detailsOpen ? '' : 'md:truncate'}`}>
+          <span aria-hidden="true" className={`w-[9px] h-[9px] mt-1.5 shrink-0 rounded-full ${current ? 'bg-ya-redbtn' : 'bg-ya-fieldline'}`} />
+          <span className="flex-1 min-w-0 text-[15px] leading-snug break-words">
             {current ? (
               <>
                 <b className="font-bold">{current.title} nöbette</b>, {untilTime(current.end)} kadar
@@ -419,7 +419,7 @@ export const AdminRosterBottomBar: React.FC<BottomBarProps> = (p) => {
             ) : (
               'Nöbet düzeni tanımlı değil'
             )}
-            {current?.members && <span className={`block md:inline text-[13px] md:text-[15px] text-ya-sub ${p.detailsOpen ? '' : 'truncate'}`}> {current.members}</span>}
+            {current?.members && <span className="block text-sm text-ya-sub">{current.members}</span>}
           </span>
           {p.detailsOpen ? (
             <ChevronDown className="w-[18px] h-[18px] shrink-0 text-ya-sub" aria-hidden="true" />

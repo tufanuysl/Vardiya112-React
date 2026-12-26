@@ -16,6 +16,7 @@ import {
 import { auth } from '../firebase';
 import {
   isPersonBasedInstitutionUnit,
+  isSecurityInstitutionUnit,
   isSamePersonNameTR,
   verifyGoogleAccountMatchesPerson,
 } from '../shiftEngine';
@@ -440,6 +441,13 @@ export function getWorkflowStepsForRequest(
   });
 }
 
+/** Yöneticinin bir birimde en son yazdığı dilekçe unvanı bu telefonda bu adla saklanır. */
+export const ENTRY_TITLE_KEY = 'vardiya112_entry_title_';
+
+/** Dilekçede kişi kendi unvanını yazmadıysa kullanılan unvan. */
+export const defaultApplicantTitle = (unit?: Pick<InstitutionUnitDoc, 'institutionType'> | null): string =>
+  isSecurityInstitutionUnit(unit) ? 'Güvenlik Personeli' : isPersonBasedInstitutionUnit(unit) ? 'Teknik Personel' : 'Çağrı Karşılama Personeli';
+
 export interface ResolvedUnitOfficials {
   institutionTitleLine: string;
   institutionPetitionTitle: string;
@@ -495,7 +503,7 @@ export function resolveUnitOfficials(
   if (unit?.institutionType && unit.institutionType !== 'CAGRI_ALICI') {
     institutionTitleLine = unitNameUpper.includes('MÜDÜRLÜĞÜ')
       ? unitNameUpper
-      : `${cityUpper} ${unitNameUpper || '112 ACİL ÇAĞRI MERKEZİ'} MÜDÜRLÜĞÜ`;
+      : `${unitNameUpper.startsWith(`${cityUpper} `) ? '' : `${cityUpper} `}${unitNameUpper || '112 ACİL ÇAĞRI MERKEZİ'} MÜDÜRLÜĞÜ`;
   } else if (unitNameUpper && unitNameUpper.includes('MÜDÜRLÜĞÜ')) {
     institutionTitleLine = unitNameUpper;
   }

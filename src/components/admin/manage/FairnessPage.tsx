@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { toISODate } from '../../../shiftEngine';
+import { dutyNameOf, toISODate } from '../../../shiftEngine';
 import { computeGroupFairness, computePersonFairness, isAboveAverage, type FairnessRecord } from '../../../utils/fairness';
 import { Card, Empty, H2, Select } from '../ui';
 import type { PageProps } from './pages';
@@ -19,7 +19,7 @@ export const FairnessPage: React.FC<PageProps> = ({ c }) => {
   const thisYear = new Date().getFullYear();
   const [year, setYear] = useState(thisYear);
   const lock = c.uiContext.lockedGroupIdx;
-  const groupName = (g: number) => c.groupNames?.[g] || `${g + 1}. Grup`;
+  const groupName = (g: number) => dutyNameOf(c.draftPreviewSettings, g);
 
   const groups = useMemo(() => {
     if (!c.saved) return [];

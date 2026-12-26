@@ -26,8 +26,15 @@ import {
   hasSensitiveRosterNoteContent,
   sanitizePublicRosterNoteDesc,
 } from './institutionUnitService';
+import { stripIdentityNumbers } from '../utils/identityNumber';
 import { saveOrShareFile } from './files/fileService';
 import { isCapacitorNative } from './platform/platformService';
+
+/** T.C. kimlik numarası yedeğe yazılmaz, eski yedekten de geri yüklenmez. */
+const withoutIdentityNumbers = (style: Record<string, unknown>): Record<string, unknown> =>
+  typeof style.pdfDocMetaJson === 'string'
+    ? { ...style, pdfDocMetaJson: stripIdentityNumbers(style.pdfDocMetaJson) }
+    : style;
 
 export interface SerializedDocRecord {
   id: string;
@@ -308,7 +315,7 @@ export async function exportFullFirestoreBackup(
     try {
       const styleSnap = await getDoc(doc(activeDb, 'units', unitId, 'tableMeta', 'style'));
       if (styleSnap.exists()) {
-        tableMetaStyle = serializeDocData(styleSnap.data());
+        tableMetaStyle = withoutIdentityNumbers(serializeDocData(styleSnap.data()));
         totalTableMetas += 1;
       }
     } catch {
@@ -989,7 +996,7 @@ export async function importFullFirestoreBackup(
     // 2f. Table Meta Style
     if (unit.tableMetaStyle) {
       try {
-        const rawMeta = deserializeDocData(unit.tableMetaStyle);
+        const rawMeta = deserializeDocData(withoutIdentityNumbers(unit.tableMetaStyle));
         const metaRef = doc(activeDb, 'units', unitId, 'tableMeta', 'style');
         const existingMeta = await getDoc(metaRef);
         const prevCreatedAt = existingMeta.exists() ? existingMeta.data().createdAt : null;

@@ -67,7 +67,7 @@ export const ADMIN_DASHBOARD_CATEGORIES: readonly AdminDashboardCategoryMeta[] =
     key: 'institution_settings',
     title: 'Kurum Ayarları',
     shortTitle: 'Kurum Ayarları',
-    description: 'Vardiya saatleri, 12/24 ve 10/14 çalışma sistemi, referans tarihi, duyurular ve görünüm.',
+    description: 'Vardiya saatleri, 12/24 ve 10/14 çalışma sistemi, nöbet başlangıcı, duyurular ve görünüm.',
     badgeText: 'Vardiya & Sistem',
   },
   {

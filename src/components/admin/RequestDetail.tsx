@@ -2,8 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, FileImage, FileText, Minus, X } from 'lucide-react';
 import type { UnitLeaveRequestDoc } from '../../types';
 import { db } from '../../firebase';
-import { findSwappedPartnerGroupIdx, querySingleDayForGroup } from '../../shiftEngine';
-import { checkSwapRest } from '../../utils/restCheck';
+import { isPersonBasedInstitutionUnit } from '../../shiftEngine';
 import { RestWarning } from '../RestWarning';
 import { checkApprovals, fetchParafs, ownDesc, type CheckedStamp, type ParafRecord } from '../../services/paraf';
 import { getRequestStageMeta, getWorkflowStepsForRequest, isLeaveRequestPendingStatus } from '../../utils/approvalWorkflow';
@@ -11,7 +10,8 @@ import type { AdminConsole } from '../BureauAdminModal';
 import { OfficialLeavePetitionPaper, OfficialShiftSwapPaper, requestDateISO } from '../OfficialLeaveSwapForms';
 import { getSavedSignatureFromStorage, SignaturePadBox } from '../SignaturePadBox';
 import { PaperPanel } from './OfficialPaper';
-import { addDays, dayCount, dayMonth, dayRange, millis, plainDesc, recordWord, shiftWord, stagePlace, stampTime, stepName } from './tr';
+import { emptyShiftsOf, swapRestOf } from './requestImpact';
+import { dayCount, dayMonth, dayRange, millis, plainDesc, recordWord, shiftWord, stagePlace, stampTime, stepName } from './tr';
 import { Btn, Card, H2, LinkBtn, MoreMenu, Notice, Row, Sheet, SubPage, TextInput } from './ui';
 
 type StepKind = 'done' | 'me' | 'next' | 'rejected' | 'skipped';
@@ -147,43 +147,10 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
   const canAdvance = permission.canAdvanceCurrentStage !== false;
   const canDirect = permission.canDirectFinalApprove && getRequestStageMeta(req).nextStatus !== 'APPROVED';
   const unit = c.activeUnit;
+  const personBased = isPersonBasedInstitutionUnit(unit);
 
-  // Kişi izinli olunca boş kalacak nöbetler
-  const emptyShifts = useMemo(() => {
-    if (req.type !== 'İzin / Rapor' || !c.saved) return [];
-    const list: string[] = [];
-    const total = Math.min(62, dayCount(req.startDate, req.endDate));
-    for (let i = 0; i < total; i += 1) {
-      const iso = addDays(req.startDate, i);
-      const res = querySingleDayForGroup(iso, req.groupIdx, c.saved.settings, c.saved.refs, []);
-      if (c.saved.settings.is24HourSystem ? res.dayShift || res.nightShift : false) list.push(`${dayMonth(iso)} 24 saat`);
-      else {
-        if (res.dayShift) list.push(`${dayMonth(iso)} gündüz`);
-        if (res.nightShift) list.push(`${dayMonth(iso)} gece`);
-      }
-    }
-    return list;
-  }, [req.type, req.startDate, req.endDate, req.groupIdx, c.saved]);
-
-  // Değişim iki taraftan birinin dinlenmesini kısaltıyorsa onaylayan görsün (yalnız uyarı)
-  const restCheck = useMemo(() => {
-    const none = { requester: [], partner: [] };
-    if (req.type !== 'Nöbet Değişimi' || !c.saved || !req.swapTargetDate || !req.startDate) return none;
-    const { settings, refs } = c.saved;
-    const partnerGroupIdx =
-      typeof req.partnerGroupIdx === 'number' && req.partnerGroupIdx >= 0
-        ? req.partnerGroupIdx
-        : findSwappedPartnerGroupIdx(
-            { id: 0, date: req.startDate, type: req.type, desc: '', isNewRef: false, swapTargetDate: req.swapTargetDate, swapShiftType: req.swapShiftType },
-            settings,
-            refs
-          );
-    return checkSwapRest(
-      { requesterGroupIdx: req.groupIdx, giveDate: req.startDate, partnerGroupIdx, takeDate: req.swapTargetDate, takeShiftType: req.swapShiftType },
-      settings,
-      refs
-    );
-  }, [req.type, req.startDate, req.swapTargetDate, req.swapShiftType, req.groupIdx, req.partnerGroupIdx, c.saved]);
+  const emptyShifts = useMemo(() => emptyShiftsOf(req, c.saved), [req, c.saved]);
+  const restCheck = useMemo(() => swapRestOf(req, c.saved), [req, c.saved]);
 
   const approve = async (direct: boolean) => {
     setBusy(true);
@@ -283,13 +250,17 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
         {req.swapWithPerson && (
           <Fact label="Kiminle">
             {req.swapWithPerson}
-            {typeof req.partnerGroupIdx === 'number' && req.partnerGroupIdx >= 0
+            {!personBased && typeof req.partnerGroupIdx === 'number' && req.partnerGroupIdx >= 0
               ? `, ${c.groupNames[req.partnerGroupIdx] || `${req.partnerGroupIdx + 1}. Grup`}`
               : ''}
           </Fact>
         )}
         {(req.type === 'İcap Nöbeti' || req.type === 'Ek Nöbet') && <Fact label="Nöbet">{shiftWord(req.swapShiftType) === 'gece' ? 'Gece' : 'Gündüz'}</Fact>}
-        <Fact label="Grup">{c.groupNames[req.groupIdx] || `${req.groupIdx + 1}. Grup`}</Fact>
+        {personBased ? (
+          <Fact label="Sırası">{req.groupIdx + 1}</Fact>
+        ) : (
+          <Fact label="Grup">{c.groupNames[req.groupIdx] || `${req.groupIdx + 1}. Grup`}</Fact>
+        )}
         {emptyShifts.length > 0 && (
           <Fact label="Boşalan nöbet">
             {emptyShifts.slice(0, 5).join(', ')}

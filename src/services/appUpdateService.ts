@@ -16,7 +16,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, getAuthHeaders, handleFirestoreError, OperationType } from '../firebase';
-import { API_ENDPOINTS, DEFAULT_CLOUD_API_BASE, hasAppServer } from '../config/appConfig';
+import { API_ENDPOINTS, DEFAULT_CLOUD_API_BASE, hasAppServer, isBuildServerHost } from '../config/appConfig';
 import { apiGetJson, toAbsoluteApiUrl } from './api/apiClient';
 import {
   getNativePlugin,
@@ -252,6 +252,24 @@ export async function fetchServerAppVersion(
       return data;
     }
     return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * APK hazırlayan sunucu (AI Studio önizlemesi) aynı adreste mi? Uygulama sunucusuz çalışsa da burada doğrudan sorulur.
+ * Başka adreslerde ağa çıkmaz, null döner.
+ */
+export async function fetchBuildServer(): Promise<ServerAppVersionManifest | null> {
+  if (!isBuildServerHost()) return null;
+  try {
+    const res = await fetch(`${API_ENDPOINTS.APP_VERSION}?platform=web&t=${Date.now()}`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = (await res.json()) as ServerAppVersionManifest;
+    return res.ok && data?.ok && data.version ? data : null;
   } catch {
     return null;
   }
@@ -855,7 +873,7 @@ export async function buildAndOptionallyPublishAndroidApk(params: {
   const versionCode = Number(data.versionCode || parseVersionCodeFromVersion(versionName));
   const buildId = data.buildId || LOCAL_APP_BUILD_ID;
   const builtAt = data.builtAt || new Date().toISOString();
-  const downloadUrl = data.apk.downloadUrl || API_ENDPOINTS.APK_DOWNLOAD;
+  const downloadUrl = data.apk.downloadUrl || '';
   const directDownloadUrl = data.directDownloadUrl || downloadUrl;
   const sizeBytes = Number(data.apk.sizeBytes || 0);
   const sha256 = normalizeSha256Hex(data.apk.sha256);
@@ -1146,7 +1164,7 @@ export async function buildAndPublishLiveOtaUpdate(params: {
 function serverlessDirectUrl(url?: string): string | undefined {
   if (!url) return undefined;
   if (!url.startsWith('/')) return url;
-  return hasAppServer() ? toAbsoluteApiUrl(url) : undefined;
+  return hasAppServer() || isBuildServerHost() ? toAbsoluteApiUrl(url) : undefined;
 }
 
 export async function prepareLiveOtaUpdate(options: {
@@ -1202,6 +1220,22 @@ export const APK_VIA_BROWSER_HINT =
 
 export function openWebAppInBrowser(): Promise<boolean> {
   return openExternalSystemUrl(window.location.origin);
+}
+
+/** Yayındaki Android uygulamasını indirir; dosya sunucudaki pakettendir ve özeti denetlenir. Sürümünü döndürür. */
+export async function downloadPublishedApk(onProgress?: (percent: number) => void): Promise<string> {
+  const release = (await getDoc(doc(db, 'appMeta', 'release'))).data() as Partial<CloudAppReleaseDoc> | undefined;
+  if (!release?.version || !release.apkPackageId || !release.apkSha256 || !release.apkSizeBytes) {
+    throw new Error('Yayında indirilebilecek bir Android uygulaması yok. Yöneticinden yayınlamasını iste.');
+  }
+  await downloadVerifiedApkToDevice({
+    version: release.version,
+    apkPackageId: release.apkPackageId,
+    apkSizeBytes: release.apkSizeBytes,
+    apkSha256: release.apkSha256,
+    onProgress: (p) => onProgress?.(p.percent),
+  });
+  return release.version;
 }
 
 export async function downloadVerifiedApkToDevice(options: {

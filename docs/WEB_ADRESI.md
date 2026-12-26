@@ -19,5 +19,6 @@ Geri almak için: Firebase Console > Hosting > sürüm geçmişi > Geri al.
 
 ## Neler AI Studio'da kalır
 
-- APK hazırlamak ve büyük masaüstü kurulum dosyalarını derlemek.
+- APK hazırlamak (AI Studio önizlemesinde **Yönetim > Güncelleme > Android APK**). Ücretsiz Hosting `.apk` dosyası sunmaz; APK uygulamanın içinden, Firestore'daki paketten iner.
+- Büyük masaüstü kurulum dosyalarını derlemek.
 - Hava durumu, sesle yazma, takvim aboneliği gibi sunucu işlevleri. Sabit adres bunları telefon uygulamasının sunucusundan ister. O sunucu kapalıysa bu işlevler çalışmaz; giriş, çizelge, talepler ve onaylar çalışır.

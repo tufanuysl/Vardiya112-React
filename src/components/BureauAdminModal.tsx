@@ -1,5 +1,5 @@
 import { activeAdminView } from '../utils/adminPermissions';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { publishedSchedule } from './admin/schedule';
 import { dayRange, recordWord, stagePlace } from './admin/tr';
 import { requestLeave, setLeaveGuard } from './admin/leaveGuard';
@@ -63,11 +63,15 @@ import {
   validateUnitGroupOperation,
 } from '../services/institutionUnitService';
 import { formatTitleCaseTR } from '../storage';
+import { removeSharedIdentityNumbers } from '../services/identityNumbers';
+import { nameWithoutNumber } from '../utils/identityNumber';
 import {
   expandDateRangeISO,
   findSecurityConcurrentLeaveConflict,
   getShiftDurations,
   groupConsecutiveRecords,
+  dutyNameOf,
+  groupLabelOf,
   isPersonBasedInstitutionUnit,
   isSamePersonNameTR,
   querySingleDayForGroup,
@@ -638,6 +642,19 @@ export const useAdminConsole = ({
     return undefined;
   }, [isPreviewingAdmin, isSuperAdmin, uiContext.effectivePermissions.includes('admin.view'), currentUser?.email, effectiveActiveAssignmentId]);
 
+  // Eski sürümlerin çıktı ayarlarına yazdığı T.C. kimlik numaraları: ana yönetici girince bütün birimlerden silinir
+  const identityCleanupRef = useRef('');
+  const allUnitIds = allUnits.map((u) => u.id).join(',');
+  useEffect(() => {
+    if (!isSuperAdmin || isReadOnlyPreviewMode || !currentUser?.uid || !allUnitIds || identityCleanupRef.current === allUnitIds) return;
+    identityCleanupRef.current = allUnitIds;
+    void removeSharedIdentityNumbers(allUnitIds.split(','), currentUser.uid)
+      .then((count) => {
+        if (count > 0) onTriggerToast('T.C. kimlik numaraları silindi', `${count} birimin çıktı ayarlarından kaldırıldı.`);
+      })
+      .catch(() => undefined);
+  }, [isSuperAdmin, isReadOnlyPreviewMode, currentUser?.uid, allUnitIds, onTriggerToast]);
+
   // Sync editor fields when editingUnitDoc changes
   useEffect(() => {
     if (!editingUnitDoc) return;
@@ -883,13 +900,14 @@ export const useAdminConsole = ({
   const flatPersonnelList = useMemo(() => {
     const list: Array<{ name: string; groupIdx: number; groupName: string }> = [];
     allPersonnelByGroup.forEach((members, gIdx) => {
-      const gName = groupNames[gIdx] || `${gIdx + 1}. Grup`;
+      // Teknik ve güvenlikte grup yok, sıra numarası yazılır
+      const gName = isPersonBasedUnit ? `${gIdx + 1}. sıra` : groupNames[gIdx] || `${gIdx + 1}. Grup`;
       members.forEach((m) => {
         list.push({ name: m, groupIdx: gIdx, groupName: gName });
       });
     });
     return list;
-  }, [allPersonnelByGroup, groupNames]);
+  }, [allPersonnelByGroup, groupNames, isPersonBasedUnit]);
 
   const handleChangeGroupCount = (nextCount: number) => {
     if (!uiContext.canManageGroupsStructure) {
@@ -912,7 +930,7 @@ export const useAdminConsole = ({
         knownUnits: allUnits,
       });
       if (!validation.allowed) {
-        onTriggerToast('Grup silinemedi', validation.reason || 'Bu grup silinemez.');
+        onTriggerToast(isPersonBasedUnit ? 'Sıra silinemedi' : 'Grup silinemedi', validation.reason || 'Bu işlem yapılamaz.');
         return;
       }
     }
@@ -957,7 +975,7 @@ export const useAdminConsole = ({
     if (!text) return;
     const incoming = text
       .split(/[,;\n]+/)
-      .map((s) => formatTitleCaseTR(s))
+      .map((s) => formatTitleCaseTR(nameWithoutNumber(s)))
       .filter(Boolean);
     if (incoming.length === 0) return;
     const currentList = allPersonnelByGroup[gIdx] || [];
@@ -1348,6 +1366,70 @@ export const useAdminConsole = ({
     }
   };
 
+  /** Teknik ve güvenlik: iki sıradaki kişi yer değiştirir, nöbetleri de değişir. Boş sıraya taşımak da budur. */
+  const handleSwapSlotPeople = (from: number, to: number) => {
+    if (from === to || from < 0 || to < 0 || from >= numGroups || to >= numGroups) return;
+    const before = Array.from({ length: numGroups }, (_, g) => allPersonnelByGroup[g] || []);
+    const after = before.map((list, g) => (g === from ? before[to] : g === to ? before[from] : list));
+    const nextMembers = after.map((list) => list.join(', '));
+    const nextNames = Array.from({ length: numGroups }, (_, g) => {
+      const label = (groupNames[g] || '').trim();
+      if (!label || isGenericGroupLabel(label)) return label || `${g + 1}. Grup`;
+      return after[g].length === 1 ? after[g][0] : `${g + 1}. Grup`;
+    });
+    const changes: PersonnelGroupChangeItem[] = [
+      ...before[from].map((name) => ({ personName: name, a: from, b: to })),
+      ...before[to].map((name) => ({ personName: name, a: to, b: from })),
+    ].map(({ personName, a, b }) => ({
+      personName,
+      fromGroupIdx: a,
+      fromGroupName: `${a + 1}. sıra`,
+      toGroupIdx: b,
+      toGroupName: `${b + 1}. sıra`,
+    }));
+    const others = (list: PersonnelGroupChangeItem[]) =>
+      list.filter((x) => !changes.some((y) => isSamePersonNameTR(x.personName, y.personName)));
+    const said = changes.map((x) => `${x.personName} ${x.toGroupIdx + 1}. sırada`).join(', ');
+
+    setGroupMembers(nextMembers);
+    setGroupNames(nextNames);
+    const targetUnit = editingUnitDoc || activeUnit;
+    if (!targetUnit || isCreatingNewDraft || !canEditSelectedUnit) {
+      pendingGroupChangesRef.current = [...others(pendingGroupChangesRef.current), ...changes];
+      return;
+    }
+    void updateUnitRosterStructureInCloud({
+      unit: targetUnit,
+      groupNames: nextNames,
+      groupMembers: nextMembers,
+      explicitGroupChanges: changes,
+    })
+      .then(() => {
+        pendingGroupChangesRef.current = others(pendingGroupChangesRef.current);
+        onTriggerToast('Sırası değişti', `${said}. Bildirim gönderildi.`);
+      })
+      .catch(() => {
+        setGroupMembers(groupMembers);
+        setGroupNames(groupNames);
+        onTriggerToast('Sırası değişmedi', 'Değişiklik kaydedilemedi. Bağlantını kontrol edip yeniden dene.');
+      });
+  };
+
+  /** Teknik ve güvenlik: listeyi baştan yazar. Her yazı bir sıradır, boş yazı boş sıradır. */
+  const handleSetSlotPeople = (names: string[]) => {
+    const list = names.map((n) => formatTitleCaseTR(nameWithoutNumber(n)));
+    while (list.length > 0 && !list[list.length - 1]) list.pop();
+    const count = uiContext.canManageGroupsStructure ? Math.min(10, Math.max(numGroups, list.length)) : numGroups;
+    if (count > numGroups) handleChangeGroupCount(count);
+    setGroupMembers(Array.from({ length: count }, (_, g) => list[g] || ''));
+    setGroupNames((prev) =>
+      Array.from({ length: count }, (_, g) => {
+        const label = (prev[g] || '').trim();
+        return !label || isGenericGroupLabel(label) ? label || `${g + 1}. Grup` : list[g] || `${g + 1}. Grup`;
+      })
+    );
+  };
+
   const handleRemoveMemberFromGroup = (gIdx: number, memberIdx: number) => {
     const currentList = [...(allPersonnelByGroup[gIdx] || [])];
     currentList.splice(memberIdx, 1);
@@ -1355,7 +1437,7 @@ export const useAdminConsole = ({
   };
 
   const handleRenameMemberInGroup = (gIdx: number, memberIdx: number, rawName: string) => {
-    const cleaned = formatTitleCaseTR(rawName);
+    const cleaned = formatTitleCaseTR(nameWithoutNumber(rawName));
     if (!cleaned) return;
     const currentList = [...(allPersonnelByGroup[gIdx] || [])];
     if (memberIdx < 0 || memberIdx >= currentList.length) return;
@@ -1394,7 +1476,7 @@ export const useAdminConsole = ({
     if (numGroups <= 2) return;
     if (!uiContext.canManageGroupsStructure) {
       onTriggerToast(
-        'Grup silinemedi',
+        isPersonBasedUnit ? 'Sıra silinemedi' : 'Grup silinemedi',
         'Yalnız kendi grubunun listesini düzenleyebilirsin.'
       );
       return;
@@ -1402,8 +1484,10 @@ export const useAdminConsole = ({
     const membersInTarget = allPersonnelByGroup[gIdx] || [];
     if (membersInTarget.length > 0) {
       onTriggerToast(
-        'Grup silinemedi',
-        `${groupNames[gIdx] || `${gIdx + 1}. Grup`} içinde ${membersInTarget.length} kişi var. Önce onları başka bir gruba taşı.`
+        isPersonBasedUnit ? 'Sıra silinemedi' : 'Grup silinemedi',
+        isPersonBasedUnit
+          ? `${gIdx + 1}. sırada ${membersInTarget.join(', ')} var. Önce listeden çıkar.`
+          : `${groupNames[gIdx] || `${gIdx + 1}. Grup`} içinde ${membersInTarget.length} kişi var. Önce onları başka bir gruba taşı.`
       );
       return;
     }
@@ -1419,7 +1503,7 @@ export const useAdminConsole = ({
         knownUnits: allUnits,
       });
       if (!validation.allowed) {
-        onTriggerToast('Grup silinemedi', validation.reason || 'Bu grup silinemez.');
+        onTriggerToast(isPersonBasedUnit ? 'Sıra silinemedi' : 'Grup silinemedi', validation.reason || 'Bu işlem yapılamaz.');
         return;
       }
     }
@@ -1685,7 +1769,7 @@ export const useAdminConsole = ({
       let standbyLabel = '—';
       const getSlotDisplayLabel = (gIdx: number) => {
         const slotMembers = resolveSlotPersonnelList(groupNames[gIdx], groupMembers[gIdx]);
-        const gLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
+        const gLabel = isPersonBasedUnit ? `${gIdx + 1}. sıra` : groupNames[gIdx] || `${gIdx + 1}. Grup`;
         if (slotMembers.length === 1) return slotMembers[0];
         if ((groupCycleMode === 'SECURITY_NWH' || groupCycleMode === 'TECHNICAL_5_2') && slotMembers[0]) {
           return slotMembers[0];
@@ -1859,7 +1943,7 @@ export const useAdminConsole = ({
         onSelectActiveUnit(updatedUnit, gIdx);
         onTriggerToast(
           'Kaydedildi',
-          `${updatedUnit.groupNames[gIdx] || `${gIdx + 1}. Grup`} listesi güncellendi.`
+          isPersonBasedUnit ? 'Personel listesi güncellendi.' : `${groupLabelOf(updatedUnit, gIdx)} listesi güncellendi.`
         );
         return updatedUnit.id;
       } catch (err) {
@@ -2350,7 +2434,7 @@ export const useAdminConsole = ({
 
       const getSlotDisplayLabel = (gIdx: number) => {
         const slotMembers = resolveSlotPersonnelList(groupNames[gIdx], groupMembers[gIdx]);
-        const gLabel = groupNames[gIdx] || `${gIdx + 1}. Grup`;
+        const gLabel = isPersonBasedUnit ? `${gIdx + 1}. sıra` : groupNames[gIdx] || `${gIdx + 1}. Grup`;
         if (slotMembers.length === 1) return slotMembers[0];
         if (groupCycleMode === 'SECURITY_NWH' && slotMembers[0]) return slotMembers[0];
         return gLabel;
@@ -2499,14 +2583,10 @@ export const useAdminConsole = ({
         `${trDateFormatter(iso)}, ${name}${is24Hour ? '' : type === 'GUNDUZ' ? ', gündüz' : ', gece'}`;
       setConfirmDialog({
         title: 'Sıralama değişsin mi?',
-        description: 'Bütün grupların geçmiş ve gelecek nöbet günleri yeniden hesaplanacak.',
+        description: `${isPersonBasedUnit ? 'Herkesin' : 'Bütün grupların'} geçmiş ve gelecek nöbet günleri yeniden hesaplanacak.`,
         details: [
-          `Şimdi: ${start(
-            editingUnitDoc.refDate,
-            editingUnitDoc.groupNames?.[editingUnitDoc.refGroupIdx] || `${editingUnitDoc.refGroupIdx + 1}. Grup`,
-            editingUnitDoc.refType
-          )}`,
-          `Yeni: ${start(refDate, groupNames[refGroupIdx] || `${refGroupIdx + 1}. Grup`, refType)}`,
+          `Şimdi: ${start(editingUnitDoc.refDate, dutyNameOf(editingUnitDoc, editingUnitDoc.refGroupIdx), editingUnitDoc.refType)}`,
+          `Yeni: ${start(refDate, dutyNameOf({ institutionType: unitType, groupCycleMode, groupNames, groupMembers }, refGroupIdx), refType)}`,
         ],
         confirmLabel: 'Değiştir ve kaydet',
         cancelLabel: 'Vazgeç',
@@ -2993,6 +3073,8 @@ export const useAdminConsole = ({
     handleMoveMemberOrder,
     handleOpenAssignGroupSupervisor,
     handleTransferMemberGroup,
+    handleSwapSlotPeople,
+    handleSetSlotPeople,
     handleRemoveMemberFromGroup,
     handleRenameMemberInGroup,
     handleSwapGroupPair,

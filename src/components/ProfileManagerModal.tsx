@@ -27,6 +27,8 @@ import {
   findMatchingGroupByName,
 } from '../storage';
 import {
+  dutyNameOf,
+  groupLabelOf,
   getGroupAnchorDateTime,
   isSamePersonNameTR,
   querySingleDayForGroup,
@@ -124,7 +126,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
         list.push({
           name: n,
           groupIdx: i,
-          groupName: settings.groupNames[i] || `${i + 1}. Grup`,
+          groupName: groupLabelOf(settings, i),
         });
       }
     }
@@ -351,7 +353,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
             {profiles.map((prof) => {
               const isActive = prof.id === activeProfileId;
               const groupLabel =
-                settings.groupNames[prof.groupIdx] || `${prof.groupIdx + 1}. Grup`;
+                groupLabelOf(settings, prof.groupIdx);
               const liveMatch = findMatchingGroupByName(
                 prof.name,
                 settings.groupMembers,
@@ -478,7 +480,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                         <span className="font-bold">✨ Otomatik Eşleşme Bulundu: </span>
                         <span>
                           <strong>{prof.name}</strong> ismi{' '}
-                          <strong>{liveMatch.groupName}</strong> personel listesinde (
+                          <strong>{groupLabelOf(settings, liveMatch.groupIdx)}</strong> listesinde (
                           {liveMatch.matchedMemberName}) tespit edildi!
                         </span>
                       </div>
@@ -494,7 +496,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                         className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-white text-[10px] font-extrabold shrink-0 flex items-center gap-1 cursor-pointer shadow-xs"
                       >
                         <Check className="w-3 h-3" />
-                        <span>Onayla ({liveMatch.groupName})</span>
+                        <span>Onayla ({groupLabelOf(settings, liveMatch.groupIdx)})</span>
                       </button>
                     </div>
                   )}
@@ -607,11 +609,11 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                     <Sparkles className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                     <div className="text-xs leading-snug">
                       <div className="font-extrabold">
-                        Otomatik Grup Eşleşmesi Bulundu: {autoNameMatch.groupName}
+                        Ad listede bulundu: {groupLabelOf(settings, autoNameMatch.groupIdx)}
                       </div>
                       <div className="text-[11px] opacity-85 mt-0.5">
                         Girilen <strong>&ldquo;{nameInput.trim()}&rdquo;</strong> ismi,{' '}
-                        <strong>{autoNameMatch.groupName}</strong> personel listesinde (
+                        <strong>{groupLabelOf(settings, autoNameMatch.groupIdx)}</strong> listesinde (
                         <em>{autoNameMatch.matchedMemberName}</em>) tespit edildi.
                       </div>
                     </div>
@@ -622,7 +624,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                   {isMatchApproved && selectedGroupIdx === autoNameMatch.groupIdx ? (
                     <span className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{autoNameMatch.groupName} Eşleşmesi Onaylandı</span>
+                      <span>{groupLabelOf(settings, autoNameMatch.groupIdx)} onaylandı</span>
                     </span>
                   ) : (
                     <button
@@ -637,7 +639,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                       className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-white text-[11px] font-extrabold flex items-center gap-1 shadow-xs cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" />
-                      <span>Eşleşmeyi Onayla ({autoNameMatch.groupName})</span>
+                      <span>Eşleşmeyi onayla ({groupLabelOf(settings, autoNameMatch.groupIdx)})</span>
                     </button>
                   )}
                 </div>
@@ -772,8 +774,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                       {trDateFormatter(finderDate)}{' '}
                       {finderShiftType === 'GUNDUZ' ? 'Gündüz' : 'Gece'} nöbetçisi:{' '}
                       <strong className="text-sky-400">
-                        {settings.groupNames[dateMatchedGroupIdx] ||
-                          `${dateMatchedGroupIdx + 1}. Grup`}
+                        {dutyNameOf(settings, dateMatchedGroupIdx)}
                       </strong>
                     </span>
                     <button
@@ -789,7 +790,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                       className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Check className="w-3 h-3" />
-                      <span>Bu Grubu Onayla</span>
+                      <span>Bunu onayla</span>
                     </button>
                   </div>
                 )}
@@ -820,7 +821,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                         : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
                     } ${isAutoSuggested && !isSelected ? 'ring-2 ring-amber-400' : ''}`}
                   >
-                    {settings.groupNames[i] || `${i + 1}. Grup`}
+                    {groupLabelOf(settings, i)}
                   </button>
                 );
               })}
@@ -838,8 +839,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
             <ShieldCheck className="w-4 h-4" />
             <span>
               Onayla ve{' '}
-              {settings.groupNames[selectedGroupIdx] || `${selectedGroupIdx + 1}. Grup`} İle
-              Profili Kaydet
+              {groupLabelOf(settings, selectedGroupIdx)} ile profili kaydet
             </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>

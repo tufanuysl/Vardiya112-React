@@ -43,7 +43,7 @@ export const AnnouncementsPage: React.FC<PageProps> = ({ c, wide }) => {
               <option value="">Kişi seç</option>
               {c.flatPersonnelList.map((p, i) => (
                 <option key={`${p.name}-${i}`} value={p.name}>
-                  {p.name}, {p.groupName}
+                  {c.isPersonBasedUnit ? p.name : `${p.name}, ${p.groupName}`}
                 </option>
               ))}
             </Select>

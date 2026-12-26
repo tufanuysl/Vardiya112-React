@@ -14,6 +14,9 @@ import {
   UserProfile,
 } from '../types';
 import {
+  dutyNameOf,
+  groupLabelOf,
+  isPersonBasedInstitutionUnit,
   trDateFormatter,
   toISODate,
   addDays,
@@ -26,10 +29,9 @@ import {
   groupConsecutiveRecords,
   isSamePersonNameTR,
   isSecurityNwhMode,
-  resolveSecurityDaySchedule,
+  isSecurityInstitutionUnit,
 } from '../shiftEngine';
 import {
-  getTurkishOfficialHolidayName,
   isWeekendOrOfficialHoliday,
 } from '../utils/turkishHolidays';
 import {
@@ -43,6 +45,7 @@ import { ShiftScheduleImporter } from './ShiftScheduleImporter';
 import { APP_RELEASE_HISTORY, APP_VERSION_LABEL } from './DeveloperInfoModal';
 import { LocationSettings } from './settings/LocationSettings';
 import { PhoneCalendarSettings } from './settings/PhoneCalendarSettings';
+import { OwnShiftStart } from './settings/OwnShiftStart';
 import { PrivacySettings } from './settings/PrivacySettings';
 import { DeveloperFeedbackCard } from './DeveloperFeedbackCard';
 import { AlarmSettings } from './settings/AlarmSettings';
@@ -57,8 +60,8 @@ import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachme
 import { THEME_PRESETS, calculateSunTimes, getThemePreset, isLightTheme } from '../themes';
 import { saveOrShareFile } from '../services/files/fileService';
 import { copyTextToClipboard } from '../services/share/shareService';
-import { isCapacitorNative, openExternalSystemUrl } from '../services/platform/platformService';
-import { APK_VIA_BROWSER_HINT, openWebAppInBrowser } from '../services/appUpdateService';
+import { isCapacitorNative } from '../services/platform/platformService';
+import { APK_VIA_BROWSER_HINT, downloadPublishedApk, openWebAppInBrowser } from '../services/appUpdateService';
 import {
   acquireMicrophoneStream,
   ensureMicrophoneAccess,
@@ -67,8 +70,8 @@ import {
   pickBestAudioRecordingMimeType,
   transcribeVoiceAudioBlob,
 } from '../services/audio/voiceInputService';
-import { API_ENDPOINTS, hasAppServer } from '../config/appConfig';
-import { formatFriendlyApiError, toAbsoluteApiUrl } from '../services/api/apiClient';
+import { hasAppServer } from '../config/appConfig';
+import { formatFriendlyApiError } from '../services/api/apiClient';
 import {
   DEFAULT_WEATHER_CITY,
 } from '../utils/weather';
@@ -1170,7 +1173,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       updatedRefs.push(newPrimary);
     }
     onSaveNotes(notes, updatedRefs);
-    showTemporaryFeedback('Referans kaydedildi');
+    showTemporaryFeedback('Nöbet başlangıcın kaydedildi');
     setActivePage('main');
   };
 
@@ -1392,7 +1395,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const activeGroupIdx = refHistory.length > 0 ? refHistory[refHistory.length - 1].myGroupIdx : 0;
   const activeGroupName =
     refHistory.length > 0
-      ? settings.groupNames[activeGroupIdx] || `${activeGroupIdx + 1}. Grup`
+      ? groupLabelOf(settings, activeGroupIdx)
       : 'Tanımlanmadı';
 
   const buildBackupPayload = () => {
@@ -1476,8 +1479,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     profiles: 'Profil Bilgilerim',
     petitions: 'Dilekçelerim',
     signatures: 'İmzalarım',
-    reference: 'Nöbet Referansı ve Vardiya Saatleri',
-    'shift-hours': 'Nöbet Referansı ve Vardiya Saatleri',
+    reference: 'Nöbet başlangıcım',
+    'shift-hours': 'Vardiya saatleri',
     groups: 'Gruplar ve Personel',
     notes: isAdminMode ? 'Nöbet Değişimi ve Notlar' : 'İzin, Takas ve Notlar',
     themes: 'Görünüm ve Temalar',
@@ -1556,7 +1559,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       title: isAdminMode ? 'Yönetim' : 'Nöbet işlemlerim',
       items: [
         { id: 'profiles', icon: <Users className="w-4 h-4 shrink-0" />, show: !isAdminMode && Boolean(activeProfile) },
-        { id: 'reference', icon: <Clock className="w-4 h-4 shrink-0" />, show: isAdminMode || !activeUnit },
+        { id: 'reference', icon: <Clock className="w-4 h-4 shrink-0" />, show: !isAdminMode && !activeUnit },
         { id: 'notes', icon: <Calendar className="w-4 h-4 shrink-0" />, badge: groupedNotes.length, show: !isAdminMode || groupedNotes.length > 0 },
         { id: 'petitions', icon: <FileText className="w-4 h-4 shrink-0" />, badge: approvedPetitions.length, show: !isAdminMode },
         { id: 'signatures', icon: <PenTool className="w-4 h-4 shrink-0" />, badge: savedSignatures.length },
@@ -1586,15 +1589,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const notify = (title: string, message: string) =>
     onTriggerToast ? onTriggerToast(title, message) : showTemporaryFeedback(title);
 
-  // Yayınlanmış, doğrulanmış APK varsa onu indirir; yoksa sunucudaki dosyaya gider.
-  const handleDownloadApk = () => {
+  // Hakkında sayfası ilerlemeyi gösterir; güncelleme bilgisi henüz gelmediyse paket doğrudan okunur.
+  const handleDownloadApk = async () => {
+    notify('APK indiriliyor', 'Bitince indirilen dosyaya dokunup kur.');
     if (appUpdate?.hasApkPackage) {
-      notify('APK indiriliyor', 'Bitince indirilen dosyaya dokunup kur.');
       void appUpdate.downloadApkFile();
       setActivePage('about');
       return;
     }
-    void openExternalSystemUrl(toAbsoluteApiUrl(API_ENDPOINTS.APK_DOWNLOAD));
+    try {
+      await downloadPublishedApk();
+    } catch (err) {
+      notify('APK indirilemedi', formatFriendlyApiError(err));
+    }
   };
 
   const handleGetNewApk = async () => {
@@ -1733,278 +1740,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
         {/* Right Scrollable Category Panel */}
         <div key={activePage} className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-5">
-      {/* =====================================================================
-          REFERENCE SETTING PAGE (NÖBET REFERANSI — GÜVENLİK & TÜM SİSTEMLER)
-         ===================================================================== */}
-      {activePage === 'reference' && (() => {
-        const isSec = isSecurityNwhMode(settings);
-        const safeNumG = Math.max(1, settings.numGroups || 4);
-        const effRefType: 'GUNDUZ' | 'AKSAM' =
-          isSec && refDateVal && !isWeekendOrOfficialHoliday(refDateVal)
-            ? 'AKSAM'
-            : refShiftType;
-        const getLabelForGroup = (gIdx: number) => {
-          const firstMember = (settings.groupMembers[gIdx] || '')
-            .split(/[,;\n]+/)
-            .map((s) => s.trim())
-            .filter(Boolean)[0];
-          const gName = settings.groupNames[gIdx] || `${gIdx + 1}. Grup`;
-          return isSec && firstMember ? firstMember : gName;
-        };
-
-        const previewRef: RefRecord = {
-          validFrom: '1970-01-01',
-          myGroupIdx: Math.max(0, Math.min(safeNumG - 1, refGroupIdx)),
-          refDate: refDateVal || toISODate(new Date()),
-          refType: effRefType,
-        };
-        const [py, pm, pd] = previewRef.refDate.split('-').map(Number);
-        const startDt = new Date(py || 2026, (pm || 1) - 1, pd || 1);
-        const shortDays = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
-        const previewRows = Array.from({ length: isSec ? 8 : 6 }, (_, offset) => {
-          const dt = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate() + offset);
-          const iso = toISODate(dt);
-          const hol = getTurkishOfficialHolidayName(iso);
-          const isWknd = dt.getDay() === 0 || dt.getDay() === 6;
-          let dayLbl = '—';
-          let nightLbl = '—';
-          let standbyLbl = '—';
-          if (isSec) {
-            const plan = resolveSecurityDaySchedule(iso, previewRef, settings, notes);
-            if (plan.shift24GroupIdx !== null && plan.shift24GroupIdx !== undefined) {
-              dayLbl = `${getLabelForGroup(plan.shift24GroupIdx)} (24s)`;
-              nightLbl = dayLbl;
-            } else {
-              dayLbl =
-                plan.dayGroupIdx !== null
-                  ? getLabelForGroup(plan.dayGroupIdx)
-                  : !isWknd && !hol
-                  ? '— (Hafta İçi Yok)'
-                  : '—';
-              nightLbl = plan.nightGroupIdx !== null ? getLabelForGroup(plan.nightGroupIdx) : '—';
-            }
-            if (plan.standbyGroupIdx !== null) {
-              standbyLbl = getLabelForGroup(plan.standbyGroupIdx);
-            }
-          } else {
-            const dArr: string[] = [];
-            const nArr: string[] = [];
-            for (let g = 0; g < safeNumG; g++) {
-              const r = querySingleDayForGroup(iso, g, settings, [previewRef], []);
-              const lbl = settings.groupNames[g] || `${g + 1}. Grup`;
-              if (r.dayShift) dArr.push(lbl);
-              if (r.nightShift) nArr.push(lbl);
-            }
-            dayLbl = dArr.join(', ') || '—';
-            nightLbl = nArr.join(', ') || '—';
-          }
-          return {
-            iso,
-            weekdayShort: shortDays[dt.getDay()],
-            hol,
-            isWknd,
-            dayLbl,
-            nightLbl,
-            standbyLbl,
-          };
-        });
-
-        return (
-          <div className="flex flex-col gap-4 pb-5 animate-fade-in">
-            <div
-              className={`p-3.5 rounded-2xl border space-y-2 ${
-                isSec
-                  ? isLight
-                    ? 'bg-teal-50/80 border-teal-200 text-teal-950'
-                    : 'bg-teal-950/30 border-teal-500/35 text-teal-100'
-                  : isLight
-                  ? 'bg-slate-50 border-slate-200 text-slate-800'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-200'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="text-xs font-extrabold">
-                  {isSec ? 'Güvenlik Nöbet Referansı Ayarla' : 'Nöbet Başlangıç Referansı'}
-                </div>
-                {isAdminMode && onOpenBureauModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onClose) onClose();
-                      onOpenBureauModal('reference');
-                    }}
-                    className="text-[11px] font-bold text-orange-500 hover:underline cursor-pointer"
-                  >
-                    Kontrol Merkezinde Aç →
-                  </button>
-                )}
-              </div>
-              <p className="text-[11px] leading-relaxed opacity-85">
-                {isSec
-                  ? `Hafta içi yalnızca Akşam (${settings.nightStart}–${settings.nightEnd}) nöbeti bulunur. Hafta sonu veya resmi tatil seçildiğinde Sabah (S) referansı da verilebilir.`
-                  : 'Seçtiğiniz tarih ve vardiya başlangıç noktası kabul edilerek tüm aylık nöbet döngüsü otomatik hesaplanır.'}
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-bold">
-                {isSec ? 'Referans Nöbetçi Güvenlik Personeli' : 'Referans Nöbetçi Grup'}
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {Array.from({ length: safeNumG }, (_, i) => {
-                  const firstMember = (settings.groupMembers[i] || '')
-                    .split(/[,;\n]+/)
-                    .map((s) => s.trim())
-                    .filter(Boolean)[0];
-                  const gName = settings.groupNames[i] || `${i + 1}. Grup`;
-                  const isSel = refGroupIdx === i;
-                  return (
-                    <button
-                      key={`set-ref-g-${i}`}
-                      type="button"
-                      onClick={() => setRefGroupIdx(i)}
-                      className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                        isSel
-                          ? isSec
-                            ? 'bg-teal-600 border-teal-500 text-white'
-                            : 'bg-orange-600 border-orange-500 text-white'
-                          : isLight
-                          ? 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
-                          : 'bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800'
-                      }`}
-                    >
-                      <div className="text-xs font-extrabold truncate">
-                        {isSec && firstMember ? firstMember : gName}
-                      </div>
-                      {isSec && firstMember && (
-                        <div className={`text-[10px] truncate ${isSel ? 'text-white/80' : 'text-slate-400'}`}>
-                          {i + 1}. Sıra · {gName}
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold">Referans Tarihi</label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const todayIso = toISODate(new Date());
-                      setRefDateVal(todayIso);
-                      if (isSec && !isWeekendOrOfficialHoliday(todayIso)) {
-                        setRefShiftType('AKSAM');
-                      }
-                    }}
-                    className="text-[11px] font-bold text-orange-500 hover:underline cursor-pointer"
-                  >
-                    Bugün
-                  </button>
-                </div>
-                <input
-                  type="date"
-                  value={refDateVal}
-                  onChange={(e) => {
-                    const nextIso = e.target.value;
-                    setRefDateVal(nextIso);
-                    if (isSec && nextIso && !isWeekendOrOfficialHoliday(nextIso)) {
-                      setRefShiftType('AKSAM');
-                    }
-                  }}
-                  className={`w-full h-10 px-3 rounded-xl text-xs font-bold font-mono border outline-none ${inputClass}`}
-                />
-              </div>
-
-              {!settings.is24HourSystem && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold">O Günkü Vardiya Türü</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={isSec && Boolean(refDateVal) && !isWeekendOrOfficialHoliday(refDateVal)}
-                      onClick={() => setRefShiftType('GUNDUZ')}
-                      className={`h-10 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        effRefType === 'GUNDUZ'
-                          ? 'bg-amber-500 border-amber-400 text-slate-950'
-                          : secondaryBtnClass
-                      }`}
-                    >
-                      Sabah (S)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRefShiftType('AKSAM')}
-                      className={`h-10 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                        effRefType === 'AKSAM'
-                          ? isSec
-                            ? 'bg-teal-600 border-teal-500 text-white'
-                            : 'bg-orange-600 border-orange-500 text-white'
-                          : secondaryBtnClass
-                      }`}
-                    >
-                      Akşam (A)
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div
-              className={`rounded-2xl border overflow-hidden text-xs ${
-                isLight
-                  ? 'bg-white border-slate-200 divide-y divide-slate-100'
-                  : 'bg-slate-950/60 border-slate-800 divide-y divide-slate-800'
-              }`}
-            >
-              <div
-                className={`grid ${
-                  isSec ? 'grid-cols-12' : 'grid-cols-10'
-                } px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-400`}
-              >
-                <span className="col-span-4">Tarih</span>
-                <span className="col-span-3">Sabah (S)</span>
-                <span className="col-span-3">Akşam (A)</span>
-                {isSec && <span className="col-span-2 text-right">İcapçı</span>}
-              </div>
-              {previewRows.map((row) => (
-                <div
-                  key={`set-prev-${row.iso}`}
-                  className={`grid ${isSec ? 'grid-cols-12' : 'grid-cols-10'} px-3 py-2 items-center gap-1`}
-                >
-                  <span className="col-span-4 font-mono text-[11px] font-bold truncate">
-                    {trDateFormatter(row.iso)} {row.weekdayShort}
-                  </span>
-                  <span className="col-span-3 text-[11px] font-semibold text-amber-500 truncate">
-                    {row.dayLbl}
-                  </span>
-                  <span className="col-span-3 text-[11px] font-bold text-teal-500 truncate">
-                    {row.nightLbl}
-                  </span>
-                  {isSec && (
-                    <span className="col-span-2 text-right text-[11px] font-semibold text-orange-400 truncate">
-                      {row.standbyLbl}
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleSavePrimaryRef}
-              className={`w-full h-11 rounded-xl text-xs font-extrabold text-white transition cursor-pointer ${
-                isSec ? 'bg-teal-600 hover:bg-teal-500' : 'bg-orange-600 hover:bg-orange-500'
-              }`}
-            >
-              Referansı Kaydet ve Uygula
-            </button>
-          </div>
-        );
-      })()}
+      {activePage === 'reference' && !activeUnit && (
+        <OwnShiftStart
+          isLight={isLight}
+          settings={settings}
+          groupIdx={refGroupIdx}
+          date={refDateVal}
+          shift={refShiftType}
+          onGroup={setRefGroupIdx}
+          onDate={setRefDateVal}
+          onShift={setRefShiftType}
+          onSave={handleSavePrimaryRef}
+        />
+      )}
 
       {/* =====================================================================
           MAIN SETTINGS DASHBOARD (GENEL & BİLDİRİMLER)
@@ -2123,6 +1871,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         <PrivacySettings
           isLight={isLight}
           accountEmail={currentUser?.email || ''}
+          securityUnitId={!isAdminMode && isSecurityInstitutionUnit(activeUnit) ? activeUnit?.id ?? null : null}
           onFeedback={notify}
           onOpenPermissions={() => setActivePage('permissions')}
           onOpenBackup={() => setActivePage('backup')}
@@ -2179,7 +1928,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-400">Nöbet Grubu</span>
+                <span className="text-slate-400">{isPersonBasedInstitutionUnit(activeUnit || settings) ? 'Nöbet sırası' : 'Nöbet grubu'}</span>
                 <span className="font-bold text-emerald-500">{activeGroupName}</span>
               </div>
               {currentUser?.email && (
@@ -2625,8 +2374,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 const allGroups: Array<{ groupIdx: number; groupName: string; people: string[] }> =
                   [];
                 for (let g = 0; g < totalGroups; g++) {
-                  const gName =
-                    settings.groupNames?.[g] || activeUnit?.groupNames?.[g] || `${g + 1}. Grup`;
+                  const gName = isPersonBasedInstitutionUnit(activeUnit || settings)
+                    ? `${g + 1}. sıra`
+                    : settings.groupNames?.[g] || activeUnit?.groupNames?.[g] || `${g + 1}. Grup`;
                   const combinedRaw = [
                     settings.groupMembers?.[g] || '',
                     activeUnit?.groupMembers?.[g] || '',
@@ -2670,7 +2420,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       : Boolean(gInfo.nightShift);
                     if (matched) {
                       targetGroupIdx = g;
-                      targetGroupTitle = settings.groupNames[g] || `${g + 1}. Grup`;
+                      targetGroupTitle = dutyNameOf(settings, g);
                       break;
                     }
                   }
@@ -2966,7 +2716,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             .split(/[,;\n]+/)
                             .map((s) => s.trim())
                             .filter(Boolean)[0];
-                          const gLabel = settings.groupNames[i] || `${i + 1}. Grup`;
+                          const gLabel = groupLabelOf(settings, i);
                           return (
                             <option key={i} value={i}>
                               {isSecurityNwhMode(settings) && firstMember
@@ -3037,7 +2787,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 <div key={idx} className="py-3 flex items-center justify-between text-xs">
                   <div>
                     <div className="font-bold">
-                      {settings.groupNames[r.myGroupIdx] || `${r.myGroupIdx + 1}. Grup`} ·{' '}
+                      {groupLabelOf(settings, r.myGroupIdx)} ·{' '}
                       {r.refType === 'GUNDUZ' ? 'Gündüz' : 'Gece'}
                     </div>
                     <div className="text-[11px] text-slate-400">

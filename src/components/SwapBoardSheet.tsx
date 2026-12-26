@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Check, Loader2, Plus, X } from 'lucide-react';
 import { ListSkeleton } from './AppSkeletonScreen';
 import type { AppSettings, NoteItem, RefRecord } from '../types';
-import { querySingleDayForGroup, toISODate } from '../shiftEngine';
+import { groupLabelOf, querySingleDayForGroup, toISODate } from '../shiftEngine';
 import {
   SwapBoardError,
   SwapOffer,
@@ -169,7 +169,7 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
     }
   };
 
-  const groupName = (idx: number) => settings.groupNames?.[idx] || `${idx + 1}. Grup`;
+  const groupName = (idx: number) => groupLabelOf(settings, idx);
 
   const panelClass = isLight ? 'bg-white text-slate-900' : 'bg-slate-950 text-white';
   const muted = isLight ? 'text-slate-600' : 'text-slate-400';

@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../types';
 import {
+  dutyNameOf,
+  groupLabelOf,
   parseHM,
   querySingleDayForGroup,
   getEffectiveGroupIdxForDate,
@@ -1047,14 +1049,14 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     className={`font-display text-[13.5px] sm:text-[14.5px] font-black tracking-tight leading-none truncate min-w-0 ${
                       isLight ? 'text-slate-900' : 'text-white'
                     }`}
-                    title={isConfigured && currentSh ? currentSh.groupName : '112'}
+                    title={isConfigured && currentSh ? dutyNameOf(settings, currentSh.groupIdx) : '112'}
                   >
-                    {isConfigured && currentSh ? currentSh.groupName : isConfigured ? '--' : '112'}
+                    {isConfigured && currentSh ? dutyNameOf(settings, currentSh.groupIdx) : isConfigured ? '--' : '112'}
                   </span>
                   <button
                     type="button"
                     onClick={() => onOpenBureauModal?.('shift_ref')}
-                    title="Vardiya Saatleri ve Referans Ayarlarını Aç"
+                    title="Vardiya düzenini aç"
                     className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold leading-none truncate shrink-0 border transition cursor-pointer ${
                       curIsNight
                         ? isLight
@@ -1396,7 +1398,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             const slotMembers = isPersonBasedUnit
               ? resolveSlotPersonnelList(settings.groupNames[i], settings.groupMembers[i])
               : [];
-            const personFullName = isPersonBasedUnit ? slotMembers[0] || rawName : rawName;
+            const personFullName = isPersonBasedUnit ? slotMembers[0] || groupLabelOf(settings, i) : rawName;
             const personNameLines = isPersonBasedUnit
               ? formatCompactPersonCardName(personFullName)
               : null;
@@ -1556,9 +1558,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               )
             : [];
           const popoverTitle = isPersonBasedUnit
-            ? selectedSlotMembers[0] ||
-              settings.groupNames[selectedGroupIdx] ||
-              `${selectedGroupIdx + 1}. Personel`
+            ? selectedSlotMembers[0] || groupLabelOf(settings, selectedGroupIdx)
             : `${settings.groupNames[selectedGroupIdx] || `${selectedGroupIdx + 1}. Grup`} Personelleri`;
 
           let popoverMemberRows = [memberItems];
@@ -1636,7 +1636,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 </div>
               ) : (
                 <div className={`text-xs py-1 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-                  Bu grup için henüz personel tanımlanmamış.
+                  {isPersonBasedUnit ? 'Bu sırada kimse yok.' : 'Bu grupta kimse yok.'}
                 </div>
               )}
             </div>

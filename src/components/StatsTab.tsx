@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { AppSettings, NoteItem, RefRecord, ShiftInstance } from '../types';
 import {
+  dutyNameOf,
+  isPersonBasedInstitutionUnit,
+  groupLabelOf,
   querySingleDayForGroup,
   toISODate,
   addDays,
@@ -78,7 +81,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
   }, [refHistory, isConfigured]);
 
   const activeGroupName =
-    settings.groupNames[activeGroupIdx] || `${activeGroupIdx + 1}. Grup`;
+    groupLabelOf(settings, activeGroupIdx);
 
   // 1. Compute Upcoming 5 Shifts for User's Group from Now
   const upcomingShifts = useMemo(() => {
@@ -199,7 +202,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
 
       return {
         groupIdx: gIdx,
-        groupName: settings.groupNames[gIdx] || `${gIdx + 1}. Grup`,
+        groupName: dutyNameOf(settings, gIdx),
         members: settings.groupMembers[gIdx] || '',
         dayShifts: dCount,
         nightShifts: nCount,
@@ -282,7 +285,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
           </div>
           <h3 className="text-base font-black">Henüz nöbet çizelgesi yok</h3>
           <p className="text-xs text-slate-400 max-w-xs leading-relaxed">
-            Yaklaşan nöbetlerinizi, aylık mesai saatlerinizi ve grup karşılaştırma tablosunu
+            Yaklaşan nöbetlerinizi, aylık çalışma saatlerinizi ve karşılaştırma tablosunu
             görmek için nöbet çizelgesi ekleyin.
           </p>
           <button
@@ -441,7 +444,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
           }`}
         >
           <Users className="w-3.5 h-3.5" />
-          <span>Grup Dağılımı</span>
+          <span>{isPersonBasedInstitutionUnit(settings) ? 'Kişilere göre' : 'Gruplara göre'}</span>
         </button>
         <button
           type="button"
@@ -577,7 +580,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
                       <span className="text-xs font-black truncate">{g.groupName}</span>
                       {isMine && (
                         <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-sky-500 text-white">
-                          Grubum
+                          {isPersonBasedInstitutionUnit(settings) ? 'Sen' : 'Grubum'}
                         </span>
                       )}
                     </div>

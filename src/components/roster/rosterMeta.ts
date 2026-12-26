@@ -78,7 +78,6 @@ export interface OfficialDocSignaturePrefs {
   footerNotes: OfficialFooterNoteItem[] | null;
   securityFooterNotes: OfficialFooterNoteItem[] | null;
   technicalFooterNotes: OfficialFooterNoteItem[] | null;
-  personnelIds: Record<string, string>;
   customRowOrder: string[];
 }
 
@@ -111,7 +110,6 @@ export const DEFAULT_OFFICIAL_DOC_META: OfficialDocSignaturePrefs = {
   footerNotes: null,
   securityFooterNotes: null,
   technicalFooterNotes: null,
-  personnelIds: {},
   customRowOrder: [],
 };
 
@@ -147,23 +145,6 @@ export const sanitizeOfficialDocMeta = (
   raw: Partial<OfficialDocSignaturePrefs> | null | undefined
 ): OfficialDocSignaturePrefs => {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_OFFICIAL_DOC_META };
-  const cleanPersonnelIds: Record<string, string> = {
-    ...DEFAULT_OFFICIAL_DOC_META.personnelIds,
-  };
-  if (raw.personnelIds && typeof raw.personnelIds === 'object') {
-    let count = 0;
-    for (const [k, v] of Object.entries(raw.personnelIds)) {
-      if (count >= 80) break;
-      if (typeof k === 'string' && typeof v === 'string') {
-        const cleanK = k.trim().slice(0, 80);
-        const cleanV = v.trim().slice(0, 32);
-        if (cleanK && cleanV) {
-          cleanPersonnelIds[cleanK] = cleanV;
-          count++;
-        }
-      }
-    }
-  }
   const rawVariant = raw.templateVariant;
   const templateVariant: 'auto' | 'standard' | 'security' | 'technical' =
     rawVariant === 'standard' || rawVariant === 'security' || rawVariant === 'technical'
@@ -258,7 +239,6 @@ export const sanitizeOfficialDocMeta = (
     footerNotes: sanitizeFooterNotesArray(raw.footerNotes),
     securityFooterNotes: sanitizeFooterNotesArray(raw.securityFooterNotes),
     technicalFooterNotes: sanitizeFooterNotesArray(raw.technicalFooterNotes),
-    personnelIds: cleanPersonnelIds,
     customRowOrder: Array.isArray(raw.customRowOrder)
       ? Array.from(
           new Set(

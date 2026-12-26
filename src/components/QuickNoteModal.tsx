@@ -12,6 +12,7 @@ import {
   UnitProfileLockDoc,
 } from '../types';
 import {
+  dutyNameOf,
   querySingleDayForGroup,
   getActiveReferenceForDate,
   trDateFormatter,
@@ -32,7 +33,7 @@ import { useLeaveSubmission } from '../hooks/useLeaveSubmission';
 import { formatTitleCaseTR } from '../storage';
 import { isLightTheme } from '../themes';
 import { getRemainingAnnualLeave } from '../utils/annualLeave';
-import { findPersonGroupIndicesInRoster, isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
+import { defaultApplicantTitle, findPersonGroupIndicesInRoster, isLeaveRequestPendingStatus } from '../utils/approvalWorkflow';
 import { ReportPhotoAttachment } from '../utils/reportPhotoUtils';
 import { resolvePrivateAttachmentDownloadUrl } from '../services/privateAttachmentService';
 import { AdminConfirmDialog, type ConfirmDialogState } from './AdminConfirmDialog';
@@ -159,9 +160,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   const [previewDoc, setPreviewDoc] = useState<PreviewDocumentItem | null>(null);
   const [applicantTitle, setApplicantTitle] = useState<string>(() => {
     try {
-      return localStorage.getItem(APPLICANT_TITLE_STORAGE_KEY) || 'Çağrı Karşılama Personeli';
+      return localStorage.getItem(APPLICANT_TITLE_STORAGE_KEY) || defaultApplicantTitle(activeUnit);
     } catch {
-      return 'Çağrı Karşılama Personeli';
+      return defaultApplicantTitle(activeUnit);
     }
   });
   const [savedSignature, setApplicantSignature] = useState<string>(() =>
@@ -230,8 +231,9 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     const groups: Array<{ groupIdx: number; groupName: string; people: string[] }> = [];
 
     for (let g = 0; g < totalGroups; g++) {
-      const groupName =
-        settings.groupNames?.[g] || activeUnit?.groupNames?.[g] || `${g + 1}. Grup`;
+      const groupName = isPersonBasedInstitutionUnit(activeUnit || settings)
+        ? `${g + 1}. sıra`
+        : settings.groupNames?.[g] || activeUnit?.groupNames?.[g] || `${g + 1}. Grup`;
       const combinedRaw = [settings.groupMembers?.[g] || '', activeUnit?.groupMembers?.[g] || '']
         .filter(Boolean)
         .join(',');
@@ -312,7 +314,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
         ? Boolean(gInfo.dayShift)
         : Boolean(gInfo.nightShift);
       if (isMatch) {
-        const gName = settings.groupNames[g] || `${g + 1}. Grup`;
+        const gName = dutyNameOf(settings, g);
         const people = allSwapCandidateGroups[g]?.people || [];
         return { groupIdx: g, groupName: gName, people };
       }
@@ -370,7 +372,7 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
     let nightGroup = '-';
     for (let g = 0; g < settings.numGroups; g++) {
       const gInfo = querySingleDayForGroup(dateISO, g, settings, refHistory, []);
-      const gName = settings.groupNames[g] || `${g + 1}. Grup`;
+      const gName = dutyNameOf(settings, g);
       if (gInfo.dayShift) dayGroup = gName;
       if (gInfo.nightShift) nightGroup = gName;
     }

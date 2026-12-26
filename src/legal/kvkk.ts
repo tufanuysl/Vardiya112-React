@@ -4,7 +4,7 @@
  */
 import { CONTACT_EMAIL } from './privacyContact';
 
-export const KVKK_TEXT_DATE = '24 Aralık 2026';
+export const KVKK_TEXT_DATE = '25 Aralık 2026';
 
 export interface LegalSection {
   title: string;
@@ -39,6 +39,7 @@ export const KVKK_NOTICE: LegalSection[] = [
       'Telefon takvimi: nöbetlerin telefonundaki ayrı bir takvime yazılır. Öteki etkinliklerin okunmaz.',
       'Takvim linki: nöbet ve izin günlerin sunucuda bir dosyada durur. Linki bilen herkes görebilir; istediğinde kapatırsın.',
       'Takas panosu: ilana yazdıkların birimindeki personele görünür.',
+      'T.C. kimlik numarası: yalnız güvenlik biriminde, nöbet çizelgesinin çıktısında adının altına yazılsın istersen kendin girersin. Sen ve biriminin çizelgesini düzenleyen ya da çıktısını alan yetkili yöneticiler görür. Bu sayfadan istediğin an silersin. Öteki birimlerde istenmez.',
       'Mikrofon ve kamera: yalnız sesle yazdırırken ya da belge eklerken açılır.',
     ],
   },
@@ -57,7 +58,7 @@ export const KVKK_NOTICE: LegalSection[] = [
   {
     title: 'Hukuki dayanak',
     paragraphs: [
-      'Hesap, görev ve onay kayıtları nöbet hizmetinin yürütülmesi, hukuki yükümlülük ve meşru menfaat için işlenir (m.5/2). Konum gibi isteğe bağlı kullanımlarda önce açık rızan sorulur (m.5/1). Rıza vermemen uygulamanın öteki bölümlerini etkilemez.',
+      'Hesap, görev ve onay kayıtları nöbet hizmetinin yürütülmesi, hukuki yükümlülük ve meşru menfaat için işlenir (m.5/2). Konum ve T.C. kimlik numarası gibi isteğe bağlı kullanımlarda önce açık rızan sorulur (m.5/1). Rıza vermemen uygulamanın öteki bölümlerini etkilemez.',
     ],
   },
   {
@@ -69,6 +70,14 @@ export const KVKK_NOTICE: LegalSection[] = [
   },
 ];
 
+/** T.C. kimlik numarası girilmeden önce gösterilen açıklama */
+export const IDENTITY_NUMBER_NOTICE: string[] = [
+  'Numaran yalnız güvenlik nöbet çizelgesinin çıktısında, adının altına yazılır. Uygulamanın başka hiçbir yerinde istenmez ve gösterilmez. Veri sorumlusu çalıştığın kurumdur.',
+  'Numaranı sen ve biriminin çizelgesini düzenleyen ya da çıktısını alan yetkili yöneticiler görür. Çıktıyı eline alan herkes de okuyabilir; o kâğıdın ya da dosyanın korunmasından çıktıyı alan kişi ve kurum sorumludur.',
+  'Kayıt Google Firebase üzerinde saklanır; sunucular yurt dışında olabilir.',
+  'Girmek zorunda değilsin. Girmezsen kâğıtta adının altı boş kalır, elle yazabilirsin. Numaranı istediğin an buradan silersin; daha önce alınmış çıktılar bundan etkilenmez.',
+];
+
 export const TERMS_OF_USE: LegalSection[] = [
   {
     title: 'Kullanım koşulları',
@@ -78,6 +87,7 @@ export const TERMS_OF_USE: LegalSection[] = [
       'Yalnız kendi hesabınla işlem yaparsın.',
       'Başka personelin bilgisini görev dışında kullanamaz, paylaşamazsın.',
       'Rapor ve belge eklerken yalnız istenen belgeyi yüklersin.',
+      'T.C. kimlik numaranı yalnız kendin girersin; başkasının numarasını uygulamanın hiçbir yerine yazamazsın. Girdiğin numaranın doğruluğundan sen sorumlusun.',
     ],
   },
 ];

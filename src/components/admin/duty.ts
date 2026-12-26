@@ -1,5 +1,6 @@
 import type { AppSettings, NoteItem, RefRecord, ShiftInstance } from '../../types';
 import {
+  isPersonBasedInstitutionUnit,
   isSamePersonNameTR,
   getDayShifts,
   getEffectiveGroupMembersForShift,
@@ -9,7 +10,7 @@ import {
   whoIsOnDutyAt,
 } from '../../shiftEngine';
 import { resolveSlotPersonnelList } from '../../services/institutionUnitService';
-import { addDays, dateOf } from './tr';
+import { addDays } from './tr';
 
 export interface DutySlot {
   key: string;
@@ -31,6 +32,12 @@ export interface DutyPicture {
   standby: string;
 }
 
+/** Bugün sayfasının akışı: biten, süren ve gelecek iki nöbet */
+export interface DayFlow extends DutyPicture {
+  prev: DutySlot | null;
+  later: DutySlot | null;
+}
+
 type Source = { settings: AppSettings; refs: RefRecord[]; notes: NoteItem[] };
 
 const toSlot = (shift: ShiftInstance, { settings, refs, notes }: Source): DutySlot => {
@@ -48,11 +55,13 @@ const toSlot = (shift: ShiftInstance, { settings, refs, notes }: Source): DutySl
     eff.memberItems.length === 1 &&
     resolveSlotPersonnelList(settings.groupNames[shift.groupIdx], settings.groupMembers[shift.groupIdx]).length <= 1;
   const names = eff.memberItems.map((m) => m.name).join(', ') || eff.membersText;
+  // Teknik ve güvenlikte grup yok: nöbeti kişinin adı anlatır
+  const personBased = isPersonBasedInstitutionUnit(settings);
   return {
     key: `${shift.groupIdx}-${shift.startDT.getTime()}`,
     groupIdx: shift.groupIdx,
-    title: single ? eff.memberItems[0].name : shift.groupName,
-    members: single ? (shift.groupName === eff.memberItems[0].name ? '' : shift.groupName) : names,
+    title: personBased ? names || `${shift.groupIdx + 1}. sıra` : single ? eff.memberItems[0].name : shift.groupName,
+    members: personBased ? '' : single ? (shift.groupName === eff.memberItems[0].name ? '' : shift.groupName) : names,
     kind: full ? 'full' : shift.shiftType === 'GUNDUZ' ? 'day' : 'night',
     start: shift.startDT,
     end: shift.endDT,
@@ -67,14 +76,16 @@ export const slotsOfDay = (iso: string, source: Source): DutySlot[] => {
   return slots.filter((slot, i) => slots.findIndex((x) => x.key === slot.key) === i);
 };
 
+const upcomingSlots = (now: Date, current: DutySlot | null, source: Source): DutySlot[] =>
+  [0, 1, 2, 3, 4]
+    .flatMap((days) => slotsOfDay(addDays(toISODate(now), days), source))
+    .filter((s) => s.start.getTime() > now.getTime() || (current && s.start.getTime() >= current.end.getTime()))
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
+
 export const dutyPicture = (now: Date, source: Source): DutyPicture => {
   const today = toISODate(now);
   const live = whoIsOnDutyAt(now, source.settings, source.refs, source.notes)[0];
   const current = live ? toSlot(live, source) : null;
-  const upcoming = [today, addDays(today, 1), addDays(today, 2), addDays(today, 3)]
-    .flatMap((iso) => slotsOfDay(iso, source))
-    .filter((s) => s.start.getTime() > now.getTime() || (current && s.start.getTime() >= current.end.getTime()))
-    .sort((a, b) => a.start.getTime() - b.start.getTime());
   const barDay = current ? toISODate(current.start) : today;
 
   let standby = '';
@@ -87,13 +98,22 @@ export const dutyPicture = (now: Date, source: Source): DutyPicture => {
       ).join(', ');
     }
   }
-  return { now: current, next: upcoming[0] || null, bar: slotsOfDay(barDay, source), standby };
+  return { now: current, next: upcomingSlots(now, current, source)[0] || null, bar: slotsOfDay(barDay, source), standby };
 };
 
-export const weekOf = (now: Date): string[] => {
-  const today = toISODate(now);
-  const back = (dateOf(today).getDay() + 6) % 7;
-  return Array.from({ length: 7 }, (_, i) => addDays(today, i - back));
+export const dayFlow = (now: Date, source: Source): DayFlow => {
+  const picture = dutyPicture(now, source);
+  const from = (picture.now?.start ?? now).getTime();
+  const past = [-4, -3, -2, -1, 0]
+    .flatMap((days) => slotsOfDay(addDays(toISODate(now), days), source))
+    .filter((s) => s.end.getTime() <= from)
+    .sort((a, b) => b.end.getTime() - a.end.getTime());
+  const nextStart = picture.next?.start.getTime() ?? Infinity;
+  return {
+    ...picture,
+    prev: past[0] || null,
+    later: upcomingSlots(now, picture.now, source).find((s) => s.start.getTime() > nextStart) || null,
+  };
 };
 
 /** Kişinin takas ve izinler işlendikten sonraki sıradaki nöbetleri */

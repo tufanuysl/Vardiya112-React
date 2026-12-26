@@ -33,6 +33,12 @@
   --color-ya-fullink: var(--ya-fullink);
   --color-ya-leave: var(--ya-leave);
   --color-ya-leaveink: var(--ya-leaveink);
+  --color-ya-sun: var(--ya-sun);
+  --color-ya-sunink: var(--ya-sunink);
+  --color-ya-moon: var(--ya-moon);
+  --color-ya-moonink: var(--ya-moonink);
+  --color-ya-whole: var(--ya-whole);
+  --color-ya-wholeink: var(--ya-wholeink);
   --color-ya-standby: var(--ya-standby);
   --color-ya-standbyink: var(--ya-standbyink);
 }
@@ -63,6 +69,12 @@
   --ya-fullink: #7C2D12;
   --ya-leave: #EDE4FD;
   --ya-leaveink: #4C1D95;
+  --ya-sun: #FBD57A;
+  --ya-sunink: #432605;
+  --ya-moon: #2E3078;
+  --ya-moonink: #EEF0FF;
+  --ya-whole: #FDBA74;
+  --ya-wholeink: #431407;
   --ya-standby: #FEF3B4;
   --ya-standbyink: #5B4300;
 }
@@ -91,6 +103,12 @@
   --ya-fullink: #FFD9B8;
   --ya-leave: #33205E;
   --ya-leaveink: #E4D8FF;
+  --ya-sun: #D9A73C;
+  --ya-sunink: #241602;
+  --ya-moon: #343C94;
+  --ya-moonink: #EEF0FF;
+  --ya-whole: #D98A45;
+  --ya-wholeink: #241002;
   --ya-standby: #453A0B;
   --ya-standbyink: #FDEFA0;
 }

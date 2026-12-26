@@ -2712,6 +2712,8 @@ export async function emitPersonnelGroupChangeNotifications(
   );
   const safeAuthorName = authorName.length >= 1 ? authorName : 'İdari Büro / Kurum Müdürü';
   const nowMs = Date.now();
+  // Teknik ve güvenlikte grup yok; kişiye sırası yazılır
+  const personBased = isPersonBasedInstitutionUnit(options?.unit);
 
   for (let i = 0; i < changes.length; i++) {
     const change = changes[i];
@@ -2724,14 +2726,16 @@ export async function emitPersonnelGroupChangeNotifications(
 
     const annId = `ann_${nowMs}_grp_${i}_${Math.random().toString(36).slice(2, 6)}`;
     const content = clampString(
-      `Sayın ${change.personName}, vardiya çalışma grubunuz yönetici (${safeAuthorName}) tarafından ${change.fromGroupName} grubundan ${change.toGroupName} grubuna değiştirilmiştir. İşlenmiş izinleriniz ve nöbet çizelgeniz yeni grubunuza otomatik olarak aktarılmıştır.`,
+      personBased
+        ? `Sayın ${change.personName}, nöbet sıranız yönetici (${safeAuthorName}) tarafından ${change.fromGroupIdx + 1}. sıradan ${change.toGroupIdx + 1}. sıraya alınmıştır. İşlenmiş izinleriniz ve nöbet çizelgeniz yeni sıranıza aktarılmıştır.`
+        : `Sayın ${change.personName}, vardiya çalışma grubunuz yönetici (${safeAuthorName}) tarafından ${change.fromGroupName} grubundan ${change.toGroupName} grubuna değiştirilmiştir. İşlenmiş izinleriniz ve nöbet çizelgeniz yeni grubunuza otomatik olarak aktarılmıştır.`,
       2000,
       ''
     );
 
     const payload = {
       unitId,
-      title: `Vardiya Grubu Değişikliği (${change.personName})`,
+      title: personBased ? `Nöbet Sırası Değişikliği (${change.personName})` : `Vardiya Grubu Değişikliği (${change.personName})`,
       content,
       authorName: safeAuthorName,
       authorUid: user.uid,

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../../types';
-import { isSamePersonNameTR, toISODate } from '../../shiftEngine';
+import { isPersonBasedInstitutionUnit, isSamePersonNameTR, toISODate } from '../../shiftEngine';
 import {
   convertCloudNotesToLocalNotes,
   getInstitutionMeta,
@@ -54,7 +54,7 @@ const OtherUnit: React.FC<{ unit: InstitutionUnitDoc; label: string; settings: A
   const source = useMemo(() => unitSource(unit, settings), [unit, settings]);
   const duty = useMemo(() => onDutyNow(now, { ...source, notes }), [now, source, notes]);
   const people = names(duty);
-  const group = duty.people.length > 1 && duty.shift ? duty.shift.groupName : '';
+  const group = duty.people.length > 1 && duty.shift && !isPersonBasedInstitutionUnit(unit) ? duty.shift.groupName : '';
   return (
     <Line label={label}>
       {people ? (

@@ -115,7 +115,7 @@ export const PersonalInboxAnnouncementsModal: React.FC<PersonalInboxAnnouncement
   if (!isOpen) return null;
 
   const personBased = isPersonBasedInstitutionUnit(activeUnit || settings);
-  const groupName = (idx: number) => activeUnit?.groupNames?.[idx] || settings.groupNames[idx] || `${idx + 1}. Grup`;
+  const groupName = (idx: number) => (personBased ? `${idx + 1}. sıra` : activeUnit?.groupNames?.[idx] || settings.groupNames[idx] || `${idx + 1}. Grup`);
   const deletable = personnelGroupChangeNotifications.length + personnelVisibleRejectedRequests.length + personnelVisibleAnnouncements.length;
   const empty = deletable + personnelActionableRequests.length === 0;
 

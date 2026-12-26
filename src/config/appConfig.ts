@@ -1,7 +1,7 @@
 // Centralized Environment & API Configuration for Web, PWA, Android & iOS (Capacitor)
 // Keeps server endpoints, environment routing, and HTTPS safety rules in one place.
 
-import { APK_DOWNLOAD_URL, APP_SERVER_ENABLED, DEFAULT_API_HOST, STATIC_WEB_HOSTS } from './deployment';
+import { APP_SERVER_ENABLED, DEFAULT_API_HOST, STATIC_WEB_HOSTS } from './deployment';
 
 export type AppEnvironment = 'development' | 'staging' | 'production';
 
@@ -23,7 +23,6 @@ export const API_ENDPOINTS = {
   HEALTH: '/api/health',
   APP_VERSION: '/api/app-version',
   APP_UPDATES_STREAM: '/api/app-updates/stream',
-  APK_DOWNLOAD: APK_DOWNLOAD_URL,
   APP_RELEASE_OTA_BUNDLE: '/api/app-releases/ota-bundle',
   APP_RELEASE_OTA_BUILD: '/api/app-releases/ota/build',
   APP_RELEASE_BUILD: '/api/app-releases/android/build',
@@ -163,6 +162,15 @@ export function isStaticWebHost(): boolean {
 /** Sunucu (server.ts) yayında mı? Ücretsiz planda değildir; bkz. deployment.ts. */
 export function hasAppServer(): boolean {
   return APP_SERVER_ENABLED;
+}
+
+/**
+ * Sayfa AI Studio önizlemesinde mi (ya da geliştirme bilgisayarında mı) açık? Orada server.ts aynı adreste çalışır
+ * ve APK hazırlar. Uygulamanın öteki bölümleri o sunucuyu kullanmaz; yalnız Güncelleme sayfası sorar.
+ */
+export function isBuildServerHost(): boolean {
+  const host = typeof window !== 'undefined' ? window.location?.hostname || '' : '';
+  return host.endsWith('.run.app') || host === 'localhost' || host === '127.0.0.1';
 }
 
 export function resolveApiBaseUrl(isNativePlatform: boolean): string {

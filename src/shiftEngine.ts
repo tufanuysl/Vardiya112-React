@@ -37,6 +37,39 @@ export const isPersonBasedInstitutionUnit = (
   return false;
 };
 
+/** Güvenlik birimi mi? T.C. kimlik numarası yalnız bu birimin çizelge çıktısında istenir. */
+export const isSecurityInstitutionUnit = (unit?: { institutionType?: string | null; groupCycleMode?: string | null } | null): boolean =>
+  unit?.institutionType === 'GUVENLIK' || unit?.groupCycleMode === 'SECURITY_NWH';
+
+/**
+ * Ekranda yazılan grup adı. Teknik ve güvenlikte grup yoktur; çizelge çıktısındaki gibi sıra numarası yazılır.
+ */
+export const groupLabelOf = (
+  unitOrSettings: { institutionType?: string | null; groupCycleMode?: string | null; groupNames?: string[] } | null | undefined,
+  groupIdx: number
+): string =>
+  isPersonBasedInstitutionUnit(unitOrSettings)
+    ? `${groupIdx + 1}. sıra`
+    : unitOrSettings?.groupNames?.[groupIdx]?.trim() || `${groupIdx + 1}. Grup`;
+
+/** Nöbetçinin ekranda yazılan adı: gruplu birimde grubun, teknik ve güvenlikte o sıradaki kişinin adı. */
+export const dutyNameOf = (
+  unitOrSettings:
+    | { institutionType?: string | null; groupCycleMode?: string | null; groupNames?: string[]; groupMembers?: string[] }
+    | null
+    | undefined,
+  groupIdx: number
+): string => {
+  if (!isPersonBasedInstitutionUnit(unitOrSettings)) return groupLabelOf(unitOrSettings, groupIdx);
+  const people = (unitOrSettings?.groupMembers?.[groupIdx] || '')
+    .split(/[,;\n]+/)
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const written = (unitOrSettings?.groupNames?.[groupIdx] || '').trim();
+  if (people.length > 0) return people.join(', ');
+  return written && !/^(\d+\.?\s*(grup|sıra|personel)|(grup|sıra)\s*\d+)$/iu.test(written) ? written : `${groupIdx + 1}. sıra`;
+};
+
 /**
  * Teknik Ekip (TECHNICAL_5_2) düzeni 5 kişilik dönüşümlü 10/14 vardiya sistemidir.
  * 5 kişilik vardiya sıralaması kronolojik olarak 4 → 3 → 1 → 5 → 2 şeklinde döner

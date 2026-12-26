@@ -991,73 +991,6 @@ export const App: React.FC = () => {
     refHistoryRef.current = refHistory;
   }, [refHistory]);
 
-  const handleSaveDirectReference = useCallback(
-    async (nextRef: RefRecord, nextSettings?: AppSettings) => {
-      const finalSettings = nextSettings ? { ...settingsRef.current, ...nextSettings } : settingsRef.current;
-      if (nextSettings) {
-        setSettings(finalSettings);
-        settingsRef.current = finalSettings;
-        saveStoredSettings(finalSettings);
-      }
-
-      const updatedRefs = [...refHistoryRef.current];
-      const normalizedRef: RefRecord = {
-        validFrom: nextRef.validFrom || '1970-01-01',
-        myGroupIdx: Math.max(0, Math.min(Math.max(1, finalSettings.numGroups) - 1, nextRef.myGroupIdx)),
-        refDate: nextRef.refDate,
-        refType: nextRef.refType,
-      };
-      if (updatedRefs.length > 0) {
-        updatedRefs[0] = normalizedRef;
-      } else {
-        updatedRefs.push(normalizedRef);
-      }
-
-      setRefHistory(updatedRefs);
-      refHistoryRef.current = updatedRefs;
-      saveStoredRefHistory(updatedRefs);
-      if (!configuredRef.current) {
-        setConfigured(true);
-        configuredRef.current = true;
-        saveStoredConfigured(true);
-      }
-
-      setProfiles((prev) => {
-        const next = prev.map((p) =>
-          p.id === activeProfileId
-            ? {
-                ...p,
-                groupIdx: normalizedRef.myGroupIdx,
-                isGroupConfirmed: true,
-                refHistory: updatedRefs,
-              }
-            : p
-        );
-        saveStoredProfiles(next);
-        return next;
-      });
-
-      const unit = activeUnitRef.current;
-      if (
-        unit &&
-        finalSettings.appRoleMode === 'admin' &&
-        isAuthorizedAdmin &&
-        auth.currentUser
-      ) {
-        if (unitSettingsSyncTimerRef.current !== null) {
-          window.clearTimeout(unitSettingsSyncTimerRef.current);
-          unitSettingsSyncTimerRef.current = null;
-        }
-        await syncUnitSettingsToCloud({
-          unit,
-          settings: finalSettings,
-          refRecord: normalizedRef,
-        });
-      }
-    },
-    [activeProfileId, isAuthorizedAdmin]
-  );
-
   const isolateNotesForWorker = useCallback(
     (sourceNotes: NoteItem[], targetWorkerName?: string): NoteItem[] => {
       const cleanWorker = (targetWorkerName || '').trim();
@@ -3546,7 +3479,6 @@ export const App: React.FC = () => {
                   activeUnitLeaveRequests={activeUnitLeaveRequests}
                   onSaveLocalNotes={(newLocalNotes) => handleSaveNotes(newLocalNotes, refHistory)}
                   onUpdateSettings={handleUpdateSettings}
-                  onSaveReference={handleSaveDirectReference}
                   onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
                   activeProfileName={undefined}
                   calendarYear={calendarYear}
@@ -3637,7 +3569,10 @@ export const App: React.FC = () => {
                     activeUnitLeaveRequests={activeUnitLeaveRequests}
                     onSaveLocalNotes={(newLocalNotes) => handleSaveNotes(newLocalNotes, refHistory)}
                     onUpdateSettings={handleUpdateSettings}
-                    onSaveReference={handleSaveDirectReference}
+                    onOpenStart={() => {
+                      setSettingsInitialPage('reference');
+                      setShowSettingsModal(true);
+                    }}
                     onTriggerToast={(title, msg) => triggerShiftToast(title, msg, 'custom')}
                     activeProfileName={effectiveWorkerName || activeProfile?.name}
                     calendarYear={calendarYear}
