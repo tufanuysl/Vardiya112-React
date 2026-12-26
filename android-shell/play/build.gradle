@@ -14,6 +14,11 @@ buildscript {
 
 apply plugin: 'com.android.application'
 
+repositories {
+    google()
+    mavenCentral()
+}
+
 def shellDir = file('..')
 
 // Kabuğun manifestinde paket adı yazılı (aapt2 öyle istiyor); Gradle onu namespace'ten alır.
