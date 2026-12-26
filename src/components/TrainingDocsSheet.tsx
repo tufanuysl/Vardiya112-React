@@ -51,7 +51,7 @@ export const TrainingDocsSheet: React.FC<{ isLight: boolean; onClose: () => void
   };
 
   return (
-    <Sheet title="Eğitim ve belgelerim" isLight={isLight} onClose={onClose} note="Bitiş tarihinden 30 ve 7 gün önce haber verir.">
+    <Sheet title="Eğitim ve belgelerim" layer="z-[120]" isLight={isLight} onClose={onClose} note="Bitiş tarihinden 30 ve 7 gün önce haber verir.">
       {form ? (
         <div className="flex flex-col gap-3 text-ya-ink">
           <Field label="Adı" hint="Ör. İlk yardım sertifikası, telsiz eğitimi">

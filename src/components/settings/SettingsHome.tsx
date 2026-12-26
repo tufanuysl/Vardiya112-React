@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { TrainingDocsSheet } from '../TrainingDocsSheet';
 import { PulseSheet } from '../PulseSheet';
 import { hasAnsweredThisMonth } from '../../services/pulseService';
@@ -233,7 +234,8 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           <SettingsRow isLight={isLight} icon={icon(GraduationCap)} label="Eğitim ve belgelerim" onClick={() => setDocsOpen(true)} />
         </SettingsGroup>
       )}
-      {docsOpen && <TrainingDocsSheet isLight={isLight} onClose={() => setDocsOpen(false)} />}
+      {/* Pencereler Ayarlar kartının içinde sıkışmasın, ekrana göre açılsın */}
+      {docsOpen && createPortal(<TrainingDocsSheet isLight={isLight} onClose={() => setDocsOpen(false)} />, document.body)}
 
       {!isPreview && (
         <SettingsGroup title={isAdminMode ? 'Telefon' : 'Hatırlatma ve telefon'} isLight={isLight}>
@@ -333,7 +335,9 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
             onClick={() => setPulseOpen(true)}
           />
         )}
-        {pulseOpen && pulseUnitId && <PulseSheet unitId={pulseUnitId} isLight={isLight} onClose={() => setPulseOpen(false)} />}
+        {pulseOpen &&
+          pulseUnitId &&
+          createPortal(<PulseSheet unitId={pulseUnitId} isLight={isLight} onClose={() => setPulseOpen(false)} />, document.body)}
         <SettingsRow
           isLight={isLight}
           icon={icon(MessageSquarePlus)}

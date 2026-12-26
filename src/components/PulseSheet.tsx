@@ -24,7 +24,7 @@ export const PulseSheet: React.FC<{ unitId: string; isLight: boolean; onClose: (
   };
 
   return (
-    <Sheet title="Aylık nabız anketi" isLight={isLight} onClose={onClose} note="Üç soru. Kimin ne dediği kaydedilmez.">
+    <Sheet title="Aylık nabız anketi" layer="z-[120]" isLight={isLight} onClose={onClose} note="Üç soru. Kimin ne dediği kaydedilmez.">
       {done ? (
         <div className="flex flex-col gap-3">
           <Notice tone="ok">Teşekkürler, yanıtın birimin bu ayki toplamına eklendi.</Notice>
