@@ -14,6 +14,12 @@ function isMyLeaveNoteOnDate(note: NoteItem, iso: string, activeWorker: string):
   return Boolean(activeWorker) && isSamePersonNameTR(note.swapMyPerson, activeWorker);
 }
 
+/** Kişinin o gün izin, rapor ya da boşa çıkarma kaydı var mı? */
+export function isMyLeaveOnDate(iso: string, settings: AppSettings, notes: NoteItem[]): boolean {
+  const activeWorker = (settings.activeWorkerName || '').trim();
+  return notes.some((n) => isMyLeaveNoteOnDate(n, iso, activeWorker));
+}
+
 export function getMyShiftOnDate(
   iso: string,
   settings: AppSettings,

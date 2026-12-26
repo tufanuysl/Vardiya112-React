@@ -1,6 +1,6 @@
 import { AppSettings, NoteItem, RefRecord } from '../../types';
 import { querySingleDayForGroup, toISODate } from '../../shiftEngine';
-import { getMyShiftOnDate, type MyShiftOnDate } from '../../utils/myShift';
+import { getMyShiftOnDate, isMyLeaveOnDate, type MyShiftOnDate } from '../../utils/myShift';
 import {
   getNativePlugin,
   isCapacitorNative,
@@ -749,10 +749,12 @@ export function buildEveningReminderPlan(
 
     if (isSunday && prefs.weeklySummary) {
       const weekParts: string[] = [];
+      const leaveParts: string[] = [];
       for (let i = 1; i <= 7; i++) {
         const wd = new Date(day.getFullYear(), day.getMonth(), day.getDate() + i, 12, 0, 0, 0);
         const sh = shiftFor(wd);
         if (sh) weekParts.push(`${SHORT_TURKISH_DAYS[wd.getDay()]} ${sh.label}`);
+        else if (isMyLeaveOnDate(toISODate(wd), settings, notes)) leaveParts.push(SHORT_TURKISH_DAYS[wd.getDay()]);
       }
       const lines: string[] = [];
       if (prefs.enabled && tomorrowShift) {
@@ -763,6 +765,7 @@ export function buildEveningReminderPlan(
           ? `Gelecek hafta ${weekParts.length} nöbet: ${weekParts.join(', ')}.`
           : 'Gelecek hafta nöbetin görünmüyor.'
       );
+      if (leaveParts.length > 0) lines.push(`İzinli günlerin: ${leaveParts.join(', ')}.`);
       plan.push({
         id: nextId++,
         at,
