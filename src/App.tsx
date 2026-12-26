@@ -85,6 +85,7 @@ import {
   clearAllNativeAlarms,
   syncEveningReminderNotifications,
   syncRecoveryReminderNotifications,
+  syncLeaveExpiryReminders,
   syncNativeLocalNotificationsForShifts,
   triggerShiftAlarmFeedback,
 } from './services/notifications/shiftAlarmService';
@@ -93,6 +94,7 @@ import {
   getEveningReminderPrefs,
 } from './utils/eveningReminder';
 import { getRecoveryReminderPrefs, RECOVERY_REMINDER_CHANGED_EVENT } from './utils/recoveryReminder';
+import { ANNUAL_LEAVE_CHANGED_EVENT } from './utils/annualLeave';
 import { closeTopBackLayer } from './components/admin/backLayers';
 import { requestLeave } from './components/admin/leaveGuard';
 import { useAndroidBackButton, useOnlineStatus } from './hooks/useAppLifecycle';
@@ -3062,6 +3064,22 @@ export const App: React.FC = () => {
     }, 1800);
     return () => window.clearTimeout(timer);
   }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, recoveryPrefsVersion, effectiveSettings, refHistory, personalCombinedNotes]);
+
+  // Geçen yıldan devreden izin yıl sonunda düşmeden önce hatırlatılır (izin hakkı yazılmışsa).
+  const [annualLeaveVersion, setAnnualLeaveVersion] = useState(0);
+  useEffect(() => {
+    const handleChange = () => setAnnualLeaveVersion((v) => v + 1);
+    window.addEventListener(ANNUAL_LEAVE_CHANGED_EVENT, handleChange);
+    return () => window.removeEventListener(ANNUAL_LEAVE_CHANGED_EVENT, handleChange);
+  }, []);
+  useEffect(() => {
+    if (previewOnly || showFirstLaunchAuth || impersonatedPersonnel) return;
+    if (effectiveSettings.appRoleMode === 'admin') return;
+    const timer = window.setTimeout(() => {
+      void syncLeaveExpiryReminders(personalCombinedNotes);
+    }, 2100);
+    return () => window.clearTimeout(timer);
+  }, [previewOnly, showFirstLaunchAuth, impersonatedPersonnel, annualLeaveVersion, effectiveSettings.appRoleMode, personalCombinedNotes]);
 
   useEffect(() => {
     if (previewOnly) return;
