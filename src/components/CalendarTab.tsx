@@ -2599,6 +2599,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           year={calendarYear}
           month={calendarMonth}
           result={overtime}
+          notes={notes}
           isLight={isLight}
           onClose={() => setOvertimeOpen(false)}
         />

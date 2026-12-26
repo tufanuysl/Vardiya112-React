@@ -56,6 +56,7 @@ const APPLICANT_TITLE_STORAGE_KEY = 'vardiya112_applicant_title_v1';
 const LEAVE_TYPES = [
   { id: 'Yıllık İzin', label: 'Yıllık izin' },
   { id: 'Mazeret İzni', label: 'Mazeret izni' },
+  { id: 'Fazla Çalışma İzni', label: 'Fazla çalışma izni' },
   { id: 'İdari İzin', label: 'İdari izin' },
   { id: 'Ücretsiz İzin', label: 'Ücretsiz izin' },
   { id: 'Raporlu', label: 'Rapor' },

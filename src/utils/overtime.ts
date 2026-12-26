@@ -81,3 +81,58 @@ export const estimateOvertimePay = (
     amount: hourlyRate !== null && hourlyRate > 0 ? Math.round(paidHours * hourlyRate * 100) / 100 : null,
   };
 };
+
+// ---------------------------------------------------------------------------
+// Fazla çalışmanın izin karşılığı
+// 657 sayılı Kanun md. 178: ücret verilmeyen fazla çalışmanın her 8 saati için 1 gün izin verilir;
+// bu iznin en çok 10 günü yıllık izinle birleştirilerek yıl içinde kullandırılabilir.
+// ---------------------------------------------------------------------------
+
+export const OVERTIME_HOURS_PER_LEAVE_DAY = 8;
+export const OVERTIME_LEAVE_COMBINABLE_DAYS = 10;
+
+export const overtimeToLeave = (hours: number): { days: number; remainderHours: number } => {
+  const h = Math.max(0, Math.round(hours));
+  return { days: Math.floor(h / OVERTIME_HOURS_PER_LEAVE_DAY), remainderHours: h % OVERTIME_HOURS_PER_LEAVE_DAY };
+};
+
+export const isOvertimeLeaveDesc = (desc: string | undefined): boolean => {
+  const d = (desc || '').toLocaleLowerCase('tr-TR');
+  return d.includes('fazla çalışma') || d.includes('fazla mesai');
+};
+
+/** Yıl içinde "Fazla Çalışma İzni" olarak kayıtlı benzersiz gün sayısı. */
+export const countUsedOvertimeLeaveDays = (
+  notes: Array<{ type?: string; date?: string; desc?: string }>,
+  year: number
+): number => {
+  const days = new Set<string>();
+  for (const n of notes) {
+    if (n.type === 'İzin / Rapor' && n.date?.startsWith(`${year}-`) && isOvertimeLeaveDesc(n.desc)) days.add(n.date);
+  }
+  return days.size;
+};
+
+export interface OvertimeLeaveBalance {
+  /** Kayıtlı ayların toplam fazla saati. */
+  hours: number;
+  earnedDays: number;
+  remainderHours: number;
+  usedDays: number;
+  leftDays: number;
+  /** Fazla saati kaydedilmiş aylar (1-12). */
+  months: number[];
+}
+
+export const computeOvertimeLeaveBalance = (
+  ledger: Record<string, number>,
+  usedDays: number
+): OvertimeLeaveBalance => {
+  const months = Object.keys(ledger)
+    .map(Number)
+    .filter((m) => m >= 1 && m <= 12)
+    .sort((a, b) => a - b);
+  const hours = months.reduce((sum, m) => sum + Math.max(0, ledger[String(m)] || 0), 0);
+  const { days, remainderHours } = overtimeToLeave(hours);
+  return { hours, earnedDays: days, remainderHours, usedDays, leftDays: days - usedDays, months };
+};
