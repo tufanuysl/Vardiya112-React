@@ -1871,6 +1871,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         <PrivacySettings
           isLight={isLight}
           accountEmail={currentUser?.email || ''}
+          isAdmin={isAdminMode}
           securityUnitId={!isAdminMode && isSecurityInstitutionUnit(activeUnit) ? activeUnit?.id ?? null : null}
           onFeedback={notify}
           onOpenPermissions={() => setActivePage('permissions')}

@@ -32,6 +32,7 @@ export const HOSTING_CONFIG = {
     // AI Studio'daki panel bu dosyaya bakıp adresin yayında olduğunu anlar.
     { glob: '/app-version.json', headers: { ...NO_CACHE, 'Access-Control-Allow-Origin': '*' } },
     { glob: '/aile.html', headers: { ...PAGE, 'Referrer-Policy': 'no-referrer' } },
+    { glob: '/hesap-sil.html', headers: NO_CACHE },
   ],
   rewrites: [{ glob: '!/@(assets|api|__)/**', path: '/index.html' }],
 };

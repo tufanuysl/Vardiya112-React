@@ -5,6 +5,7 @@ import { CONTACT_EMAIL } from '../../legal/privacyContact';
 import { forgetLocation, getWorkplace } from '../../services/location/locationService';
 import { openMailApp } from '../../services/platform/platformService';
 import { CONSENT_CHANGED_EVENT, getConsentDate } from '../../services/privacy/privacyPrompts';
+import { useDeleteAccount } from '../privacy/DeleteAccount';
 import { LegalText } from '../privacy/LegalText';
 import { identityNumberHint, useOwnIdentityNumber } from '../privacy/OwnIdentityNumber';
 import { SettingsGroup, SettingsRow } from './SettingsUi';
@@ -13,15 +14,18 @@ import { SettingsGroup, SettingsRow } from './SettingsUi';
 export const PrivacySettings: React.FC<{
   isLight: boolean;
   accountEmail: string;
+  /** Yönetici hesabı uygulamadan silinmez */
+  isAdmin: boolean;
   /** Yalnız güvenlik biriminin personelinde: çıktıya basılacak T.C. kimlik numarası burada girilir ve silinir */
   securityUnitId: string | null;
   onFeedback: (title: string, message: string) => void;
   onOpenPermissions: () => void;
   onOpenBackup: () => void;
-}> = ({ isLight, accountEmail, securityUnitId, onFeedback, onOpenPermissions, onOpenBackup }) => {
+}> = ({ isLight, accountEmail, isAdmin, securityUnitId, onFeedback, onOpenPermissions, onOpenBackup }) => {
   const [consentDate, setConsentDate] = useState(() => getConsentDate('location'));
   const [textOpen, setTextOpen] = useState(false);
   const identity = useOwnIdentityNumber({ unitId: securityUnitId, isLight, onFeedback });
+  const deletion = useDeleteAccount({ isLight, isAdmin, securityUnitId, onFeedback });
 
   useEffect(() => {
     const sync = () => setConsentDate(getConsentDate('location'));
@@ -104,14 +108,9 @@ export const PrivacySettings: React.FC<{
         <SettingsRow
           isLight={isLight}
           icon={<Trash2 className="w-5 h-5" />}
-          label="Hesabımın silinmesini iste"
-          hint="Silme talebi e-postayla iletilir"
-          onClick={() =>
-            apply(
-              'Hesap ve veri silme talebi',
-              'Vardiya 112 hesabımın ve saklanması yasal olarak zorunlu olmayan kişisel verilerimin silinmesini istiyorum.'
-            )
-          }
+          label="Hesabımı sil"
+          hint="Giriş hesabın ve kişisel kayıtların hemen silinir"
+          onClick={deletion.open}
         />
       </SettingsGroup>
 
@@ -132,6 +131,7 @@ export const PrivacySettings: React.FC<{
         )}
       </SettingsGroup>
       {identity.sheet}
+      {deletion.sheet}
     </div>
   );
 };
