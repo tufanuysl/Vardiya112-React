@@ -1,9 +1,61 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LOGO_MARK } from '../../boot/logoMark';
 import { SLIDES } from './scenes';
+import { bindSky } from './sky';
+import dayStrip from './day-strip.webp?inline';
+import nightStrip from './night-strip.webp?inline';
+import moon from './moon.webp?inline';
 import './intro.css';
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** Bu yükseklikte slayta yer yoktur: klavye açıktır ya da telefon yan çevrilmiştir. Giriş penceresi ekranı kaplar. */
+const TIGHT = 600;
+
+/** Gök, güneş, ay ve dünya. Hareketleri sky.ts verir. */
+const Sky = memo(() => (
+  <div className="gx-back" aria-hidden="true">
+    <div className="gx-sky gx-dawn" />
+    <div className="gx-sky gx-day" data-sky="day" />
+    <div className="gx-sky gx-afternoon" data-sky="afternoon" />
+    <div className="gx-sky gx-sunset" data-sky="sunset" />
+    <div className="gx-sky gx-night" data-sky="night" />
+    <div className="gx-stars" data-sky="stars" />
+    <div className="gx-arm" data-sky="sun">
+      <div className="gx-sun" data-sky="sunlight">
+        <div className="gx-sunred" data-sky="sunred" />
+      </div>
+    </div>
+    <div className="gx-arm" data-sky="moon">
+      <div className="gx-moon" data-sky="moonlight" style={{ backgroundImage: `url(${moon})` }} />
+    </div>
+    <div className="gx-earth">
+      <div className="gx-map" data-sky="map">
+        <img src={dayStrip} alt="" draggable={false} />
+        <img src={nightStrip} alt="" draggable={false} data-sky="mapnight" />
+      </div>
+      <div className="gx-rim" />
+    </div>
+    <div className="gx-ground" />
+  </div>
+));
+Sky.displayName = 'Sky';
+
+const Slides = memo<{ seen: number }>(({ seen }) => (
+  <>
+    {SLIDES.map(({ title, text, Scene }, i) => (
+      <section key={title} className="gx-slide" aria-label={`${i + 1} / ${SLIDES.length}`}>
+        <div aria-hidden="true" className={`gx-scene ${i === 0 ? 'gx-first gx-in' : ''} ${i <= seen ? 'gx-seen' : ''}`}>
+          <Scene />
+        </div>
+        <div className={`gx-text ${i === 0 ? 'gx-in' : ''}`}>
+          <h2 className="text-[27px] lg:text-[32px] leading-[1.15] font-extrabold tracking-[-0.025em] text-ya-ink text-balance">{title}</h2>
+          <p className="pt-2 text-base lg:text-lg leading-[1.45] text-ya-sub text-pretty">{text}</p>
+        </div>
+      </section>
+    ))}
+  </>
+));
+Slides.displayName = 'Slides';
 
 /**
  * Girişte uygulamayı anlatan slaytlar. Kaydırdıkça gök sabahtan geceye döner.
@@ -12,53 +64,74 @@ const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
 export const IntroSlides: React.FC<{
   /** Giriş penceresi slaytların üstünde açık */
   covered: boolean;
+  /** Açık pencerenin dışına, göğe dokununca */
+  onLeave: () => void;
   actions: React.ReactNode;
   topRight: React.ReactNode;
   /** Slaytların üstünde açılan giriş penceresi (telefon) */
   children?: React.ReactNode;
   className?: string;
-}> = ({ covered, actions, topRight, children, className = '' }) => {
+}> = ({ covered, onLeave, actions, topRight, children, className = '' }) => {
   const root = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
-  const frame = useRef(0);
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
   const [index, setIndex] = useState(0);
-  const [seen, setSeen] = useState(() => new Set([0]));
+  const [seen, setSeen] = useState(0);
   const [auto, setAuto] = useState(() => !reducedMotion());
 
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
+    let width = 0;
     const measure = () => {
-      el.style.setProperty('--w', `${el.clientWidth}px`);
-      el.style.setProperty('--h', `${el.clientHeight}px`);
+      const vv = window.visualViewport;
+      // Klavye sayfayı küçültmeden üstüne açılıyorsa pencere onun kadar yukarı çıkar
+      const under = vv && vv.scale < 1.01 ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+      const keyboard = under > 80 ? under : 0;
+      const h = el.clientHeight;
+      el.style.setProperty('--kb', `${keyboard}px`);
+      el.classList.toggle('gx-tight', h - keyboard < TIGHT);
+      // Klavye açılıp kapanırken arkadaki gök yerinden oynamasın
+      if (coveredRef.current && el.clientWidth === width) return;
+      width = el.clientWidth;
+      el.style.setProperty('--w', `${width}px`);
+      el.style.setProperty('--h', `${h}px`);
+      el.dataset.boy = h <= 610 ? 'xs' : h <= 670 ? 's' : h <= 740 ? 'm' : 'l';
     };
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(el);
+    window.visualViewport?.addEventListener('resize', measure);
+    const unbind = track.current ? bindSky(el, track.current) : undefined;
     return () => {
       watch.disconnect();
-      cancelAnimationFrame(frame.current);
+      window.visualViewport?.removeEventListener('resize', measure);
+      unbind?.();
     };
+  }, []);
+
+  // Hangi slaytta olduğunu tarayıcı söyler; kaydırırken sürekli hesap yapılmaz
+  useEffect(() => {
+    const el = track.current;
+    if (!el) return;
+    const watch = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const at = [...el.children].indexOf(entry.target);
+          setIndex(at);
+          setSeen((max) => Math.max(max, at));
+        }
+      },
+      { root: el, threshold: 0.55 }
+    );
+    [...el.children].forEach((slide) => watch.observe(slide));
+    return () => watch.disconnect();
   }, []);
 
   const go = (to: number) =>
     track.current?.scrollTo({ left: to * track.current.clientWidth, behavior: reducedMotion() ? 'auto' : 'smooth' });
-
-  const onScroll = () => {
-    cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => {
-      const el = track.current;
-      if (!el || !el.clientWidth) return;
-      const at = el.scrollLeft / el.clientWidth;
-      root.current?.style.setProperty('--p', at.toFixed(3));
-      setIndex(Math.round(at));
-    });
-  };
-
-  useEffect(() => {
-    setSeen((prev) => (prev.has(index) ? prev : new Set(prev).add(index)));
-  }, [index]);
-
   const stop = () => setAuto(false);
   const filled = () => {
     if (index < SLIDES.length - 1) go(index + 1);
@@ -69,54 +142,24 @@ export const IntroSlides: React.FC<{
   };
 
   return (
-    <div ref={root} className={`gx ${covered ? 'gx-open gx-hold' : ''} ${className}`}>
-      <div className="gx-back" aria-hidden="true">
-        <div className="gx-sky gx-sky-0" />
-        <div className="gx-sky gx-sky-1" />
-        <div className="gx-sky gx-sky-2" />
-        <div className="gx-sky gx-sky-3" />
-        <div className="gx-sky gx-sky-4" />
-        <div className="gx-stars" />
-        <div className="gx-arm gx-sun">
-          <span />
-        </div>
-        <div className="gx-arm gx-moon">
-          <span />
-        </div>
-        <div className="gx-earth">
-          <div className="gx-map" />
-          <div className="gx-map gx-map-night" />
-          <div className="gx-rim" />
-        </div>
-        <div className="gx-ground" />
-      </div>
-
+    <div ref={root} className={`gx ${covered ? 'gx-open' : ''} ${className}`}>
+      <Sky />
       <div
         ref={track}
         className="gx-track"
         role="region"
         aria-label="Uygulamada neler var"
         tabIndex={covered ? -1 : 0}
-        onScroll={onScroll}
         onPointerDown={stop}
         onWheel={stop}
         onKeyDown={stop}
       >
-        {SLIDES.map(({ title, text, Scene }, i) => (
-          <section key={title} className="gx-slide" aria-label={`${i + 1} / ${SLIDES.length}`}>
-            <div aria-hidden="true" className={`gx-scene ${i === 0 ? 'gx-first gx-in' : ''} ${seen.has(i) ? 'gx-seen' : ''}`}>
-              <Scene />
-            </div>
-            <div className={`gx-text ${i === 0 ? 'gx-in' : ''}`}>
-              <h2 className="text-[27px] lg:text-[32px] leading-[1.15] font-extrabold tracking-[-0.025em] text-ya-ink text-balance">{title}</h2>
-              <p className="pt-2 text-base lg:text-lg leading-[1.45] text-ya-sub text-pretty">{text}</p>
-            </div>
-          </section>
-        ))}
+        <Slides seen={seen} />
       </div>
 
+      {covered && <div className="absolute inset-0 z-[3]" aria-hidden="true" onClick={onLeave} />}
       <div className="gx-logo" dangerouslySetInnerHTML={{ __html: LOGO_MARK }} />
-      <div className="absolute z-[5] right-2.5 lg:right-5 top-[calc(env(safe-area-inset-top,0px)+10px)] lg:top-5">{topRight}</div>
+      <div className="gx-corner absolute z-[5] right-2.5 lg:right-5 top-[calc(env(safe-area-inset-top,0px)+10px)] lg:top-5">{topRight}</div>
 
       <div className="gx-act gx-in absolute z-[2] inset-x-0 bottom-0 px-5 pb-[calc(env(safe-area-inset-bottom,0px)+10px)] flex flex-col items-center">
         <div className="w-full max-w-[440px] flex flex-col">

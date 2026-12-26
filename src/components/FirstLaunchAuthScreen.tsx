@@ -38,13 +38,11 @@ import { useBackLayer } from './admin/backLayers';
 import { Btn, Card, CheckRow, Field, IconBtn, LinkBtn, Notice, Segmented, Sheet, TextInput, useWide, yaScope } from './admin/ui';
 import { IntroSlides } from './login/IntroSlides';
 import { formatTitleCaseTR } from '../storage';
-import { ArrowLeft, Eye, EyeOff, Moon, Sun } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Moon, Sun, X } from 'lucide-react';
 import {
-  isCapacitorNative,
   isDesktopAdminOnlyMode,
   isElectronDesktop,
 } from '../services/platform/platformService';
-import { useApkDownload } from '../hooks/useApkDownload';
 
 const GoogleGLogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -130,7 +128,7 @@ interface FirstLaunchAuthScreenProps {
   }) => void;
 }
 
-const CONSENT_TEXT = 'Önce aydınlatma metnini oku ve kutuyu işaretle.';
+const CONSENT_TEXT = 'Devam etmek için metni oku ve kutuyu işaretle.';
 const GS_ONLY_TEXT = 'Grup sorumluları yönetici paneline girmez. İzin ve takasları kendi personel sayfandan onaylarsın.';
 
 type AuthMethodTab = 'google' | 'credentials';
@@ -186,10 +184,13 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     };
   }, []);
 
-  // KVKK state (auto-satisfied if already accepted in local settings or cloud profile)
+  // Kutu yalnız oturumu açık kişinin önceki onayıyla dolu gelir. Çıkış yapılmış telefonda kimin gireceği
+  // bilinmez; önceki kullanıcının onayı yeni gelen kişinin yerine geçmesin.
   const [kvkkAccepted, setKvkkAccepted] = useState<boolean>(() =>
-    Boolean(settings.kvkkAccepted || cloudUserProfile?.kvkkAccepted)
+    Boolean(currentUser && (settings.kvkkAccepted || cloudUserProfile?.kvkkAccepted))
   );
+  const [consentMissing, setConsentMissing] = useState<boolean>(false);
+  const consentRef = useRef<HTMLDivElement>(null);
   const [showKvkkModal, setShowKvkkModal] = useState<boolean>(false);
 
   // Async & feedback state
@@ -197,7 +198,6 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [canRetryGoogle, setCanRetryGoogle] = useState<boolean>(false);
   const [infoMsg, setInfoMsg] = useState<string>('');
-  const apk = useApkDownload();
   // Kayıt olurken yazılan ad; onay talebi bu adla açılır.
   const [registeredName, setRegisteredName] = useState<string>('');
 
@@ -209,10 +209,10 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    if (settings.kvkkAccepted || cloudUserProfile?.kvkkAccepted) {
+    if (currentUser && (settings.kvkkAccepted || cloudUserProfile?.kvkkAccepted)) {
       setKvkkAccepted(true);
     }
-  }, [settings.kvkkAccepted, cloudUserProfile?.kvkkAccepted]);
+  }, [currentUser, settings.kvkkAccepted, cloudUserProfile?.kvkkAccepted]);
 
   // Detect whether signed-in user is strictly a Group Supervisor (GS)
   const isGsOnly = useMemo(
@@ -481,15 +481,20 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     }
   }, [awaitingApproval, accessDenied, currentUser, unitsLoaded, kvkkAccepted, registeredName, completePersonnelEntry]);
 
+  /** Onay kutusu boşsa uyarı kutunun altında çıkar ve kutu görünür yere gelir. */
+  const hasConsent = () => {
+    if (kvkkAccepted) return true;
+    setConsentMissing(true);
+    consentRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    return false;
+  };
+
   const handleDirectGoogleLogin = async () => {
     setErrorMsg('');
     setCanRetryGoogle(false);
     setInfoMsg('');
 
-    if (!kvkkAccepted) {
-      setErrorMsg(CONSENT_TEXT);
-      return;
-    }
+    if (!hasConsent()) return;
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setCanRetryGoogle(true);
@@ -565,10 +570,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     setErrorMsg('');
     setInfoMsg('');
 
-    if (!kvkkAccepted) {
-      setErrorMsg(CONSENT_TEXT);
-      return;
-    }
+    if (!hasConsent()) return;
 
     const cleanIdentifier = identifierInput.trim();
     const cleanFullName = fullNameInput.replace(/\s+/g, ' ').trim();
@@ -667,6 +669,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const handleSignOutAccount = async () => {
     pendingAutoEnterRef.current = null;
     clearCredentials();
+    setKvkkAccepted(false);
     setAuthBusy(true);
     setErrorMsg('');
     setInfoMsg('');
@@ -682,9 +685,18 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const wide = useWide();
   // Telefonda önce slaytlar görünür; açık oturum varsa giriş penceresi kendiliğinden açılır.
   const [panelOpen, setPanelOpen] = useState(false);
+  const panelRef = useRef<HTMLElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (currentUser) setPanelOpen(true);
   }, [currentUser]);
+  // Ekran okuyucu ve klavye kullanan da pencereyle birlikte ilerlesin; yazı alanı seçilmez ki klavye açılmasın.
+  useEffect(() => {
+    if (wide || !panelOpen) return;
+    openerRef.current = document.activeElement as HTMLElement | null;
+    panelRef.current?.focus({ preventScroll: true });
+    return () => openerRef.current?.focus?.({ preventScroll: true });
+  }, [panelOpen, wide]);
   const closePanel = () => {
     if (!authBusy) setPanelOpen(false);
   };
@@ -693,6 +705,8 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
   const clearMessages = () => {
     setErrorMsg('');
     setInfoMsg('');
+    setConsentMissing(false);
+    setCanRetryGoogle(false);
   };
   const chooseRole = (role: AppRoleMode) => {
     if (role === selectedRole || authBusy) return;
@@ -702,64 +716,75 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
     if (role === 'admin') setCredentialsSubMode('login');
   };
   const chooseMethod = (method: AuthMethodTab, mode: CredentialsSubMode = 'login') => {
+    if (authBusy) return;
     clearCredentials();
     clearMessages();
     setAuthMethod(method);
     setCredentialsSubMode(mode);
   };
-  const openLogin = (role: AppRoleMode) => {
+  const openLogin = (role: AppRoleMode, register = false) => {
     chooseRole(role);
+    chooseMethod(register ? 'credentials' : 'google', register ? 'register' : 'login');
     setPanelOpen(true);
   };
+  // Şifre ekranındayken telefonun geri tuşu önce giriş seçeneklerine döner.
+  const onPassword = authMethod === 'credentials';
+  useBackLayer(panelOpen && !wide && onPassword, () => chooseMethod('google'));
 
   const isAdminLogin = selectedRole === 'admin';
   // Grup sorumlusu bu girişten geçemez; form yerine yol gösteren kart çıkar.
   const gsBlocked = isAdminLogin && Boolean(currentUser) && adminDocResolved && isGsOnly;
   const registering = credentialsSubMode === 'register' && !isAdminLogin;
-  const apkLink = !isCapacitorNative() && !isDesktopApp && (
-    <span className="inline-flex flex-col items-center">
-      <button
-        type="button"
-        disabled={apk.busy}
-        onClick={() => void apk.start()}
-        className="min-h-11 inline-flex items-center text-sm font-semibold underline underline-offset-4 decoration-1 text-ya-ink hover:opacity-75 cursor-pointer disabled:cursor-default"
-      >
-        Android uygulamasını indir
-      </button>
-      {apk.message && (
-        <span role="status" className={`max-w-[300px] text-center text-sm leading-snug ${apk.failed ? 'font-semibold text-ya-red' : 'text-ya-sub'}`}>
-          {apk.message}
-        </span>
-      )}
-    </span>
-  );
-
   // Yönetici girişi de onayı kaydettiği için metin iki girişte de gösterilir.
   const consent = (
-    <div className="flex flex-col">
-      <CheckRow
-        checked={kvkkAccepted}
-        onChange={(checked) => {
-          setKvkkAccepted(checked);
-          setErrorMsg('');
-        }}
-      >
-        KVKK aydınlatma metnini okudum, kullanım koşullarını kabul ediyorum.
-      </CheckRow>
-      <LinkBtn className="self-start ml-[34px] my-0" onClick={() => setShowKvkkModal(true)}>
-        Metni oku
-      </LinkBtn>
+    <div ref={consentRef} className="flex flex-col gap-1">
+      <div className={`flex items-center gap-1 rounded-[14px] border bg-ya-card pl-3.5 ${consentMissing ? 'border-ya-red' : 'border-ya-line'}`}>
+        <div className="flex-1 min-w-0 py-0.5">
+          <CheckRow
+            checked={kvkkAccepted}
+            onChange={(checked) => {
+              setKvkkAccepted(checked);
+              setConsentMissing(false);
+            }}
+          >
+            <span className="block text-sm leading-snug">KVKK aydınlatma metnini okudum, kullanım koşullarını kabul ediyorum.</span>
+          </CheckRow>
+        </div>
+        <LinkBtn className="my-0 px-3.5 shrink-0" onClick={() => setShowKvkkModal(true)}>
+          Metni oku
+        </LinkBtn>
+      </div>
+      {consentMissing && (
+        <p role="alert" className="text-sm font-semibold leading-snug text-ya-red">
+          {CONSENT_TEXT}
+        </p>
+      )}
     </div>
   );
 
+  // İletiler asıl düğmenin hemen üstünde çıkar; klavye açıkken de görünür.
+  const messages = (
+    <>
+      {errorMsg && !gsBlocked && <Notice tone="error">{errorMsg}</Notice>}
+      {infoMsg && <Notice>{infoMsg}</Notice>}
+    </>
+  );
+
   const googleLogin = (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3.5">
       {consent}
+      {messages}
       <Btn
         big
         busy={authBusy}
-        kind={currentUser ? 'solid' : 'outline'}
-        icon={!currentUser && <GoogleGLogo className="w-5 h-5 shrink-0" />}
+        kind="solid"
+        icon={
+          !currentUser && (
+            <span className="w-7 h-7 -ml-1 rounded-full bg-white grid place-items-center shrink-0">
+              <GoogleGLogo className="w-[18px] h-[18px]" />
+            </span>
+          )
+        }
         onClick={() => void handleDirectGoogleLogin()}
       >
         {authBusy
@@ -770,38 +795,57 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
           ? isAdminLogin && canEnterPortalAsAdmin
             ? 'Yönetici paneline gir'
             : 'Bu hesapla devam et'
+          : canRetryGoogle
+          ? 'Google ile yeniden dene'
           : 'Google ile giriş yap'}
       </Btn>
       {isElectronApp && authBusy && <Btn onClick={() => void handleCancelDesktopGoogleLogin()}>Tarayıcıdaki girişi iptal et</Btn>}
-      <LinkBtn className="self-center my-0" disabled={authBusy} onClick={() => chooseMethod('credentials')}>
-        {isAdminLogin ? 'E-posta ve şifreyle gir' : 'Kullanıcı adı ve şifreyle gir'}
-      </LinkBtn>
+      {!currentUser && (
+        <Btn big disabled={authBusy} onClick={() => chooseMethod('credentials')}>
+          {isAdminLogin ? 'E-posta ve şifreyle gir' : 'Kullanıcı adı ve şifreyle gir'}
+        </Btn>
+      )}
+      {!currentUser && !isAdminLogin && (
+        <p className="flex flex-wrap items-center justify-center gap-x-1.5 text-sm text-ya-sub">
+          Hesabın yok mu?
+          <LinkBtn className="my-0" disabled={authBusy} onClick={() => chooseMethod('credentials', 'register')}>
+            Hesap oluştur
+          </LinkBtn>
+        </p>
+      )}
     </div>
   );
 
   const passwordLogin = (
-    <form onSubmit={(e) => void handleCredentialsSubmit(e)} className="flex flex-col gap-4">
+    <form onSubmit={(e) => void handleCredentialsSubmit(e)} noValidate className="pt-1.5 flex flex-col gap-3.5">
       {registering && (
         <Field label="Adın soyadın" hint="Çizelgede nasıl yazıyorsa öyle yaz.">
-          <TextInput autoComplete="name" value={fullNameInput} onChange={(e) => setFullNameInput(e.target.value)} />
+          <TextInput autoComplete="name" enterKeyHint="next" value={fullNameInput} onChange={(e) => setFullNameInput(e.target.value)} />
         </Field>
       )}
       <Field label={isAdminLogin ? 'E-posta adresin' : 'Kullanıcı adın ya da e-posta adresin'}>
         <TextInput
           type={isAdminLogin ? 'email' : 'text'}
+          inputMode={isAdminLogin ? 'email' : undefined}
           autoComplete="username"
           autoCapitalize="none"
+          autoCorrect="off"
           spellCheck={false}
+          enterKeyHint="next"
           value={identifierInput}
           onChange={(e) => setIdentifierInput(e.target.value)}
         />
       </Field>
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col">
         <Field label="Şifren" hint={registering ? 'En az 6 karakter' : undefined}>
           <span className="relative block">
             <TextInput
               type={showPassword ? 'text' : 'password'}
               autoComplete={registering ? 'new-password' : 'current-password'}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="go"
               className="pr-12"
               value={passwordInput}
               onChange={(e) => setPasswordInput(e.target.value)}
@@ -822,116 +866,122 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
         )}
       </div>
       {consent}
-      <Btn big kind="solid" type="submit" busy={authBusy}>
-        {authBusy ? 'Giriş yapılıyor' : registering ? 'Hesap oluştur' : 'Giriş yap'}
-      </Btn>
-      <div className="flex flex-wrap items-center justify-center gap-x-6">
-        <LinkBtn className="my-0" disabled={authBusy} onClick={() => chooseMethod('google')}>
-          Google ile gir
-        </LinkBtn>
-        {!isAdminLogin && (
-          <LinkBtn className="my-0" disabled={authBusy} onClick={() => chooseMethod('credentials', registering ? 'login' : 'register')}>
-            {registering ? 'Hesabım var' : 'Yeni hesap oluştur'}
-          </LinkBtn>
-        )}
+      {/* Klavye açıkken ve kısa telefonda da asıl düğme hep görünür */}
+      <div className="sticky bottom-0 z-[1] -mx-5 -mb-1 px-5 pt-2 pb-1 bg-ya-bg flex flex-col gap-2.5">
+        {messages}
+        <Btn big kind="solid" type="submit" busy={authBusy}>
+          {authBusy ? 'Giriş yapılıyor' : registering ? 'Hesap oluştur' : 'Giriş yap'}
+        </Btn>
       </div>
+      {!isAdminLogin && (
+        <p className="flex flex-wrap items-center justify-center gap-x-1.5 text-sm text-ya-sub">
+          {registering ? 'Hesabın var mı?' : 'Hesabın yok mu?'}
+          <LinkBtn className="my-0" disabled={authBusy} onClick={() => chooseMethod('credentials', registering ? 'login' : 'register')}>
+            {registering ? 'Giriş yap' : 'Hesap oluştur'}
+          </LinkBtn>
+        </p>
+      )}
     </form>
   );
 
+  const waitingCard = awaitingApproval && currentUser;
+  const heading = waitingCard
+    ? ''
+    : registering && onPassword
+    ? 'Hesap oluştur'
+    : isAdminLogin && (onPassword || isDesktopApp)
+    ? 'Yönetici girişi'
+    : onPassword
+    ? 'Şifreyle giriş'
+    : 'Giriş yap';
   const login = (
-    <div className="w-full max-w-[420px] mx-auto px-5 pt-6 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] flex flex-col gap-5">
-      {awaitingApproval && currentUser ? (
-        <AccessPendingCard
-          uid={currentUser.uid}
-          name={deriveWorkerDisplayNameFromUser(currentUser, registeredName || cloudUserProfile?.workerName)}
-          accountLabel={getMaskedAccountLabel(currentUser)}
-          onRetry={onRetryAccess}
-          onSignOut={() => void handleSignOutAccount()}
-        />
-      ) : (
-        <>
-          <div className="flex flex-col gap-1">
-            <h1 className="text-2xl font-extrabold tracking-[-0.02em] leading-tight">
-              {registering && authMethod === 'credentials' ? 'Hesap oluştur' : isDesktopApp ? 'Yönetici girişi' : 'Giriş yap'}
-            </h1>
-            <p className="text-[15px] leading-snug text-ya-sub">
-              {isAdminLogin ? 'Yetkili olduğun birimleri yönetmek için.' : 'Nöbet çizelgeni görmek için.'}
-            </p>
-          </div>
-          {!isDesktopApp && (
-            <Segmented<AppRoleMode>
-              label="Nasıl gireceksin?"
-              value={selectedRole}
-              options={[
-                { id: 'personnel', label: 'Personel' },
-                { id: 'admin', label: 'Yönetici' },
-              ]}
-              onChange={chooseRole}
+    <>
+      <header className="shrink-0 w-full max-w-[420px] mx-auto pl-5 pr-2.5 pt-3.5 min-h-[58px] flex items-center gap-1">
+        {!waitingCard && onPassword && (
+          <IconBtn label="Giriş seçeneklerine dön" className="-ml-3" disabled={authBusy} onClick={() => chooseMethod('google')}>
+            <ArrowLeft className="w-[22px] h-[22px]" aria-hidden="true" />
+          </IconBtn>
+        )}
+        <h1 className="flex-1 min-w-0 text-2xl font-extrabold tracking-[-0.02em] leading-tight">{heading}</h1>
+        {!wide && (
+          <IconBtn label="Girişi kapat" disabled={authBusy} onClick={closePanel}>
+            <X className="w-[22px] h-[22px]" aria-hidden="true" />
+          </IconBtn>
+        )}
+      </header>
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <div className="w-full max-w-[420px] mx-auto px-5 pt-1 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] flex flex-col gap-4">
+          {waitingCard ? (
+            <AccessPendingCard
+              uid={currentUser.uid}
+              name={deriveWorkerDisplayNameFromUser(currentUser, registeredName || cloudUserProfile?.workerName)}
+              accountLabel={getMaskedAccountLabel(currentUser)}
+              onRetry={onRetryAccess}
+              onSignOut={() => void handleSignOutAccount()}
             />
-          )}
-
-          {currentUser && (
-            <Card className="pl-4 pr-1.5 min-h-14 flex items-center justify-between gap-2">
-              <span className="min-w-0 flex flex-col">
-                <span className="text-[13px] text-ya-sub">Açık hesap</span>
-                <span className="text-[15px] font-semibold truncate">{getMaskedAccountLabel(currentUser)}</span>
-              </span>
-              <Btn kind="ghost" disabled={authBusy} onClick={() => void handleSignOutAccount()}>
-                Çıkış yap
-              </Btn>
-            </Card>
-          )}
-
-          {gsBlocked && currentUser && (
-            <Card className="p-4 flex flex-col gap-3">
-              <p className="text-[15px] leading-relaxed">
-                {isDesktopApp
-                  ? 'Masaüstü uygulaması kurum yöneticileri içindir. Grup sorumluları onaylarını telefondaki ya da internetteki personel sayfasından verir.'
-                  : GS_ONLY_TEXT}
-              </p>
-              {!isDesktopApp && (
-                <Btn
-                  kind="solid"
-                  onClick={() => {
-                    chooseRole('personnel');
-                    if (kvkkAccepted) void completePersonnelEntry(currentUser);
-                  }}
-                >
-                  Personel sayfama geç
-                </Btn>
+          ) : (
+            <>
+              {!isDesktopApp && !onPassword && (
+                <Segmented<AppRoleMode>
+                  label="Nasıl gireceksin?"
+                  value={selectedRole}
+                  options={[
+                    { id: 'personnel', label: 'Personel' },
+                    { id: 'admin', label: 'Yönetici' },
+                  ]}
+                  onChange={chooseRole}
+                />
               )}
-            </Card>
-          )}
 
-          {errorMsg && !gsBlocked && (
-            <div className="flex flex-col gap-2.5">
-              <Notice tone="error">{errorMsg}</Notice>
-              {canRetryGoogle && authMethod === 'google' && (
-                <Btn disabled={authBusy} onClick={() => void handleDirectGoogleLogin()}>
-                  Yeniden dene
-                </Btn>
+              {currentUser && (
+                <Card className="pl-4 pr-1.5 min-h-14 shrink-0 flex items-center justify-between gap-2">
+                  <span className="min-w-0 flex flex-col">
+                    <span className="text-[13px] text-ya-sub">Açık hesap</span>
+                    <span className="text-[15px] font-semibold break-words">{getMaskedAccountLabel(currentUser)}</span>
+                  </span>
+                  <Btn kind="ghost" className="shrink-0" disabled={authBusy} onClick={() => void handleSignOutAccount()}>
+                    Çıkış yap
+                  </Btn>
+                </Card>
               )}
-            </div>
-          )}
-          {infoMsg && <Notice>{infoMsg}</Notice>}
 
-          {!gsBlocked && (
-            <div key={authMethod} className="animate-fade-in">
-              {authMethod === 'google' ? googleLogin : passwordLogin}
-            </div>
+              {gsBlocked && currentUser && (
+                <Card className="p-4 flex flex-col gap-3">
+                  <p className="text-[15px] leading-relaxed">
+                    {isDesktopApp
+                      ? 'Masaüstü uygulaması kurum yöneticileri içindir. Grup sorumluları onaylarını telefondaki ya da internetteki personel sayfasından verir.'
+                      : GS_ONLY_TEXT}
+                  </p>
+                  {!isDesktopApp && (
+                    <Btn
+                      kind="solid"
+                      onClick={() => {
+                        chooseRole('personnel');
+                        if (kvkkAccepted) void completePersonnelEntry(currentUser);
+                      }}
+                    >
+                      Personel sayfama geç
+                    </Btn>
+                  )}
+                </Card>
+              )}
+
+              {gsBlocked ? messages : onPassword ? passwordLogin : googleLogin}
+            </>
           )}
-        </>
-      )}
-      {wide && <div className="text-center">{apkLink}</div>}
-    </div>
+        </div>
+      </div>
+    </>
   );
 
   return (
     <div className={`${yaScope(isLight)} relative w-full h-[100dvh] overflow-x-hidden overflow-y-auto bg-ya-bg text-ya-ink`}>
-      <div className="h-full min-h-[560px] flex">
+      {/* Pencere açıkken alt sınır kalkar ki klavye açılınca pencere ekrana sığsın */}
+      <div className={`h-full flex ${panelOpen && !wide ? '' : 'min-h-[560px]'}`}>
         <IntroSlides
           className="flex-1 min-w-0 h-full"
           covered={panelOpen && !wide}
+          onLeave={closePanel}
           topRight={
             <IconBtn
               label={isLight ? 'Koyu görünüme geç' : 'Açık görünüme geç'}
@@ -947,38 +997,28 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 <Btn big kind="solid" onClick={() => openLogin(isDesktopApp ? 'admin' : 'personnel')}>
                   Giriş yap
                 </Btn>
-                <div className="flex flex-wrap items-center justify-center gap-x-6 pt-1">
-                  {!isDesktopApp && (
+                {!isDesktopApp && (
+                  <div className="flex flex-wrap items-center justify-center gap-x-6 pt-1">
+                    <LinkBtn className="my-0" onClick={() => openLogin('personnel', true)}>
+                      Hesap oluştur
+                    </LinkBtn>
                     <LinkBtn className="my-0" onClick={() => openLogin('admin')}>
                       Yönetici girişi
                     </LinkBtn>
-                  )}
-                  {apkLink}
-                </div>
+                  </div>
+                )}
               </>
             )
           }
         >
           {!wide && (
-            <>
-              {panelOpen && (
-                <IconBtn
-                  label="Slaytlara dön"
-                  disabled={authBusy}
-                  className="!absolute z-[5] left-2.5 top-[calc(env(safe-area-inset-top,0px)+10px)] !text-white hover:!bg-white/15"
-                  onClick={closePanel}
-                >
-                  <ArrowLeft className="w-6 h-6" aria-hidden="true" />
-                </IconBtn>
-              )}
-              <section className="gx-panel" aria-label="Giriş" inert={!panelOpen}>
-                {login}
-              </section>
-            </>
+            <section ref={panelRef} tabIndex={-1} className="gx-panel outline-none" aria-label="Giriş" inert={!panelOpen}>
+              {login}
+            </section>
           )}
         </IntroSlides>
         {wide && (
-          <main className="w-[480px] shrink-0 h-full overflow-y-auto border-l border-ya-line bg-ya-bg flex flex-col justify-center [justify-content:safe_center]">
+          <main className="w-[480px] shrink-0 h-full border-l border-ya-line bg-ya-bg flex flex-col justify-center [&>div]:flex-initial">
             {login}
           </main>
         )}
@@ -997,7 +1037,7 @@ export const FirstLaunchAuthScreen: React.FC<FirstLaunchAuthScreenProps> = ({
                 className="flex-1"
                 onClick={() => {
                   setKvkkAccepted(true);
-                  setErrorMsg('');
+                  setConsentMissing(false);
                   setShowKvkkModal(false);
                 }}
               >
