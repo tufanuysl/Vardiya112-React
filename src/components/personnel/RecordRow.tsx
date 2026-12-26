@@ -20,8 +20,8 @@ export const ownRequestLine = (req: UnitLeaveRequestDoc, me: string): string =>
     ? requestLine({ ...req, swapWithPerson: req.personName })
     : requestLine(req);
 
-export const requestState = (req: UnitLeaveRequestDoc): string => {
-  if (isLeaveRequestPendingStatus(req.status)) return `Onay bekliyor: ${stagePlace(req.status).toLocaleLowerCase('tr-TR')}`;
+export const requestState = (req: UnitLeaveRequestDoc, personBased = false): string => {
+  if (isLeaveRequestPendingStatus(req.status)) return `Onay bekliyor: ${stagePlace(req.status, personBased).toLocaleLowerCase('tr-TR')}`;
   return req.status === 'REJECTED' && req.rejectionReason ? `Reddedildi: ${req.rejectionReason}` : stagePlace(req.status);
 };
 

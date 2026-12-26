@@ -1,41 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
-  ChevronDown,
   CircleCheck,
   ExternalLink,
   House,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   SlidersHorizontal,
   Users,
 } from 'lucide-react';
 import { AuthorizedAdminDoc, InstitutionUnitDoc } from '../types';
-import type { AdminSection } from './BureauAdminModal';
+import { signOutBureau } from '../firebase';
+import { AdminConfirmDialog } from './AdminConfirmDialog';
+import type { AdminPage, AdminSection } from './BureauAdminModal';
 import { resolveAdminUiContext } from './admin/adminScope';
-import { unitNote } from './admin/unitLabel';
-import { UnitPicker } from './admin/UnitPicker';
 import { requestLeave } from './admin/leaveGuard';
 import { yaScope } from './admin/ui';
 
 /** Yönetici panelinin sayfaları. İlk dördü menüde tek başına durur, gerisi Yönetim'in altındadır. */
-export type AdminWorkspaceView =
-  | 'overview'
-  | 'roster'
-  | 'operations'
-  | 'staff'
-  | 'manage'
-  | 'units'
-  | 'shifts'
-  | 'announcements'
-  | 'admins'
-  | 'supers'
-  | 'visibility'
-  | 'updates'
-  | 'security_data'
-  | 'backup'
-  | 'download'
-  | 'app_settings';
+export type AdminWorkspaceView = AdminPage | 'roster';
 
 interface AdminWorkspaceShellProps {
   isLight: boolean;
@@ -43,8 +27,7 @@ interface AdminWorkspaceShellProps {
   onSelectView: (view: AdminWorkspaceView) => void;
   allUnits: InstitutionUnitDoc[];
   activeUnit: InstitutionUnitDoc | null;
-  onSelectUnit: (unit: InstitutionUnitDoc | null) => void;
-  onRequestNewUnit: () => void;
+  /** Yönetilen bütün birimlerde bu yöneticinin onayını bekleyen talepler */
   pendingLeaveRequestsCount: number;
   /** Onay bekleyen hesaplar; yalnız süper yöneticide dolu gelir */
   pendingAccessCount?: number;
@@ -56,6 +39,8 @@ interface AdminWorkspaceShellProps {
   userUid?: string | null;
   activeAssignmentId?: string | null;
   onSwitchToPersonnelMode?: () => void;
+  /** Başka yöneticinin paneline bakılırken oturum kapatılmaz */
+  canSignOut?: boolean;
   children: React.ReactNode;
 }
 
@@ -64,37 +49,30 @@ type MenuPage = 'overview' | 'roster' | 'operations' | 'staff' | 'manage';
 const menuPageOf = (view: AdminWorkspaceView): MenuPage =>
   view === 'overview' || view === 'roster' || view === 'operations' || view === 'staff' ? view : 'manage';
 
-export const mapAdminSectionToWorkspaceView = (section?: AdminSection): AdminWorkspaceView => {
+/** Çizelge ve takvimdeki eski adları bugünkü sayfaya çevirir */
+export const mapAdminSectionToWorkspaceView = (section: AdminSection = 'overview'): AdminWorkspaceView => {
   switch (section) {
-    case 'units':
     case 'identity':
       return 'units';
-    case 'staff':
     case 'personnel':
     case 'groups':
       return 'staff';
-    case 'shifts':
     case 'shift_ref':
     case 'shift_system':
     case 'reference':
       return 'shifts';
-    case 'operations':
     case 'records':
       return 'operations';
-    case 'manage':
-    case 'admins':
-    case 'supers':
-    case 'visibility':
-    case 'announcements':
-    case 'security_data':
-    case 'backup':
-    case 'download':
-    case 'updates':
-    case 'app_settings':
-      return section;
     default:
-      return 'overview';
+      return section;
   }
+};
+
+export const SIGN_OUT_DIALOG = {
+  title: 'Çıkış yapılsın mı?',
+  description: 'Yönetici paneline dönmek için yeniden giriş yapman gerekir.',
+  confirmLabel: 'Çıkış yap',
+  variant: 'warning' as const,
 };
 
 const CountBadge: React.FC<{ count: number; className?: string }> = ({ count, className = '' }) => (
@@ -109,8 +87,6 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   onSelectView,
   allUnits,
   activeUnit,
-  onSelectUnit,
-  onRequestNewUnit,
   pendingLeaveRequestsCount,
   pendingAccessCount = 0,
   adminDisplayName,
@@ -121,11 +97,13 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
   userUid = null,
   activeAssignmentId = null,
   onSwitchToPersonnelMode,
+  canSignOut = true,
   children,
 }) => {
   // 768–1279 arası (tablet, küçük pencere) dar menü, daha genişte yazılı menü
   const [collapsed, setCollapsed] = useState<boolean>(() => window.innerWidth < 1280);
-  const [unitPickerOpen, setUnitPickerOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutBusy, setSignOutBusy] = useState(false);
 
   useEffect(() => {
     let wasDesktop = window.innerWidth >= 1280;
@@ -176,8 +154,16 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
     else onSelectView(id);
   };
 
-  const unitTitle = activeUnit?.name || 'Birim seç';
-  const unitLineBelow = activeUnit ? unitNote(activeUnit) : `${allUnits.length} birim`;
+  const cities = Array.from(new Set(allUnits.map((u) => (u.city || '').trim()).filter(Boolean)));
+  // Tek birimi olan yönetici kendi biriminin adını görür
+  const scopeLine =
+    allUnits.length === 1
+      ? allUnits[0].name
+      : [cities.length === 1 ? cities[0] : '', allUnits.length > 1 ? `${allUnits.length} birim` : ''].filter(Boolean).join(', ');
+
+  const footerButton = `min-h-11 rounded-xl flex items-center text-[15px] font-semibold hover:bg-ya-hover transition cursor-pointer ${
+    collapsed ? 'w-11 justify-center' : 'w-full px-3.5 gap-2.5'
+  }`;
 
   return (
     <div
@@ -189,23 +175,24 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
           collapsed ? 'w-[76px] px-3 py-5 items-center' : 'w-[236px] px-3.5 pt-5 pb-4'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => setUnitPickerOpen(true)}
-          aria-label={`Birim değiştir. Açık olan: ${unitTitle}`}
-          title={collapsed ? unitTitle : undefined}
-          className={`min-h-[52px] rounded-[13px] border border-ya-line hover:bg-ya-hover transition cursor-pointer flex items-center text-left ${
-            collapsed ? 'w-[52px] justify-center' : 'w-full px-3.5 py-1.5 gap-2'
-          }`}
-        >
+        <div className={`shrink-0 flex items-center ${collapsed ? 'flex-col gap-2' : 'gap-2 pl-0.5'}`}>
+          <img src="/vardiya112logo.png" alt="" className="w-9 h-9 shrink-0 rounded-lg object-contain" />
           {!collapsed && (
-            <span className="flex-1 min-w-0">
-              <span className="block text-[15px] font-bold leading-tight line-clamp-2">{unitTitle}</span>
-              {unitLineBelow && <span className="block text-[13px] leading-snug text-ya-sub truncate">{unitLineBelow}</span>}
-            </span>
+            <div className="flex-1 min-w-0">
+              <p className="text-[15px] font-bold leading-tight tracking-[-0.01em] whitespace-nowrap">Yönetim paneli</p>
+              {scopeLine && <p className="mt-0.5 text-[13px] leading-snug text-ya-sub break-words">{scopeLine}</p>}
+            </div>
           )}
-          <ChevronDown className="w-[18px] h-[18px] shrink-0 text-ya-sub" aria-hidden="true" />
-        </button>
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-label={collapsed ? 'Menüyü genişlet' : 'Menüyü daralt'}
+            title={`${collapsed ? 'Menüyü genişlet' : 'Menüyü daralt'} (Ctrl+B)`}
+            className={`w-11 h-11 rounded-xl grid place-items-center shrink-0 text-ya-sub hover:bg-ya-hover hover:text-ya-ink transition cursor-pointer ${collapsed ? '' : '-mr-1.5'}`}
+          >
+            {collapsed ? <PanelLeftOpen className="w-5 h-5" aria-hidden="true" /> : <PanelLeftClose className="w-5 h-5" aria-hidden="true" />}
+          </button>
+        </div>
 
         <nav aria-label="Sayfalar" className="mt-[18px] w-full flex-1 min-h-0 overflow-y-auto flex flex-col gap-1">
           {menu.map(({ id, label, Icon, count }) => {
@@ -231,35 +218,34 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
         </nav>
 
         <div className={`shrink-0 w-full pt-3 border-t border-ya-line flex flex-col gap-1 ${collapsed ? 'items-center' : ''}`}>
-          <div className={`flex items-center gap-2 ${collapsed ? '' : 'pl-3.5'}`}>
-            {!collapsed && (
-              <span className="flex-1 min-w-0">
-                <span className="block text-[15px] font-semibold leading-tight truncate">{adminDisplayName}</span>
-                {adminRoleLabel && <span className="block text-[13px] leading-snug text-ya-sub truncate">{adminRoleLabel}</span>}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => setCollapsed((v) => !v)}
-              aria-label={collapsed ? 'Menüyü genişlet' : 'Menüyü daralt'}
-              title={`${collapsed ? 'Menüyü genişlet' : 'Menüyü daralt'} (Ctrl+B)`}
-              className="w-11 h-11 rounded-xl grid place-items-center shrink-0 text-ya-sub hover:bg-ya-hover hover:text-ya-ink transition cursor-pointer"
-            >
-              {collapsed ? <PanelLeftOpen className="w-5 h-5" aria-hidden="true" /> : <PanelLeftClose className="w-5 h-5" aria-hidden="true" />}
-            </button>
-          </div>
+          {!collapsed && (
+            <p className="px-3.5 pb-1">
+              <span className="block text-[15px] font-semibold leading-tight break-words">{adminDisplayName}</span>
+              {adminRoleLabel && <span className="block text-[13px] leading-snug text-ya-sub">{adminRoleLabel}</span>}
+            </p>
+          )}
           {onSwitchToPersonnelMode && (
             <button
               type="button"
               onClick={() => requestLeave(onSwitchToPersonnelMode)}
               aria-label="Personel ekranına geç"
               title={collapsed ? 'Personel ekranına geç' : undefined}
-              className={`min-h-11 rounded-xl flex items-center text-[15px] font-semibold hover:bg-ya-hover transition cursor-pointer ${
-                collapsed ? 'w-11 justify-center' : 'w-full px-3.5 gap-2.5'
-              }`}
+              className={footerButton}
             >
               <ExternalLink className="w-[19px] h-[19px] shrink-0" aria-hidden="true" />
               {!collapsed && <span className="whitespace-nowrap">Personel ekranına geç</span>}
+            </button>
+          )}
+          {canSignOut && (
+            <button
+              type="button"
+              onClick={() => requestLeave(() => setSigningOut(true))}
+              aria-label="Çıkış yap"
+              title={collapsed ? 'Çıkış yap' : undefined}
+              className={footerButton}
+            >
+              <LogOut className="w-[19px] h-[19px] shrink-0" aria-hidden="true" />
+              {!collapsed && <span>Çıkış yap</span>}
             </button>
           )}
         </div>
@@ -294,16 +280,25 @@ export const AdminWorkspaceShell: React.FC<AdminWorkspaceShellProps> = ({
         })}
       </nav>
 
-      {unitPickerOpen && (
-        <UnitPicker
-          isLight={isLight}
-          units={allUnits}
-          activeUnit={activeUnit}
-          onSelect={onSelectUnit}
-          onAdd={uiContext.canManageInstitutions ? onRequestNewUnit : undefined}
-          onClose={() => setUnitPickerOpen(false)}
-        />
-      )}
+      <AdminConfirmDialog
+        dialog={
+          signingOut
+            ? {
+                ...SIGN_OUT_DIALOG,
+                onConfirm: async () => {
+                  setSignOutBusy(true);
+                  await signOutBureau().finally(() => {
+                    setSignOutBusy(false);
+                    setSigningOut(false);
+                  });
+                },
+              }
+            : null
+        }
+        isLight={isLight}
+        busy={signOutBusy}
+        onClose={() => setSigningOut(false)}
+      />
     </div>
   );
 };
