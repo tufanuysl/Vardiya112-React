@@ -134,7 +134,7 @@ function parseVersionInfoFromDist() {
   return parseVersionInfoFromManifest(meta);
 }
 
-function patchBinaryAndroidManifest(axmlBuf, targetVersionCode, targetVersionName) {
+export function patchBinaryAndroidManifest(axmlBuf, targetVersionCode, targetVersionName) {
   const out = Buffer.from(axmlBuf);
   const spSize = out.readUInt32LE(12);
   const strCount = out.readUInt32LE(16);
