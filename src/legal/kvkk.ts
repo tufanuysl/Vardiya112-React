@@ -4,7 +4,7 @@
  */
 import { CONTACT_EMAIL } from './privacyContact';
 
-export const KVKK_TEXT_DATE = '25 Aralık 2026';
+export const KVKK_TEXT_DATE = '26 Aralık 2026';
 
 export interface LegalSection {
   title: string;
@@ -39,6 +39,8 @@ export const KVKK_NOTICE: LegalSection[] = [
       'Telefon takvimi: nöbetlerin telefonundaki ayrı bir takvime yazılır. Öteki etkinliklerin okunmaz.',
       'Takvim linki: nöbet ve izin günlerin sunucuda bir dosyada durur. Linki bilen herkes görebilir; istediğinde kapatırsın.',
       'Takas panosu: ilana yazdıkların birimindeki personele görünür.',
+      'Müsait günler: takas panosunda işaretlediğin günler adın ve grubunla birimindeki personele ve yöneticilere görünür. İstediğin an kaldırırsın.',
+      'Anket: yanıtın yalnız toplam sayıya eklenir, hangi seçeneği işaretlediğin adınla saklanmaz. İkinci kez yanıtlanmasın diye yalnız yanıt verdiğin kaydedilir.',
       'T.C. kimlik numarası: yalnız güvenlik biriminde, nöbet çizelgesinin çıktısında adının altına yazılsın istersen kendin girersin. Sen ve biriminin çizelgesini düzenleyen ya da çıktısını alan yetkili yöneticiler görür. Bu sayfadan istediğin an silersin. Öteki birimlerde istenmez.',
       'Mikrofon ve kamera: yalnız sesle yazdırırken ya da belge eklerken açılır.',
     ],

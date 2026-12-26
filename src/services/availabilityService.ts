@@ -2,8 +2,8 @@
  * Müsaitlik işareti: kişi ek nöbete ya da takasa müsait olduğu günleri işaretler.
  * Kayıt: units/{unitId}/availability/{uid}. Aynı kurumun doğrulanmış personeli ve nöbet yetkili yönetici okur.
  */
-import { collection, deleteDoc, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { collection, deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import { readMyIdentity, SwapBoardError } from './swapBoardService';
 
 export interface AvailabilityMark {
@@ -88,4 +88,17 @@ export async function saveMyAvailability(unitId: string, days: string[], todayIS
   } catch (err) {
     throw toMessage(err);
   }
+}
+
+/**
+ * Hesap silinirken kişinin adını ve işaretlediği günleri biriminden siler. Birim profilden okunduğu için
+ * profil silinmeden önce çağrılmalıdır.
+ */
+export async function deleteMyAvailability(): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const profile = await getDoc(doc(db, 'userProfiles', uid));
+  const unitId = profile.data()?.activeUnitId;
+  if (typeof unitId !== 'string' || !unitId) return;
+  await deleteDoc(doc(db, 'units', unitId, 'availability', uid));
 }

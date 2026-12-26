@@ -56,3 +56,11 @@ test('Aynı kurum okur, başka kurum okuyamaz; yalnız sahibi siler', async () =
   await assertFails(db('veli').doc(A).delete());
   await assertSucceeds(db('ali').doc(A).delete());
 });
+
+test('Hesabını silen kişi, onayı kalkmış olsa da kendi kaydını siler', async () => {
+  await assertSucceeds(db('ali').doc(A).set(mark('ali')));
+  await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('userProfiles/ali').update({ verificationStatus: 'PENDING' }));
+  await assertSucceeds(db('ali').doc(A).delete());
+  // Hiç işaretlememiş kişide de hata çıkmaz
+  await assertSucceeds(db('ali').doc(A).delete());
+});
