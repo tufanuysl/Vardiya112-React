@@ -6,6 +6,9 @@
  * iOS & Web/PWA davranışlarını ve Android native plugin/manifest gereksinimlerini doğrular.
  *
  * KESİN GÜVENLİK: Canlı Firebase/GCP projesine bağlanmaz; apk-release/Vardiya112.apk imzasını değiştirmez.
+ *
+ * APK depoda tutulmaz. Dosya bu bilgisayarda varsa onunla, yoksa android-shell/prebuilt kabuğundan bellekte
+ * üretilen ve tek kullanımlık anahtarla imzalanan deneme APK'sıyla çalışır.
  */
 
 process.env.STAGE3_TEST_IMPORT = '1';
@@ -17,39 +20,11 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import { registerHooks } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import {
-  ANDROID_APK_MIME_TYPE,
-  ANDROID_APPLICATION_ID,
-  APP_UPDATE_SCHEMA_VERSION,
-  EXPECTED_APK_SIGNING_CERT_SHA256,
-  buildWebUpdateSignature,
-  compareSemverLabels,
-  evaluateReleaseUpdate,
-  isTrustedApkDownloadUrl,
-  isTrustedIosStoreUrl,
-  isValidApkPatchableVersionName,
-  normalizeTrustedApkDownloadUrl,
-  parseVersionCodeFromVersion,
-  suggestNextApkVersion,
-} from '../src/utils/appUpdateManifest';
-import { inspectApkBuffer, parseBinaryAndroidManifest } from '../src/utils/apkInspector';
-import {
-  triggerNativeApkUpdateDownload,
-  installVerifiedNativeApkFile,
-  setPendingAndroidInstallState,
-  getPendingAndroidInstallState,
-  getAppliedReleaseId,
-  setAppliedReleaseId,
-} from '../src/services/appUpdateService';
-import {
-  assertVersionCodeNotDowngraded,
-  createApkReleaseMetadata,
-  parseVersionInfoFromManifest,
-} from './build-apk.mjs';
 import type { CloudAppReleaseDoc, ServerAppVersionManifest } from '../src/types';
 
 interface TestRecord {
@@ -303,6 +278,88 @@ function buildEphemeralV2SignedApk(
 }
 
 // ============================================================================
+// APK UNDER TEST: REAL RELEASE FILE OR EPHEMERAL BUILD OF android-shell/prebuilt
+// ============================================================================
+const REAL_APK_PATH = path.join(process.cwd(), 'apk-release', 'Vardiya112.apk');
+const REAL_RELEASE_PATH = path.join(process.cwd(), 'apk-release', 'Vardiya112.release.json');
+/** Uygulamanın koduna yazılı gerçek imza; deneme anahtarıyla çalışırken de bu değer denetlenir. */
+const PINNED_CERT_SHA256 =
+  fs
+    .readFileSync(path.join(process.cwd(), 'src/utils/appUpdateManifest.ts'), 'utf8')
+    .match(/EXPECTED_APK_SIGNING_CERT_SHA256 =\s*'([0-9A-F]{64})'/)?.[1] || '';
+assert.ok(PINNED_CERT_SHA256, 'Beklenen imza parmak izi kodda bulunmalı');
+
+const {
+  assertVersionCodeNotDowngraded,
+  createApkReleaseMetadata,
+  parseVersionInfoFromManifest,
+  patchBinaryAndroidManifest,
+  readShellEntries,
+} = await import('./build-apk.mjs');
+
+function loadApkUnderTest(): { apkBuf: Buffer; release: any } {
+  if (fs.existsSync(REAL_APK_PATH)) {
+    return {
+      apkBuf: fs.readFileSync(REAL_APK_PATH),
+      release: JSON.parse(fs.readFileSync(REAL_RELEASE_PATH, 'utf8')),
+    };
+  }
+  const version = { versionCode: 30905, versionName: '3.9.5' };
+  const shell = new Map<string, { name: string; method: number; data: Buffer }>();
+  for (const { name, data } of readShellEntries(new Map())) shell.set(name, { name, method: 0, data });
+  const manifest = shell.get('AndroidManifest.xml')!;
+  manifest.data = patchBinaryAndroidManifest(manifest.data, version.versionCode, version.versionName);
+  const { apkBuf, certSha256 } = buildEphemeralV2SignedApk(shell, { versionCode: version.versionCode });
+  // Yalnız bu işlemde: beklenen imza, az önce üretilen tek kullanımlık anahtarınki olur. Kaynak dosya değişmez.
+  registerHooks({
+    load(url, context, nextLoad) {
+      const loaded = nextLoad(url, context);
+      if (!url.includes('/src/utils/appUpdateManifest') || !loaded.source) return loaded;
+      const source = Buffer.from(loaded.source as Uint8Array).toString('utf8');
+      return { ...loaded, source: source.replaceAll(PINNED_CERT_SHA256, certSha256) };
+    },
+  });
+  return {
+    apkBuf,
+    release: createApkReleaseMetadata({
+      apkBuffer: apkBuf,
+      meta: { version: 'v' + version.versionName, buildId: 'build-' + version.versionCode, builtAt: '2026-12-09T10:00:00.000Z' },
+      ...version,
+      certSha256Fingerprint: certSha256,
+    }),
+  };
+}
+
+const usingRealApk = fs.existsSync(REAL_APK_PATH);
+const { apkBuf: realApkBuf, release } = loadApkUnderTest();
+
+// Beklenen imza yüklenmeden önce belirlensin diye uygulama kodu burada içe aktarılır.
+const {
+  ANDROID_APK_MIME_TYPE,
+  ANDROID_APPLICATION_ID,
+  APP_UPDATE_SCHEMA_VERSION,
+  EXPECTED_APK_SIGNING_CERT_SHA256,
+  buildWebUpdateSignature,
+  compareSemverLabels,
+  evaluateReleaseUpdate,
+  isTrustedApkDownloadUrl,
+  isTrustedIosStoreUrl,
+  isValidApkPatchableVersionName,
+  normalizeTrustedApkDownloadUrl,
+  parseVersionCodeFromVersion,
+  suggestNextApkVersion,
+} = await import('../src/utils/appUpdateManifest');
+const { inspectApkBuffer, parseBinaryAndroidManifest } = await import('../src/utils/apkInspector');
+const {
+  triggerNativeApkUpdateDownload,
+  installVerifiedNativeApkFile,
+  setPendingAndroidInstallState,
+  getPendingAndroidInstallState,
+  getAppliedReleaseId,
+  setAppliedReleaseId,
+} = await import('../src/services/appUpdateService');
+
+// ============================================================================
 // MINIMAL IN-MEMORY FIRESTORE MOCK FOR ISOLATED HTTP MULTI-INSTANCE TESTS
 // ============================================================================
 function createInMemoryFirestoreMock() {
@@ -454,14 +511,12 @@ async function main() {
   console.log('=====================================================================\n');
 
   const rootDir = process.cwd();
-  const realApkPath = path.join(rootDir, 'apk-release', 'Vardiya112.apk');
-  assert.ok(fs.existsSync(realApkPath), 'apk-release/Vardiya112.apk mevcut olmalı');
-  const release = JSON.parse(fs.readFileSync(path.join(rootDir, 'apk-release', 'Vardiya112.release.json'), 'utf8'));
-  const realApkBuf = fs.readFileSync(realApkPath);
+  console.log(usingRealApk ? '  Yayın APK’sı ile\n' : '  Hazır kabuktan üretilen deneme APK’sı ile\n');
   const realApkEntries = readZipEntriesForTest(realApkBuf);
   const realInspected = inspectApkBuffer(realApkBuf, { expectedAppId: ANDROID_APPLICATION_ID });
   assert.ok(realInspected.valid, `Mevcut APK geçerli olmalı: ${realInspected.error}`);
   assert.equal(realInspected.signingCertSha256, EXPECTED_APK_SIGNING_CERT_SHA256);
+  if (usingRealApk) assert.equal(EXPECTED_APK_SIGNING_CERT_SHA256, PINNED_CERT_SHA256);
 
   const baseManifest: ServerAppVersionManifest = {
     ok: true,
@@ -1188,7 +1243,7 @@ async function main() {
       certSha256Fingerprint: 'CE:D5:1E:CA:DE:42:59:32:C0:21:0E:32:8D:92:24:D0:81:65:56:CA:95:8B:1E:9C:53:84:95:8F:A3:D5:0A:E2',
     });
     assert.equal(releaseMeta.sha256, realInspected.sha256);
-    assert.equal(releaseMeta.signingCertSha256, EXPECTED_APK_SIGNING_CERT_SHA256);
+    assert.equal(releaseMeta.signingCertSha256, PINNED_CERT_SHA256);
 
     // Storage rules & Firestore rules checks
     const storageRules = fs.readFileSync(path.join(rootDir, 'storage.rules'), 'utf8');
@@ -1398,7 +1453,7 @@ async function main() {
     assert.ok(adminSectionSrc.includes('describeApkBuildProblem(serverManifest)'));
     assert.doesNotMatch(adminSectionSrc, /canBuildLocalApk && \(\s*<UpdateButton/);
     const { RELEASE_CERT_FINGERPRINT } = await import('./build-apk.mjs');
-    assert.equal(RELEASE_CERT_FINGERPRINT.replace(/:/g, ''), EXPECTED_APK_SIGNING_CERT_SHA256);
+    assert.equal(RELEASE_CERT_FINGERPRINT.replace(/:/g, ''), PINNED_CERT_SHA256);
 
     const {
       app,
