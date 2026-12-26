@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { AppSettings, InstitutionUnitDoc, NoteItem, RefRecord } from '../types';
 import {
   dutyNameOf,
@@ -2594,16 +2595,19 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           </div>
         </div>
       )}
-      {overtimeOpen && (
-        <OvertimeSheet
-          year={calendarYear}
-          month={calendarMonth}
-          result={overtime}
-          notes={notes}
-          isLight={isLight}
-          onClose={() => setOvertimeOpen(false)}
-        />
-      )}
+      {/* Takvim kaydırmalı şeridin içinde durur; pencere şeride göre değil ekrana göre açılsın */}
+      {overtimeOpen &&
+        createPortal(
+          <OvertimeSheet
+            year={calendarYear}
+            month={calendarMonth}
+            result={overtime}
+            notes={notes}
+            isLight={isLight}
+            onClose={() => setOvertimeOpen(false)}
+          />,
+          document.body
+        )}
     </div>
   );
 };
