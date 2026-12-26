@@ -1,7 +1,7 @@
 // Kullanım (Android SDK gerekir, GitHub Actions play-aab.yml böyle çağırır):
 //   android/gradlew -p android-shell/play bundleRelease \
 //     -PassetsDir=<içinde www/ olan klasör> -PversionCode=30907 -PversionName=3.9.7
-// Çıktı imzasızdır: build/outputs/bundle/release/play-release.aab. İmza için scripts/sign-aab.sh.
+// Çıktı imzasızdır: build/outputs/bundle/release/*.aab. İmza için scripts/sign-aab.sh.
 buildscript {
     repositories {
         google()

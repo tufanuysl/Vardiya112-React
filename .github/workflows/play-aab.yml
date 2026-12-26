@@ -64,7 +64,9 @@ jobs:
           android/gradlew -p android-shell/play --no-daemon bundleRelease \
             -PassetsDir="$RUNNER_TEMP/assets" -PversionCode="$code" -PversionName="$name"
           out=android-shell/play/build/outputs/bundle/release
-          mv "$out/play-release.aab" "$out/Vardiya112-$name-$code.aab"
+          built=$(find "$out" -maxdepth 1 -name '*.aab' | head -n 1)
+          [ -n "$built" ] || { echo "AAB çıkmadı"; exit 1; }
+          mv "$built" "$out/Vardiya112-$name-$code.aab"
           echo "AAB=$out/Vardiya112-$name-$code.aab" >> "$GITHUB_ENV"
       - name: Paketi denetle
         run: |
