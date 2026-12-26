@@ -16,6 +16,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
@@ -30,6 +31,8 @@ import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -47,6 +50,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -158,7 +163,11 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
+        rootView = root;
+        root.setBackgroundColor(systemBarColor);
+        keepContentOutOfSystemBars(root);
         setContentView(root);
+        listenForSystemBack();
 
         ShellNotifications.ensureChannels(this);
         new Thread(new Runnable() {
@@ -277,6 +286,38 @@ public class MainActivity extends Activity {
     }
 
     private int systemBarColor = Color.BLACK;
+    private FrameLayout rootView;
+
+    /**
+     * Android 15 ve sonrası uygulamayı ekranın tamamına çizer; durum çubuğu rengi de artık uygulamanın
+     * kendi zeminidir. Sayfa çubukların ve klavyenin altında kalmasın diye kenarlar boşluk olarak bırakılır,
+     * boşluklar sayfanın üst rengiyle boyanır.
+     */
+    private void keepContentOutOfSystemBars(View root) {
+        if (Build.VERSION.SDK_INT < 35) return;
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard.bottom));
+                return WindowInsets.CONSUMED;
+            }
+        });
+    }
+
+    /** Android 16'yı hedefleyen uygulamalarda geri hareketi onBackPressed'e gelmez; aynı iş buradan yapılır. */
+    private void listenForSystemBack() {
+        if (Build.VERSION.SDK_INT < 36) return;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, new OnBackInvokedCallback() {
+                    @Override
+                    public void onBackInvoked() {
+                        handleBack();
+                    }
+                });
+    }
 
     /** Durum çubuğunun rengi açıksa saat ve pil simgeleri koyu, koyuysa açık çizilir. */
     private void paintSystemBars(int color) {
@@ -286,7 +327,17 @@ public class MainActivity extends Activity {
         window.setNavigationBarColor(color);
         double luminance = (0.299 * Color.red(color) + 0.587 * Color.green(color)
                 + 0.114 * Color.blue(color)) / 255;
+        if (rootView != null) rootView.setBackgroundColor(color);
         View decor = window.getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(luminance > 0.55 ? light : 0, light);
+                return;
+            }
+        }
         int lightBars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
         if (Build.VERSION.SDK_INT >= 26) lightBars |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         int flags = decor.getSystemUiVisibility();
@@ -658,6 +709,7 @@ public class MainActivity extends Activity {
         });
         layout.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         layout.addView(popup, new LinearLayout.LayoutParams(-1, 0, 1));
+        keepContentOutOfSystemBars(layout);
 
         final Dialog dialog = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
         dialog.setContentView(layout);
@@ -700,12 +752,16 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        handleBack();
+    }
+
+    private void handleBack() {
         if (activePopupDialog != null && activePopupDialog.isShowing()) {
             closeActivePopup();
             return;
         }
         if (webView == null) {
-            super.onBackPressed();
+            finish();
             return;
         }
         webView.evaluateJavascript(
