@@ -23,6 +23,7 @@ import {
   Palette,
   PenTool,
   RefreshCw,
+  Scale,
   ShieldCheck,
   ClipboardList,
 } from 'lucide-react';
@@ -60,6 +61,7 @@ export interface SettingsHomeProps {
   onDownloadApk: () => void;
   onOpenSwapBoard?: () => void;
   onOpenHandover?: () => void;
+  onOpenShiftDebts?: () => void;
   onOpenControlCenter?: () => void;
   /** Aylık nabız anketi için birim; yoksa satır çizilmez */
   pulseUnitId?: string | null;
@@ -90,6 +92,7 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
   onDownloadApk,
   onOpenSwapBoard,
   onOpenHandover,
+  onOpenShiftDebts,
   onOpenControlCenter,
   pulseUnitId,
   onResync,
@@ -203,6 +206,9 @@ export const SettingsHome: React.FC<SettingsHomeProps> = ({
           )}
           {onOpenHandover && (
             <SettingsRow isLight={isLight} icon={icon(ClipboardList)} label="Devir-teslim notları" onClick={onOpenHandover} />
+          )}
+          {onOpenShiftDebts && (
+            <SettingsRow isLight={isLight} icon={icon(Scale)} label="Nöbet borç defteri" onClick={onOpenShiftDebts} />
           )}
           <SettingsRow
             isLight={isLight}
