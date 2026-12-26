@@ -15,6 +15,7 @@ import {
 } from '../services/swapBoardService';
 import { ensureAccessRequest, type AccessRequestStatus } from '../services/accessApproval';
 import { OpenShiftsSection } from './OpenShiftsSection';
+import { SwapFinderSection } from './SwapFinderSection';
 
 interface SwapBoardSheetProps {
   unitId: string | null;
@@ -31,6 +32,8 @@ interface SwapBoardSheetProps {
   onClose: () => void;
   /** Talip olunca mevcut Nöbet Değişimi formunu doldurulmuş olarak açar. */
   onStartSwapForm: (offer: SwapOffer) => void;
+  /** Takas bulucudan seçilen kişiyle Nöbet Değişimi formunu açar. */
+  onStartSwapWith?: (giveDate: string, person: string, takeDate: string, takeShiftType: 'GUNDUZ' | 'AKSAM') => void;
 }
 
 const TR_DAYS = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
@@ -79,6 +82,7 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
   isLight,
   onClose,
   onStartSwapForm,
+  onStartSwapWith,
 }) => {
   const todayISO = toISODate(new Date());
   const [offers, setOffers] = useState<SwapOffer[]>([]);
@@ -471,6 +475,16 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
                 <Plus className="w-4 h-4" />
                 Kendi nöbetimi ilan et
               </button>
+            )}
+
+            {!blocked && onStartSwapWith && (
+              <SwapFinderSection
+                settings={settings}
+                refHistory={refHistory}
+                myShifts={myUpcomingShifts.map((m) => ({ iso: m.iso, label: SHIFT_LABEL[m.shiftType] }))}
+                isLight={isLight}
+                onStartSwapWith={onStartSwapWith}
+              />
             )}
           </>
         )}
