@@ -1,0 +1,3 @@
+// Google Play paketi (AAB) için Android kabuğunun Gradle derlemesi.
+// Kaynak android-shell/ altındakiyle aynıdır; APK yolu (build.sh + prebuilt/) değişmez.
+rootProject.name = 'vardiya112-play'

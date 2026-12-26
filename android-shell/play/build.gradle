@@ -1,0 +1,60 @@
+// Kullanım (Android SDK gerekir, GitHub Actions play-aab.yml böyle çağırır):
+//   android/gradlew -p android-shell/play bundleRelease \
+//     -PassetsDir=<içinde www/ olan klasör> -PversionCode=30907 -PversionName=3.9.7
+// Çıktı imzasızdır: build/outputs/bundle/release/play-release.aab. İmza için scripts/sign-aab.sh.
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.13.0'
+    }
+}
+
+apply plugin: 'com.android.application'
+
+def shellDir = file('..')
+
+// Kabuğun manifestinde paket adı yazılı (aapt2 öyle istiyor); Gradle onu namespace'ten alır.
+def manifestCopy = new File(layout.buildDirectory.get().asFile, 'shell-manifest/AndroidManifest.xml')
+manifestCopy.parentFile.mkdirs()
+manifestCopy.text = new File(shellDir, 'AndroidManifest.xml').text.replaceFirst(/\s+package="[^"]+"/, '')
+
+def assetsDir = project.findProperty('assetsDir')
+if (!assetsDir || !new File(assetsDir.toString(), 'www/index.html').isFile()) {
+    throw new GradleException('assetsDir verilmeli ve içinde www/index.html olmalı (vite build çıktısı).')
+}
+
+android {
+    namespace 'com.tufanuysal.vardiya112'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.tufanuysal.vardiya112'
+        minSdk 24
+        targetSdk 36
+        versionCode Integer.parseInt((project.findProperty('versionCode') ?: '1').toString())
+        versionName((project.findProperty('versionName') ?: '0.0.0').toString())
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile manifestCopy
+            java.srcDirs = [new File(shellDir, 'src')]
+            res.srcDirs = [new File(shellDir, 'res')]
+            assets.srcDirs = [file(assetsDir.toString())]
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+}

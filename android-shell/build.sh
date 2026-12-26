@@ -17,7 +17,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 aapt2 compile --dir res -o "$OUT/res.zip"
 aapt2 link -I "$RES_JAR" --manifest AndroidManifest.xml --java "$OUT/gen" \
-  --min-sdk-version 24 --target-sdk-version 34 --version-code 1 --version-name 000.000.0000 \
+  --min-sdk-version 24 --target-sdk-version 36 --version-code 1 --version-name 000.000.0000 \
   -o "$OUT/base.apk" "$OUT/res.zip"
 
 mkdir -p "$OUT/classes"

@@ -1,0 +1,81 @@
+name: Google Play paketi (AAB)
+# Elle çalıştırılır (Actions > Google Play paketi > Run workflow). Android kabuğu değişince PR'da da denenir.
+# Çıkan AAB imzasızdır; Cloud Shell'de scripts/sign-aab.sh ile imzalanıp Play Console'a yüklenir.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Derlenecek dal ya da commit
+        required: true
+        default: main
+      version:
+        description: Sürüm (ör. v3.9.8). Boşsa vite.config.ts'deki sürüm
+        required: false
+        default: ''
+  pull_request:
+    paths:
+      - android-shell/**
+      - .github/workflows/play-aab.yml
+permissions:
+  contents: read
+concurrency:
+  group: play-aab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  aab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: |
+          # AI Studio kilit dosyasına masaüstü paketlerini yazmaz; eksikler tamamlanır (ota.yml ile aynı).
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts
+      - name: Web uygulamasını derle
+        run: npx --no-install vite build --logLevel error
+        env:
+          VARDIYA_BUILD_VERSION: ${{ inputs.version }}
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_FIREBASE_OAUTH_CLIENT_ID: ${{ secrets.VITE_FIREBASE_OAUTH_CLIENT_ID }}
+          VITE_FIREBASE_DATABASE_ID: ${{ secrets.VITE_FIREBASE_DATABASE_ID }}
+          VITE_FIREBASE_APPCHECK_RECAPTCHA_KEY: ${{ secrets.VITE_FIREBASE_APPCHECK_RECAPTCHA_KEY }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: AAB derle
+        run: |
+          code=$(node -p "require('./dist/app-version.json').versionCode")
+          name=$(node -p "require('./dist/app-version.json').versionName")
+          mkdir -p "$RUNNER_TEMP/assets/www"
+          cp -R dist/. "$RUNNER_TEMP/assets/www/"
+          android/gradlew -p android-shell/play --no-daemon bundleRelease \
+            -PassetsDir="$RUNNER_TEMP/assets" -PversionCode="$code" -PversionName="$name"
+          out=android-shell/play/build/outputs/bundle/release
+          mv "$out/play-release.aab" "$out/Vardiya112-$name-$code.aab"
+          echo "AAB=$out/Vardiya112-$name-$code.aab" >> "$GITHUB_ENV"
+      - name: Paketi denetle
+        run: |
+          unzip -l "$AAB" | grep -q 'base/manifest/AndroidManifest.xml'
+          unzip -l "$AAB" | grep -q 'base/assets/www/index.html'
+          unzip -l "$AAB" | grep -q 'base/assets/www/app-version.json'
+          unzip -l "$AAB" | grep -q 'base/dex/classes.dex'
+          echo "Paket hazır: $(basename "$AAB") ($(du -h "$AAB" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vardiya112-aab
+          path: ${{ env.AAB }}
+          if-no-files-found: error
+          retention-days: 14
