@@ -2,10 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { NoteItem, UnitLeaveRequestDoc } from '../types';
 import {
   ANNUAL_LEAVE_CHANGED_EVENT,
+  ANNUAL_LEAVE_PRESETS,
+  computeCarryoverExpiry,
   countPendingAnnualLeaveDays,
   countUsedAnnualLeaveDays,
   getAnnualLeaveSettings,
   saveAnnualLeaveSettings,
+  suggestCarryoverFromPreviousYear,
 } from '../utils/annualLeave';
 import { Btn, Card, Field, LinkBtn, TextInput, yaScope } from './admin/ui';
 
@@ -15,10 +18,20 @@ const toDays = (value: string): number | null => {
 };
 
 /** Yıllık izin hakkını yazma alanı; Dilekçelerim sayfasında ve izin penceresinde kullanılır. */
-export const AnnualLeaveForm: React.FC<{ year: number; onDone: () => void }> = ({ year, onDone }) => {
+export const AnnualLeaveForm: React.FC<{ year: number; onDone: () => void; notes?: NoteItem[] }> = ({
+  year,
+  onDone,
+  notes,
+}) => {
   const [stored] = useState(() => getAnnualLeaveSettings(year));
+  // Bu yıl için henüz bir şey yazılmamışsa geçen yılın kayıtlarından devreden gün önerilir.
+  const [suggested] = useState(() =>
+    stored.allowance === null && !stored.carryover && notes ? suggestCarryoverFromPreviousYear(notes, year) : null
+  );
   const [allowance, setAllowance] = useState(stored.allowance === null ? '' : String(stored.allowance));
-  const [carry, setCarry] = useState(stored.carryover ? String(stored.carryover) : '');
+  const [carry, setCarry] = useState(
+    stored.carryover ? String(stored.carryover) : suggested ? String(suggested) : ''
+  );
   const save = () => {
     saveAnnualLeaveSettings(year, { allowance: toDays(allowance), carryover: toDays(carry) ?? 0 });
     onDone();
@@ -29,12 +42,19 @@ export const AnnualLeaveForm: React.FC<{ year: number; onDone: () => void }> = (
         <Field label={`${year} hakkın`} hint="Gün sayısı">
           <TextInput type="number" inputMode="numeric" min={0} max={365} value={allowance} onChange={(e) => setAllowance(e.target.value)} />
         </Field>
-        <Field label="Geçen yıldan kalan" hint="Yoksa boş bırak">
+        <Field label="Geçen yıldan kalan" hint={suggested ? 'Geçen yılki kayıtlarına göre' : 'Yoksa boş bırak'}>
           <TextInput type="number" inputMode="numeric" min={0} max={365} value={carry} onChange={(e) => setCarry(e.target.value)} />
         </Field>
       </div>
+      <div className="flex flex-wrap gap-2" aria-label="Hazır izin hakları">
+        {ANNUAL_LEAVE_PRESETS.map((p) => (
+          <Btn key={p.days} kind={allowance === String(p.days) ? 'solid' : 'outline'} aria-pressed={allowance === String(p.days)} onClick={() => setAllowance(String(p.days))}>
+            {p.label}
+          </Btn>
+        ))}
+      </div>
       <p className="text-[13px] leading-snug text-ya-sub">
-        Bu bilgi yalnız bu telefonda durur. Kullandığın günler uygulamadaki yıllık izin kayıtlarından sayılır.
+        Memurlarda hak hizmet yılına göre 20 ya da 30 gündür; sözleşmeli ve işçi personelde farklı olabilir. Bu bilgi yalnız bu telefonda durur. Kullandığın günler uygulamadaki yıllık izin kayıtlarından sayılır.
       </p>
       <div className="flex gap-2.5">
         <Btn className="flex-1" onClick={onDone}>
@@ -77,6 +97,7 @@ export const AnnualLeaveCard: React.FC<AnnualLeaveCardProps> = ({ notes, leaveRe
   const total = stored.allowance === null ? null : stored.allowance + stored.carryover;
   const remaining = total === null ? null : total - used;
   const usedFrac = total && total > 0 ? Math.min(1, used / total) : 0;
+  const expiry = computeCarryoverExpiry(stored, used, pending, year);
 
   return (
     <Card className={`${yaScope(isLight)} text-ya-ink p-4 flex flex-col gap-3`}>
@@ -86,7 +107,7 @@ export const AnnualLeaveCard: React.FC<AnnualLeaveCardProps> = ({ notes, leaveRe
       </div>
 
       {editing ? (
-        <AnnualLeaveForm year={year} onDone={() => setEditing(false)} />
+        <AnnualLeaveForm year={year} notes={notes} onDone={() => setEditing(false)} />
       ) : remaining === null ? (
         <>
           <p className="text-[15px] leading-relaxed text-ya-sub">
@@ -142,6 +163,27 @@ export const AnnualLeaveCard: React.FC<AnnualLeaveCardProps> = ({ notes, leaveRe
             {remaining < 0 && <li className="text-ya-red font-semibold">Kayıtlı izin, yazdığın haktan fazla.</li>}
           </ul>
         </div>
+      )}
+
+      {!editing && expiry.carryLeft > 0 && (
+        <div
+          role="status"
+          className={`rounded-xl border px-3.5 py-3 text-[14px] leading-snug ${
+            expiry.urgent ? 'border-ya-red text-ya-red font-semibold' : 'border-ya-line text-ya-ink'
+          }`}
+        >
+          Geçen yıldan kalan <b>{expiry.carryLeft} gün</b> 31 Aralık {year} tarihinde düşecek
+          {expiry.daysUntil > 0 ? `, ${expiry.daysUntil} gün kaldı` : ''}.
+          {pending > 0 && expiry.carryLeftAfterPending < expiry.carryLeft
+            ? ` Onay bekleyen izinlerin onaylanırsa ${expiry.carryLeftAfterPending} gün kalır.`
+            : ''}
+        </div>
+      )}
+      {!editing && expiry.urgent && expiry.nextYearCarry !== null && expiry.nextYearCarry > 0 && (
+        <p className="text-[13px] leading-snug text-ya-sub">
+          Bu yılın hakkından {expiry.nextYearCarry} gün {year + 1} yılına devreder; onu {year + 1} sonuna kadar kullanman
+          gerekir.
+        </p>
       )}
     </Card>
   );

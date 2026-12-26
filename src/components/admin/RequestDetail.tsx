@@ -194,7 +194,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
         {steps.map((step, i) => {
           const last = i === steps.length - 1;
           const stamp = step.stamp as Partial<CheckedStamp> | undefined;
-          const role = stepName(step.key);
+          const role = stepName(step.key, personBased);
           if (step.status === 'done') {
             const note = [
               stamp?.signedBy ? role : '',
@@ -291,7 +291,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
       : 'Bu talebi daha önce onayladın. Bu adımı başka bir yetkili onaylamalı.'
     : req.status === 'PENDING_PARTNER'
     ? `${req.swapWithPerson || 'Karşı personel'} kendi hesabından onaylayacak.`
-    : `Sıra ${stagePlace(req.status).toLocaleLowerCase('tr-TR')}.`;
+    : `Sıra ${stagePlace(req.status, personBased).toLocaleLowerCase('tr-TR')}.`;
 
   const actions = (
     <div className="flex flex-col gap-2.5">
@@ -299,7 +299,7 @@ export const RequestDetail: React.FC<RequestDetailProps> = ({ c, req, wide, onCl
       {done && !error && (
         <Notice tone={done === 'Onayladın.' ? 'ok' : 'plain'}>
           {done}
-          {done === 'Onayladın.' && isPending && !canAct && ` Talep şimdi ${stagePlace(req.status).toLocaleLowerCase('tr-TR')}.`}
+          {done === 'Onayladın.' && isPending && !canAct && ` Talep şimdi ${stagePlace(req.status, personBased).toLocaleLowerCase('tr-TR')}.`}
           {done === 'Onayladın.' && req.status === 'APPROVED' && ' Kayıt çizelgeye işlendi.'}
         </Notice>
       )}

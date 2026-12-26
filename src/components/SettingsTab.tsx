@@ -1,4 +1,6 @@
 import { MyPetitions } from './personnel/MyPetitions';
+import { ShiftDebtSheet } from './ShiftDebtSheet';
+import { CommonFreeDaysSheet } from './CommonFreeDaysSheet';
 import { MyRecords } from './personnel/MyRecords';
 import React, { useState, useRef, useEffect } from 'react';
 import { User } from 'firebase/auth';
@@ -296,6 +298,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     profiles.find((p) => p.id === activeProfileId) || profiles[0];
 
   const [activePage, setActivePage] = useState<SettingsSubPage>(initialPage);
+  const [shiftDebtsOpen, setShiftDebtsOpen] = useState(false);
+  const [commonFreeDaysOpen, setCommonFreeDaysOpen] = useState(false);
   useEffect(() => {
     if (!backRef) return;
     backRef.current = () => {
@@ -1757,6 +1761,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       {/* =====================================================================
           MAIN SETTINGS DASHBOARD (GENEL & BİLDİRİMLER)
          ===================================================================== */}
+      {shiftDebtsOpen && (
+        <ShiftDebtSheet settings={settings} isLight={isLight} onClose={() => setShiftDebtsOpen(false)} />
+      )}
+      {commonFreeDaysOpen && (
+        <CommonFreeDaysSheet
+          settings={settings}
+          refHistory={refHistory}
+          notes={notes}
+          isLight={isLight}
+          onClose={() => setCommonFreeDaysOpen(false)}
+        />
+      )}
       {activePage === 'main' && (
         <SettingsHome
           settings={settings}
@@ -1801,6 +1817,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           onDownloadApk={handleDownloadApk}
           onOpenSwapBoard={onOpenSwapBoard}
           onOpenHandover={onOpenHandover}
+          onOpenShiftDebts={isAdminMode || isPreview ? undefined : () => setShiftDebtsOpen(true)}
+          onOpenCommonFreeDays={isAdminMode || isPreview ? undefined : () => setCommonFreeDaysOpen(true)}
           onOpenControlCenter={
             onOpenBureauModal
               ? () => {

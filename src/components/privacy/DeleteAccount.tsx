@@ -100,6 +100,7 @@ const DeleteAccountSheet: React.FC<{
         <ul className="list-disc pl-5 text-[15px] leading-relaxed">
           <li>Giriş hesabın ve profilin</li>
           {securityUnitId && <li>Girdiysen T.C. kimlik numaran</li>}
+          <li>İşaretlediysen müsait günlerin</li>
           <li>Açtıysan aile sayfan</li>
           <li>Bu telefonun cihaz kaydı ve telefonda kalan kopyalar</li>
         </ul>
@@ -107,7 +108,7 @@ const DeleteAccountSheet: React.FC<{
       <section className="flex flex-col gap-2">
         <h3 className="text-base font-bold leading-snug">Kalanlar</h3>
         <p className="text-[15px] leading-relaxed">
-          İzin dilekçelerin ve onayları, çizelgedeki adın ve takas geçmişin birimin resmî kaydıdır, kurum adına saklanır.
+          İzin dilekçelerin ve onayları, izin planın, çizelgedeki adın ve takas geçmişin birimin resmî kaydıdır, kurum adına saklanır.
           Bunlar için de silme istiyorsan {CONTACT_EMAIL} adresine KVKK başvurusu yapabilirsin; en geç 30 gün içinde yanıtlanır.
         </p>
       </section>

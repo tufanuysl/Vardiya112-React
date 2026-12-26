@@ -3,6 +3,7 @@ import { deleteDoc, doc, getDoc } from 'firebase/firestore';
 import { auth, db, signOutBureau } from '../../firebase';
 import { disableCalendarFeed, getCalendarFeedState } from '../calendar/calendarFeedService';
 import { buildUserDeviceId } from '../deviceRegistryService';
+import { deleteMyAvailability } from '../availabilityService';
 import { deleteMyIdentityNumber } from '../identityNumbers';
 import { isRootSuperAdminEmail } from '../../utils/adminPermissions';
 import { ReloginNeededError, runAccountDeletion, type DeletionResult, type DeletionStep } from '../../utils/accountDeletion';
@@ -40,9 +41,9 @@ const authMessage = (err: unknown): Error => {
 };
 
 /**
- * Hesabı ve kişiye ait kayıtları siler: T.C. kimlik numarası, aile sayfası, bu telefonun cihaz kaydı,
- * bekleyen erişim talebi, profil ve en son giriş hesabı. Birimin resmî kayıtları (izin dilekçeleri ve onayları,
- * çizelgedeki ad, takas geçmişi) kurumun kaydı olduğu için kalır.
+ * Hesabı ve kişiye ait kayıtları siler: T.C. kimlik numarası, müsait günler, aile sayfası, bu telefonun
+ * cihaz kaydı, bekleyen erişim talebi, profil ve en son giriş hesabı. Birimin kayıtları (izin dilekçeleri ve onayları,
+ * izin planı, çizelgedeki ad, takas geçmişi) kurumun kaydı olduğu için kalır.
  */
 export async function deleteMyAccount({ password, securityUnitId }: { password: string; securityUnitId: string | null }): Promise<DeletionResult> {
   const user = auth.currentUser;
@@ -51,6 +52,8 @@ export async function deleteMyAccount({ password, securityUnitId }: { password: 
   if (await isAdminAccount(user.email || '')) throw new Error(ADMIN_ACCOUNT_MESSAGE);
   const steps: DeletionStep[] = [];
   if (securityUnitId) steps.push({ name: 'kimlik numarası', required: false, run: () => deleteMyIdentityNumber(securityUnitId) });
+  // Profildeki birimi okur, o yüzden profilden önce silinir
+  steps.push({ name: 'müsait günler', required: false, run: deleteMyAvailability });
   if (getCalendarFeedState().token) steps.push({ name: 'aile sayfası', required: false, run: disableCalendarFeed });
   const deviceId = buildUserDeviceId(uid);
   if (deviceId) steps.push({ name: 'cihaz kaydı', required: false, run: () => deleteDoc(doc(db, 'registeredDevices', deviceId)) });

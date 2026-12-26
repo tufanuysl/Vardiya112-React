@@ -12,11 +12,13 @@ interface UnitPickerProps {
   activeUnit: InstitutionUnitDoc | null;
   onSelect: (unit: InstitutionUnitDoc) => void;
   onAdd?: () => void;
+  /** Satırın sağında yazan kısa bilgi, örneğin "2 talep" */
+  badgeOf?: (unit: InstitutionUnitDoc) => string;
   onClose: () => void;
 }
 
 /** Yönetilen birimi değiştirme penceresi. */
-export const UnitPicker: React.FC<UnitPickerProps> = ({ isLight, units, activeUnit, onSelect, onAdd, onClose }) => {
+export const UnitPicker: React.FC<UnitPickerProps> = ({ isLight, units, activeUnit, onSelect, onAdd, badgeOf, onClose }) => {
   const [query, setQuery] = useState('');
   const shown = useMemo(() => {
     const q = query.trim().toLocaleLowerCase('tr-TR');
@@ -61,7 +63,12 @@ export const UnitPicker: React.FC<UnitPickerProps> = ({ isLight, units, activeUn
                 note={unitNote(u)}
                 selected={active}
                 arrow={false}
-                right={active && <Check className="w-5 h-5 text-ya-ink" aria-label="Açık olan birim" />}
+                right={
+                  <span className="flex items-center gap-2.5">
+                    {badgeOf?.(u)}
+                    {active && <Check className="w-5 h-5 text-ya-ink" aria-label="Açık olan birim" />}
+                  </span>
+                }
                 onClick={() => {
                   onClose();
                   if (!active) requestLeave(() => onSelect(u));
@@ -75,22 +82,29 @@ export const UnitPicker: React.FC<UnitPickerProps> = ({ isLight, units, activeUn
   );
 };
 
-/** Sayfanın üstünde açık olan birimi gösterir, dokununca birim seçtirir. */
-export const UnitButton: React.FC<Omit<UnitPickerProps, 'onClose'> & { className?: string }> = ({ className = '', ...picker }) => {
+/** Sayfanın üstünde açık olan birimi gösterir, dokununca birim seçtirir. Tek birimi olan yöneticide görünmez. */
+export const UnitButton: React.FC<Omit<UnitPickerProps, 'onClose'> & { className?: string; compact?: boolean }> = ({
+  className = '',
+  compact,
+  ...picker
+}) => {
   const [open, setOpen] = useState(false);
   const { activeUnit } = picker;
   const note = activeUnit ? unitNote(activeUnit) : '';
+  if (picker.units.length < 2 && !picker.onAdd && activeUnit) return null;
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
         aria-label={`Birim değiştir. Açık olan: ${activeUnit?.name || 'yok'}`}
-        className={`w-full min-h-[54px] px-3.5 py-2 rounded-[14px] border border-ya-line bg-ya-card hover:bg-ya-hover transition flex items-center gap-3 text-left cursor-pointer ${className}`}
+        className={`w-full lg:max-w-[440px] px-3.5 rounded-[14px] border border-ya-line bg-ya-card hover:bg-ya-hover transition flex items-center gap-3 text-left cursor-pointer ${
+          compact ? 'min-h-11 py-1' : 'min-h-[54px] py-2'
+        } ${className}`}
       >
         <span className="flex-1 min-w-0">
-          <span className="block text-base font-bold leading-tight break-words">{activeUnit?.name || 'Birim seç'}</span>
-          {note && <span className="block text-sm leading-snug text-ya-sub">{note}</span>}
+          <span className={`leading-tight break-words font-bold ${compact ? 'text-[15px]' : 'block text-base'}`}>{activeUnit?.name || 'Birim seç'}</span>
+          {note && <span className={compact ? 'text-[15px] text-ya-sub' : 'block text-sm leading-snug text-ya-sub'}>{compact ? `, ${note}` : note}</span>}
         </span>
         <ChevronDown className="w-5 h-5 shrink-0 text-ya-sub" aria-hidden="true" />
       </button>

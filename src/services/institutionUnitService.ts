@@ -4937,7 +4937,7 @@ export async function deleteUnitAnnouncementFromCloud(
       if (d.id === announcementId) return;
       const data = d.data() as Omit<UnitAnnouncementDoc, 'id'>;
       const meta = parseAnnouncementMeta(data);
-      if (!meta.isGroupChange && !meta.isPersonal) {
+      if (!meta.isGroupChange && !meta.isPersonal && !data.surveyOptions) {
         remainingGeneral.push({ id: d.id, content: String(data.content || '') });
       }
     });
