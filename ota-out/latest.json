@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
   "appId": "com.tufanuysal.vardiya112",
-  "commit": "16677b00fb2d537d3d0f405ea48b52fc78af41ab",
-  "buildId": "gh-16677b00fb2d537d3d0f405ea48b52fc78af41ab",
-  "builtAt": "2026-12-26T06:05:33.611Z",
-  "sizeBytes": 1128374,
-  "sha256": "e0a187568bef24053325e473fef9eb17356a06d31383928282b1f68d63aa8ea3"
+  "commit": "59e0d6d732ac7db05db8f759cbb66b490f8b3525",
+  "buildId": "gh-59e0d6d732ac7db05db8f759cbb66b490f8b3525",
+  "builtAt": "2026-12-26T06:16:53.445Z",
+  "sizeBytes": 1129604,
+  "sha256": "053be9ac7c01caf07c361daadf0345a07d2afd58fc6a9655e8e452ff148a362a"
 }
