@@ -25,6 +25,7 @@ export interface AccessRequest {
   email: string;
   emailVerified: boolean;
   status: AccessRequestStatus;
+  createdAt?: unknown;
 }
 
 export interface RosterPerson {

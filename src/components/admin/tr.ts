@@ -183,6 +183,24 @@ export const requestLine = (
     ? `${r.swapWithPerson ? `${r.swapWithPerson} ile takas` : 'Nöbet takası'}, ${swapDays(r)}`
     : `${recordWord(r)}, ${dayRange(r.startDate, r.endDate)}`;
 
+/** Talebin cümle hali: "Can Su yıllık izin istiyor", "29 – 31 Aralık, 3 gün" */
+export const requestWish = (
+  r: Pick<UnitLeaveRequestDoc, 'type' | 'desc' | 'personName' | 'startDate' | 'endDate' | 'swapWithPerson' | 'swapTargetDate' | 'swapShiftType'>
+): { title: string; days: string } => {
+  if (r.type === 'Nöbet Değişimi') {
+    return { title: `${r.personName}${r.swapWithPerson ? ` ile ${r.swapWithPerson}` : ''} nöbet takası istiyor`, days: swapDays(r) };
+  }
+  const count = dayCount(r.startDate, r.endDate);
+  const days = `${dayRange(r.startDate, r.endDate)}${count > 1 ? `, ${count} gün` : ''}`;
+  if (r.type === 'İzin / Rapor') {
+    const word = leaveWord(r.desc).toLocaleLowerCase('tr-TR');
+    return { title: word === 'rapor' ? `${r.personName} rapor bildirdi` : `${r.personName} ${word} istiyor`, days };
+  }
+  if (r.type === 'Nöbet Boşa Çıkarma') return { title: `${r.personName} nöbetinin boşa çıkarılmasını istiyor`, days };
+  const [word, shift] = recordWord(r).split(', ');
+  return { title: `${r.personName} ${word.toLocaleLowerCase('tr-TR')} istiyor`, days: shift ? `${days}, ${shift}` : days };
+};
+
 /** Grup değişikliği bildirimindeki hazır yazının kısa karşılığı */
 export const groupChangeText = (content: string): string => {
   const slot = /sıradan (\d+)\. sıraya alınmıştır/.exec(content)?.[1];
