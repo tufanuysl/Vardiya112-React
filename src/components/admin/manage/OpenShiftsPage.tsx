@@ -9,6 +9,7 @@ import {
   type OpenShift,
   type OpenShiftType,
 } from '../../../services/openShiftService';
+import { availabilityByDay, subscribeToAvailability, type AvailabilityMark } from '../../../services/availabilityService';
 import { Btn, Card, Empty, Field, H2, LinkBtn, Notice, Select, TextInput } from '../ui';
 import type { PageProps } from './pages';
 
@@ -35,6 +36,14 @@ export const OpenShiftsPage: React.FC<PageProps> = ({ c }) => {
     if (!unitId) return undefined;
     return subscribeToOpenShifts(unitId, toISODate(new Date()), setList, (e) => setError(e.message));
   }, [unitId]);
+
+  // Müsaitlik işaretleri: okunamazsa (kural henüz yayında değilse) yalnız bu satır görünmez.
+  const [marks, setMarks] = useState<AvailabilityMark[]>([]);
+  useEffect(() => {
+    if (!unitId) return undefined;
+    return subscribeToAvailability(unitId, toISODate(new Date()), setMarks, () => setMarks([]));
+  }, [unitId]);
+  const availableOn = availabilityByDay(marks);
 
   const run = async (id: string, job: () => Promise<void>) => {
     setBusy(id);
@@ -111,6 +120,15 @@ export const OpenShiftsPage: React.FC<PageProps> = ({ c }) => {
                   <LinkBtn onClick={() => run(s.id, () => deleteOpenShift(unitId, s.id))}>Kaldır</LinkBtn>
                 </div>
                 {s.note && <p className="text-[14px] text-ya-sub break-words">{s.note}</p>}
+                {s.status !== 'FILLED' && (availableOn.get(s.date)?.length ?? 0) > 0 && (
+                  <p className="text-[14px] leading-snug">
+                    O gün müsait olduğunu işaretleyenler:{' '}
+                    {availableOn
+                      .get(s.date)!
+                      .map((m) => `${m.name} (${groupLabelOf(c.draftPreviewSettings, m.groupIdx)})`)
+                      .join(', ')}
+                  </p>
+                )}
                 {s.status === 'FILLED' ? (
                   <div className="flex flex-col gap-2">
                     <Notice tone="ok">{s.filledName} seçildi.</Notice>

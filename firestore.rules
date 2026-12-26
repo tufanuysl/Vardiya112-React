@@ -1159,6 +1159,40 @@ service cloud.firestore {
         allow delete: if isValidId(unitId) && request.auth != null && canManageOpenShifts();
       }
 
+      // 9c2. Subcollection: /units/{unitId}/availability/{uid} (Müsaitlik işareti)
+      // Kişi ek nöbete ya da takasa müsait olduğu günleri işaretler. Yalnız kendi kaydını yazar;
+      // aynı kurumun doğrulanmış personeli ve nöbet yetkili yönetici okur.
+      match /availability/{ownerId} {
+        function availabilityCallerProfile() {
+          return get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data;
+        }
+        function isValidAvailability(d) {
+          return d.keys().hasOnly(['unitId', 'ownerUid', 'personName', 'groupIdx', 'days', 'updatedAt']) &&
+            d.keys().hasAll(['unitId', 'ownerUid', 'personName', 'groupIdx', 'days', 'updatedAt']) &&
+            d.unitId == unitId &&
+            d.ownerUid == ownerId &&
+            d.personName is string && d.personName.size() >= 1 && d.personName.size() <= 100 &&
+            d.groupIdx is int && d.groupIdx >= 0 && d.groupIdx <= 9 &&
+            d.days is list && d.days.size() <= 62 &&
+            d.updatedAt is timestamp;
+        }
+
+        allow read: if request.auth != null && isValidId(unitId) && (
+          isVerifiedUserInUnit(unitId) ||
+          hasExistingUnitAnyPermission(unitId, ['shift.view', 'shift.edit'], -2)
+        );
+
+        allow create, update: if isValidId(unitId) && isValidId(ownerId) &&
+          request.auth != null && ownerId == request.auth.uid &&
+          isVerifiedUserInUnit(unitId) &&
+          isValidAvailability(request.resource.data) &&
+          personSlug(request.resource.data.personName) == profileKey(availabilityCallerProfile()) &&
+          request.resource.data.groupIdx == availabilityCallerProfile().get('myGroupIdx', -1) &&
+          request.resource.data.updatedAt == request.time;
+
+        allow delete: if isValidId(unitId) && request.auth != null && ownerId == request.auth.uid;
+      }
+
       // 9d. Subcollection: /units/{unitId}/leavePlans/{uid_yıl} (Yıllık izin planı)
       // Kişi yalnız kendi planını yazar ve okur; izin yetkili yönetici birimin planlarını okur.
       match /leavePlans/{planId} {

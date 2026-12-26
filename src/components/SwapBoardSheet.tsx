@@ -15,6 +15,7 @@ import {
 } from '../services/swapBoardService';
 import { ensureAccessRequest, type AccessRequestStatus } from '../services/accessApproval';
 import { OpenShiftsSection } from './OpenShiftsSection';
+import { AvailabilitySection } from './AvailabilitySection';
 
 interface SwapBoardSheetProps {
   unitId: string | null;
@@ -267,6 +268,17 @@ export const SwapBoardSheet: React.FC<SwapBoardSheetProps> = ({
             )}
 
             {!blocked && unitId && <OpenShiftsSection unitId={unitId} currentUid={currentUid} isLight={isLight} />}
+
+            {!blocked && unitId && (
+              <AvailabilitySection
+                unitId={unitId}
+                currentUid={currentUid}
+                settings={settings}
+                refHistory={refHistory}
+                notes={notes}
+                isLight={isLight}
+              />
+            )}
 
             {blocked ? null : loading ? (
               <ListSkeleton label="İlanlar yükleniyor" />
